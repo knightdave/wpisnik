@@ -207,6 +207,44 @@ class JGitPublisherReadTest(transport: String) : JGitPublisherTestBase(transport
         }
     }
 
+    @Test fun completeCacheKeepsItsDepthBoundaryWhenFullSyncCannotInstallTheNextTip() {
+        val dir = tmp.newFolder()
+        val post = site.posts.first()
+        server.git("site", "config", "uploadpack.allowFilter", "false")
+        val edited = "new tip".toByteArray()
+        val next: String
+        Publishers.open(dir, remote(), trustAll).use { publisher ->
+            assertEquals(SyncResult(site.tip, false), publisher.sync(allowFullTip = true))
+            server.commitDirect("site", post.path, "intermediate".toByteArray())
+            next = server.commitDirect("site", post.path, edited)
+            val shallow = File(dir, "shallow")
+            val before = shallow.readBytes()
+            val lock = File(dir, "shallow.lock")
+            assertTrue(lock.createNewFile())
+            try {
+                assertThrows(GitError.Unexpected::class.java) { publisher.sync(allowFullTip = true) }
+                assertArrayEquals(before, shallow.readBytes())
+                repo(dir).use { db ->
+                    // Pack negotiation and receipt use private metadata even when the live file is locked.
+                    assertTrue(db.objectDatabase.has(ObjectId.fromString(next)))
+                    assertEquals(site.tip, db.exactRef("refs/remotes/origin/main").objectId.name())
+                    assertEquals(setOf(ObjectId.fromString(site.tip)), db.objectDatabase.shallowCommits)
+                    RevWalk(db).use { walk -> assertEquals(0, walk.parseCommit(ObjectId.fromString(site.tip)).parentCount) }
+                }
+            } finally {
+                assertTrue(lock.delete())
+            }
+        }
+        Publishers.open(dir, remote(), trustAll).use { publisher ->
+            assertArrayEquals(post.content, publisher.read(post.path))
+            assertEquals(SyncResult(next, false), publisher.sync(allowFullTip = true))
+        }
+        repo(dir).use { db ->
+            assertEquals(next, db.exactRef("refs/remotes/origin/main").objectId.name())
+            assertTrue(db.objectDatabase.shallowCommits.containsAll(listOf(site.tip, next).map(ObjectId::fromString)))
+        }
+    }
+
     @Test fun listAndReadWorkWithoutWorkingTree() {
         val dir = tmp.newFolder()
         Publishers.open(dir, remote(), trustAll).use { p ->
