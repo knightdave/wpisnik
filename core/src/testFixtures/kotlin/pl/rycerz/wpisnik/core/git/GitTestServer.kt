@@ -2,7 +2,7 @@ package pl.rycerz.wpisnik.core.git
 
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
-import java.io.BufferedInputStream
+import java.io.EOFException
 import java.io.File
 import java.io.FilterOutputStream
 import java.io.IOException
@@ -22,6 +22,7 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.TimeUnit.NANOSECONDS
 import java.util.concurrent.TimeUnit.SECONDS
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -42,8 +43,15 @@ import org.apache.sshd.server.channel.ChannelSession
 import org.apache.sshd.server.command.Command
 import org.apache.sshd.server.forward.RejectAllForwardingFilter
 
-/** Loopback Git endpoints. The root and the configs and hooks inside it belong to the test. */
-class GitTestServer(val root: File) : AutoCloseable {
+/**
+ * Loopback Git endpoints. The root and the configs and hooks inside it belong to the test.
+ * HTTP POST bodies are capped at 32 MiB both before and after upload-pack gzip decoding (413).
+ * Unexpected fixture failures are reported by [close], even after headers were sent.
+ */
+class GitTestServer @JvmOverloads constructor(
+    val root: File,
+    private val httpBackendCommand: List<String> = listOf("git", "http-backend"),
+) : AutoCloseable {
     companion object {
         const val WRITER = "writer"
         const val WRITER_PASSWORD = "s3cret-w"
@@ -75,7 +83,8 @@ class GitTestServer(val root: File) : AutoCloseable {
         removeOnCancelPolicy = true
     }
     private val stopped = AtomicBoolean()
-    private val running = ConcurrentHashMap.newKeySet<Process>()
+    private val running = ConcurrentHashMap.newKeySet<FixtureProcess>()
+    private val fixtureFailures = ConcurrentLinkedQueue<Exception>()
     private val processLock = Any()
     private val updateLock = Any()
 
@@ -164,27 +173,30 @@ class GitTestServer(val root: File) : AutoCloseable {
         writeHook(requireRepo(repo)) { hookRejection(message) }
     }
 
-    override fun close() {
+    @Synchronized override fun close() {
         if (!stopped.compareAndSet(false, true)) return
         try {
             http.stop(0)
         } finally {
             stopWorkersAndSsh()
         }
+        val first = fixtureFailures.poll() ?: return
+        throw IOException("GitTestServer fixture failed", first).apply { fixtureFailures.forEach(::addSuppressed) }
     }
 
     private fun stopWorkersAndSsh() {
+        stopped.set(true)
+        val active = synchronized(processLock) { running.toList() }
+        active.forEach { it.cancel() }
+        deadlines.shutdownNow()
         try {
             ssh.stop(true)
         } finally {
             workers.shutdownNow()
-            deadlines.shutdownNow()
-            val active = synchronized(processLock) { running.toList() }
-            active.forEach { stopFixtureProcess(it, force = true) }
-            try {
-                workers.awaitTermination(5, SECONDS)
-            } catch (_: InterruptedException) {
-                Thread.currentThread().interrupt()
+            val failures = active.mapNotNull { runCatching { it.close() }.exceptionOrNull() }
+            awaitFixtureCleanup("server workers") { workers.awaitTermination(it, NANOSECONDS) }
+            if (failures.isNotEmpty()) throw IOException("Could not clean up GitTestServer processes", failures.first()).apply {
+                failures.drop(1).forEach(::addSuppressed)
             }
         }
     }
@@ -270,10 +282,15 @@ class GitTestServer(val root: File) : AutoCloseable {
                     receiveFault?.let { return faultHttp(exchange, it, name, dir) }
                 }
                 val encoding = exchange.requestHeaders.getFirst("Content-Encoding").orEmpty()
-                val body = if (advert) ByteArray(0) else exchange.requestBody.readBounded(REQUEST_LIMIT)
+                if (!advert && (exchange.requestHeaders.getFirst("Content-Length")?.toLongOrNull() ?: 0) > REQUEST_LIMIT) {
+                    return reply(exchange, 413)
+                }
+                val body = if (advert) ByteArray(0) else cgiClientIo {
+                    exchange.requestBody.readBounded(REQUEST_LIMIT, "HTTP request")
+                }
                 if (!advert && service == UPLOAD) {
                     val decoded = if (encoding.equals("gzip", true)) {
-                        GZIPInputStream(body.inputStream()).use { it.readBounded(REQUEST_LIMIT) }
+                        GZIPInputStream(body.inputStream()).use { it.readBounded(REQUEST_LIMIT, "decoded HTTP request") }
                     } else body
                     receivedUploads.add(decoded.decodeToString())
                 }
@@ -286,24 +303,16 @@ class GitTestServer(val root: File) : AutoCloseable {
                 exchange.requestHeaders.getFirst("Git-Protocol")?.let { env["GIT_PROTOCOL"] = it }
                 val gzip = advert && service == RECEIVE && exchange.requestHeaders["Accept-Encoding"].orEmpty()
                     .flatMap { it.split(',') }.any { it.substringBefore(';').trim().equals("gzip", true) }
-                withServerGit(dir, "http-backend", env = env) { process ->
-                    val stdin = fixtureIo { process.outputStream.use { it.write(body) } }
-                    val stderr = fixtureIo { process.errorStream.use { it.drainDiagnostic() } }
-                    try {
-                        process.inputStream.buffered().use { output -> relayCgi(exchange, output, gzip) }
-                        process.waitFor()
-                        if (process.exitValue() == 0) stdin.get(5, SECONDS)
-                        stderr.get(5, SECONDS)
-                    } finally {
-                        stdin.cancel(true)
-                        stderr.cancel(true)
-                    }
-                }
+                runHttpBackend(exchange, dir, env, body, gzip)
             } catch (e: InterruptedException) {
                 Thread.currentThread().interrupt()
-            } catch (_: Exception) {
-                // A failed CGI or disconnected test client should not leave an exchange open.
-                if (exchange.responseCode < 0 && !stopped.get()) reply(exchange, 500)
+            } catch (_: FixtureSizeLimitException) {
+                replyIfUncommitted(exchange, 413)
+            } catch (_: CgiClientDisconnected) {
+                // A disconnected client has no response left to receive.
+            } catch (e: Exception) {
+                if (!stopped.get()) fixtureFailures.add(e)
+                replyIfUncommitted(exchange, 500)
             }
         }
     }
@@ -322,7 +331,53 @@ class GitTestServer(val root: File) : AutoCloseable {
         }
     }
 
-    private fun relayCgi(exchange: HttpExchange, output: BufferedInputStream, gzip: Boolean) {
+    private fun runHttpBackend(exchange: HttpExchange, dir: File, env: Map<String, String>, body: ByteArray, gzip: Boolean) {
+        try {
+            withServerProcess(dir, httpBackendCommand, env, HTTP_BACKEND_SECONDS) { owned ->
+                val process = owned.process
+                val stdin = fixtureIo { process.outputStream.use { it.write(body) } }
+                val stderr = fixtureIo { process.errorStream.use { it.drainDiagnostic() } }
+                fun finish(status: Int?) {
+                    val exit = process.waitFor()
+                    if (owned.wasCancelled) throw HttpBackendCancelled()
+                    val diagnostic = stderr.get(5, SECONDS)
+                    // A valid explicit CGI error is an HTTP result, even if Git also exits nonzero.
+                    if (status !in 400..599) {
+                        if (exit != 0) throw IOException("Fixture HTTP git backend exited $exit: $diagnostic")
+                        stdin.get(5, SECONDS)
+                    }
+                }
+                try {
+                    process.inputStream.buffered().use { output ->
+                        val status = try {
+                            readCgiHeaders(exchange, output)
+                        } catch (e: EOFException) {
+                            finish(null)
+                            throw e
+                        }
+                        relayCgi(exchange, output, gzip, status) { finish(status) }
+                    }
+                } catch (e: IOException) {
+                    if (owned.wasCancelled) throw HttpBackendCancelled()
+                    throw e
+                } finally {
+                    stdin.cancel(true)
+                    stderr.cancel(true)
+                }
+            }
+        } catch (_: CgiClientDisconnected) {
+            // A response socket write, not a CGI pipe read, detected the client leaving.
+        } catch (_: HttpBackendCancelled) {
+            replyIfUncommitted(exchange, 504)
+        } catch (e: InterruptedException) {
+            throw e
+        } catch (e: Exception) {
+            fixtureFailures.add(e)
+            replyIfUncommitted(exchange, 500)
+        }
+    }
+
+    private fun readCgiHeaders(exchange: HttpExchange, output: InputStream): Int {
         var status = 200
         var remaining = 16 * 1024
         while (true) {
@@ -330,7 +385,7 @@ class GitTestServer(val root: File) : AutoCloseable {
             while (true) {
                 if (--remaining < 0) throw IOException("Oversize git CGI headers")
                 val b = output.read()
-                if (b < 0) throw IOException("Incomplete git CGI headers")
+                if (b < 0) throw EOFException("Incomplete git CGI headers")
                 if (b == '\n'.code) break
                 line.append(b.toChar())
             }
@@ -341,21 +396,44 @@ class GitTestServer(val root: File) : AutoCloseable {
             val name = header.substring(0, colon)
             val value = header.substring(colon + 1).trim()
             when (name.lowercase()) {
-                "status" -> status = value.substringBefore(' ').toInt()
+                "status" -> status = value.substringBefore(' ').toIntOrNull()?.takeIf { it in 100..599 }
+                    ?: throw IOException("Invalid git CGI status")
                 "content-length", "transfer-encoding" -> Unit // HttpServer owns framing.
                 else -> exchange.responseHeaders.add(name, value)
             }
         }
-        if (status == 204 || status == 304 || status == 401 || status == 403) return reply(exchange, status)
+        return status
+    }
+
+    private fun relayCgi(exchange: HttpExchange, output: InputStream, gzip: Boolean, status: Int, finish: () -> Unit) {
+        if (status == 204 || status == 304 || status == 401 || status == 403) {
+            output.transferTo(OutputStream.nullOutputStream())
+            finish()
+            return cgiClientIo { reply(exchange, status) }
+        }
         val compress = gzip && status == 200
         if (compress) exchange.responseHeaders.set("Content-Encoding", "gzip")
-        exchange.sendResponseHeaders(status, 0)
-        counted(exchange.responseBody).use { response ->
-            if (compress) GZIPOutputStream(response).use { output.copyTo(it) } else output.copyTo(response)
+        cgiClientIo { exchange.sendResponseHeaders(status, 0) }
+        val wire = counted(exchange.responseBody)
+        val response = object : OutputStream() {
+            override fun write(b: Int) = cgiClientIo { wire.write(b) }
+            override fun write(b: ByteArray, off: Int, len: Int) = cgiClientIo { wire.write(b, off, len) }
+            override fun flush() = cgiClientIo { wire.flush() }
+            override fun close() = cgiClientIo { wire.close() }
+        }
+        response.use {
+            if (compress) GZIPOutputStream(response).use { output.copyTo(it); finish() }
+            else { output.copyTo(response); finish() }
         }
     }
 
-    private fun reply(exchange: HttpExchange, status: Int) = exchange.sendResponseHeaders(status, -1)
+    private fun replyIfUncommitted(exchange: HttpExchange, status: Int) {
+        if (exchange.responseCode < 0 && !stopped.get()) {
+            try { reply(exchange, status) } catch (_: IOException) { /* Client is gone. */ }
+        }
+    }
+
+    private fun reply(exchange: HttpExchange, status: Int) = cgiClientIo { exchange.sendResponseHeaders(status, -1) }
 
     private fun advanceIfRequested(name: String, n: Int) {
         if (advanceBeforeEachPush) commitDirect(name, "README.md", "moved $n\n".toByteArray())
@@ -371,8 +449,10 @@ class GitTestServer(val root: File) : AutoCloseable {
             else -> pktLine("# service=$RECEIVE\n") + FLUSH + faultPacket(fault, dir)
         }
         exchange.responseHeaders.set("Content-Type", if (fault == ReceiveFault.NOT_SMART) "text/plain" else "application/x-$RECEIVE-advertisement")
-        exchange.sendResponseHeaders(200, body.size.toLong())
-        counted(exchange.responseBody).use { it.write(body) }
+        cgiClientIo {
+            exchange.sendResponseHeaders(200, body.size.toLong())
+            counted(exchange.responseBody).use { it.write(body) }
+        }
     }
 
     private fun faultPacket(fault: ReceiveFault, dir: File): ByteArray = when (fault) {
@@ -401,7 +481,7 @@ class GitTestServer(val root: File) : AutoCloseable {
         private lateinit var exit: ExitCallback
         private val commandLock = Any()
         private var work: Future<*>? = null
-        private var process: Process? = null
+        private var process: FixtureProcess? = null
         private var destroyed = false
 
         override fun setInputStream(stream: InputStream) { input = stream }
@@ -423,8 +503,11 @@ class GitTestServer(val root: File) : AutoCloseable {
                         }
                     } catch (_: InterruptedException) {
                         Thread.currentThread().interrupt()
-                    } catch (_: Exception) {
-                        if (channel.isOpen) exit.onExit(128)
+                    } catch (e: Exception) {
+                        if (!stopped.get() && channel.isOpen && !channel.isClosing) {
+                            fixtureFailures.add(e)
+                            exit.onExit(128)
+                        }
                     }
                 }
             }
@@ -456,11 +539,12 @@ class GitTestServer(val root: File) : AutoCloseable {
                     }
                 }
             }
-            return withServerGit(dir, service.removePrefix("git-"), dir.path, env = protocol) { git ->
+            return withServerProcess(dir, listOf("git", service.removePrefix("git-"), dir.path), protocol, 60) { owned ->
                 synchronized(commandLock) {
                     if (destroyed) throw InterruptedException()
-                    process = git
+                    process = owned
                 }
+                val git = owned.process
                 // Both peers can wait for a packet before sending more data or closing their streams.
                 val stdin = fixtureIo { git.outputStream.use { input.relayPackets(it) } }
                 val stderr = fixtureIo { git.errorStream.use { it.relayPackets(error) } }
@@ -482,25 +566,25 @@ class GitTestServer(val root: File) : AutoCloseable {
                 work?.cancel(true)
                 process
             }
-            if (git != null) stopFixtureProcess(git)
+            git?.close()
         }
     }
 
-    private fun <T> withServerGit(dir: File, vararg args: String, env: Map<String, String>, useProcess: (Process) -> T): T {
-        val process = synchronized(processLock) {
-            check(!stopped.get()) { "Fixture server is closed" }
-            GitProcess.builder(dir, listOf("git", *args), env).start().also { running.add(it) }
+    private fun <T> withServerProcess(
+        dir: File, command: List<String>, env: Map<String, String>, timeoutSeconds: Long, useProcess: (FixtureProcess) -> T,
+    ): T {
+        val (owner, watchdog) = synchronized(processLock) {
+            if (stopped.get()) throw InterruptedException("Fixture server is closed")
+            val owner = FixtureProcess(GitProcess.builder(dir, command, env))
+            running.add(owner)
+            owner to deadlines.schedule(owner::cancel, timeoutSeconds, SECONDS)
         }
         try {
-            val watchdog = deadlines.schedule({ stopFixtureProcess(process, force = true) }, 60, SECONDS)
-            try {
-                return useProcess(process)
-            } finally {
-                watchdog.cancel(false)
-            }
+            return useProcess(owner)
         } finally {
-            stopFixtureProcess(process)
-            running.remove(process)
+            watchdog.cancel(false)
+            owner.close()
+            running.remove(owner)
         }
     }
 
@@ -524,6 +608,20 @@ private const val MAIN = "refs/heads/main"
 private const val UPLOAD = "git-upload-pack"
 private const val RECEIVE = "git-receive-pack"
 private const val REQUEST_LIMIT = 32 * 1024 * 1024
+// HttpServer cannot signal a disconnect while CGI is silent and no socket I/O is pending.
+// Bound every CGI run, leaving one second of the five-second budget to kill and reap.
+private const val HTTP_BACKEND_SECONDS = 4L
+
+private class CgiClientDisconnected(cause: IOException) : IOException(cause)
+private class HttpBackendCancelled : IOException()
+
+private inline fun <T> cgiClientIo(block: () -> T): T = try {
+    block()
+} catch (e: FixtureSizeLimitException) {
+    throw e
+} catch (e: IOException) {
+    throw CgiClientDisconnected(e)
+}
 private val HTTP_PATH = Regex("/($FIXTURE_REPO_NAME)\\.git/(info/refs|$UPLOAD|$RECEIVE)")
 private val SSH_COMMAND = Regex("($UPLOAD|$RECEIVE) '/?($FIXTURE_REPO_NAME)\\.git'")
 private val OID = Regex("[0-9a-f]{40}")
