@@ -22,17 +22,19 @@ pid_record() {
 }
 supervisor_code=$here/supervise.py
 remember() { local record; record=$(pid_record "$1"); helpers+=("$record"); }
-stop_succeeded() {
-    local final=${2##*$'\n'}
-    [[ $1 == 0 && ( $final == STOPPED || $final == 'STOPPED fixture' ) ]]
+# Forward stdout byte-for-byte before any caller can delete the private state.
+report_stop() {
+    local state=$1 rc=$2 output=$3
+    printf 'stop %s (exit %s)\n' "$state" "$rc" || return 1
+    cat -- "$output" || return 1
+    [[ $rc == 0 ]] || return 1
+    tail -n 1 -- "$output" | cmp -s - <(printf '%s\n' STOPPED) ||
+        tail -n 1 -- "$output" | cmp -s - <(printf '%s\n' 'STOPPED fixture')
 }
 stop_fixture() {
     local rc=0
-    stop_output=$(bash "$servers" stop "$1") || rc=$?
-    if ! stop_succeeded "$rc" "$stop_output"; then
-        printf '%s\n' "$stop_output" >&2
-        return 1
-    fi
+    bash "$servers" stop "$1" >"$t/stop.out" || rc=$?
+    report_stop "$1" "$rc" "$t/stop.out"
 }
 # Only signal the exact process the selftest recorded, including during an EXIT trap.
 signal_record() {
@@ -51,7 +53,7 @@ except (ProcessLookupError, FileNotFoundError):
 PY
 }
 cleanup() {
-    local rc=$? result=0 state record stop_output
+    local rc=$? result=0 state record
     trap - EXIT ERR INT TERM HUP
     set +e
     for record in "${frozen[@]}"; do signal_record CONT "$record" || result=1; done
@@ -462,7 +464,7 @@ stop_fixture "$state"
 baseline_status=0
 grep -Fxq "$preexisting_record" "$state/proc-baseline" || baseline_status=$?
 if [[ $baseline_status == 0 ]]; then
-    [[ ${stop_output##*$'\n'} == 'STOPPED fixture' ]]
+    tail -n 1 "$t/stop.out" | cmp -s - <(printf '%s\n' 'STOPPED fixture')
     spawn_unreadable "$t/unreadable-new"
     fail_status 1 bash "$servers" stop "$state" >"$t/out"
     grep -Fxq "LEFT process $unreadable: cwd unreadable" "$t/out"
@@ -500,12 +502,12 @@ read -r _ ticks <"$state/pids/sshd"
 if [[ "$foreign $ticks" == "${helpers[-1]}" ]]; then ticks=0; fi
 printf '%s %s\n' "$foreign" "$ticks" >"$state/pids/sshd"
 stop_fixture "$state"
-grep -qx 'STALE sshd' <<< "$stop_output"
+grep -qx 'STALE sshd' "$t/stop.out"
 alive "$foreign"
 # Even a matching start time cannot make an unrelated process a supervisor.
 printf '%s\n' "${helpers[-1]}" >"$state/pids/sshd"
 stop_fixture "$state"
-grep -qx 'STALE sshd' <<< "$stop_output"
+grep -qx 'STALE sshd' "$t/stop.out"
 alive "$foreign"
 mkdir -p "$t/unmarked/pids"
 printf '%s\n' "${helpers[-1]}" >"$t/unmarked/pids/sshd"
@@ -561,7 +563,8 @@ ssh_client=$!; remember "$ssh_client"
 ssh_client_record=${helpers[-1]}
 flush_received() { local last; last=$(tail -c 4 "$t/adv" 2>/dev/null) && [[ $last == 0000 ]]; }
 wait_until flush_received
-python3 -I - "$CA_PEM" "$HTTP_PASSWORD_FILE" "$http_port" "$s1" "$servers" "$supervisor_code" "$t" "$ssh_client_record" <<'PY'
+live_rc=0
+python3 -I - "$CA_PEM" "$HTTP_PASSWORD_FILE" "$http_port" "$s1" "$servers" "$supervisor_code" "$t" "$ssh_client_record" <<'PY' || live_rc=$?
 import base64, runpy, socket, ssl, subprocess, sys, time
 from pathlib import Path
 
@@ -581,12 +584,18 @@ def remaining(deadline):
 ctx = ssl.create_default_context(cafile=ca)
 with ctx.wrap_socket(socket.create_connection(('127.0.0.1', int(port)), timeout=5), server_hostname='127.0.0.1') as tls:
     token = base64.b64encode(b'gate:' + Path(pw).read_bytes().strip())
-    tls.sendall(b'POST /site.git/git-upload-pack HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Basic ' + token +
-                b'\r\nContent-Type: application/x-git-upload-pack-request\r\nContent-Length: 8\r\n\r\n0000')
-    barrier = f'BODY-READ /site.git/git-upload-pack peer-port={tls.getsockname()[1]}'
-    ready_deadline = time.monotonic() + 5
-    while barrier not in (state / 'http.log').read_text().splitlines():
-        time.sleep(min(0.05, remaining(ready_deadline)))
+    # Only complete records appended after this request starts can acknowledge it.
+    with (state / 'http.log').open('rb') as log:
+        cursor = log.seek(0, 2)
+        tls.sendall(b'POST /site.git/git-upload-pack HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Basic ' + token +
+                    b'\r\nContent-Type: application/x-git-upload-pack-request\r\nContent-Length: 8\r\n\r\n0000')
+        barrier = f'BODY-READ /site.git/git-upload-pack peer-port={tls.getsockname()[1]}'.encode()
+        ready_deadline = time.monotonic() + 5
+        while True:
+            log.seek(cursor)
+            if barrier in log.read().split(b'\n')[:-1]:
+                break
+            time.sleep(min(0.05, remaining(ready_deadline)))
 
     records = []
     for service in ('sshd', 'http'):
@@ -616,9 +625,10 @@ with ctx.wrap_socket(socket.create_connection(('127.0.0.1', int(port)), timeout=
     assert not proc['gone'](ssh_pid, ssh_start), 'SSH client closed before stop began'
 
     # One budget covers stop itself and both existing connections closing.
-    # The context reaps stop even if an assertion fails mid-teardown.
     deadline = time.monotonic() + 10
-    with subprocess.Popen(['bash', servers, 'stop', state_dir], stdout=subprocess.PIPE, text=True) as stop:
+    with (temp / 'live-stop.out').open('wb') as transcript:
+        stop = subprocess.Popen(['bash', servers, 'stop', state_dir], stdout=transcript)
+    try:
         tls.settimeout(remaining(deadline))
         try:
             assert tls.recv(1) == b'', 'HTTP answered instead of closing during stop'
@@ -626,18 +636,26 @@ with ctx.wrap_socket(socket.create_connection(('127.0.0.1', int(port)), timeout=
             pass
         while not proc['gone'](ssh_pid, ssh_start):
             time.sleep(min(0.05, remaining(deadline)))
-        out, _ = stop.communicate(timeout=remaining(deadline))
+        stop.wait(timeout=remaining(deadline))
         remaining(deadline)
-        (temp / 'live-stop.out').write_text(out)
+    finally:
+        if stop.poll() is None:
+            # Only the stop client is ours to interrupt. The EXIT trap separately
+            # verifies the fixture supervisors before it may remove their state.
+            stop.kill()
+            stop.wait(timeout=2)
         (temp / 'live-stop.status').write_text(str(stop.returncode))
     for pid, start in records:
         assert proc['gone'](pid, start), f'fixture process still live: {pid}'
 PY
-live_stop_out=$(<"$t/live-stop.out")
-if ! stop_succeeded "$(<"$t/live-stop.status")" "$live_stop_out"; then
-    printf '%s\n' "$live_stop_out" >&2
+if [[ -f $t/live-stop.out ]]; then
+    live_status=unknown
+    if [[ -f $t/live-stop.status ]]; then live_status=$(<"$t/live-stop.status"); fi
+    report_stop "$s1" "$live_status" "$t/live-stop.out"
+else
     false
 fi
+[[ $live_rc == 0 ]]
 verify_reaped "$s1" sshd http
 signal_record TERM "$keeper_record"
 empty_port "$ssh_port"

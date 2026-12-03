@@ -187,14 +187,20 @@ def numeric_entries(directory):
 
 def require_unfiltered_proc():
     # A filtered listing is not a successful scan, even if every listed cwd is readable.
+    entries = []
     for line in (PROC / 'self/mountinfo').read_text().splitlines():
         mount, _, fs = line.partition(' - ')
-        if mount.split()[4] == str(PROC) and fs.split()[0] == 'proc':
-            options = mount.split()[5].split(',') + fs.split()[2].split(',')
-            if any(opt.startswith('hidepid=') and opt not in ('hidepid=0', 'hidepid=off') for opt in options):
-                raise ValueError('filtered /proc')
-            return
-    raise ValueError('could not identify /proc mount')
+        fields = mount.split()
+        if fields[4] == str(PROC):
+            entries.append((fields, fs.split()))
+    if len(entries) > 1:
+        raise ValueError('ambiguous stacked /proc mounts')
+    if not entries or entries[0][1][0] != 'proc':
+        raise ValueError('could not identify /proc mount')
+    mount, fs = entries[0]
+    options = mount[5].split(',') + fs[2].split(',')
+    if any(opt.startswith('hidepid=') and opt not in ('hidepid=0', 'hidepid=off') for opt in options):
+        raise ValueError('filtered /proc')
 
 
 def cwd_checks(state, baseline, snapshot):
