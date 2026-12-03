@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Device-side gate library. Sourcing it does not start a run.
+# Emulator gate driver and device checks. Sourcing defines the helper functions.
 # The private capture helpers use Bash's dynamically scoped stream variables.
 # shellcheck disable=SC2030,SC2031
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
@@ -1318,8 +1318,9 @@ lock_take() {
 # lock_release <state dir> <run id>: RELEASED, ABSENT, NOT-OURS or ERROR. Moves the lock away first, so lock.d never
 # exists empty.
 lock_release() (
+    if ! _gate_ancestors "$1" || ! _gate_dir "$1"; then echo ERROR; return; fi
     if [[ ! -e $1/lock.d && ! -L $1/lock.d ]]; then echo ABSENT; return; fi
-    lock_owned "$1" "$2" || { echo NOT-OURS; return; }
+    if ! _gate_dir "$1/lock.d" || ! lock_owned "$1" "$2"; then echo NOT-OURS; return; fi
     unset GLOBIGNORE
     shopt -s dotglob nullglob
     local -a entries=("$1/lock.d/"*)
@@ -1424,11 +1425,28 @@ _gate_clear_git_env() {
 
 _gate_id() { [[ $1 =~ ^[0-9]{8}-[0-9]{6}-[0-9a-f]{4}$ ]]; }
 _gate_sha() { [[ $1 =~ ^[0-9a-f]{40}$ ]]; }
-_gate_dir() { [[ -d $1 && ! -L $1 && -O $1 ]]; }
-_gate_roots() { _gate_dir "$HOME/tmp" && _gate_dir "$1" && _gate_dir "$1/.state"; }
+# Only owner-controlled directories may participate in a run. Do not repair
+# the permissions of an existing shared path as part of admission.
+_gate_safe_dir() {
+    local mode
+    [[ -d $1 && ! -L $1 ]] && mode=$(stat -c '%a' -- "$1") &&
+        [[ $mode =~ ^[0-7]{3,4}$ ]] && (( (8#$mode & 8#022) == 0 ))
+}
+_gate_dir() { [[ -O $1 ]] && _gate_safe_dir "$1"; }
+_gate_ancestors() {
+    local path
+    path=$(realpath -es -- "$1") && [[ $(realpath -e -- "$1") == "$path" ]] || return 1
+    while :; do
+        _gate_safe_dir "$path" && { [[ -O $path ]] || [[ $(stat -c '%u' -- "$path") == 0 ]]; } || return 1
+        [[ $path != / ]] || return 0
+        path=${path%/*}
+        path=${path:-/}
+    done
+}
+_gate_roots() { _gate_ancestors "$1" && _gate_dir "$1/.." && _gate_dir "$1" && _gate_dir "$1/.state"; }
 _gate_run_owned() {
     local d=$1/runs/$2 marker=''
-    _gate_roots "$1" && _gate_dir "$1/runs" && _gate_dir "$d" &&
+    _gate_roots "$1" && _gate_dir "$1/.state/lock.d" && _gate_dir "$1/runs" && _gate_dir "$d" &&
         [[ -f $d/.wpisnik-run && ! -L $d/.wpisnik-run && -O $d/.wpisnik-run ]] &&
         read -r marker <"$d/.wpisnik-run" && [[ $marker == "$2" ]]
 }
@@ -1436,10 +1454,14 @@ _gate_run_owned() {
 # Commands sent by the build host. No source file runs until the index matches.
 _gate_remote_lock() {
     local base=$1 p
+    if ! _gate_ancestors "$HOME" || ! _gate_dir "$HOME"; then echo ERROR; return; fi
     for p in "$HOME/tmp" "$base" "$base/.state"; do
         if [[ ! -e $p && ! -L $p ]]; then mkdir -- "$p" 2>/dev/null || :; fi
         _gate_dir "$p" || { echo ERROR; return; }
     done
+    if [[ -e $base/.state/lock.d || -L $base/.state/lock.d ]]; then
+        _gate_dir "$base/.state/lock.d" || { echo ERROR; return; }
+    fi
     lock_take "$base/.state" "$2"
 }
 
@@ -1485,6 +1507,7 @@ _gate_remote_remove() {
 
 # ---------------------------------------------------------------- Emulator host
 stage_die() {
+    # Add new operator-facing reasons to the read_stage_report allowlist.
     STAGE_OUTCOME="HARNESS_ERROR $1"
     printf '%s\n' "$STAGE_OUTCOME"
     exit 2
@@ -1669,9 +1692,34 @@ stage_finish() {
     exit "$rc"
 }
 
-remote_stage() {
-    local root=$HOME/$REMOTE_DIR image_id sdk_fingerprint sdk_model sdk_level list answer p rc=0
+# Run from the verified archive. Set the private HOME before Nix evaluates
+# the flake. Only PATH and the explicit run environment cross this boundary.
+launch_stage() {
+    local root=$HOME/$REMOTE_DIR run_home
     if [[ $# != 4 ]] || ! _gate_id "$1" || [[ $2 != min && $2 != newest ]] ||
+        ! _gate_sha "$3" || ! _gate_sha "$4" || ! _gate_run_owned "$root" "$1" ||
+        ! lock_owned "$root/.state" "$1" || [[ $CHECKOUT != "$root/runs/$1/src" || $(pwd -P) != "$CHECKOUT" ]]; then
+        _gate_harness remote-entry
+        return
+    fi
+    run_home=$root/runs/$1/home
+    umask 077
+    if ! _gate_dir "$run_home" || ! mkdir -- "$run_home/xdg" ||
+        ! mkdir -- "$run_home/tmp" "$run_home/xdg/"{cache,config,data,state,runtime}; then
+        _gate_harness setup
+        return
+    fi
+    exec env -i PATH="$PATH" HOME="$run_home" LC_ALL=C WPISNIK_GATE_ROOT="$root" TMPDIR="$run_home/tmp" \
+        XDG_CONFIG_HOME="$run_home/xdg/config" XDG_CACHE_HOME="$run_home/xdg/cache" XDG_DATA_HOME="$run_home/xdg/data" \
+        XDG_STATE_HOME="$run_home/xdg/state" XDG_RUNTIME_DIR="$run_home/xdg/runtime" \
+        GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_NO_REPLACE_OBJECTS=1 GIT_TERMINAL_PROMPT=0 \
+        nix develop .#emulator --command bash tools/emulator/run-device-gate.sh --remote "$@"
+}
+
+remote_stage() {
+    local root=${WPISNIK_GATE_ROOT-} image_id sdk_fingerprint sdk_model sdk_level list answer p rc=0
+    if [[ $# != 4 || $root != /*/tmp/wpisnik-gate || $HOME != "$root/runs/${1-}/home" ]] ||
+        ! _gate_id "$1" || [[ $2 != min && $2 != newest ]] ||
         ! _gate_sha "$3" || ! _gate_sha "$4" || ! _gate_run_owned "$root" "$1" ||
         ! lock_owned "$root/.state" "$1" || ! _gate_dir "$root/runs/$1/src" ||
         [[ $(pwd -P) != "$root/runs/$1/src" || $HERE != "$root/runs/$1/src/tools/emulator" ]] ||
@@ -1704,7 +1752,7 @@ remote_stage() {
     export XDG_CONFIG_HOME=$HOME/xdg/config XDG_CACHE_HOME=$HOME/xdg/cache XDG_DATA_HOME=$HOME/xdg/data
     export XDG_STATE_HOME=$HOME/xdg/state XDG_RUNTIME_DIR=$HOME/xdg/runtime
     export GRADLE_USER_HOME=$HOME/gradle TMPDIR=$HOME/tmp ANDROID_TMP=$HOME/tmp TMP=$HOME/tmp TEMP=$HOME/tmp
-    export JAVA_TOOL_OPTIONS="-Djava.io.tmpdir=$TMPDIR -XX:-UsePerfData"
+    export JAVA_TOOL_OPTIONS="-Duser.home='$HOME' -Djava.io.tmpdir='$TMPDIR' -XX:-UsePerfData"
     # No long-lived Gradle/Kotlin daemon with its cwd inside this run.
     export GRADLE_OPTS="${GRADLE_OPTS-} -Dorg.gradle.daemon=false -Dorg.gradle.project.kotlin.compiler.execution.strategy=in-process"
     unset ANDROID_ADB_SERVER_ADDRESS ANDROID_ADB_SERVER_PORT ADB_SERVER_SOCKET ANDROID_SERIAL ADB_VENDOR_KEYS ADB_TRACE
@@ -1819,7 +1867,7 @@ rsh_fn() {
         # shellcheck disable=SC2016 # Expanded by the remote shell.
         printf '%s\n' 'umask 077; export LC_ALL=C; cd -P -- "$HOME" || exit 2'
         declare -f bounded remove_tree lock_take lock_release lock_owned path_state listeners_now ports_state probe \
-            _gate_id _gate_sha _gate_git _gate_dir _gate_roots _gate_run_owned "$fn"
+            _gate_id _gate_sha _gate_git _gate_safe_dir _gate_ancestors _gate_dir _gate_roots _gate_run_owned "$fn"
         printf '%q ' "$fn" "$@"
         printf '\n'
     } | rsh 90 bash -s
@@ -1849,7 +1897,8 @@ driver_interrupt() {
     INTERRUPTED=yes
     if [[ -n $CONTROL_OUT ]]; then
         printf 'STOP\n' >&"$CONTROL_OUT" || :
-    else
+        printf '%s\n' 'Cancellation requested'
+    elif [[ $STAGE_SENT != yes ]]; then
         driver_die interrupted
     fi
 }
@@ -1862,7 +1911,7 @@ run_remote() {
     exec {CONTROL_OUT}<>"$LOCAL_TMP/control" || return 2
     STAGE_SENT=yes
     # shellcheck disable=SC2029 # All interpolated arguments have fixed grammars.
-    rsh 7200 "umask 077; cd ~/$REMOTE_DIR/runs/$RUN_ID/src && export TMPDIR=\"\$PWD/../home\" && exec nix develop .#emulator --command bash tools/emulator/run-device-gate.sh --remote $RUN_ID $IMAGE $SOURCE $TREE" \
+    rsh 7200 "umask 077; cd ~/$REMOTE_DIR/runs/$RUN_ID/src && exec bash tools/emulator/run-device-gate.sh --launch $RUN_ID $IMAGE $SOURCE $TREE" \
         <"$LOCAL_TMP/control" >"$LOCAL_TMP/remote.log" 2>/dev/null {CONTROL_OUT}>&- &
     local child=$!
     while :; do
@@ -1894,7 +1943,7 @@ import_remote() {
         END {
             if (seen["RUN_ID"] != 1 || value["RUN_ID"] != id || seen["SOURCE"] != 1 || value["SOURCE"] != source ||
                 seen["TREE"] != 1 || value["TREE"] != tree || seen["DIRTY"] != 1 || value["DIRTY"] != "clean" ||
-                seen["OUTCOME"] != 1 || (rc == 0 && value["OUTCOME"] != "PASS")) exit 2
+                seen["OUTCOME"] != 1 || ((rc == 0) != (value["OUTCOME"] == "PASS"))) exit 2
         }
     ' "$manifest" && import_evidence "$LOCAL_TMP/export" "$RUN_ID"
 }
@@ -1997,6 +2046,7 @@ main() {
     export LC_ALL=C
     shopt -u nocasematch
     umask 077
+    if [[ ${1-} == --launch ]]; then shift; launch_stage "$@"; return; fi
     if [[ ${1-} == --remote ]]; then shift; remote_stage "$@"; return; fi
 
     local commit='' top status answer row rc=0 lock_dir=$HOME/.local/state/wpisnik-gate lock_fd git_home
@@ -2074,7 +2124,7 @@ main() {
     done <<<"$answer"
     [[ $rc == 0 && $RUN_CREATED == yes ]] || driver_die remote-setup
     if ! { _gate_git "$git_home" -C "$CHECKOUT" archive --format=tar "$SOURCE" |
-        rsh 120 tar -x -f - -C "$REMOTE_DIR/runs/$RUN_ID/src"; } >/dev/null 2>&1; then driver_die source-archive; fi
+        rsh 120 "umask 077; exec tar -x -f - -C $REMOTE_DIR/runs/$RUN_ID/src"; } >/dev/null 2>&1; then driver_die source-archive; fi
     if ! answer=$(rsh_fn _gate_remote_tree "$REMOTE_DIR" "$RUN_ID" "$TREE" 2>/dev/null) || [[ $answer != "$TREE" ]]; then
         _gate_sha "$answer" || answer=-
         driver_die source-tree "$answer"
@@ -2083,7 +2133,10 @@ main() {
     rc=0
     run_remote || rc=$?
     if [[ -f $LOCAL_TMP/remote.log ]]; then read_stage_report; fi
-    if [[ $INTERRUPTED == yes ]]; then HOST_OUTCOME='HARNESS_ERROR interrupted'; rc=2
+    # Once dispatched, cancellation is a request to the remote worker. The
+    # stage freezes its result on entry to teardown; a later STOP cannot
+    # retroactively change the exit status of a completed, verified export.
+    if [[ $INTERRUPTED == yes && -z $EXPORT_HASH ]]; then HOST_OUTCOME='HARNESS_ERROR interrupted'; rc=2
     elif [[ $rc != 0 && $rc != 1 && $rc != 2 ]]; then rc=2; fi
     return "$rc"
 }

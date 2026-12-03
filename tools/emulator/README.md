@@ -56,6 +56,15 @@ Run state, Android and Gradle homes, logs and throwaway fixture credentials stay
 `~/tmp/wpisnik-gate/runs/<run-id>/` on `obi-one`; Nix uses its own store and cache. No sudo, system services
 or power operations are part of the gate. Use only a commit whose scripts you trust to execute on `obi-one`.
 
+The remote account, temporary directory and gate directory must have an ownership and permission
+chain that prevents other accounts from replacing a run path. The launcher creates private Nix,
+Git and XDG settings inside the run before evaluating the flake. Gradle and the JVM use the same
+run-specific home.
+
+An interrupt during remote work requests cancellation. Once the remote stage enters final teardown,
+it has frozen its result and finishes exporting that result. The host reports the verified outcome,
+including when a cancellation request arrives during teardown.
+
 ## Result and evidence
 
 | Exit | Meaning |

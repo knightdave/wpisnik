@@ -319,6 +319,14 @@ case ${1-} in
     authorize) [[ ! -e $GATE_TEST_ROOT/device/refuse-authorization ]] || exit 1 ;;
     reset) ;;
     stop)
+        if [[ ${GATE_FAULT-} == late-interrupt ]]; then
+            touch "$GATE_TEST_ROOT/teardown.ready"
+            for ((i=0; i<300; i++)); do
+                [[ ! -e $GATE_TEST_ROOT/teardown.ready ]] && break
+                sleep .1
+            done
+            [[ ! -e $GATE_TEST_ROOT/teardown.ready ]] || exit 1
+        fi
         if [[ -f $2/left-sshd ]]; then printf 'LEFT sshd\n'; exit 1; fi
         case ${GATE_FAULT-} in
             good)
@@ -339,6 +347,7 @@ source "$GATE_TEST_ROOT/fake-lib.sh"
 write_fake_helpers gradlew "$@"
 if [[ -n ${GATE_TEST_REMOTE-} ]]; then
     printf '%s\n' "$PWD" "$HOME" "$ANDROID_HOME" >"$GATE_TEST_ROOT/gradle-env.txt"
+    [[ " ${JAVA_TOOL_OPTIONS-} " == *" -Duser.home='$HOME' "* ]] && touch "$GATE_TEST_ROOT/java-home-set"
     find . -path ./.git -prune -o -type f -print | sort >"$GATE_TEST_ROOT/gradle-files.txt"
     while IFS= read -r path; do sha256sum -- "$path"; done <"$GATE_TEST_ROOT/gradle-files.txt" >"$GATE_TEST_ROOT/gradle-src.txt"
     [[ ${GATE_FAULT-} != build ]] || exit 1
@@ -376,6 +385,14 @@ FAKE_SS
 cat >"$fakes/nix" <<'FAKE_NIX'
 #!/usr/bin/env bash
 set -euo pipefail
+# Rebuild the synthetic dev shell after the real launcher cleared its environment.
+root=$(cd -P -- "$(dirname "$0")/.." && pwd -P)
+if [[ $PWD == "$root"/remote.*/tmp/wpisnik-gate/runs/*/src ]]; then
+    printf '%s\n' "$HOME" "${XDG_CONFIG_HOME-}" "${XDG_CACHE_HOME-}" "${XDG_DATA_HOME-}" \
+        "${XDG_STATE_HOME-}" "${TMPDIR-}" "${GIT_CONFIG_GLOBAL-}" "${GIT_NO_REPLACE_OBJECTS-}" \
+        "${NIX_CONFIG-unset}" "${GIT_CONFIG_COUNT-unset}" >"$root/nix-env.txt"
+    source "$root/fake-dev-shell"
+fi
 source "$GATE_TEST_ROOT/fake-lib.sh"
 write_fake_helpers nix "$@"
 if [[ -n ${GATE_TEST_REMOTE-} ]]; then printf '%s\n' "$PWD" "$@" >"$GATE_TEST_ROOT/nix-stage.txt"; fi
@@ -1850,6 +1867,8 @@ source "$GATE_TEST_ROOT/fake-lib.sh"
 while [[ ${1-} == -o ]]; do shift 2; done
 [[ $# -ge 2 && $1 == obi-one ]] || exit 99
 export HOME=$GATE_TEST_REMOTE
+export NIX_CONFIG='warn-dirty = false' GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=color.ui GIT_CONFIG_VALUE_0=never
+export XDG_CONFIG_HOME=$HOME/login-config XDG_CACHE_HOME=$HOME/login-cache
 cd -- "$HOME"
 write_fake_helpers ssh "$PWD" "$@"
 shift
@@ -1955,6 +1974,8 @@ driver_case() {
     rm -f -- "$t/ssh.calls" "$t/rsync.calls" "$t/gradlew.calls" "$t/gradle-src.txt" "$t/ss.after" \
         "$t/installed.calls" "$t/nix-stage.txt" "$t/emulator.calls" "$t/emulator.ready" "$t/hold-emulator" "$t/adb.ready"
     printf '%s\n' "$1" >"$t/driver-fault"
+    declare -px GATE_TEST_ROOT GATE_TEST_REMOTE GATE_FAULT ANDROID_HOME GATE_TEST_PGREP GATE_TEST_OWNER >"$t/fake-dev-shell"
+    rm -f -- "$t/java-home-set" "$t/nix-env.txt"
     fresh_device
 }
 
@@ -2054,6 +2075,25 @@ line_is "$stale" "$remote_gate/.state/lock.d/owner"
 not_matching '(^|[[:space:]])tar([[:space:]]|$)' "$t/ssh.calls"
 absent_path "$t/rsync.calls"
 absent_path "$t/gradlew.calls"
+
+# Foreign accounts must not be able to exchange path components under the run.
+for component in home tmp root runs; do
+    driver_case unsafe-directory
+    case $component in
+        home) path=$GATE_TEST_REMOTE ;;
+        tmp) path=$GATE_TEST_REMOTE/tmp ;;
+        root) path=$remote_gate ;;
+        runs) path=$remote_gate/runs ;;
+    esac
+    chmod g+w "$path"
+    old_mode=$(stat -c %a "$path")
+    rc=0
+    "$driver" --image newest >"$t/driver.log" 2>&1 || rc=$?
+    [[ $rc == 2 || $rc == 3 ]] || fail_case "accepted writable $component"
+    [[ $(stat -c %a "$path") == "$old_mode" ]] || fail_case "changed writable $component"
+    absent_path "$t/gradlew.calls"
+    chmod g-w "$path"
+done
 finish_check
 
 check=18
@@ -2070,6 +2110,10 @@ for fault in good duplicate; do
     if [[ $fault == good ]]; then
         printf 'STOPPED fixture\n' | cmp -s -- - "$evidence/servers-stop.txt" || fail_case teardown-scope
         printf 'fixture teardown diagnostic\n' | cmp -s -- - "$evidence/servers-stop.err" || fail_case teardown-diagnostic
+        home="$rundir/home"
+        printf '%s\n' "$home" "$home/xdg/config" "$home/xdg/cache" "$home/xdg/data" "$home/xdg/state" \
+            "$home/tmp" /dev/null 1 unset unset | cmp -s -- - "$t/nix-env.txt" || fail_case nix-launch-environment
+        [[ -f $t/java-home-set ]] || fail_case jvm-user-home
         expect_result driver-bundle 0 "BUNDLE OK $run" bundle_ok "$evidence" newest "$commit" "${driver_steps[*]}" 'debug release probe'
     else
         expect_result driver-duplicate 1 'BUNDLE BAD 2: debug and release have the same artifact hash' \
@@ -2092,8 +2136,8 @@ def calls(name):
     return [block.splitlines() for block in (root / f'{name}.calls').read_text().split('\n---\n') if block]
 ssh = calls('ssh')
 assert ssh and all(call[1] == 'obi-one' for call in ssh)
-starts = [call for call in ssh if 'nix develop' in ' '.join(call)]
-assert len(starts) == 1 and 'tools/emulator/run-device-gate.sh --remote' in ' '.join(starts[0])
+starts = [call for call in ssh if 'tools/emulator/run-device-gate.sh --launch' in ' '.join(call)]
+assert len(starts) == 1
 for call in ssh[ssh.index(starts[0]) + 1:]:
     assert call[2:] == ['bash', '-s'], call
 adb = calls('adb')
@@ -2176,7 +2220,7 @@ with (root / 'driver.log').open('wb') as log:
         out_before = (active / 'out').stat().st_ino
         for path in (active, foreign):
             result = sp.run(['bash', str(path / 'src/tools/emulator/run-device-gate.sh'), '--remote', path.name,
-                             'newest', commit, tree], cwd=path / 'src', env=env,
+                             'newest', commit, tree], cwd=path / 'src', env=dict(env, HOME=str(path / 'home'), WPISNIK_GATE_ROOT=str(gate)),
                             stdout=sp.PIPE, stderr=sp.STDOUT, text=True, timeout=10)
             assert (result.returncode, result.stdout.strip()) == (2, 'HARNESS_ERROR remote-entry'), result
         assert (gate / '.state/lock.d/owner').read_text().strip() == run
@@ -2193,6 +2237,44 @@ PY_INTERRUPT
 driver_result 2 2
 cleaned
 provenance_is 'OUTCOME=HARNESS_ERROR interrupted'
+
+# Cancellation after the remote stage begins its final cleanup is too late to
+# change its accepted result. The host status and imported outcome must agree.
+driver_case late-interrupt
+python3 - "$driver" "$t" <<'PY_LATE' || fail_case late-interrupt-verdict
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import time
+
+driver, root = sys.argv[1], Path(sys.argv[2])
+ready = root / 'teardown.ready'
+with (root / 'driver.log').open('wb') as log:
+    with subprocess.Popen([driver, '--image', 'newest'], stdout=log, stderr=subprocess.STDOUT) as proc:
+        try:
+            for _ in range(1200):
+                if ready.exists():
+                    break
+                assert proc.poll() is None
+                time.sleep(.1)
+            else:
+                raise AssertionError('no teardown barrier')
+            proc.send_signal(signal.SIGINT)
+            for _ in range(100):
+                if b'Cancellation requested\n' in (root / 'driver.log').read_bytes():
+                    break
+                assert proc.poll() is None
+                time.sleep(.05)
+            else:
+                raise AssertionError('no cancellation acknowledgement during teardown')
+        finally:
+            ready.unlink(missing_ok=True)
+        assert proc.wait(timeout=45) == 0
+PY_LATE
+driver_result 0 0
+cleaned
+provenance_is OUTCOME=PASS
 
 for fault in build install stale fail; do
     driver_case "$fault"
