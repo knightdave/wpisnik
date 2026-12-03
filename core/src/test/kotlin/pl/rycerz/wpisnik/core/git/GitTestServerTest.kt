@@ -502,6 +502,43 @@ class GitTestServerTest {
         assertEquals("Fixture subprocess stdout exceeded 67108864 bytes", e.message)
     }
 
+    @Test fun missingReceiveRepositoryStillChecksReaderAccessAndCountsAdvertisements() {
+        GitTestServer(tmp.newFolder()).use { server ->
+            val base = server.httpUrl("absent")
+            fun request(user: String, password: String, post: Boolean): Int {
+                val path = if (post) "/git-receive-pack" else "/info/refs?service=git-receive-pack"
+                val conn = java.net.URI(base + path).toURL().openConnection() as java.net.HttpURLConnection
+                conn.requestMethod = if (post) "POST" else "GET"
+                conn.setRequestProperty("Authorization", "Basic " + java.util.Base64.getEncoder()
+                    .encodeToString("$user:$password".toByteArray()))
+                try { return conn.responseCode } finally { conn.disconnect() }
+            }
+            assertEquals(403, request(GitTestServer.READER, GitTestServer.READER_PASSWORD, false))
+            assertEquals(403, request(GitTestServer.READER, GitTestServer.READER_PASSWORD, true))
+            assertEquals(404, request(GitTestServer.WRITER, GitTestServer.WRITER_PASSWORD, false))
+            assertEquals(2, server.pushSessions)
+        }
+    }
+
+    @Test fun receiveAdvanceReapsItsSilentGitHelper() {
+        GitTestServer(tmp.newFolder()).use { server ->
+            val site = SiteRepoBuilder.build(server.root, "site")
+            val hook = site.dir.resolve("hooks/reference-transaction")
+            hook.parentFile.mkdirs()
+            hook.writeText("#!/bin/sh\nprintf '%s' \"$$\" > helper.pid\nexec sleep 60\n")
+            assertTrue(hook.setExecutable(true, true))
+            server.advanceBeforeEachPush = true
+            val conn = java.net.URI(server.httpUrl("site") + "/info/refs?service=git-receive-pack")
+                .toURL().openConnection() as java.net.HttpURLConnection
+            conn.setRequestProperty("Authorization", backendAuthorization())
+            conn.readTimeout = 6000
+            try {
+                assertEquals(504, conn.responseCode)
+                assertFalse(pidAlive(site.dir.resolve("helper.pid").readText().toLong()))
+            } finally { conn.disconnect() }
+        }
+    }
+
     private val silentBackend = """
         import os, pathlib, sys, time
         pathlib.Path(sys.argv[1]).write_text(str(os.getpid()))

@@ -16,6 +16,19 @@ import java.util.concurrent.atomic.AtomicBoolean
 object GitProcess {
     private val home by lazy { Files.createTempDirectory("wpisnik-git-home-") }
 
+    // A receive advertisement can run several synchronous git helpers on one HTTP worker.
+    private val requestDeadline = ThreadLocal<Long>()
+
+    internal fun <T> withRequestDeadline(deadline: Long, action: () -> T): T {
+        check(requestDeadline.get() == null)
+        requestDeadline.set(deadline)
+        try {
+            return action()
+        } finally {
+            requestDeadline.remove()
+        }
+    }
+
     fun builder(dir: File?, command: List<String>, env: Map<String, String> = emptyMap()): ProcessBuilder {
         val cwd = (dir ?: home.toFile()).canonicalFile
         val ceiling = (cwd.parentFile ?: cwd).path
@@ -48,46 +61,51 @@ object GitProcess {
 
     fun exec(
         dir: File?, command: List<String>, stdin: ByteArray = ByteArray(0), env: Map<String, String> = emptyMap(),
-    ): ByteArray = FixtureProcess(builder(dir, command, env)).use { owned ->
-        val process = owned.process
-        val deadline = System.nanoTime() + SECONDS.toNanos(60)
-        val input = fixtureIo { process.outputStream.use { it.write(stdin) } }
-        val output = fixtureIo {
-            process.inputStream.use {
-                try {
-                    it.readBounded(CAPTURE_LIMIT, "subprocess stdout")
-                } catch (e: FixtureSizeLimitException) {
-                    owned.cancel()
-                    throw e
+    ): ByteArray {
+        val requestLimit = requestDeadline.get()
+        val deadline = requestLimit ?: (System.nanoTime() + SECONDS.toNanos(60))
+        if (deadline - System.nanoTime() <= 0) throw FixtureRequestTimeout()
+        return FixtureProcess(builder(dir, command, env)).use { owned ->
+            val process = owned.process
+            val input = fixtureIo { process.outputStream.use { it.write(stdin) } }
+            val output = fixtureIo {
+                process.inputStream.use {
+                    try {
+                        it.readBounded(CAPTURE_LIMIT, "subprocess stdout")
+                    } catch (e: FixtureSizeLimitException) {
+                        owned.cancel()
+                        throw e
+                    }
                 }
             }
-        }
-        val errors = fixtureIo { process.errorStream.use { it.drainDiagnostic() } }
-        try {
-            if (!process.waitFor(deadline - System.nanoTime(), NANOSECONDS)) throw TimeoutException()
-            val exit = process.exitValue()
-            val stdout = try {
-                output.get(deadline - System.nanoTime(), NANOSECONDS)
+            val errors = fixtureIo { process.errorStream.use { it.drainDiagnostic() } }
+            try {
+                if (!process.waitFor(deadline - System.nanoTime(), NANOSECONDS)) throw TimeoutException()
+                val exit = process.exitValue()
+                val stdout = try {
+                    output.get(deadline - System.nanoTime(), NANOSECONDS)
+                } catch (e: ExecutionException) {
+                    // A capture overflow may have caused the nonzero exit. Preserve the size error.
+                    if (e.cause is FixtureSizeLimitException || exit == 0) throw e
+                    null
+                }
+                val stderr = errors.get(deadline - System.nanoTime(), NANOSECONDS)
+                // Avoid putting argument lists (such as URLs with fixture passwords) in errors.
+                if (exit != 0) throw IOException("Fixture subprocess exited $exit: $stderr")
+                input.get(deadline - System.nanoTime(), NANOSECONDS)
+                checkNotNull(stdout)
+            } catch (e: TimeoutException) {
+                if (requestLimit != null) throw FixtureRequestTimeout()
+                throw IOException("Fixture subprocess exceeded 60 seconds", e)
             } catch (e: ExecutionException) {
-                // A capture overflow may have caused the nonzero exit. Preserve the size error.
-                if (e.cause is FixtureSizeLimitException || exit == 0) throw e
-                null
+                val cause = e.cause
+                if (cause is FixtureSizeLimitException) throw cause
+                throw IOException("Fixture subprocess I/O failed", cause)
+            } finally {
+                input.cancel(true)
+                output.cancel(true)
+                errors.cancel(true)
             }
-            val stderr = errors.get(deadline - System.nanoTime(), NANOSECONDS)
-            // Avoid putting argument lists (such as URLs with fixture passwords) in errors.
-            if (exit != 0) throw IOException("Fixture subprocess exited $exit: $stderr")
-            input.get(deadline - System.nanoTime(), NANOSECONDS)
-            checkNotNull(stdout)
-        } catch (e: TimeoutException) {
-            throw IOException("Fixture subprocess exceeded 60 seconds", e)
-        } catch (e: ExecutionException) {
-            val cause = e.cause
-            if (cause is FixtureSizeLimitException) throw cause
-            throw IOException("Fixture subprocess I/O failed", cause)
-        } finally {
-            input.cancel(true)
-            output.cancel(true)
-            errors.cancel(true)
         }
     }
 
@@ -105,6 +123,8 @@ private const val DIAGNOSTIC_LIMIT = 64 * 1024
 // On JDK 21, blocking on process pipes can pin a virtual thread's carrier.
 internal fun <T> fixtureIo(block: () -> T): FutureTask<T> =
     FutureTask(Callable { block() }).also { Thread.ofPlatform().daemon().name("fixture-io").start(it) }
+
+internal class FixtureRequestTimeout : IOException("HTTP fixture Git deadline expired")
 
 class FixtureSizeLimitException(source: String, limit: Int) : IOException("Fixture $source exceeded $limit bytes")
 
