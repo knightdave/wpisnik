@@ -148,7 +148,10 @@ class GitTestServer(val root: File) : AutoCloseable {
             val dir = requireRepo(repo)
             val (old, next) = prepareCommit(dir, path, content)
             writeHook(dir) { hook ->
-                "rm -f -- ${shellLiteral(hook.path)} || exit 1\n" +
+                // Removing this installation's empty token directory is an atomic claim.
+                // Leave the spent hook inert so a late caller cannot unlink its replacement.
+                val token = Files.createTempDirectory(hook.parentFile.toPath(), ".race-")
+                "rmdir -- ${shellLiteral(token.toString())} 2>/dev/null || exit 0\n" +
                     // The race uses a commit already in this bare repo, not objects from the incoming push.
                     "env -u GIT_QUARANTINE_PATH -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES " +
                     "git --git-dir=${shellLiteral(dir.path)} update-ref -m race $MAIN $next $old || exit 1\n" +
@@ -258,11 +261,12 @@ class GitTestServer(val root: File) : AutoCloseable {
                     exchange.requestMethod == "POST" && uri.rawQuery == null && (endpoint == UPLOAD || endpoint == RECEIVE) -> endpoint
                     else -> return reply(exchange, 404)
                 }
-                if (service == RECEIVE && user == READER) return reply(exchange, 403)
                 if (".." in name) return reply(exchange, 404)
                 val dir = repoDir(name) ?: return reply(exchange, 404)
-                if (advert && service == RECEIVE) {
-                    beginPush(name)
+                val attempt = if (advert && service == RECEIVE) sessions.incrementAndGet() else null
+                if (service == RECEIVE && user == READER) return reply(exchange, 403)
+                if (attempt != null) {
+                    advanceIfRequested(name, attempt)
                     receiveFault?.let { return faultHttp(exchange, it, name, dir) }
                 }
                 val encoding = exchange.requestHeaders.getFirst("Content-Encoding").orEmpty()
@@ -353,8 +357,7 @@ class GitTestServer(val root: File) : AutoCloseable {
 
     private fun reply(exchange: HttpExchange, status: Int) = exchange.sendResponseHeaders(status, -1)
 
-    private fun beginPush(name: String) {
-        val n = sessions.incrementAndGet()
+    private fun advanceIfRequested(name: String, n: Int) {
         if (advanceBeforeEachPush) commitDirect(name, "README.md", "moved $n\n".toByteArray())
     }
 
@@ -379,11 +382,13 @@ class GitTestServer(val root: File) : AutoCloseable {
             val refs = GitProcess.run(dir, "receive-pack", "--advertise-refs", dir.path)
             val length = refs.copyOfRange(0, 4).decodeToString().toInt(16)
             val first = refs.copyOfRange(4, length).decodeToString()
-            check(first.substringAfter(' ').substringBefore('\u0000') == MAIN) { "Expected main as the first advertised ref" }
+            val capabilities = first.substringAfter('\u0000')
+            val id = GitProcess.text(dir, "rev-parse", MAIN)
+            val mainPacket = pktLine("$id $MAIN\u0000$capabilities")
             when (fault) {
-                ReceiveFault.TRUNCATED -> refs.copyOfRange(0, length)
-                ReceiveFault.BAD_SENTINEL -> pktLine(first.replaceFirst(" $MAIN\u0000", " capabilities^{}\u0000")) + FLUSH
-                else -> refs.copyOfRange(0, length) + pktLine("${first.substringBefore(' ')} main\n") + FLUSH
+                ReceiveFault.TRUNCATED -> mainPacket
+                ReceiveFault.BAD_SENTINEL -> pktLine("$id capabilities^{}\u0000$capabilities") + FLUSH
+                else -> mainPacket + pktLine("$id main\n") + FLUSH
             }
         }
         else -> error("No packet variant for $fault")
@@ -432,14 +437,15 @@ class GitTestServer(val root: File) : AutoCloseable {
             val dir = repoDir(name) ?: return 127
             val access = channel.session.getAttribute(keys) ?: return 127
             if (service == RECEIVE) {
+                val attempt = sessions.incrementAndGet()
                 if (access == Access.READ) {
                     error.write(DENIAL)
                     return 1
                 }
-                beginPush(name)
+                advanceIfRequested(name, attempt)
                 receiveFault?.let { fault ->
                     when (fault) {
-                        ReceiveFault.HANG_UP -> { channel.session.close(true); return null }
+                        ReceiveFault.HANG_UP -> { channel.close(false); return null }
                         ReceiveFault.GARBAGE, ReceiveFault.NOT_SMART -> { output.write(GARBAGE); return 0 }
                         ReceiveFault.SERVER_ERROR -> {
                             error.write("fatal: unable to create temporary object directory: Permission denied\n".toByteArray())

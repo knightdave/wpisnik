@@ -6,6 +6,7 @@ import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.security.MessageDigest
 import java.util.HexFormat
 import java.util.Random
+import java.nio.ByteBuffer
 
 data class SiteFile(val path: String, val content: ByteArray, val blobId: String)
 
@@ -29,7 +30,8 @@ object SiteRepoBuilder {
         val dir = Files.createDirectories(root.toPath()).toRealPath().resolve("$name.git").toFile()
         require(Files.notExists(dir.toPath(), NOFOLLOW_LINKS)) { "Fixture repository already exists" }
         val work = Files.createTempDirectory("wpisnik-site-").toFile()
-        val random = Random(name.hashCode().toLong())
+        val digest = MessageDigest.getInstance("SHA-256").digest(name.toByteArray())
+        val random = Random(ByteBuffer.wrap(digest).long)
         try {
             fun write(path: String, content: ByteArray) {
                 val file = work.resolve(path)
