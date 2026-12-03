@@ -296,7 +296,8 @@ case ${1-} in
         printf 'synthetic sshd log\n' >"$2/sshd/sshd.log"
         printf 'synthetic http log\n' >"$2/http.log"
         ;;
-    authorize|reset) ;;
+    authorize) [[ ! -e $GATE_TEST_ROOT/device/refuse-authorization ]] || exit 1 ;;
+    reset) ;;
     stop)
         if [[ -f $2/left-sshd ]]; then printf 'LEFT sshd\n'; exit 1; fi
         printf 'STOPPED\n'
@@ -622,6 +623,9 @@ mapfile -t extras_lines <<<"$extras"
     decoded_equals "${extras_lines[10]}" <(printf '%s' "$PP_PUB")
 ) || fail_case fixture-extra-round-trip
 
+measure K $'a\nb' || fail_case measure-control-character
+printf 'K=invalid\n' | cmp -s -- - "$OUT/.measured" || fail_case measured-control-character
+
 expect_result shell-space 2 'HARNESS_ERROR dadb-shell' dadb shell 'pidof %s' 'a b'
 expect_result shell-quote 2 'HARNESS_ERROR dadb-shell' dadb shell 'pidof %s' "a'b"
 expect_result shell-short 2 'HARNESS_ERROR dadb-shell' dadb shell 'pidof %s'
@@ -925,6 +929,13 @@ count_uninstall() {
     count=$(grep -xc uninstall "$t/adb.calls") || rc=$?
     [[ $rc -le 1 && $count == "$2" ]] || fail_case "$1: uninstall count [$count], expected $2"
 }
+expect_phase_status() {
+    local step="$IMAGE-debug-$1"
+    LC_ALL=C awk -v step="$step" -v rc="$2" -v scan="$3" '
+        $1 == step { count++; valid = ($7 == "EXIT=" rc && $9 == "SCAN=" scan) }
+        END { exit !(count == 1 && valid) }
+    ' "$OUT/status.txt" || fail_case "$step: expected EXIT=$2 SCAN=$3"
+}
 
 fresh_device
 printf '10\n' >"$dev/$app"
@@ -1006,9 +1017,9 @@ for fault in same-process fail different-key; do
     fresh_device
     make_build "$fault"
     case $fault in
-        same-process) build_result "$fault" 'run1 HARNESS_ERROR same-process' 2 ;;
-        fail) build_result "$fault" 'run1 CHECK_FAILED check 7 http-no-filter' 1 ;;
-        different-key) build_result "$fault" 'run1 CHECK_FAILED pubkey' 1 ;;
+        same-process) build_result "$fault" 'run1 HARNESS_ERROR same-process' 2; expect_phase_status run1 2 0 ;;
+        fail) build_result "$fault" 'run1 CHECK_FAILED check 7 http-no-filter' 1; expect_phase_status run1 1 1 ;;
+        different-key) build_result "$fault" 'run1 CHECK_FAILED pubkey' 1; expect_phase_status run1 1 0 ;;
     esac
 done
 # A failed keygen can have a syntactically valid public key, but it is never used.
@@ -1019,6 +1030,17 @@ cp "$dev/fixtures/$RUN_ID-debug-keygen1/dump" "$dev/fixtures/$RUN_ID-debug-keyge
 record 'WPISNIK-DONE 0/1' WpisnikCheck 4001 >"$dev/fixtures/$RUN_ID-debug-keygen1/done"
 build_result no-authorize-on-failed-scan 'keygen1 CHECK_FAILED check 1 keygen' 1
 cmp -s -- /dev/null "$t/git-servers.calls" || fail_case authorized-key-from-failed-scan
+
+# Preserve both the check failure and the cleanup error on the terminal step.
+: >"$dev/uninstall-stays"
+rm -- "$OUT/summary.txt" "$OUT/status.txt"
+build_result failed-keygen-and-cleanup "keygen1 HARNESS_ERROR uninstall $app (after CHECK_FAILED check 1 keygen)" 2
+expect_phase_status keygen1 2 1
+fresh_device
+make_build
+: >"$dev/refuse-authorization"
+build_result authorization-failure 'keygen1 HARNESS_ERROR authorize' 2
+expect_phase_status keygen1 2 0
 
 HOSTADDR=10.0.2.2
 for fault in started unexpected-start probe-dump-permission same-uid; do
@@ -1033,6 +1055,7 @@ fresh_device
 make_build
 : >"$dev/uninstall-stays"
 HOSTADDR=127.0.0.1 build_result retained-package "run2 HARNESS_ERROR uninstall $app" 2
+expect_phase_status run2 2 0
 [[ -f $dev/$app && -s $OUT/.owned ]] || fail_case unverified-uninstall-dropped-ownership
 finish_check
 

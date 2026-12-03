@@ -346,10 +346,20 @@ _gate_tag_state() {
     ' <"$1"
 }
 
-_gate_status() {
+_gate_append_status() {
     printf '%s INSTALL=%s GRANT=%s LAUNCH=%s PID=%s TIMEOUT=%s EXIT=%s LOGS=%s SCAN=%s\n' \
-        "$1" "${install_status:--}" "${grant_status:--}" "${launch_status:--}" "${phase_pid:--}" \
-        "${phase_timeout:-no}" "$2" "${logs_status:--}" "${scan_status:--}" >>"$OUT/status.txt"
+        "$1" "$3" "$4" "$5" "$6" "$7" "$2" "$8" "$9" >>"$OUT/status.txt"
+}
+
+_gate_status() {
+    local -a fields=("${install_status:--}" "${grant_status:--}" "${launch_status:--}" "${phase_pid:--}"
+        "${phase_timeout:-no}" "${logs_status:--}" "${scan_status:--}")
+    if [[ ${3-} == defer ]]; then
+        # A build step may still fail during authorization, key checks or cleanup.
+        printf '%s\n' "${fields[@]}" >"$OUT/.step-fields"
+    else
+        _gate_append_status "$1" "$2" "${fields[@]}"
+    fi
 }
 
 _gate_launch_phase() {
@@ -455,12 +465,12 @@ phase() (
     trap 'if [[ -n $stream ]]; then _gate_end_stream || true; fi' EXIT
     # Run in this subshell (not a command substitution) so we can reap our child
     # and keep the separate status fields even when a phase fails.
-    _gate_phase "$@" >"$OUT/.phase-result" || rc=$?
+    _gate_phase "$1" "$2" "$3" >"$OUT/.phase-result" || rc=$?
     result=$(<"$OUT/.phase-result")
     if ! _gate_end_stream && [[ $result != 'HARNESS_ERROR stop' ]]; then
         result='HARNESS_ERROR adb' rc=2
     fi
-    _gate_status "$IMAGE-$1-$2" "$rc" || { _gate_harness evidence; return; }
+    _gate_status "$IMAGE-$1-$2" "$rc" "${4-}" || { _gate_harness evidence; return; }
     printf '%s\n' "$result"
     return "$rc"
 )
@@ -562,7 +572,7 @@ probe_protection() (
         fi
     fi
     if ! uninstall_owned "$probe" >/dev/null; then result='HARNESS_ERROR probe-uninstall' rc=2; fi
-    _gate_status "$IMAGE-$1-protected" "$rc" || { _gate_harness evidence; return; }
+    _gate_status "$IMAGE-$1-protected" "$rc" "${2-}" || { _gate_harness evidence; return; }
     printf '%s\n' "$result"
     return "$rc"
 )
@@ -586,7 +596,7 @@ _gate_install_step() {
     fi
     result=${result:-PASS}
     outcome_exit "$result" || rc=$?
-    _gate_status "$IMAGE-$build-install" "$rc" || { _gate_harness evidence; return; }
+    _gate_status "$IMAGE-$build-install" "$rc" "${2-}" || { _gate_harness evidence; return; }
     printf '%s\n' "$result"
     return "$rc"
 }
@@ -605,17 +615,22 @@ _gate_passed_pid() {
 
 build_sequence() {
     local build=$1 step result rc=0 worst=0 last_key='' first_key='' last_pid='' key pid after package
-    local cleanup_attempted=no
-    local -a steps=(install)
+    local last_step label
+    local -a steps=(install) fields
     package=$(_gate_app)
     if [[ $build == debug && $HOSTADDR == 10.0.2.2 ]]; then steps+=(protected); fi
     steps+=(keygen1 run1 compile keygen2 run2)
     for step in "${steps[@]}"; do
+        label=$IMAGE-$build-$step
+        if ! : >"$OUT/.step-fields"; then
+            uninstall_owned "$package" >&2 || :
+            return 2
+        fi
         case $step in
-            install) result=$(_gate_install_step "$build") || : ;;
-            protected) result=$(probe_protection "$build") || : ;;
+            install) result=$(_gate_install_step "$build" defer) || : ;;
+            protected) result=$(probe_protection "$build" defer) || : ;;
             keygen*)
-                result=$(phase "$build" "$step" keygen) || :
+                result=$(phase "$build" "$step" keygen defer) || :
                 if [[ $result == PASS ]]; then
                     if ! last_key=$(pubkey_from_log "$OUT/$IMAGE-$build-$step.txt") ||
                         ! last_pid=$(_gate_passed_pid "$build" "$step" keygen); then
@@ -626,7 +641,7 @@ build_sequence() {
                 fi
                 ;;
             run*)
-                result=$(phase "$build" "$step" run) || :
+                result=$(phase "$build" "$step" run defer) || :
                 if [[ $result == PASS ]]; then
                     if ! pid=$(_gate_passed_pid "$build" "$step" run); then result='HARNESS_ERROR start'
                     elif [[ $pid == "$last_pid" ]]; then result='HARNESS_ERROR same-process'
@@ -637,9 +652,6 @@ build_sequence() {
                 if [[ $step == run2 && $result != 'HARNESS_ERROR '* ]]; then
                     if ! after=$(compile_speed "$build" 2); then result=$after
                     elif ! _gate_reset; then result='HARNESS_ERROR reset'
-                    else
-                        cleanup_attempted=yes
-                        if ! after=$(uninstall_owned "$package"); then result=$after; fi
                     fi
                 fi
                 ;;
@@ -648,19 +660,34 @@ build_sequence() {
                 elif ! _gate_reset; then result='HARNESS_ERROR reset'
                 else result=PASS
                 fi
-                rc=0
-                outcome_exit "$result" || rc=$?
-                _gate_status "$IMAGE-$build-compile" "$rc" || result='HARNESS_ERROR evidence'
+                _gate_status "$label" 0 defer || result='HARNESS_ERROR evidence'
                 ;;
         esac
         result=${result:-HARNESS_ERROR evidence}
-        if ! printf '%s %s\n' "$IMAGE-$build-$step" "$result" >>"$OUT/summary.txt"; then worst=2; break; fi
+        if ! mapfile -t fields <"$OUT/.step-fields" || [[ ${#fields[@]} != 7 ]]; then
+            fields=(- - - - no - -)
+            result='HARNESS_ERROR evidence'
+        fi
         rc=0
         outcome_exit "$result" || rc=$?
+        last_step=no
+        if [[ $step == run2 || $rc == 2 || ( $step == keygen* && $rc != 0 ) ]]; then
+            last_step=yes
+            if ! after=$(uninstall_owned "$package"); then
+                rc=2
+                if [[ $result == PASS ]]; then result=$after
+                else result="$after (after $result)"
+                fi
+            fi
+        fi
+        if ! _gate_append_status "$label" "$rc" "${fields[@]}" ||
+            ! printf '%s %s\n' "$label" "$result" >>"$OUT/summary.txt"; then
+            if [[ $last_step == no ]]; then uninstall_owned "$package" >&2 || :; fi
+            return 2
+        fi
         if (( rc > worst )); then worst=$rc; fi
-        if [[ $rc == 2 || ( $step == keygen* && $rc != 0 ) ]]; then break; fi
+        if [[ $last_step == yes ]]; then break; fi
     done
-    if [[ $cleanup_attempted == no ]] && ! uninstall_owned "$package" >&2; then worst=2; fi
     return "$worst"
 }
 
