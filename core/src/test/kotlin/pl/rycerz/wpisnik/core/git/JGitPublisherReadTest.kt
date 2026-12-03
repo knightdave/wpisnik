@@ -6,7 +6,11 @@ import org.apache.sshd.common.NamedResource
 import org.apache.sshd.common.config.keys.loader.openssh.OpenSSHKeyPairResourceParser
 import org.eclipse.jgit.errors.MissingObjectException
 import org.eclipse.jgit.lib.ObjectId
+import org.eclipse.jgit.transport.CredentialsProvider
+import org.eclipse.jgit.transport.RemoteSession
+import org.eclipse.jgit.transport.SshSessionFactory
 import org.eclipse.jgit.transport.URIish
+import org.eclipse.jgit.transport.http.HttpConnection
 import org.eclipse.jgit.transport.http.JDKHttpConnection
 import org.eclipse.jgit.util.FS
 import org.junit.Assert.*
@@ -14,17 +18,29 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.Parameterized
+import java.io.EOFException
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.ServerSocket
+import java.net.SocketTimeoutException
 import java.net.URI
+import java.net.URL
+import java.net.URLStreamHandler
 import java.util.Base64
 import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeUnit.SECONDS
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.zip.ZipException
+import kotlin.concurrent.thread
 
 @RunWith(Parameterized::class)
 class JGitPublisherReadTest(transport: String) : JGitPublisherTestBase(transport) {
@@ -66,6 +82,36 @@ class JGitPublisherReadTest(transport: String) : JGitPublisherTestBase(transport
             assertEquals(r, p.sync { again += it.receivedBytes })                                        // no change; depth 1 still asks for the known tip (FetchProcess)
             assertEquals(0L, again.first()); assertTrue(again.zipWithNext().all { (a, b) -> a <= b })
             assertEquals(server.responseBytes - mark2, again.last())                                     // counted afresh, a duplicate pack included
+        }
+    }
+
+    @Test fun filteredFetchAndCheckRejectALockedTrackingRef() = assertLockedFetchRejected(allowFullTip = false)
+
+    @Test fun fullTipFallbackRejectsALockedTrackingRefWithoutSavingConsent() = assertLockedFetchRejected(allowFullTip = true)
+
+    private fun assertLockedFetchRejected(allowFullTip: Boolean) {
+        val dir = tmp.newFolder()
+        val dest = "refs/remotes/origin/main"
+        Publishers.open(dir, remote().copy(branch = "main"), trustAll).use { p ->
+            assertEquals(site.tip, p.sync().tip)
+            val next = server.commitDirect("site", site.posts.first().path, "updated post\n".toByteArray())
+            if (allowFullTip) server.git("site", "config", "uploadpack.allowFilter", "false")
+            val lock = File(dir, "$dest.lock")
+            assertTrue(lock.createNewFile())
+            val before = File(dir, "config").readBytes()
+            try {
+                val e = assertThrows(GitError.Unexpected::class.java) { p.sync(allowFullTip) }
+                assertEquals("fetch tracking ref update failed: LOCK_FAILURE", e.cause?.message)
+                if (!allowFullTip) assertThrows(GitError.Unexpected::class.java) { p.check() }
+                repo(dir).use { assertEquals(site.tip, it.exactRef(dest).objectId.name()) }
+                assertArrayEquals(before, File(dir, "config").readBytes())
+            } finally {
+                assertTrue(lock.delete())
+            }
+            val expected = SyncResult(next, filtered = !allowFullTip)
+            assertEquals(expected, p.sync(allowFullTip))
+            assertEquals(expected, p.sync(allowFullTip)) // NO_CHANGE is still success with depth 1.
+            repo(dir).use { assertEquals(allowFullTip, it.config.getBoolean("wpisnik", "allowFullTip", false)) }
         }
     }
 
@@ -140,6 +186,75 @@ class JGitPublisherReadTest(transport: String) : JGitPublisherTestBase(transport
             assertEquals(ReceiveProbe.Advertised, probeReceivePack(f, URIish(server.sshUrl("empty")), FS.DETECTED, 30))
         }
         assertEquals("", server.git("empty", "for-each-ref"))
+    }
+
+    @Test fun sshProbePropagatesReadFailureAndDoesNotSendAFlush() {
+        assumeTrue(transport == "ssh")
+        val readTimeout = SocketTimeoutException("fixture read timeout")
+        var disconnected = false
+        var destroyed = false
+        val session = object : RemoteSession {
+            override fun disconnect() { disconnected = true }
+            override fun exec(commandName: String, timeout: Int): Process = object : Process() {
+                override fun getInputStream() = failingStream("00", readTimeout)
+                override fun getOutputStream() = error("a failed read must not send a flush")
+                override fun getErrorStream() = byteArrayOf().inputStream()
+                override fun waitFor() = 0
+                override fun waitFor(timeout: Long, unit: TimeUnit) = true
+                override fun exitValue() = 0
+                override fun destroy() { destroyed = true }
+            }
+        }
+        val failure = assertThrows(SocketTimeoutException::class.java) {
+            probeReceivePack(sshStub { session }, URIish(server.sshUrl("site")), FS.DETECTED, 5)
+        }
+        assertSame(readTimeout, failure)
+        assertSame(readTimeout, (failure.toGitError(null, null) as GitError.NoConnection).cause)
+        assertTrue(disconnected)
+        assertTrue(destroyed)
+    }
+
+    @Test fun sshProbeDeadlineReturnsBeforeLateAcquisitionAndReleasesItsSession() {
+        assumeTrue(transport == "ssh")
+        val entered = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        val cancelled = CountDownLatch(1)
+        val disconnected = CountDownLatch(1)
+        val execs = AtomicInteger()
+        val session = object : RemoteSession {
+            override fun disconnect() { disconnected.countDown() }
+            override fun exec(commandName: String, timeout: Int): Process {
+                execs.incrementAndGet()
+                error("a session acquired after the deadline must not be used")
+            }
+        }
+        val factory = sshStub {
+            entered.countDown()
+            try {
+                check(resume.await(10, SECONDS))
+            } catch (_: InterruptedException) {
+                cancelled.countDown()
+                check(resume.await(10, SECONDS)) // Simulate acquisition finishing after cancellation.
+            }
+            session
+        }
+        val result = FutureTask { probeReceivePack(factory, URIish(server.sshUrl("site")), FS.DETECTED, 1) }
+        thread(isDaemon = true) { result.run() }
+        try {
+            assertTrue(entered.await(5, SECONDS))
+            assertEquals("timeout", (result.get(5, SECONDS) as ReceiveProbe.Ended).reason)
+            assertTrue(cancelled.await(5, SECONDS))
+            assertEquals(1L, disconnected.count)
+        } finally {
+            resume.countDown()
+        }
+        assertTrue(disconnected.await(5, SECONDS))
+        assertEquals(0, execs.get())
+    }
+
+    private fun sshStub(connect: () -> RemoteSession) = object : SshSessionFactory() {
+        override fun getSession(uri: URIish, credentialsProvider: CredentialsProvider?, fs: FS, tms: Int) = connect()
+        override fun getType() = "test"
     }
 
     // Review 2 finding 3, review 3 finding 2: a redirect is never followed, at the advertisement or at the service request
@@ -225,6 +340,112 @@ class JGitPublisherReadTest(transport: String) : JGitPublisherTestBase(transport
             c.setRequestMethod("GET"); assertEquals(401, c.responseCode)
             assertEquals(listOf("Basic realm=\"git\""), c.headerFields.filterKeys { it.equals("WWW-Authenticate", ignoreCase = true) }.values.flatten())
         } finally { other.stop(0) }
+    }
+
+    @Test fun combinedAuthFieldPreservesBasicAndItsQuotedParameters() {
+        assumeTrue(transport == "http")
+        val other = "Other realm=\"literal, Basic ignored\", Basic = parameter"
+        val basic = "bAsIc realm=\"git, \\\"quoted\\\"\", charset = \"UTF-8\""
+        val combined = "NeGoTiAtE token==, $other,\t$basic, Bearer opaque=="
+        val tried = Collections.synchronizedList(mutableListOf<String>())
+        val endpoint = serve { x ->
+            val scheme = x.requestHeaders.getFirst("Authorization")?.substringBefore(' ')
+            if (scheme == null) {
+                x.responseHeaders.add("WWW-Authenticate", combined)
+                x.sendResponseHeaders(401, -1)
+            } else {
+                tried += scheme
+                x.sendResponseHeaders(404, -1)
+            }
+        }
+        try {
+            val url = "http://127.0.0.1:${endpoint.address.port}/site.git"
+            // After a Basic retry the fixture's 404, not the initial auth challenge, decides the result.
+            assertThrows(GitError.NoSuchRepository::class.java) {
+                Publishers.open(tmp.newFolder(), remote().copy(url = url), trustAll).use { it.sync() }
+            }
+            assertEquals(listOf("Basic"), tried.toList())
+            val connection = RemoteOnlyHttp(url, AtomicLong()).create(
+                URI.create("$url/info/refs?service=git-upload-pack").toURL(), Proxy.NO_PROXY,
+            )
+            connection.setRequestMethod("GET")
+            assertEquals(401, connection.responseCode)
+            assertEquals(listOf(other, basic, "Bearer opaque=="), connection.headerFields
+                .filterKeys { it.equals("WWW-Authenticate", ignoreCase = true) }.values.flatten())
+        } finally {
+            endpoint.stop(0)
+        }
+    }
+
+    @Test fun nonSmartHttpClosesTheBodyWithoutCountingItAndKeepsThePrimaryError() {
+        assumeTrue(transport == "http")
+        val bytes = AtomicLong()
+        val closeError = IOException("fixture close failure")
+        var closed = false
+        val body = object : InputStream() {
+            override fun read(): Int = error("the body must not be read by the publisher")
+            override fun close() { closed = true; throw closeError }
+        }
+        val connection = mockHttpAdvertisement("git-upload-pack", "text/plain", body, bytes = bytes)
+        val failure = assertThrows(NotSmartHttp::class.java) { connection.inputStream }
+        assertTrue(closed)
+        assertEquals(0L, bytes.get())
+        assertEquals(listOf(closeError), failure.suppressed.toList())
+        assertTrue(failure.toGitError(null, null) is GitError.NoSuchRepository)
+    }
+
+    @Test fun httpReceiveValidationSeparatesReadTimeoutsFromBadFraming() {
+        assumeTrue(transport == "http")
+        val service = "git-receive-pack"
+        val contentType = "application/x-$service-advertisement"
+        val header = "001f# service=$service\n0000"
+        for (encoding in listOf(null, "gzip")) {
+            val timeout = SocketTimeoutException("fixture read timeout")
+            val body = failingStream(if (encoding == null) header + "00" else "", timeout)
+            val connection = mockHttpAdvertisement(service, contentType, body, encoding)
+            assertSame(timeout, assertThrows(SocketTimeoutException::class.java) { connection.inputStream })
+            assertSame(timeout, (timeout.toGitError(null, null) as GitError.NoConnection).cause)
+        }
+        val invalidPacket = mockHttpAdvertisement(service, contentType, (header + "zzzz").byteInputStream())
+        val malformed = assertThrows(IOException::class.java) { invalidPacket.inputStream }
+        assertEquals("receive-pack advertisement: malformed", malformed.message)
+        assertTrue(malformed.cause is IOException)
+        assertTrue(malformed.toGitError(null, null) is GitError.Unexpected)
+        val shortPacket = mockHttpAdvertisement(service, contentType, (header + "0008ab").byteInputStream())
+        val truncated = assertThrows(IOException::class.java) { shortPacket.inputStream }
+        assertEquals("receive-pack advertisement: truncated", truncated.message)
+        assertTrue(truncated.cause is EOFException)
+        val invalidGzip = mockHttpAdvertisement(service, contentType, "not gzip".byteInputStream(), "gzip")
+        val gzip = assertThrows(IOException::class.java) { invalidGzip.inputStream }
+        assertEquals("receive-pack advertisement: malformed", gzip.message)
+        assertTrue(gzip.cause is ZipException)
+    }
+
+    private fun failingStream(prefix: String, failure: IOException): InputStream = object : InputStream() {
+        private val data = prefix.byteInputStream()
+        override fun read(): Int = data.read().takeIf { it >= 0 } ?: throw failure
+    }
+
+    private fun mockHttpAdvertisement(
+        service: String, contentType: String, body: InputStream, encoding: String? = null, bytes: AtomicLong = AtomicLong(),
+    ): HttpConnection {
+        val origin = "http://127.0.0.1/site.git"
+        val handler = object : URLStreamHandler() {
+            override fun getDefaultPort() = 80
+            override fun openConnection(url: URL) = object : HttpURLConnection(url) {
+                override fun connect() = Unit
+                override fun disconnect() = Unit
+                override fun usingProxy() = false
+                override fun getResponseCode() = HTTP_OK
+                override fun getContentType() = contentType
+                override fun getHeaderField(name: String) = if (name.equals("Content-Encoding", true)) encoding else null
+                override fun getInputStream() = body
+            }
+        }
+        // A per-URL handler supplies a mock connection. No process-wide URL handler or socket is used.
+        @Suppress("DEPRECATION")
+        val request = URL(null, "$origin/info/refs?service=$service", handler)
+        return RemoteOnlyHttp(origin, bytes).create(request).apply { setRequestMethod("GET") }
     }
 
     // Review Focus 3
@@ -352,6 +573,39 @@ class JGitPublisherReadTest(transport: String) : JGitPublisherTestBase(transport
         assertMissingObject(olderCommit)
         GitProcess.run(dir, "hash-object", "-w", "-t", "commit", "--stdin", stdin = commitBody)
         assertMissingObject(olderTree)
+    }
+
+    @Test fun overlappingSshCallsDoNotShareHostKeyRejections() {
+        assumeTrue(transport == "ssh")
+        val entered = List(2) { CountDownLatch(1) }
+        val resume = List(2) { CountDownLatch(1) }
+        val count = AtomicInteger()
+        val trust = HostKeyTrust {
+            val i = count.getAndIncrement()
+            entered[i].countDown()
+            check(resume[i].await(15, SECONDS))
+            i == 1
+        }
+        // Both calls authenticate with the same loopback endpoint. Only the accepted one reaches upload-pack.
+        Publishers.open(tmp.newFolder(), remote("absent").copy(branch = "main"), trust).use { p ->
+            fun startSync() = FutureTask { runCatching { p.sync() }.exceptionOrNull() }.also { task ->
+                thread(isDaemon = true) { task.run() }
+            }
+            val refused = startSync()
+            try {
+                assertTrue(entered[0].await(10, SECONDS))
+                val accepted = startSync()
+                assertTrue(entered[1].await(10, SECONDS))
+                resume[0].countDown()
+                val rejection = refused.get(10, SECONDS) as GitError.HostKeyRejected
+                assertEquals(server.hostKeyFingerprint, rejection.offer.fingerprint)
+                resume[1].countDown()
+                val missing = accepted.get(10, SECONDS)
+                assertTrue(missing.toString(), missing is GitError.NoSuchRepository)
+            } finally {
+                resume.forEach { it.countDown() }
+            }
+        }
     }
 
     @Test fun nothingLandsOutsideDir() {

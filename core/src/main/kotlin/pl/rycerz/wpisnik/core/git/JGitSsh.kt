@@ -34,6 +34,7 @@ import kotlin.concurrent.thread
 
 internal class TrustingKeyDatabase(private val trust: HostKeyTrust, private val uri: URIish? = null) : ServerKeyDatabase {
     @Volatile var rejected: HostKeyOffer? = null
+        private set
 
     override fun lookup(connectAddress: String, remoteAddress: InetSocketAddress, config: ServerKeyDatabase.Configuration) =
         emptyList<PublicKey>()
@@ -98,7 +99,13 @@ internal class CountingInput(input: InputStream, private val received: AtomicLon
 
 internal sealed interface ReceiveProbe {
     data object Advertised : ReceiveProbe
-    data class Ended(val stdoutBytes: Long, val exit: Int?, val stderr: String, val reason: String) : ReceiveProbe
+    data class Ended(
+        val stdoutBytes: Long,
+        val exit: Int?,
+        val stderr: String,
+        val reason: String,
+        val failure: InvalidReceiveAdvertisement? = null,
+    ) : ReceiveProbe
 }
 
 internal fun probeReceivePack(factory: SshSessionFactory, uri: URIish, fs: FS, timeoutSeconds: Int): ReceiveProbe {
@@ -107,11 +114,11 @@ internal fun probeReceivePack(factory: SshSessionFactory, uri: URIish, fs: FS, t
     val stderr = ByteArrayOutputStream()
     val resources = ProbeResources(factory)
     val task = FutureTask {
-        try {
+        resources.use {
             val session = factory.getSession(uri, null, fs, TimeUnit.SECONDS.toMillis(timeoutSeconds.toLong()).toInt())
             resources.setSession(session)
             val remaining = deadline - System.nanoTime()
-            if (remaining <= 0L) return@FutureTask ReceiveProbe.Ended(0, null, "", "timeout")
+            if (remaining <= 0L) return@use ReceiveProbe.Ended(0, null, "", "timeout")
             val path = uri.path.let { if (uri.scheme != null && it.startsWith("/~")) it.substring(1) else it }
             // exec takes seconds; the watchdog enforces the unrounded shared deadline.
             val seconds = ((remaining - 1) / TimeUnit.SECONDS.toNanos(1) + 1).toInt()
@@ -121,21 +128,25 @@ internal fun probeReceivePack(factory: SshSessionFactory, uri: URIish, fs: FS, t
             val drain = thread(isDaemon = true, name = "wpisnik-receive-stderr") {
                 completeStderr.set(drainStderr(process.errorStream, stderr))
             }
-            val reason = validateReceiveAdvertisement(CountingInput(process.inputStream, stdoutBytes))
-            if (reason == null && System.nanoTime() < deadline) {
+            val failure = try {
+                packetValidation(CountingInput(process.inputStream, stdoutBytes), ::validateReceiveAdvertisement)
+                null
+            } catch (e: InvalidReceiveAdvertisement) {
+                e
+            }
+            if (failure == null && System.nanoTime() < deadline) {
                 // A flush contains no commands, so it cannot change refs or run push hooks.
                 process.outputStream.use { it.write(FLUSH_PACKET) }
             }
             val exit = waitForProbeExit(process, drain, deadline)
+            val diagnostic = stderr.toString(Charsets.UTF_8.name())
             when {
-                System.nanoTime() >= deadline -> ReceiveProbe.Ended(stdoutBytes.get(), exit, stderr.toString(Charsets.UTF_8.name()), "timeout")
-                reason == null && exit != null -> ReceiveProbe.Advertised
+                System.nanoTime() >= deadline -> ReceiveProbe.Ended(stdoutBytes.get(), exit, diagnostic, "timeout", failure)
+                failure == null && exit != null -> ReceiveProbe.Advertised
                 // An exit without its complete stderr is not proof of write denial.
                 else -> ReceiveProbe.Ended(stdoutBytes.get(), exit.takeIf { completeStderr.get() },
-                    stderr.toString(Charsets.UTF_8.name()), reason ?: "truncated")
+                    diagnostic, failure?.reason ?: "truncated", failure)
             }
-        } finally {
-            resources.close()
         }
     }
     val timer = ScheduledThreadPoolExecutor(1) { runnable ->
@@ -164,7 +175,7 @@ internal fun probeReceivePack(factory: SshSessionFactory, uri: URIish, fs: FS, t
 }
 
 /** A deadline may arrive while getSession or exec is still acquiring a resource. */
-private class ProbeResources(private val factory: SshSessionFactory) {
+private class ProbeResources(private val factory: SshSessionFactory) : AutoCloseable {
     private var session: RemoteSession? = null
     private var process: Process? = null
     private var closed = false
@@ -185,7 +196,7 @@ private class ProbeResources(private val factory: SshSessionFactory) {
         process = value
     }
 
-    fun close() {
+    override fun close() {
         val (proc, connected) = synchronized(this) {
             if (closed) return
             closed = true
@@ -228,34 +239,36 @@ private val FLUSH_PACKET = byteArrayOf(48, 48, 48, 48)
 internal const val MAX_ADVERTISEMENT = 4 * 1024 * 1024
 private val ADVERTISED_ID = Regex("[0-9a-f]{40}")
 
-internal fun validateReceiveAdvertisement(input: InputStream): String? = packetValidation {
+// Called with the guarded stream from packetValidation, directly or after HTTP decoding.
+internal fun validateReceiveAdvertisement(input: InputStream) {
     val packets = PacketLineIn(AdvertisementInput(input, MAX_ADVERTISEMENT))
     var first = true
     var empty = false
     while (true) {
         val line = packets.readString()
-        if (PacketLineIn.isEnd(line)) return@packetValidation if (first) "malformed" else null
-        if (line.startsWith("ERR ")) return@packetValidation "err"
-        if (empty || line.length < 42 || line[40] != ' ') return@packetValidation "malformed"
+        if (PacketLineIn.isEnd(line)) {
+            if (first) throw InvalidReceiveAdvertisement("malformed")
+            return
+        }
+        if (line.startsWith("ERR ")) throw InvalidReceiveAdvertisement("err")
+        if (empty || line.length < 42 || line[40] != ' ') throw InvalidReceiveAdvertisement("malformed")
         val id = line.substring(0, 40)
-        if (!ADVERTISED_ID.matches(id)) return@packetValidation "malformed"
+        if (!ADVERTISED_ID.matches(id)) throw InvalidReceiveAdvertisement("malformed")
         val refAndCaps = line.substring(41)
         val nul = refAndCaps.indexOf('\u0000')
         if (first && (nul < 0 || nul != refAndCaps.lastIndexOf('\u0000')) || !first && nul >= 0) {
-            return@packetValidation "malformed"
+            throw InvalidReceiveAdvertisement("malformed")
         }
         val name = if (first) refAndCaps.substring(0, nul) else refAndCaps
         val zero = id.all { it == '0' }
         if (zero || name == "capabilities^{}") {
-            if (!first || !zero || name != "capabilities^{}") return@packetValidation "malformed"
+            if (!first || !zero || name != "capabilities^{}") throw InvalidReceiveAdvertisement("malformed")
             empty = true
         } else if (name != ".have" && !(name.startsWith("refs/") && Repository.isValidRefName(name))) {
-            return@packetValidation "malformed"
+            throw InvalidReceiveAdvertisement("malformed")
         }
         first = false
     }
-    @Suppress("UNREACHABLE_CODE")
-    null
 }
 
 internal class AdvertisementInput(input: InputStream, private var left: Int) : FilterInputStream(input) {
@@ -271,14 +284,36 @@ internal class AdvertisementInput(input: InputStream, private var left: Int) : F
     }
 }
 
-internal inline fun packetValidation(read: () -> String?): String? = try {
-    read()
-} catch (_: AdvertisementTooLong) {
-    "too-long"
-} catch (_: EOFException) {
-    "truncated"
-} catch (_: IOException) {
-    "malformed"
+internal class InvalidReceiveAdvertisement(val reason: String, cause: IOException? = null) :
+    IOException("receive-pack advertisement: $reason", cause)
+
+// PacketLineIn reports bad lengths as a plain IOException. Tag exceptions at the raw stream so
+// packet and gzip failures can be classified without mistaking socket I/O for bad framing.
+internal fun packetValidation(raw: InputStream, read: (InputStream) -> Unit) {
+    val guarded = object : FilterInputStream(raw) {
+        override fun read(): Int = transportRead { super.read() }
+        override fun read(b: ByteArray, off: Int, len: Int): Int = transportRead { super.read(b, off, len) }
+    }
+    try {
+        read(guarded)
+    } catch (e: TransportReadFailure) {
+        throw e.original
+    } catch (e: InvalidReceiveAdvertisement) {
+        throw e
+    } catch (e: AdvertisementTooLong) {
+        throw InvalidReceiveAdvertisement("too-long", e)
+    } catch (e: EOFException) {
+        throw InvalidReceiveAdvertisement("truncated", e)
+    } catch (e: IOException) {
+        throw InvalidReceiveAdvertisement("malformed", e)
+    }
 }
 
-internal class AdvertisementTooLong : IOException()
+private inline fun transportRead(read: () -> Int): Int = try {
+    read()
+} catch (e: IOException) {
+    throw TransportReadFailure(e)
+}
+
+private class TransportReadFailure(val original: IOException) : IOException(original)
+private class AdvertisementTooLong : IOException()
