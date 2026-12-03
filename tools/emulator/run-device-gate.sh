@@ -400,6 +400,7 @@ _gate_phase() {
     local build=$1 label=$2 kind=$3 nonce=$RUN_ID-$1-$2 limits limit start_limit t0 listing uid crash cursor response
     local deadline start_deadline tag_state saw_done starts pids failure='' stop_rc=0 log_rc=0 pid_log_rc=0
     local dump_state dump_pid final_state final_pid final_done final_starts final_tag=$OUT/.tag-$label.final.txt
+    local observed_pid missed_start=no
     local path=$OUT/$IMAGE-$build-$label
     limits=$(_gate_phase_limits "$kind") || { _gate_harness phase; return; }
     read -r limit start_limit <<<"$limits"
@@ -421,7 +422,13 @@ _gate_phase() {
             failure=adb
             break
         fi
-        read -r phase_pid saw_done starts <<<"$tag_state"
+        read -r observed_pid saw_done starts <<<"$tag_state"
+        if [[ $phase_pid == - ]] && (( start_deadline < deadline && SECONDS >= start_deadline )); then
+            # Retain a late PID for verified stop and diagnostics only.
+            phase_pid=$observed_pid missed_start=yes
+            break
+        fi
+        phase_pid=$observed_pid
         # Read the PID for evidence even on the last poll, but never accept a
         # DONE observed at/after the deadline. pidof itself can consume time.
         if (( SECONDS >= deadline )); then phase_timeout=yes; break; fi
@@ -430,11 +437,12 @@ _gate_phase() {
             pids=$(proc_pids) || failure=adb
             if (( SECONDS >= deadline )); then phase_timeout=yes; break; fi
             if [[ -n $failure || " $pids " != *" $phase_pid "* ]]; then break; fi
-        elif (( SECONDS >= start_deadline )); then
-            break
         fi
         sleep 1
     done
+    # The post-stop snapshot owns the remaining START check. Reap the live
+    # reader now so its watchdog cannot expire during a valid final dump.
+    _gate_end_stream || failure=adb
     if [[ $phase_pid == - ]]; then
         [[ -z $failure ]] || { _gate_harness "$failure"; return; }
         if ! crash=$(_gate_crash_read "$t0" "$uid") || ! crash=$(_gate_crash_blocks "$cursor" <<<"$crash"); then
@@ -472,6 +480,7 @@ _gate_phase() {
     if [[ $pid_log_rc == 0 && $log_rc == 0 ]]; then logs_status=ok; else logs_status=failed; fi
     [[ $stop_rc == 0 ]] || { _gate_harness stop; return; }
     [[ $pid_log_rc == 0 && $log_rc == 0 && -z $failure ]] || { _gate_harness adb; return; }
+    [[ $missed_start == no ]] || { _gate_harness no-start; return; }
     [[ $phase_timeout == no ]] || { _gate_harness 'done'; return; }
     if ! dump_state=$(_gate_tag_state "$path.txt" "$kind" "$nonce") ||
         ! final_state=$(_gate_tag_state "$final_tag" "$kind" "$nonce"); then
@@ -602,7 +611,12 @@ probe_protection() (
             fi
         fi
     fi
-    if ! uninstall_owned "$probe" >/dev/null; then result='HARNESS_ERROR probe-uninstall' rc=2; fi
+    if ! uninstall_owned "$probe" >/dev/null; then
+        if [[ $rc == 0 ]]; then result='HARNESS_ERROR probe-uninstall'
+        else result="HARNESS_ERROR probe-uninstall (after $result)"
+        fi
+        rc=2
+    fi
     _gate_status "$IMAGE-$1-protected" "$rc" "${2-}" || { _gate_harness evidence; return; }
     printf '%s\n' "$result"
     return "$rc"
