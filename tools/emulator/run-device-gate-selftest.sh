@@ -24,8 +24,8 @@ names=${names//,/}
 read -r -a run_names <<<"$names"
 
 record() {
-    local message=$1 tag=${2:-WpisnikCheck} pid=${3:-4242} level=${4:-I}
-    printf '12-03 14:15:16.123 %5s %5s %s %-12s: %s\n' "$pid" 4244 "$level" "$tag" "$message"
+    local message=$1 tag=${2:-WpisnikCheck} pid=${3:-4242} level=${4:-I} tid=${5:-4244} millis=${6:-123}
+    printf '12-03 14:15:16.%s %5s %5s %s %-12s: %s\n' "$millis" "$pid" "$tid" "$level" "$tag" "$message"
 }
 
 start() {
@@ -255,7 +255,7 @@ repo=$t/repo
 mkdir -p "$fakes" "$repo/tools/emulator" "$repo/gradle"
 export PATH=$fakes:$PATH
 # The fake adb and evidence readers use Python assertions.
-unset PYTHONOPTIMIZE WPISNIK_PHASE_TIMEOUT
+unset PYTHONOPTIMIZE WPISNIK_PHASE_TIMEOUT ANDROID_LOG_TAGS
 cp "$here/run-device-gate.sh" "$scanner" "$repo/tools/emulator/"
 cp "$here/../../gradle/libs.versions.toml" "$repo/gradle/"
 printf '# Synthetic gate checkout\n' >"$repo/README.md"
@@ -401,6 +401,22 @@ def crash():
     a = active()
     return read('old-crash') + phase_data(a, 'crash')
 
+def logcat_write(text, pid=None):
+    if '-s' in args:
+        filters = {'*': 'S'}
+        specs = args[args.index('-s') + 1:]
+    else:
+        filters = {'*': 'V'}
+        specs = ['*:V'] if '*:V' in args else os.environ.get('ANDROID_LOG_TAGS', '').split()
+    filters.update(spec.split(':', 1) for spec in specs)
+    priorities = 'VDIWEFS'
+    for line in text.splitlines():
+        match = re.match(r'^\S+ \S+ +([0-9]+) +[0-9]+ ([VDIWEF]) ([^:]+): ', line)
+        if match:
+            record_pid, priority, tag = match.groups()
+            if (pid is None or pid == record_pid) and priorities.index(priority) >= priorities.index(filters.get(tag.strip(), filters['*'])):
+                print(line)
+
 if args[0] == 'install':
     assert len(args) == 3 and args[1] == '-t', args
     apk = Path(args[2])
@@ -425,30 +441,33 @@ elif args[0] == 'logcat':
         assert args[1:6] == ['-d', '-b', 'crash', '-v', 'threadtime'] and f'--uid={uids[app]}' in args
         if exists('refuse-crash-uid'):
             sys.exit('logcat: unrecognised --uid option')
-        sys.stdout.write(crash())
+        logcat_write(crash())
     elif '-d' in args:
-        if exists('offline-dump'):
+        if exists('offline-dump') or ('-s' in args and exists('offline-tag-dump')):
             offline()
         a = active()
         text = phase_data(a, 'dump') + (phase_data(a, 'done') if a and ready(a) else '')
         if exists('stopped'):
             text += phase_data(a, 'late')
         selector = next((arg[6:] for arg in args if arg.startswith('--pid=')), None)
-        for line in text.splitlines():
-            if selector is None or line.split()[2] == selector:
-                print(line)
+        if '-s' in args:
+            assert args[1:8] == ['-d', '-v', 'threadtime', '-T', '12-03 14:15:16.000', '-s', 'WpisnikCheck:I'], args
+            assert selector is None and exists('stopped'), args
+            if exists('empty-tag-dump'):
+                text = ''
+        logcat_write(text, selector)
     else:
         assert args[1:6] == ['-v', 'threadtime', '-T', '12-03 14:15:16.000', '-s'], args
         assert args[6:] in (['WpisnikCheck:I'], ['WpisnikProbe:I', 'WpisnikCheck:I']), args
         while (a := active()) is None:
             time.sleep(.025)
-        sys.stdout.write(phase_data(a, 'tag'))
+        logcat_write(phase_data(a, 'tag'))
         sys.stdout.flush()
         while not ready(a):
             time.sleep(.025)
         if done := phase_data(a, 'done'):
             event('tag-done', a['nonce'])
-            sys.stdout.write(done)
+            logcat_write(done)
             sys.stdout.flush()
         while True:
             time.sleep(.25)
@@ -677,6 +696,7 @@ make_phase() {
             return 0
             ;;
         old-done) printf '3\n' >"$f/delay" ;;
+        late-done) printf '4\n' >"$f/delay" ;;
     esac
     record "WPISNIK-START $kind pid=$pid nonce=$nonce" WpisnikCheck "$pid" >"$f/dump"
     if [[ $mode == second-start ]]; then record "WPISNIK-START $kind pid=$pid nonce=$nonce" WpisnikCheck "$pid" >>"$f/dump"; fi
@@ -692,8 +712,9 @@ make_phase() {
         record 'WPISNIK-CHECK 1 PASS keygen: synthetic' WpisnikCheck "$pid" >>"$f/dump"
     else
         for n in "${!run_names[@]}"; do
+            if [[ $mode == partial ]]; then break; fi
             text="$((n + 1)) PASS ${run_names[n]}"
-            if [[ $mode == fail && $n == 6 ]]; then text="7 FAIL ${run_names[n]}"; fi
+            if [[ ( $mode == fail || $mode == fail-hang ) && $n == 6 ]]; then text="7 FAIL ${run_names[n]}"; fi
             record "WPISNIK-CHECK $text: synthetic" WpisnikCheck "$pid"
         done >>"$f/dump"
     fi
@@ -701,8 +722,15 @@ make_phase() {
         if [[ $mode == old-done ]]; then record 'WPISNIK-DONE 17/17' WpisnikCheck 1999; fi
         cat "$f/dump"
     } >"$f/tag"
-    if [[ $mode != no-done ]]; then record "WPISNIK-DONE $total/$total" WpisnikCheck "$pid" >"$f/done"; fi
-    if [[ $mode == late ]]; then record 'java.lang.NoSuchMethodError: x' Runtime "$pid" E >"$f/late"; fi
+    case $mode in
+        no-done|partial|fail-hang) ;;
+        *) record "WPISNIK-DONE $total/$total" WpisnikCheck "$pid" >"$f/done" ;;
+    esac
+    case $mode in
+        late) record 'java.lang.NoSuchMethodError: x' Runtime "$pid" E >"$f/late" ;;
+        late-start) record "WPISNIK-START $kind pid=4343 nonce=$nonce" WpisnikCheck 4343 >"$f/late" ;;
+        late-foreign-start) record "WPISNIK-START $kind pid=4343 nonce=other-$nonce" WpisnikCheck 4343 >"$f/late" ;;
+    esac
 }
 
 crash_block() {
@@ -738,6 +766,29 @@ new_phase() {
     make_phase run1 run 4242 "$1"
 }
 
+# shellcheck disable=SC2329 # Invoked by expect_result via expect_timedout or directly.
+short_phase() (
+    local test_phase_limit=$1 test_start_limit=$2
+    shift 2
+    _gate_phase_limits() { printf '%s %s\n' "$test_phase_limit" "$test_start_limit"; }
+    phase "$@"
+)
+
+# shellcheck disable=SC2329 # Invoked by expect_result via expect_timedout.
+late_done_phase() (
+    # Pause the polling loop until the delayed DONE is already readable. The
+    # fake's clock is independent and force-stop still verifies an empty pidof.
+    sleep() { if [[ $1 == 1 ]]; then command sleep 5; else command sleep "$@"; fi; }
+    short_phase 3 30 "$@"
+)
+
+expect_timedout() {
+    local scenario=$1 scan_rc=$2 scan_result=$3 command=${4:-short_phase}
+    expect_result "$scenario" 2 'HARNESS_ERROR done' "$command" "${@:5}" debug run1 run
+    grep -Eq "^newest-debug-run1 .* TIMEOUT=yes EXIT=2 LOGS=ok SCAN=$scan_rc\$" "$OUT/status.txt" || fail_case "$scenario-status"
+    expect_result "$scenario-scan" "$scan_rc" "$scan_result" scan_log "$OUT/newest-debug-run1.txt" run "$RUN_ID-debug-run1"
+}
+
 check=12
 new_phase old-done
 started=$SECONDS
@@ -745,23 +796,64 @@ expect_result foreign-done 0 PASS phase debug run1 run
 [[ $((SECONDS - started)) -ge 3 ]] || fail_case foreign-done-ended-wait
 new_phase second-start
 expect_result second-start 2 'HARNESS_ERROR start' phase debug run1 run
+new_phase late-start
+expect_result second-pid-start-during-stop 2 'HARNESS_ERROR start' phase debug run1 run
+expect_result second-pid-outside-pid-dump 0 PASS scan_log "$OUT/newest-debug-run1.txt" run "$RUN_ID-debug-run1"
+new_phase late-foreign-start
+expect_result second-pid-different-nonce 0 PASS phase debug run1 run
+new_phase good
+: >"$dev/offline-tag-dump"
+expect_result final-tag-unreadable 2 'HARNESS_ERROR adb' phase debug run1 run
+new_phase good
+: >"$dev/empty-tag-dump"
+expect_result final-tag-missing-start 2 'HARNESS_ERROR start' phase debug run1 run
 new_phase crash-before
 crash_block 1999 >"$dev/old-crash"
 expected_crash=$dev/fixtures/$RUN_ID-debug-run1/crash
-WPISNIK_PHASE_TIMEOUT=3 expect_result crash-before-start 1 'CHECK_FAILED crash-before-start' phase debug run1 run
+expect_result crash-before-start 1 'CHECK_FAILED crash-before-start' short_phase 10 3 debug run1 run
 cmp -s -- "$expected_crash" "$OUT/newest-debug-run1.crash.txt" || fail_case crash-before-evidence
+new_phase crash-before
+crash_block 1999 >"$dev/old-crash"
+crash_fixture=$dev/fixtures/$RUN_ID-debug-run1/crash
+cp "$crash_fixture" "$t/attributed-crash"
+{
+    head -n 1 "$t/attributed-crash"
+    record 'FATAL EXCEPTION: unrelated' AndroidRuntime 4242 E 4250
+    record 'Process: org.example.foreign, PID: 4242' AndroidRuntime 4242 E 4250
+    record 'other PID and tag' Runtime 1999 E
+    tail -n +2 "$t/attributed-crash"
+    record 'same PID and time, different TID' AndroidRuntime 4242 E 4251
+    record 'same PID and TID, different timestamp' AndroidRuntime 4242 E 4244 124
+} >"$crash_fixture"
+HOSTADDR=127.0.0.1 ANDROID_LOG_TAGS='WpisnikCheck:I *:S' expect_result interleaved-crash 1 'CHECK_FAILED crash-before-start' short_phase 10 3 debug run1 run
+cmp -s -- "$t/attributed-crash" "$OUT/newest-debug-run1.crash.txt" || fail_case interleaved-crash-evidence
 new_phase no-start
-WPISNIK_PHASE_TIMEOUT=3 expect_result no-start 2 'HARNESS_ERROR no-start' phase debug run1 run
+{
+    record 'FATAL EXCEPTION: unrelated' AndroidRuntime 4242 E
+    record "Process: $app, PID: 4242" AndroidRuntime 4242 E 4250
+    record "Process: $app, PID: 4242" AndroidRuntime 4242 E 4244 124
+} >"$dev/fixtures/$RUN_ID-debug-run1/crash"
+HOSTADDR=127.0.0.1 expect_result process-from-another-record 2 'HARNESS_ERROR no-start' short_phase 10 3 debug run1 run
+[[ ! -e $OUT/newest-debug-run1.crash.txt ]] || fail_case unrelated-process-exported
+new_phase no-start
+expect_result no-start 2 'HARNESS_ERROR no-start' short_phase 10 3 debug run1 run
 new_phase no-start
 crash_block 1999 >"$dev/old-crash"
-WPISNIK_PHASE_TIMEOUT=3 expect_result old-crash-same-second 2 'HARNESS_ERROR no-start' phase debug run1 run
+expect_result old-crash-same-second 2 'HARNESS_ERROR no-start' short_phase 10 3 debug run1 run
 [[ ! -e $OUT/newest-debug-run1.crash.txt ]] || fail_case old-crash-evidence
 new_phase crash
 expect_result process-died 1 'CHECK_FAILED crash' phase debug run1 run
 new_phase no-done
-WPISNIK_PHASE_TIMEOUT=3 expect_result timeout 2 'HARNESS_ERROR done' phase debug run1 run
-[[ -s $OUT/newest-debug-run1.txt ]] || fail_case timeout-log
-grep -Eq '^newest-debug-run1 .* TIMEOUT=yes ' "$OUT/status.txt" || fail_case timeout-status
+expect_timedout timeout 2 'HARNESS_ERROR done count 0' short_phase 3 30
+new_phase partial
+expect_timedout partial-timeout 2 'HARNESS_ERROR checks missing 1' short_phase 3 30
+new_phase fail-hang
+expect_timedout fail-timeout 1 'CHECK_FAILED check 7 http-no-filter' short_phase 3 30
+new_phase late-done
+expect_timedout late-done-timeout 0 PASS late_done_phase
+new_phase good
+WPISNIK_PHASE_TIMEOUT=1 PATH=$t/timeout-bin:$PATH expect_result inherited-phase-limit 0 PASS phase debug run1 run
+expect_result fixed-run-stream-bound 0 1 grep -xc 630 "$t/timeout.calls"
 new_phase good
 : >"$dev/offline-dump"
 expect_result offline-dump 2 'HARNESS_ERROR adb' phase debug run1 run
@@ -774,7 +866,8 @@ expect_result pidof-absent 0 '' proc_pids
 : >"$dev/pid-offline"
 expect_result pidof-offline 2 'HARNESS_ERROR adb' proc_pids
 new_phase late
-expect_result late-linkage 1 'CHECK_FAILED linkage java.lang.NoSuchMethodError: x' phase debug run1 run
+ANDROID_LOG_TAGS='WpisnikCheck:I *:S' expect_result late-linkage 1 'CHECK_FAILED linkage java.lang.NoSuchMethodError: x' phase debug run1 run
+grep -Fq 'java.lang.NoSuchMethodError: x' "$OUT/newest-debug-run1.full.txt" || fail_case unfiltered-full-dump
 python3 - "$t/sequence.calls" "$app" <<'PY_LATE' || fail_case late-capture-order
 import sys
 from pathlib import Path
@@ -847,7 +940,8 @@ for launch in (phase_calls[1], phase_calls[3]):
 def phase(i, label):
     return [phase_calls[i], ['tag-done', f'r1-debug-{label}'], shell(f'am force-stop {app}'),
             shell(f'pidof {app}; echo pidof-exit=$?'), ['pidof-empty', app],
-            adb('logcat', '-d', '-v', 'threadtime', '-T', dump_at, f'--pid={4001+i}')]
+            adb('logcat', '-d', '-v', 'threadtime', '-T', dump_at, f'--pid={4001+i}', '*:V'),
+            adb('logcat', '-d', '-v', 'threadtime', '-T', dump_at, '-s', 'WpisnikCheck:I')]
 
 def server(op, *args):
     return [op, str(root / 'state'), *args]
@@ -885,7 +979,7 @@ for call in calls:
         bound = 180
     elif call == shell(f'cmd package compile -m speed -f {app}'):
         bound = 300
-    elif call[-1] == 'WpisnikCheck:I' and 'WpisnikProbe:I' not in call:
+    elif call[2:4] == ['logcat', '-v'] and call[-1] == 'WpisnikCheck:I' and 'WpisnikProbe:I' not in call:
         bound = next(phase_bounds)
     expected_bounds.append(('-k', '5', str(bound), 'adb', *call))
 assert next(phase_bounds, None) is None
