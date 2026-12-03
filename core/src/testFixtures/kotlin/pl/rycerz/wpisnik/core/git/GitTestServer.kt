@@ -277,9 +277,10 @@ class GitTestServer @JvmOverloads constructor(
                 val attempt = if (advert && service == RECEIVE) sessions.incrementAndGet() else null
                 if (service == RECEIVE && user == READER) return reply(exchange, 403)
                 val dir = repoDir(name) ?: return reply(exchange, 404)
+                val deadline = System.nanoTime() + SECONDS.toNanos(HTTP_BACKEND_SECONDS)
                 if (attempt != null) {
                     val fault = receiveFault
-                    GitProcess.withRequestDeadline(System.nanoTime() + SECONDS.toNanos(HTTP_BACKEND_SECONDS)) {
+                    GitProcess.withRequestDeadline(deadline) {
                         advanceIfRequested(name, attempt)
                         if (fault != null) faultHttp(exchange, fault, name, dir)
                     }
@@ -312,7 +313,7 @@ class GitTestServer @JvmOverloads constructor(
                 exchange.requestHeaders.getFirst("Git-Protocol")?.let { env["GIT_PROTOCOL"] = it }
                 val gzip = advert && service == RECEIVE && exchange.requestHeaders["Accept-Encoding"].orEmpty()
                     .flatMap { it.split(',') }.any { it.substringBefore(';').trim().equals("gzip", true) }
-                runHttpBackend(exchange, dir, env, body, gzip)
+                runHttpBackend(exchange, dir, env, body, gzip, deadline)
             } catch (e: InterruptedException) {
                 Thread.currentThread().interrupt()
             } catch (_: FixtureRequestTimeout) {
@@ -340,9 +341,10 @@ class GitTestServer @JvmOverloads constructor(
         }
     }
 
-    private fun runHttpBackend(exchange: HttpExchange, dir: File, env: Map<String, String>, body: ByteArray, gzip: Boolean) {
+    private fun runHttpBackend(exchange: HttpExchange, dir: File, env: Map<String, String>, body: ByteArray, gzip: Boolean, deadline: Long) {
         try {
-            withServerProcess(dir, httpBackendCommand, env, HTTP_BACKEND_SECONDS) { owned ->
+            if (deadline - System.nanoTime() <= 0) throw HttpBackendCancelled()
+            withServerProcess(dir, httpBackendCommand, env, deadline) { owned ->
                 val process = owned.process
                 val stdin = fixtureIo { process.outputStream.use { it.write(body) } }
                 val stderr = fixtureIo { process.errorStream.use { it.drainDiagnostic() } }
@@ -548,7 +550,7 @@ class GitTestServer @JvmOverloads constructor(
                     }
                 }
             }
-            return withServerProcess(dir, listOf("git", service.removePrefix("git-"), dir.path), protocol, 60) { owned ->
+            return withServerProcess(dir, listOf("git", service.removePrefix("git-"), dir.path), protocol, System.nanoTime() + SECONDS.toNanos(60)) { owned ->
                 synchronized(commandLock) {
                     if (destroyed) throw InterruptedException()
                     process = owned
@@ -580,13 +582,13 @@ class GitTestServer @JvmOverloads constructor(
     }
 
     private fun <T> withServerProcess(
-        dir: File, command: List<String>, env: Map<String, String>, timeoutSeconds: Long, useProcess: (FixtureProcess) -> T,
+        dir: File, command: List<String>, env: Map<String, String>, deadline: Long, useProcess: (FixtureProcess) -> T,
     ): T {
         val (owner, watchdog) = synchronized(processLock) {
             if (stopped.get()) throw InterruptedException("Fixture server is closed")
             val owner = FixtureProcess(GitProcess.builder(dir, command, env))
             running.add(owner)
-            owner to deadlines.schedule(owner::cancel, timeoutSeconds, SECONDS)
+            owner to deadlines.schedule(owner::cancel, deadline - System.nanoTime(), NANOSECONDS)
         }
         try {
             return useProcess(owner)
