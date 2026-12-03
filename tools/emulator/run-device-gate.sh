@@ -1627,6 +1627,9 @@ stage_boot() {
         [[ ${answer//$'\r'/} != 1 ]] || break
         sleep 1
     done
+    # Verify the guest itself through the selected transport before the first write.
+    name=$(dadb --timeout 10 shell 'getprop ro.boot.qemu.avd_name') || return 2
+    [[ ${name%$'\r'} == "$AVD" ]] || return 2
     dadb shell 'setprop log.tag.adbd S' && dadb logcat -G 16M &&
         sdk_level=$(dadb shell 'getprop ro.build.version.sdk') &&
         sdk_fingerprint=$(dadb shell 'getprop ro.build.fingerprint') &&
@@ -1941,11 +1944,13 @@ run_remote() {
     # shellcheck disable=SC2029 # All interpolated arguments have fixed grammars.
     rsh 7200 "umask 077; cd ~/$REMOTE_DIR/runs/$RUN_ID/src && exec bash tools/emulator/run-device-gate.sh --launch $RUN_ID $IMAGE $SOURCE $TREE" \
         <"$LOCAL_TMP/control" >"$LOCAL_TMP/remote.log" 2>/dev/null {CONTROL_OUT}>&- &
-    local child=$!
+    local child=$! completed
     while :; do
         rc=0
-        wait "$child" || rc=$?
-        if [[ $INTERRUPTED == yes ]] && (( rc > 128 )) && alive "$child"; then continue; fi
+        wait -p completed "$child" || rc=$?
+        # On an interrupted wait Bash leaves completed unset. The job can
+        # already be gone when the trap returns, with its status still available.
+        if [[ ! -v completed ]] && (( rc > 128 )); then continue; fi
         break
     done
     exec {CONTROL_OUT}>&-

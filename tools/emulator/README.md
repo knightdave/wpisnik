@@ -31,8 +31,9 @@ refs do not affect either mode. The gate never edits the checkout to select a so
    emulator reaches them through `10.0.2.2`.
 4. Starts a foreground adb server on an exclusive loopback listener at 5037 and a fresh, headless
    `wpisnik-gate-<run-id>` AVD. Before changing the device, it verifies the AVD name, the emulator's console
-   and adb sockets, and the sole `emulator-5554` transport. Clients use that transport ID, not the reusable
-   serial, and hold the original listener open through each command. Loss of the server or transport fails
+   and adb sockets, and the sole `emulator-5554` transport. It reads `ro.boot.qemu.avd_name` through that
+   transport and requires the guest to report this run's AVD name before the first write. Clients use the
+   verified transport ID and hold the original listener open through each command. Loss of the server or transport fails
    the run; clients do not start a replacement. It quiets adbd before the first install. The run measures
    the APK bytes that were installed. A separate, unprivileged probe confirms that
    the check activity rejects unauthorized starts. For both builds it checks key generation and the Git flows,

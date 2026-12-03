@@ -691,6 +691,9 @@ elif args[0] == 'shell':
         remove('active')
         remove('stopped')
         print('12-03 14:15:16.000')
+    elif cmd == 'getprop ro.boot.qemu.avd_name' and serial == 'emulator-5554':
+        fault = (root / 'driver-fault').read_text().strip()
+        print('other-guest' if fault == 'foreign-guest' else (root / 'emulator.name').read_text().strip())
     elif cmd == 'getprop sys.boot_completed' and serial == 'emulator-5554':
         if (root / 'driver-fault').read_text().strip() == 'adb-replaced':
             pid = int((root / 'adb.ready').read_text())
@@ -2307,7 +2310,8 @@ selected = [*client, '-t', '73']
 assert all(c[:4] == client for c in adb[1:]), adb
 console = adb.index([*client, '-s', 'emulator-5554', 'emu', 'avd', 'name'])
 quiet = adb.index([*selected, 'shell', 'setprop log.tag.adbd S'])
-assert console < quiet < min(i for i, c in enumerate(adb) if c[6:7] == ['install'])
+identity = adb.index([*selected, 'shell', 'getprop ro.boot.qemu.avd_name'])
+assert console < identity < quiet < min(i for i, c in enumerate(adb) if c[6:7] == ['install'])
 assert all(c[:6] == selected for c in adb[quiet:]), adb
 fixed = {'SHA256SUMS', 'provenance.txt', 'summary.txt', 'status.txt', 'release-mapping.txt', 'sshd.log', 'http.log', 'servers-stop.txt', 'servers-stop.err'}
 assert fixed <= {p.name for p in evidence.iterdir()}
@@ -2404,6 +2408,34 @@ provenance_is 'OUTCOME=HARNESS_ERROR interrupted'
 
 # Cancellation after the remote stage begins its final cleanup is too late to
 # change its accepted result. The host status and imported outcome must agree.
+# The SSH child exits while Bash runs the interrupt trap, before wait returns.
+# Real child statuses, including a signal-shaped status, must survive that trap.
+# The sourced run_remote uses the local state and shell fakes below.
+# shellcheck disable=SC2034,SC2154,SC2329
+for remote_rc in 0 1 2 143; do
+    (
+        LOCAL_TMP=$(mktemp -d -- "$t/wait-exit.XXXXXX")
+        CONTROL_OUT='' INTERRUPTED=no STAGE_SENT=no SOURCE=$commit TREE=$tree
+        host_pid=$BASHPID
+        wait() { : >"$LOCAL_TMP/waiting"; builtin wait "$@"; }
+        rsh() {
+            local deadline=$((SECONDS + 5))
+            until [[ -f $LOCAL_TMP/waiting ]]; do
+                (( SECONDS < deadline )) || return 99
+                sleep .01
+            done
+            kill -TERM "$host_pid" || return 99
+            IFS= read -r -t 5 request && [[ $request == STOP ]] || return 99
+            return "$remote_rc"
+        }
+        # The child has a recorded exit by the time the interrupted wait resumes.
+        trap 'driver_interrupt; wait_gone 5 alive "$child" || exit 99' TERM
+        rc=0
+        run_remote >"$LOCAL_TMP/host.log" || rc=$?
+        [[ $rc == "$remote_rc" && $INTERRUPTED == yes ]]
+    ) || fail_case "remote-exit-during-trap-$remote_rc"
+done
+
 driver_case late-interrupt
 python3 - "$driver" "$t" <<'PY_LATE' || fail_case late-interrupt-verdict
 from pathlib import Path
@@ -2573,7 +2605,7 @@ with sp.Popen(['sleep', '120']) as victim:
         if victim.poll() is None:
             victim.terminate()
 PY_STALE
-for fault in foreign-avd adb-replaced; do
+for fault in foreign-avd foreign-guest adb-replaced; do
     driver_case "$fault"
     driver_run 2 --image newest
     cleaned
