@@ -410,7 +410,7 @@ internal class JGitPublisher(
             for (path in paths) {
                 val id = blobAt(reader, tree, path) ?: continue
                 blobs[path] = id
-                if (!reader.has(id, Constants.OBJ_BLOB)) missing += id
+                if (!repo.objectDatabase.has(id)) missing += id
             }
         }
         if (missing.isNotEmpty()) fetchMissingBlobs(missing)
@@ -562,7 +562,7 @@ private fun blobAt(reader: ObjectReader, tree: ObjectId, path: String): ObjectId
 
 private fun readBlob(reader: ObjectReader, path: String, id: ObjectId): ByteArray = try {
     val loader = reader.open(id, Constants.OBJ_BLOB)
-    if (!loader.isLarge) loader.bytes else loader.openStream().use { input ->
+    if (!loader.isLarge) loader.getBytes(Int.MAX_VALUE) else loader.openStream().use { input ->
         val size = input.size
         if (size !in 0..Int.MAX_VALUE.toLong()) throw LargeObjectException.ExceedsByteArrayLimit()
         val bytes = try {
