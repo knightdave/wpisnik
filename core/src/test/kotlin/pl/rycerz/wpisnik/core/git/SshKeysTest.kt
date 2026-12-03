@@ -57,6 +57,12 @@ class SshKeysTest {
         assertTrue(SshKeys.import("not a key".toByteArray(), null) === SshKeys.Imported.Unsupported)
     }
 
+    @Test fun keyResultsRedactTheirStringRepresentations() {
+        val sample = byteArrayOf(1, 2, 3)
+        assertEquals("Generated(<redacted>)", SshKeys.Generated(sample, "sample").toString())
+        assertEquals("Ok(<redacted>)", SshKeys.Imported.Ok(sample, "sample").toString())
+    }
+
     private fun twoFields(line: String): String = line.trim().split(" ").take(2).joinToString(" ")
 
     private fun writePrivateKey(name: String, bytes: ByteArray): File = tmp.newFile(name).apply {
