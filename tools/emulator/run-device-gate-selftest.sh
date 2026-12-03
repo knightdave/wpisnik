@@ -587,6 +587,8 @@ elif args[0] == 'shell':
         if exists('pid-offline'):
             offline()
         assert cmd == f'pidof {app}; echo pidof-exit=$?', cmd
+        if exists('slow-phase-pidof') and not exists('stopped'):
+            time.sleep(10)
         a = active()
         pid = phase_data(a, 'pid').strip()
         if pid and (not exists('stopped') or exists('survive-stop')):
@@ -603,7 +605,10 @@ elif args[0] == 'shell':
         assert (dev / 'fixtures' / nonce).is_dir(), nonce
         put('active.pending', json.dumps({'nonce': nonce, 'launched': time.monotonic()}))
         (dev / 'active.pending').rename(dev / 'active')
-        print('Status: ok')
+        time.sleep(float(read('launch-reply-delay', '0')))
+        if exists('launch-exit-error'):
+            offline()
+        print('Status: ' + read('launch-status', 'ok'))
     elif tokens[:6] == ['cmd', 'package', 'compile', '-m', 'speed', '-f']:
         assert len(tokens) == 7 and exists(tokens[6]), tokens
         print('Success')
@@ -928,6 +933,35 @@ new_phase good
 # Hold the next poll until the delayed START and DONE are both readable.
 expect_result first-start-after-deadline 2 'HARNESS_ERROR no-start' paused_poll_phase 15 2 debug run1 run
 expect_result late-start-raw-scan 0 PASS scan_log "$OUT/newest-debug-run1.txt" run "$RUN_ID-debug-run1"
+# Log events can arrive while am start -W still owes its acknowledgement.
+new_phase good
+printf '5' >"$dev/launch-reply-delay"
+expect_result timely-markers-before-launch-reply 0 PASS short_phase 4 3 debug run1 run
+new_phase good
+printf '5' >"$dev/launch-reply-delay"
+: >"$dev/late-first-start"
+expect_result late-start-before-launch-reply 2 'HARNESS_ERROR no-start' short_phase 12 2 debug run1 run
+new_phase late-done
+printf '6' >"$dev/launch-reply-delay"
+expect_timedout late-done-before-launch-reply 0 PASS short_phase 3 30
+new_phase partial
+: >"$dev/slow-phase-pidof"
+PATH=$t/timeout-bin:$PATH expect_timedout slow-phase-pid-query 2 'HARNESS_ERROR checks missing 1' short_phase 4 30
+python3 - "$t/timeout.calls" "$app" <<'PY_PID_BOUND' || fail_case phase-pid-query-bounds
+from pathlib import Path
+import sys
+calls = [block.splitlines() for block in Path(sys.argv[1]).read_text().split('\n---\n') if block]
+bounds = [int(call[2]) for call in calls if call[-1] == f'pidof {sys.argv[2]}; echo pidof-exit=$?']
+assert len(bounds) == 2 and 1 <= bounds[0] <= 4 and bounds[1] == 60, bounds
+PY_PID_BOUND
+new_phase good
+printf '3' >"$dev/launch-reply-delay"
+printf 'timeout' >"$dev/launch-status"
+expect_result markers-before-refused-launch 2 'HARNESS_ERROR launch' short_phase 10 5 debug run1 run
+new_phase good
+printf '3' >"$dev/launch-reply-delay"
+: >"$dev/launch-exit-error"
+expect_result markers-before-adb-failure 2 'HARNESS_ERROR adb' short_phase 10 5 debug run1 run
 new_phase good
 : >"$dev/slow-final-dump"
 expect_result completed-before-slow-dump 0 PASS short_phase 12 5 debug run1 run

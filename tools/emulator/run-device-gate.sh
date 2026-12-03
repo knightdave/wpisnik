@@ -175,7 +175,7 @@ uninstall_owned() {
 
 proc_pids() {
     local LC_ALL=C answer pids
-    answer=$(dadb shell 'pidof %s; echo pidof-exit=$?' "$(_gate_app)" 2>&1) || { _gate_harness adb; return; }
+    answer=$(dadb --timeout "${1:-60}" shell 'pidof %s; echo pidof-exit=$?' "$(_gate_app)" 2>&1) || { _gate_harness adb; return; }
     if [[ $answer == pidof-exit=1 ]]; then return 0; fi
     pids=${answer%$'\n'pidof-exit=0}
     if [[ $answer != "$pids" && $pids =~ ^[1-9][0-9]*(\ +[1-9][0-9]*)*$ ]]; then
@@ -345,11 +345,14 @@ else:
 _gate_stream() {
     local log=$1
     shift
-    (
-        bounded() { exec timeout -k 5 "$@"; }
-        dadb "$@"
-    ) >"$log" 2>"$log.err" &
-    stream=$!
+    # Open the log before returning so an immediate first poll can read it.
+    {
+        (
+            bounded() { exec timeout -k 5 "$@"; }
+            dadb "$@"
+        ) &
+        stream=$!
+    } >"$log" 2>"$log.err"
 }
 
 _gate_end_stream() {
@@ -393,16 +396,27 @@ _gate_status() {
 }
 
 _gate_launch_phase() {
-    local kind=$1 nonce=$2 extras
-    local -a values
+    local kind=$1 nonce=$2 response
+    shift 2
     if [[ $kind == keygen ]]; then
-        dadb shell 'am start -W -n pl.rycerz.wpisnik.devicetest/.CheckActivity --es phase %s --es nonce %s' "$kind" "$nonce"
+        response=$(dadb shell 'am start -W -n pl.rycerz.wpisnik.devicetest/.CheckActivity --es phase %s --es nonce %s' "$kind" "$nonce" 2>&1) || return 2
     else
-        extras=$(run_extras) || return 2
-        mapfile -t values <<<"$extras" || return 2
-        dadb shell 'am start -W -n pl.rycerz.wpisnik.devicetest/.CheckActivity --es phase %s --es nonce %s --es sshUrl %s --es httpUrl %s --es noFilterUrl %s --es httpUser %s --es httpPassword %s --es hostFp %s --ei posts %s --es caPem %s --es otherCaPem %s --es ppKey %s --es ppPub %s' \
-            "$kind" "$nonce" "${values[@]}"
+        response=$(dadb shell 'am start -W -n pl.rycerz.wpisnik.devicetest/.CheckActivity --es phase %s --es nonce %s --es sshUrl %s --es httpUrl %s --es noFilterUrl %s --es httpUser %s --es httpPassword %s --es hostFp %s --ei posts %s --es caPem %s --es otherCaPem %s --es ppKey %s --es ppPub %s' \
+            "$kind" "$nonce" "$@" 2>&1) || return 2
     fi
+    grep -Fxq 'Status: ok' <<<"$response"
+}
+
+_gate_wait_launch() {
+    local rc=0
+    [[ -n $launch_pid ]] || return 0
+    wait "$launch_pid" || rc=$?
+    launch_pid=''
+    case $rc in
+        0) launch_status=ok ;;
+        1) _gate_harness launch; return ;;
+        *) _gate_harness adb; return ;;
+    esac
 }
 
 # Fixed phase and no-START limits. The selftest redefines this private helper
@@ -419,7 +433,8 @@ _gate_phase() {
     local build=$1 label=$2 kind=$3 nonce=$RUN_ID-$1-$2 limits limit start_limit t0 listing uid crash cursor response
     local deadline start_deadline tag_state saw_done starts pids failure='' stop_rc=0 log_rc=0 pid_log_rc=0
     local dump_state dump_pid final_state final_pid final_done final_starts final_tag=$OUT/.tag-$label.final.txt
-    local observed_pid missed_start=no
+    local observed_pid missed_start=no launch_epoch remaining extras
+    local -a values=()
     local path=$OUT/$IMAGE-$build-$label
     limits=$(_gate_phase_limits "$kind") || { _gate_harness phase; return; }
     read -r limit start_limit <<<"$limits"
@@ -429,13 +444,25 @@ _gate_phase() {
         return
     fi
     stream_log=$OUT/.tag-$label.txt
-    _gate_stream "$stream_log" --timeout "$((limit + 30))" logcat -v threadtime -T "$t0" -s WpisnikCheck:I
     launch_status=failed
-    response=$(_gate_launch_phase "$kind" "$nonce" 2>&1) || { _gate_harness adb; return; }
-    grep -Fxq 'Status: ok' <<<"$response" || { _gate_harness launch; return; }
-    launch_status=ok
-    deadline=$((SECONDS + limit)) start_deadline=$((SECONDS + start_limit))
+    if [[ $kind == run ]]; then
+        if ! extras=$(run_extras) || ! mapfile -t values <<<"$extras"; then
+            _gate_harness adb
+            return
+        fi
+    fi
+    # Poll from dispatch. The activity can emit START and DONE while adb is
+    # still waiting for the launch acknowledgement.
+    launch_epoch=$SECONDS
+    deadline=$((launch_epoch + limit)) start_deadline=$((launch_epoch + start_limit))
+    _gate_stream "$stream_log" --timeout "$((limit + 30))" logcat -v threadtime -T "$t0" -s WpisnikCheck:I ||
+        { _gate_harness evidence; return; }
+    _gate_launch_phase "$kind" "$nonce" "${values[@]}" &
+    launch_pid=$!
     while :; do
+        if [[ -n $launch_pid ]] && ! alive "$launch_pid"; then
+            _gate_wait_launch || return $?
+        fi
         if ! tag_state=$(_gate_tag_state "$stream_log" "$kind" "$nonce") || ! alive "$stream"; then
             failure=adb
             break
@@ -452,8 +479,12 @@ _gate_phase() {
         if (( SECONDS >= deadline )); then phase_timeout=yes; break; fi
         if [[ $phase_pid != - ]]; then
             if [[ $saw_done == yes ]]; then break; fi
-            pids=$(proc_pids) || failure=adb
-            if (( SECONDS >= deadline )); then phase_timeout=yes; break; fi
+            # A slow pidof must also fit inside the remaining phase time.
+            remaining=$((deadline - SECONDS))
+            if (( remaining <= 0 )); then phase_timeout=yes; break; fi
+            if (( remaining > 60 )); then remaining=60; fi
+            pids=$(proc_pids "$remaining") || failure=adb
+            if (( SECONDS >= deadline )); then failure=''; phase_timeout=yes; break; fi
             if [[ -n $failure || " $pids " != *" $phase_pid "* ]]; then break; fi
         fi
         sleep 1
@@ -461,6 +492,7 @@ _gate_phase() {
     # The post-stop snapshot owns the remaining START check. Reap the live
     # reader now so its watchdog cannot expire during a valid final dump.
     _gate_end_stream || failure=adb
+    _gate_wait_launch || return $?
     if [[ $phase_pid == - ]]; then
         [[ -z $failure ]] || { _gate_harness "$failure"; return; }
         if ! crash=$(_gate_crash_read "$t0" "$uid" "$cursor"); then
@@ -519,8 +551,9 @@ _gate_phase() {
 
 phase() (
     local rc=0 result='' launch_status=- phase_pid=- phase_timeout=no logs_status=- scan_status=-
-    local stream='' stream_log=''
-    trap 'if [[ -n $stream ]]; then _gate_end_stream || true; fi' EXIT
+    local stream='' stream_log='' launch_pid=''
+    trap 'if [[ -n $stream ]]; then _gate_end_stream || true; fi
+          if [[ -n $launch_pid ]]; then wait "$launch_pid" || true; fi' EXIT
     # Run in this subshell (not a command substitution) so we can reap our child
     # and keep the separate status fields even when a phase fails.
     _gate_phase "$1" "$2" "$3" >"$OUT/.phase-result" || rc=$?
