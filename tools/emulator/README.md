@@ -29,16 +29,22 @@ refs do not affect either mode. The gate never edits the checkout to select a so
    the `devicetest` release mapping. It refuses to share adb or emulator ports, records the listeners, and starts
    its own SSH and HTTPS Git fixtures on two free ports in 18700-18739. Fixtures only listen on loopback; the
    emulator reaches them through `10.0.2.2`.
-4. Starts a private adb server on 5037 and a fresh, headless `wpisnik-gate-<run-id>` AVD. It waits for the single
-   device `emulator-5554` to boot, quiets adbd before the first install, and uses the serial on all device
-   operations. The run measures the APK bytes that were installed. A separate, unprivileged probe confirms that
+4. Starts a foreground adb server on an exclusive loopback listener at 5037 and a fresh, headless
+   `wpisnik-gate-<run-id>` AVD. Before changing the device, it verifies the AVD name, the emulator's console
+   and adb sockets, and the sole `emulator-5554` transport. Clients use that transport ID, not the reusable
+   serial, and hold the original listener open through each command. Loss of the server or transport fails
+   the run; clients do not start a replacement. It quiets adbd before the first install. The run measures
+   the APK bytes that were installed. A separate, unprivileged probe confirms that
    the check activity rejects unauthorized starts. For both builds it checks key generation and the Git flows,
    then repeats the checks with a fresh key after ahead-of-time compilation. The log scanner attributes START,
    CHECK and DONE records, crashes and linkage and non-SDK diagnostics to the intended phase. No global logcat
    clear or shared device is used.
 5. On exit, including a handled interrupt, stops the emulator, adb and fixture processes it owns, deletes its
    AVD and checks listeners. The remote stage sends a heartbeat every five seconds and stops if the controlling
-   connection goes away. Once the writers are gone it stages only the evidence files, redacts the known fixture
+   connection goes away. Linux subreapers contain the build, fixture starter, scenario and other workers even
+   when a child changes process group. Fixture services remain available until their normal stop. Signals use
+   pidfds with verified identities; a missing reap record prevents full export and keeps the run and its lock.
+   Once the writers are gone it stages only the evidence files, redacts the known fixture
    secret values and creates a checksum manifest. The build host verifies the copy and independently checks the
    processes, AVD and listeners. It removes only the directory with this run's marker, and releases only this
    run's lock, after the evidence and cleanup checks pass. If a copy is lost, the build host imports a short
@@ -79,7 +85,8 @@ A final `STOPPED fixture` line means the fixture processes and listeners were ch
 visibility into unrelated processes. The accompanying diagnostic records that scope. A failed run can have only
 `provenance.txt` and its checksum. Private fixture state, raw files outside the allowlist and APKs are not copied
 back as evidence. Run the offline script tests with `bash tools/emulator/run-device-gate-selftest.sh` inside the
-project's dev shell; the driver checks use a synthetic checkout, remote and device.
+project's dev shell. They require Linux user and network namespaces for isolated loopback sockets and use a
+synthetic checkout, remote and device.
 
 ## Cleaning up by hand
 
@@ -87,14 +94,16 @@ A lock left by a dead run is never stolen. On `wpisnik-emulator`, read `~/tmp/wp
 against `runs/<run-id>/.wpisnik-run`. Check for processes before doing anything to the directory or lock:
 
 ```sh
-ssh wpisnik-emulator "pgrep -u \$(id -u) -af -- '[-]avd wpisnik-gate-|run-device-gate[.]sh --(remote|in-shell)|adb -P 503[7] nodaemon'"
+ssh wpisnik-emulator "pgrep -u \$(id -u) -af -- '[-]avd wpisnik-gate-|run-device-gate[.]sh --(remote|in-shell)|gate-process[.]py run|adb (-P 503[7]|-L acceptfd:[0-9]+) nodaemon'"
 ```
 
 For a kept fixture, use the retained source in that run to run `tools/emulator/git-servers.sh stop "$S"`, with `S`
 set to the absolute `~/tmp/wpisnik-gate/runs/<run-id>/servers` path. Use the run's `.#emulator` shell and private
 `ANDROID_AVD_HOME` (`runs/<run-id>/avd`) for `avdmanager delete avd -n wpisnik-gate-<run-id>` if needed. Verify the
 fixture process trees and both fixture listeners are gone, and inspect any remaining processes or ports rather
-than terminating another user's adb server or AVD. Preserve needed evidence before removing the directory.
+than terminating another user's adb server or AVD. The private `out/.scopes/` records identify the original
+supervisors and their leaders by PID and start time; do not treat recorded PID numbers as current identities.
+Preserve needed evidence before removing the directory.
 Remove a `STALE-RUN` or kept directory by hand only after checking no process of that run is alive. Only when
 there is no live run and you have verified that the lock still belongs to the dead run, remove its `owner` file
 and then the empty `~/tmp/wpisnik-gate/.state/lock.d` directory. Do not remove the lock of a live run.
