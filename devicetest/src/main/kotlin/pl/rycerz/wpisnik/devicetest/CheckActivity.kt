@@ -4,9 +4,14 @@ import android.app.Activity
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.Process
 import android.os.StrictMode
 import android.util.Log
+import android.view.View
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import java.io.File
@@ -17,77 +22,171 @@ import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.util.Base64
+import java.util.UUID
+import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit.SECONDS
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 import pl.rycerz.wpisnik.core.git.SshKeys
+import pl.rycerz.wpisnik.devicetest.GateLifecycle.Admission
 
 private const val TAG = "WpisnikCheck"
+private const val LAUNCH_TAG = "WpisnikLaunch"
+private const val OWNER_STATE = "gateOwnerId"
+private const val WARM_REFUSED_STATE = "gateWarmRefused"
 private val logToken = Regex("[0-9A-Za-z-]{1,64}")
 
 class CheckActivity : Activity() {
+    private lateinit var output: TextView
+    private lateinit var notice: TextView
+    private var ownsView = false
+    private var warmRefused = false
+    private val render: (String) -> Unit = { output.text = it }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        System.setProperty("user.home", File(filesDir, "home").apply { mkdirs() }.path)
-        val listener = Executors.newSingleThreadExecutor()
-        val previousPolicy = StrictMode.getVmPolicy()
-        val nonSdk = AtomicInteger()
-        val launch = intent
+        val admission = GateProcess.lifecycle.onCreate(
+            restoring = savedInstanceState != null,
+            savedOwnerId = savedInstanceState?.getString(OWNER_STATE),
+        )
+        ownsView = admission == Admission.START || admission == Admission.REATTACH
+        output = TextView(this)
+        notice = TextView(this).apply { visibility = View.GONE }
+        val scroll = ScrollView(this).apply { addView(output) }
+        setContentView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(notice)
+            addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        })
+        when (admission) {
+            Admission.START -> GateProcess.start(filesDir, intent)
+            Admission.REATTACH -> if (savedInstanceState?.getBoolean(WARM_REFUSED_STATE) == true) {
+                showRefusal(Admission.REFUSE_WARM, report = false)
+            }
+            else -> showRefusal(admission)
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (ownsView) GateProcess.lifecycle.attach(render)
+    }
+
+    override fun onStop() {
+        if (ownsView) GateProcess.lifecycle.detach(render)
+        super.onStop()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (ownsView) outState.putString(OWNER_STATE, GateProcess.lifecycle.ownerId)
+        outState.putBoolean(WARM_REFUSED_STATE, warmRefused)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        showRefusal(GateProcess.lifecycle.onNewIntent())
+    }
+
+    private fun showRefusal(admission: Admission, report: Boolean = true) {
+        warmRefused = admission == Admission.REFUSE_WARM
+        val message = if (warmRefused) "Warm launch refused; force-stop before starting a phase."
+            else "Restoration refused; no matching phase in this process. Force-stop before starting a phase."
+        // These are not new phases; never emit START, DONE, or other check records for them.
+        if (report) Log.w(LAUNCH_TAG, message)
+        notice.text = if (ownsView) "$message\nOutput below is from the original launch." else message
+        notice.visibility = View.VISIBLE
+    }
+}
+
+private object GateProcess {
+    private val main = Handler(Looper.getMainLooper())
+    val lifecycle = GateLifecycle(
+        ownerId = UUID.randomUUID().toString(),
+        postRefresh = { refresh -> main.postDelayed({ refresh() }, 16) },
+        emit = { Log.i(TAG, it) },
+    )
+
+    fun start(filesDir: File, intent: Intent) {
+        val launch = Intent(intent)
+        thread(name = "wpisnik-check") { GateWorker(filesDir).run(launch) }
+    }
+}
+
+private class GateVmListener(private val log: CheckLog) : AutoCloseable {
+    private val previousPolicy = StrictMode.getVmPolicy()
+    private val executor = Executors.newSingleThreadExecutor()
+    private val callbackFailure = AtomicReference<Throwable?>()
+    val nonSdk = AtomicInteger()
+
+    fun install() {
+        val ingress = Executor { callback ->
+            synchronized(executor) {
+                // A StrictMode call already in flight can hold the old executor after restore.
+                if (!executor.isShutdown) executor.execute {
+                    try {
+                        callback.run()
+                    } catch (failure: Throwable) {
+                        // Report via the phase worker so DONE cannot race a listener crash.
+                        callbackFailure.compareAndSet(null, failure)
+                    }
+                }
+            }
+        }
+        StrictMode.setVmPolicy(StrictMode.VmPolicy.Builder()
+            .detectNonSdkApiUsage()
+            .penaltyListener(ingress) { violation ->
+                nonSdk.incrementAndGet()
+                log.line("WPISNIK-NONSDK ${violation.message.orEmpty()}")
+            }
+            .build())
+    }
+
+    // Only the worker closes: once before check 17, or via use on any other exit path.
+    override fun close() {
+        if (executor.isShutdown) return
+        try {
+            try {
+                StrictMode.setVmPolicy(previousPolicy)
+            } finally {
+                synchronized(executor) { executor.shutdown() }
+            }
+            // All admitted callbacks finish before check 17 or DONE. Neither the ingress
+            // lock nor the transcript lock is held while waiting for the listener thread.
+            check(executor.awaitTermination(10, SECONDS)) { "StrictMode listener did not drain" }
+            callbackFailure.get()?.let { throw it }
+        } finally {
+            if (!executor.isTerminated) executor.shutdownNow()
+        }
+    }
+}
+
+private class GateWorker(private val filesDir: File) {
+    fun run(launch: Intent) {
         val phase = launch.getStringExtra("phase")?.let { it.takeIf(logToken::matches) ?: "invalid" } ?: "missing"
         val nonce = launch.getStringExtra("nonce")?.takeIf(logToken::matches) ?: "invalid"
-        lateinit var output: TextView
-        val log = CheckLog { line ->
-            Log.i(TAG, line)
-            runOnUiThread { output.append("$line\n") }
-        }
-        // If setting up the view triggers a violation, its listener must wait for START.
-        synchronized(log) {
-            StrictMode.setVmPolicy(StrictMode.VmPolicy.Builder()
-                .detectNonSdkApiUsage()
-                .penaltyListener(listener) { violation ->
-                    synchronized(log) {
-                        log.line("WPISNIK-NONSDK ${violation.message.orEmpty().replace('\n', ' ')}")
-                        nonSdk.incrementAndGet()
-                    }
+        val log = CheckLog(GateProcess.lifecycle::line)
+        log.line("WPISNIK-START $phase pid=${Process.myPid()} nonce=$nonce")
+        System.setProperty("user.home", File(filesDir, "home").apply { mkdirs() }.path)
+        val completed = GateVmListener(log).use { listener ->
+            listener.install()
+            when (phase) {
+                "keygen" -> {
+                    keygen(log)
+                    true
                 }
-                .build())
-            output = TextView(this)
-            setContentView(ScrollView(this).apply { addView(output) })
-            log.line("WPISNIK-START $phase pid=${Process.myPid()} nonce=$nonce")
-        }
-
-        // The driver force-stops the process between phases. Keep the work and listener on
-        // different threads so that waiting for the listener's barrier cannot deadlock.
-        thread(name = "wpisnik-check") {
-            fun drainListener() {
-                StrictMode.setVmPolicy(previousPolicy)
-                listener.submit {}.get(10, SECONDS)
-            }
-            try {
-                val completed = when (phase) {
-                    "keygen" -> {
-                        keygen(log)
-                        drainListener()
-                        true
-                    }
-                    "run" -> runGate(launch, log, nonSdk, ::drainListener)
-                    else -> {
-                        log.line("WPISNIK-CHECK 0 FAIL phase: unknown phase $phase")
-                        false
-                    }
+                "run" -> runGate(launch, log, listener.nonSdk, listener::close)
+                else -> {
+                    log.line("WPISNIK-CHECK 0 FAIL phase: unknown phase $phase")
+                    false
                 }
-                if (completed) {
-                    log.done()
-                } else {
-                    drainListener()
-                    log.line("WPISNIK-DONE 0/1")
-                }
-            } finally {
-                StrictMode.setVmPolicy(previousPolicy)
-                listener.shutdown()
             }
         }
+        // Only expected outcomes reach here, after the listener has stopped. Unexpected
+        // failures escape with their crash diagnostics, not a possibly successful DONE.
+        if (completed) log.done() else log.line("WPISNIK-DONE 0/1")
     }
 
     private fun keygen(log: CheckLog) {
@@ -130,8 +229,8 @@ class CheckActivity : Activity() {
             "loaded and imported stored SSH key"
         }
         DeviceChecks.runShared(log, config, key, work)
+        drainListener()
         log.check(DeviceChecks.RUN_TOTAL, "no-non-sdk-api") {
-            drainListener()
             val violations = nonSdk.get()
             check(violations == 0) { "$violations non-SDK API violations" }
             "no non-SDK API violations"
