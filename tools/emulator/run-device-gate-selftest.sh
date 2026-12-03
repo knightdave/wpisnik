@@ -1600,7 +1600,8 @@ import_cases() {
         # shellcheck disable=SC2329 # import_evidence calls mv indirectly.
         mv() {
             command mv "$@" || return
-            if ! mkdir "$WPISNIK_EVIDENCE/.incoming-$run" 2>/dev/null; then
+            local reservation=$WPISNIK_EVIDENCE/.incoming-$run
+            if [[ -d $reservation && ! -L $reservation ]]; then
                 : >"$OUT/reserved-at-publication"
             fi
             kill -TERM "$BASHPID"
