@@ -16,10 +16,15 @@ outcome_exit() {
 # Both entry points share one reader and the same record grammar. Redirect the
 # file onto stdin so even a path that looks like an awk option or assignment is data.
 _scan_threadtime() {
-    local log=$1 mode=$2 phase=${3-} nonce=${4-} names=${5-}
-    if [[ ! -f $log || ! -r $log ]]; then
+    local log=$1 mode=$2 phase=${3-} nonce=${4-} names=${5-} input_error=''
+    if [[ ! -f $log ]]; then
+        input_error=no-log
+    elif [[ ! -r $log ]]; then
+        input_error='read'
+    fi
+    if [[ -n $input_error ]]; then
         [[ $mode == scan ]] || return 1
-        printf '%s\n' 'HARNESS_ERROR no-log'
+        printf 'HARNESS_ERROR %s\n' "$input_error"
         return
     fi
     LC_ALL=C WPISNIK_SCAN_NONCE=$nonce awk -v mode="$mode" -v phase="$phase" -v names="$names" '
@@ -184,7 +189,9 @@ scan_log() {
     outcome_exit "$result"
 }
 
-if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+# A top-level return is legal when sourced, regardless of the caller's $0.
+# Probe in a subshell so the caller keeps control.
+if ! (return 0 2>/dev/null); then
     set -euo pipefail
 elif [[ ${WPISNIK_SCAN_LIB:-0} == 1 ]]; then
     return 0

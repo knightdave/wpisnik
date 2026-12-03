@@ -211,6 +211,13 @@ expect_scan empty 2 'HARNESS_ERROR no-log' "$t/empty"
 printf '%s\n' '--------- beginning of main' 'FATAL EXCEPTION: not a threadtime record' >"$t/no-records"
 expect_scan no-records 2 'HARNESS_ERROR no-log' "$t/no-records"
 expect_scan missing-log 2 'HARNESS_ERROR no-log' "$t/missing-log"
+cp "$t/run" "$t/unreadable"
+chmod 000 "$t/unreadable"
+# A privileged caller may still have read access.
+if [[ ! -r $t/unreadable ]]; then
+    expect_scan unreadable-log 2 'HARNESS_ERROR read' "$t/unreadable"
+    expect_result helper-unreadable 1 '' pubkey_from_log "$t/unreadable"
+fi
 finish_check
 
 check=10
@@ -228,15 +235,17 @@ with_broken_parser() (
 )
 expect_result broken-parser 2 'HARNESS_ERROR parser' with_broken_parser "$t/run" run "$nonce"
 # shellcheck disable=SC2016 # the child shell expands its own variables
-expect_result source-only 0 sourced bash -c '
+source_test='
     before=$(set -o)
     traps=$(trap -p)
     cwd=$PWD home=$HOME
     # Nonempty positional args: sourcing must not dispatch the CLI or exit.
-    WPISNIK_SCAN_LIB=1 source "$1" missing run nonce
+    WPISNIK_SCAN_LIB=1 source "${1:-$0}" missing run nonce
     [[ $(set -o) == "$before" && $(trap -p) == "$traps" && $PWD == "$cwd" && $HOME == "$home" ]] &&
         declare -F pubkey_from_log outcome_exit >/dev/null && printf "sourced\n"
-' bash "$scanner"
+'
+expect_result source-only 0 sourced bash -c "$source_test" bash "$scanner"
+expect_result source-as-zero 0 sourced bash -c "$source_test" "$scanner"
 finish_check
 
 exit "$failed"
