@@ -19,13 +19,16 @@ class ClasspathTest {
     @Test fun testJvmHasAPrivateHomeAndTempInTheBuildDirectory() {
         val home = File(System.getProperty("user.home")); val tmp = File(System.getProperty("java.io.tmpdir"))
         assertTrue(home.path, home.isAbsolute && home.name == "home" && home.isDirectory)
-        assertEquals(home.parentFile, tmp.parentFile)
+        assertEquals(File(home.parentFile, "tmp"), tmp)
+        assertTrue(tmp.path, tmp.isDirectory)
         val root = home.parentFile
         assertEquals("wpisnik-test", root.parentFile.name)
         assertEquals(File("build").absoluteFile, root.parentFile.parentFile)
         assertTrue(root.name, root.name.matches(Regex("core-test-\\d+")))
         assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(root.toPath())))
         assertEquals(setOf("PATH", "HOME", "LC_ALL", "TZ"), System.getenv().keys)
-        assertEquals(home.path, System.getenv("HOME")); assertEquals("C", System.getenv("LC_ALL"))
+        assertEquals(home.path, System.getenv("HOME"))
+        assertEquals("C", System.getenv("LC_ALL"))
+        assertEquals("UTC", System.getenv("TZ"))
     }
 }
