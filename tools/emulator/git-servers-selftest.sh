@@ -31,10 +31,18 @@ report_stop() {
     tail -n 1 -- "$output" | cmp -s - <(printf '%s\n' STOPPED) ||
         tail -n 1 -- "$output" | cmp -s - <(printf '%s\n' 'STOPPED fixture')
 }
+# A directory without a forwarded marker may still contain the only copy of a
+# stop diagnostic. EXIT retries allocate their own directories.
+start_stop_attempt() {
+    stop_attempt=$(mktemp -d "$t/stop-${1##*/}.XXXXXX")
+}
 stop_fixture() {
     local rc=0
-    bash "$servers" stop "$1" >"$t/stop.out" || rc=$?
-    report_stop "$1" "$rc" "$t/stop.out"
+    start_stop_attempt "$1" || return 1
+    bash "$servers" stop "$1" >"$stop_attempt/stdout" || rc=$?
+    printf '%s\n' "$rc" >"$stop_attempt/status" || return 1
+    report_stop "$1" "$rc" "$stop_attempt/stdout" || return 1
+    touch "$stop_attempt/forwarded"
 }
 # Only signal the exact process the selftest recorded, including during an EXIT trap.
 signal_record() {
@@ -53,7 +61,7 @@ except (ProcessLookupError, FileNotFoundError):
 PY
 }
 cleanup() {
-    local rc=$? result=0 state record
+    local rc=$? result=0 state record attempt
     trap - EXIT ERR INT TERM HUP
     set +e
     for record in "${frozen[@]}"; do signal_record CONT "$record" || result=1; done
@@ -64,6 +72,12 @@ cleanup() {
         stop_fixture "$state" || result=1
     done
     for record in "${helpers[@]}"; do await_helper "$record" || result=1; done
+    for attempt in "$t"/stop-*; do
+        if [[ -d $attempt && ! -f $attempt/forwarded ]]; then
+            printf 'Retained stop evidence: %s\n' "$attempt" >&2
+            result=1
+        fi
+    done
     if (( result == 0 )); then
         find "$t" -depth ! -type d -delete && find "$t" -depth -type d -delete || result=1
     fi
@@ -464,7 +478,7 @@ stop_fixture "$state"
 baseline_status=0
 grep -Fxq "$preexisting_record" "$state/proc-baseline" || baseline_status=$?
 if [[ $baseline_status == 0 ]]; then
-    tail -n 1 "$t/stop.out" | cmp -s - <(printf '%s\n' 'STOPPED fixture')
+    tail -n 1 "$stop_attempt/stdout" | cmp -s - <(printf '%s\n' 'STOPPED fixture')
     spawn_unreadable "$t/unreadable-new"
     fail_status 1 bash "$servers" stop "$state" >"$t/out"
     grep -Fxq "LEFT process $unreadable: cwd unreadable" "$t/out"
@@ -502,12 +516,12 @@ read -r _ ticks <"$state/pids/sshd"
 if [[ "$foreign $ticks" == "${helpers[-1]}" ]]; then ticks=0; fi
 printf '%s %s\n' "$foreign" "$ticks" >"$state/pids/sshd"
 stop_fixture "$state"
-grep -qx 'STALE sshd' "$t/stop.out"
+grep -qx 'STALE sshd' "$stop_attempt/stdout"
 alive "$foreign"
 # Even a matching start time cannot make an unrelated process a supervisor.
 printf '%s\n' "${helpers[-1]}" >"$state/pids/sshd"
 stop_fixture "$state"
-grep -qx 'STALE sshd' "$t/stop.out"
+grep -qx 'STALE sshd' "$stop_attempt/stdout"
 alive "$foreign"
 mkdir -p "$t/unmarked/pids"
 printf '%s\n' "${helpers[-1]}" >"$t/unmarked/pids/sshd"
@@ -563,8 +577,10 @@ ssh_client=$!; remember "$ssh_client"
 ssh_client_record=${helpers[-1]}
 flush_received() { local last; last=$(tail -c 4 "$t/adv" 2>/dev/null) && [[ $last == 0000 ]]; }
 wait_until flush_received
+start_stop_attempt "$s1"
+live_attempt=$stop_attempt
 live_rc=0
-python3 -I - "$CA_PEM" "$HTTP_PASSWORD_FILE" "$http_port" "$s1" "$servers" "$supervisor_code" "$t" "$ssh_client_record" <<'PY' || live_rc=$?
+python3 -I - "$CA_PEM" "$HTTP_PASSWORD_FILE" "$http_port" "$s1" "$servers" "$supervisor_code" "$live_attempt" "$ssh_client_record" <<'PY' || live_rc=$?
 import base64, runpy, socket, ssl, subprocess, sys, time
 from pathlib import Path
 
@@ -626,7 +642,7 @@ with ctx.wrap_socket(socket.create_connection(('127.0.0.1', int(port)), timeout=
 
     # One budget covers stop itself and both existing connections closing.
     deadline = time.monotonic() + 10
-    with (temp / 'live-stop.out').open('wb') as transcript:
+    with (temp / 'stdout').open('wb') as transcript:
         stop = subprocess.Popen(['bash', servers, 'stop', state_dir], stdout=transcript)
     try:
         tls.settimeout(remaining(deadline))
@@ -644,18 +660,19 @@ with ctx.wrap_socket(socket.create_connection(('127.0.0.1', int(port)), timeout=
             # verifies the fixture supervisors before it may remove their state.
             stop.kill()
             stop.wait(timeout=2)
-        (temp / 'live-stop.status').write_text(str(stop.returncode))
+        (temp / 'status').write_text(str(stop.returncode))
     for pid, start in records:
         assert proc['gone'](pid, start), f'fixture process still live: {pid}'
 PY
-if [[ -f $t/live-stop.out ]]; then
+if [[ -f $live_attempt/stdout ]]; then
     live_status=unknown
-    if [[ -f $t/live-stop.status ]]; then live_status=$(<"$t/live-stop.status"); fi
-    report_stop "$s1" "$live_status" "$t/live-stop.out"
+    if [[ -f $live_attempt/status ]]; then live_status=$(<"$live_attempt/status"); fi
+    report_stop "$s1" "$live_status" "$live_attempt/stdout"
 else
     false
 fi
 [[ $live_rc == 0 ]]
+touch "$live_attempt/forwarded"
 verify_reaped "$s1" sshd http
 signal_record TERM "$keeper_record"
 empty_port "$ssh_port"
