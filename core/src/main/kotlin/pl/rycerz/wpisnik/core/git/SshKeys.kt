@@ -1,0 +1,100 @@
+package pl.rycerz.wpisnik.core.git
+
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.StreamCorruptedException
+import java.security.KeyPair
+import javax.crypto.AEADBadTagException
+import org.apache.sshd.common.NamedResource
+import org.apache.sshd.common.config.keys.FilePasswordProvider
+import org.apache.sshd.common.config.keys.FilePasswordProvider.ResourceDecodeResult
+import org.apache.sshd.common.config.keys.KeyUtils
+import org.apache.sshd.common.config.keys.PublicKeyEntry
+import org.apache.sshd.common.config.keys.loader.openssh.OpenSSHKeyPairResourceParser
+import org.apache.sshd.common.config.keys.writer.openssh.OpenSSHKeyPairResourceWriter
+import org.apache.sshd.common.digest.BuiltinDigests
+import org.apache.sshd.common.keyprovider.KeyPairProvider
+import org.apache.sshd.common.session.SessionContext
+
+object SshKeys {
+    data class Generated(val privateKey: ByteArray, val publicLine: String)
+
+    sealed interface Imported {
+        data class Ok(val privateKey: ByteArray, val publicLine: String) : Imported
+        data object NeedsPassphrase : Imported
+        data object WrongPassphrase : Imported
+        data object Unsupported : Imported
+    }
+
+    private val openSshMarker = "-----BEGIN OPENSSH PRIVATE KEY-----".toByteArray()
+
+    fun generateEd25519(comment: String): Generated {
+        val pair = KeyUtils.generateKeyPair(KeyPairProvider.SSH_ED25519, 256)
+        return Generated(writeUnencrypted(pair, comment), PublicKeyEntry.toString(pair.public) + " " + comment)
+    }
+
+    fun import(keyFile: ByteArray, passphrase: CharArray?): Imported {
+        if (!keyFile.hasOpenSshMarker()) return Imported.Unsupported
+
+        return try {
+            val provider = OpenSshPasswordProvider(passphrase)
+            val pairs = keyFile.inputStream().use { stream ->
+                OpenSSHKeyPairResourceParser.INSTANCE.loadKeyPairs(null, NamedResource.ofName("imported"), provider, stream)
+            }
+            val pair = pairs.singleOrNull() ?: return Imported.Unsupported
+            Imported.Ok(writeUnencrypted(pair, ""), PublicKeyEntry.toString(pair.public))
+        } catch (_: NeedsPassphraseSignal) {
+            Imported.NeedsPassphrase
+        } catch (_: WrongPassphraseSignal) {
+            Imported.WrongPassphrase
+        } catch (_: Exception) {
+            Imported.Unsupported
+        }
+    }
+
+    fun fingerprint(publicLine: String): String {
+        val key = PublicKeyEntry.parsePublicKeyEntry(publicLine).resolvePublicKey(null, null, null)
+        return KeyUtils.getFingerPrint(BuiltinDigests.sha256, key)
+    }
+
+    private fun writeUnencrypted(pair: KeyPair, comment: String): ByteArray {
+        val out = ByteArrayOutputStream()
+        OpenSSHKeyPairResourceWriter.INSTANCE.writePrivateKey(pair, comment, null, out)
+        return out.toByteArray()
+    }
+
+    private fun ByteArray.hasOpenSshMarker(): Boolean {
+        // Scan the bytes rather than making an immutable String of the key file.
+        for (start in 0..(size - openSshMarker.size)) {
+            if (openSshMarker.indices.all { this[start + it] == openSshMarker[it] }) return true
+        }
+        return false
+    }
+
+    private class OpenSshPasswordProvider(private val passphrase: CharArray?) : FilePasswordProvider {
+        // sshd asks only for encrypted keys. Never give it a null provider or empty password:
+        // both would reach FailedLoginException, which Android does not have.
+        override fun getPassword(session: SessionContext?, resourceKey: NamedResource?, retryIndex: Int): String =
+            passphrase?.takeIf { it.isNotEmpty() }?.concatToString() ?: throw NeedsPassphraseSignal()
+
+        override fun handleDecodeAttemptResult(
+            session: SessionContext?,
+            resourceKey: NamedResource?,
+            retryIndex: Int,
+            password: String?,
+            err: Exception?,
+        ): ResourceDecodeResult {
+            // Recognize a checkint mismatch only during encrypted decoding. An unencrypted
+            // key with mismatched checkints is malformed, not a bad passphrase.
+            if (err is AEADBadTagException ||
+                (err is StreamCorruptedException && err.message?.startsWith("Mismatched private key check values") == true)
+            ) {
+                throw WrongPassphraseSignal()
+            }
+            return ResourceDecodeResult.TERMINATE
+        }
+    }
+
+    private class NeedsPassphraseSignal : IOException()
+    private class WrongPassphraseSignal : IOException()
+}
