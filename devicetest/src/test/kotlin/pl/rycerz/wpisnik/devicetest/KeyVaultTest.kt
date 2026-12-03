@@ -3,6 +3,7 @@ package pl.rycerz.wpisnik.devicetest
 import java.io.File
 import javax.crypto.KeyGenerator
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -27,6 +28,22 @@ class KeyVaultTest {
         assertTrue(KeyVault(file) { aes }.store(secret))
         assertFalse(first.copyOf(12).contentEquals(file.readBytes().copyOf(12)))
         assertArrayEquals(secret, KeyVault(file) { aes }.load())
+    }
+
+    @Test fun failedStoresPreserveExistingDataAndCleanUpStaging() {
+        val file = File(tmp.root, "ssh-key.enc")
+        val key = "stored".toByteArray()
+        val vault = KeyVault(file) { aes }
+        assertTrue(vault.store(key))
+        val failedKey = KeyVault(file) { throw java.security.KeyStoreException() }
+        assertFalse(failedKey.store("replacement".toByteArray()))
+        assertArrayEquals(key, vault.load())
+
+        val directory = tmp.newFolder("occupied")
+        val sentinel = File(directory, "sentinel").apply { writeText("keep") }
+        assertFalse(KeyVault(directory) { aes }.store(key))
+        assertEquals("keep", sentinel.readText())
+        assertEquals(setOf(file.name, directory.name), tmp.root.list()!!.toSet())
     }
 
     @Test fun missingOrTamperedFileLoadsNothing() {

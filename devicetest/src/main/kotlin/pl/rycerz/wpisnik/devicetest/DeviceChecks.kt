@@ -24,7 +24,6 @@ object DeviceChecks {
 
     /** Runs checks 2 to 16 under [work]; the caller owns checks 1 and 17 and the DONE record. */
     fun runShared(log: CheckLog, config: GateConfig, privateKey: ByteArray, work: File) {
-        config.caPem?.let(Tls::useOnly)
         SharedRun(config, privateKey, work).run(log)
     }
 
