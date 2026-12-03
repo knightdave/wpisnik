@@ -65,6 +65,15 @@ r+T6DKGCD0cGALsi2ViI9W4=
 -----END CERTIFICATE-----"""
         assertEquals("invalid certificate in otherCaPem", assertThrows(ConfigRefused::class.java) { read() }.message)
         fields["otherCaPem"] = fields.getValue("caPem")
-        assertEquals("expected distinct certificates", assertThrows(ConfigRefused::class.java) { read() }.message)
+        assertEquals("expected distinct certificates in caPem and otherCaPem", assertThrows(ConfigRefused::class.java) { read() }.message)
+    }
+
+    @Test fun tlsSetupFailuresNameOnlyTheRunCaField() {
+        for (failure in listOf(java.security.GeneralSecurityException("provider detail"), java.io.IOException("store detail"))) {
+            val refusal = assertThrows(ConfigRefused::class.java) {
+                installRunCa("synthetic input") { throw failure }
+            }
+            assertEquals("could not initialize TLS with caPem", refusal.message)
+        }
     }
 }

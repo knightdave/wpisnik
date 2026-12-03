@@ -1,6 +1,13 @@
 package pl.rycerz.wpisnik.devicetest
 
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit.SECONDS
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import pl.rycerz.wpisnik.devicetest.GateLifecycle.Admission
 
@@ -92,6 +99,92 @@ class GateLifecycleTest {
         bounded.attach { displayed = it }
         assertEquals("$start\n[Display truncated; see logcat for the full phase]\n$done\n", displayed)
         assertEquals(listOf(start, longLine, done), emitted)
+    }
+
+    @Test fun closingRestoresThePolicyAfterTheLastFrameworkCallback() {
+        checkPolicyRestoration(callbackFails = false)
+    }
+
+    @Test fun callbackFailureIsReportedAfterPolicyRestoration() {
+        checkPolicyRestoration(callbackFails = true)
+    }
+
+    @Test fun interruptedDrainRestoresPolicyWhenTheOutstandingCallbackExits() {
+        val baseline = Any()
+        val current = AtomicReference(Any())
+        val captured = CountDownLatch(1)
+        val interrupted = CountDownLatch(1)
+        val finish = CountDownLatch(1)
+        val settled = CountDownLatch(1)
+        val listener = GateVmListener(CheckLog {}) {
+            current.set(baseline)
+            if (finish.count == 0L) settled.countDown()
+        }
+        try {
+            listener.execute {
+                val saved = current.getAndSet(Any())
+                captured.countDown()
+                try {
+                    finish.await(10, SECONDS)
+                } catch (_: InterruptedException) {
+                    interrupted.countDown()
+                    check(finish.await(5, SECONDS))
+                } finally {
+                    current.set(saved)
+                }
+            }
+            assertTrue(captured.await(5, SECONDS))
+            Thread.currentThread().interrupt()
+            assertThrows(InterruptedException::class.java) { listener.close() }
+            assertTrue(interrupted.await(5, SECONDS))
+            assertSame(baseline, current.get())
+            finish.countDown()
+            assertTrue(settled.await(5, SECONDS))
+            assertSame(baseline, current.get())
+        } finally {
+            Thread.interrupted()
+            finish.countDown()
+            listener.close()
+        }
+    }
+
+    private fun checkPolicyRestoration(callbackFails: Boolean) {
+        val baseline = Any()
+        val gatePolicy = Any()
+        val current = AtomicReference(gatePolicy)
+        val captured = CountDownLatch(1)
+        val restoreStarted = CountDownLatch(1)
+        val counted = AtomicInteger()
+        val failure = IllegalStateException("listener failed")
+        val listener = GateVmListener(CheckLog {}) {
+            current.set(baseline)
+            restoreStarted.countDown()
+        }
+        try {
+            listener.execute {
+                // Model the framework wrapper that restores the policy it saw on entry.
+                val saved = current.getAndSet(Any())
+                captured.countDown()
+                try {
+                    check(restoreStarted.await(5, SECONDS))
+                    counted.incrementAndGet()
+                    if (callbackFails) throw failure
+                } finally {
+                    current.set(saved)
+                }
+            }
+            assertTrue(captured.await(5, SECONDS))
+            if (callbackFails) {
+                assertSame(failure, assertThrows(IllegalStateException::class.java) { listener.close() })
+            } else {
+                listener.close()
+            }
+            listener.execute { counted.incrementAndGet() }
+            assertEquals(1, counted.get())
+            assertSame(baseline, current.get())
+        } finally {
+            listener.close()
+        }
     }
 
     private fun lifecycle(id: String, tailLimit: Int = 128 * 1024) = GateLifecycle(
