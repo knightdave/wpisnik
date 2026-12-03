@@ -1,0 +1,16 @@
+.private-notes/
+.private-plans/
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
+.kotlin/
+captures/
+*.jks
+*.keystore
+*.apk
+*.aab
+result
+__pycache__/
+/mock/

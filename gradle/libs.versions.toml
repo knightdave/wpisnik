@@ -1,0 +1,31 @@
+# Single source of truth: Gradle reads these via `libs`, flake.nix via builtins.fromTOML and tools/emulator via sed.
+[versions]
+minSdk = "33"
+compileSdk = "37"
+compileSdkMinor = "2"
+targetSdk = "37"
+buildTools = "37.0.0"
+gateImageNewest = "37.0"
+agp = "9.5.3"
+kotlin = "2.4.21"
+composeBom = "2026.11.01"
+activityCompose = "1.13.0"
+junit = "4.13.2"
+jgit = "7.8.1.202611041320-r"
+sshd = "2.19.0"
+eddsa = "0.3.0"
+
+[libraries]
+jgit = { module = "org.eclipse.jgit:org.eclipse.jgit", version.ref = "jgit" }
+jgit-ssh-apache = { module = "org.eclipse.jgit:org.eclipse.jgit.ssh.apache", version.ref = "jgit" }
+sshd-osgi = { module = "org.apache.sshd:sshd-osgi", version.ref = "sshd" }
+eddsa = { module = "net.i2p.crypto:eddsa", version.ref = "eddsa" }
+junit = { module = "junit:junit", version.ref = "junit" }
+androidx-compose-bom = { module = "androidx.compose:compose-bom", version.ref = "composeBom" }
+androidx-compose-material3 = { module = "androidx.compose.material3:material3" }
+androidx-activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activityCompose" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }
+kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
+kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
