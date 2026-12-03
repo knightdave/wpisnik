@@ -28,6 +28,16 @@ class CheckLogTest {
         assertEquals(listOf("WPISNIK-PUBKEY ssh-ed25519 synthetic"), out)
     }
 
+    @Test fun traceUsesTheThrowablesOwnDisplayText() {
+        val out = mutableListOf<String>()
+        val custom = object : IOException("summary") {
+            override fun toString() = "custom display\nline"
+        }
+        CheckLog(out::add).check(3, "bad") { throw custom }
+        assertEquals("WPISNIK-CHECK 3 FAIL bad: ${custom.javaClass.name}: summary", out.first())
+        assertEquals("WPISNIK-TRACE 3 custom display line", out[1])
+    }
+
     @Test fun aFailureKeepsItsStackTraceAndCauses() {
         val out = mutableListOf<String>()
         CheckLog { out += it }.check(5, "link") {

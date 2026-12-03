@@ -75,6 +75,31 @@ class DeviceChecksTest {
         assertTrue(checks[9], checks[9].endsWith("pushes=2"))
     }
 
+    @Test fun bodyFieldsCannotSatisfyTheFrontMatterChecks() {
+        val post = "---\n---\ntitle: \"Post 01\"\npublishDate: 2026-01-01T10:00:00Z\n---\n"
+        server.commitDirect("site", "src/content/post/post-01.md", post.toByteArray())
+        val lines = mutableListOf<String>()
+        DeviceChecks.runShared(CheckLog(lines::add), config(), key.privateKey, work)
+        for (number in listOf(5, 8)) {
+            val result = lines.single { it.startsWith("WPISNIK-CHECK $number ") }
+            assertTrue(result, " FAIL " in result && "expected title" in result)
+        }
+    }
+
+    @Test fun missingFixtureImageFailsHttpSync() {
+        val checkout = File(tmp.root, "edit")
+        GitProcess.run(tmp.root, "clone", "--no-local", File(server.root, "site.git").path, checkout.path)
+        val paths = GitProcess.text(checkout, "ls-files", "public/media").lines()
+        assertEquals(3, paths.size)
+        GitProcess.run(checkout, "rm", "--", paths.first())
+        GitProcess.run(checkout, "commit", "-m", "remove one fixture image")
+        GitProcess.run(checkout, "push", "origin", "main")
+        val lines = mutableListOf<String>()
+        DeviceChecks.runShared(CheckLog(lines::add), config(), key.privateKey, work)
+        val result = lines.single { it.startsWith("WPISNIK-CHECK 5 ") }
+        assertTrue(result, " FAIL " in result && "fixture images" in result)
+    }
+
     @Test fun aWrongHostFingerprintFailsTheHostCheck() {
         val out = mutableListOf<String>()
         val log = CheckLog { out += it }
