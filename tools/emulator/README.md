@@ -41,10 +41,12 @@ refs do not affect either mode. The gate never edits the checkout to select a so
    CHECK and DONE records, crashes and linkage and non-SDK diagnostics to the intended phase. No global logcat
    clear or shared device is used.
 5. On exit, including a handled interrupt, stops the emulator, adb and fixture processes it owns, deletes its
-   AVD and checks listeners. The remote stage sends a heartbeat every five seconds and stops if the controlling
-   connection goes away. Linux subreapers contain the build, fixture starter, scenario and other workers even
-   when a child changes process group. Fixture services remain available until their normal stop. Signals use
-   pidfds with verified identities; a missing reap record prevents full export and keeps the run and its lock.
+   AVD and checks listeners. The remote launcher sends a heartbeat every five seconds and requests cancellation
+   if the controlling connection goes away. Linux subreapers contain the Nix client, build, fixture starter,
+   scenario and other workers even when a child changes process group. Fixture services remain available until
+   their normal stop. Signals use pidfds with verified identities. The stage also bounds its own waits, including
+   during teardown. When a supervisor cannot prove its scope was reaped, it can remain alive to supervise its
+   workers, but the gate withholds full export and keeps the run and its lock.
    Once the writers are gone it stages only the evidence files, redacts the known fixture
    secret values and creates a checksum manifest. The build host verifies the copy and independently checks the
    processes, AVD and listeners. It removes only the directory with this run's marker, and releases only this
@@ -60,9 +62,13 @@ chain that prevents other accounts from replacing a run path. The launcher creat
 Git and XDG settings inside the run before evaluating the flake. Gradle and the JVM use the same
 run-specific home.
 
-An interrupt during remote work requests cancellation. Once the remote stage enters final teardown,
-it has frozen its result and finishes exporting that result. The host reports the verified outcome,
-including when a cancellation request arrives during teardown.
+An interrupt during remote work requests cancellation, even while Nix is evaluating or realizing the shell.
+If the stage has not taken ownership, the launcher closes stage admission and stops only the run's Nix client
+and its descendants, never the shared Nix daemon. A verified early stop imports a minimal interrupted bundle.
+After admission the stage handles cancellation. The launcher allows up to ten minutes for its cleanup.
+If the stage cannot finish, the host keeps the lock and run directory and withholds the full evidence bundle. Once final teardown starts, the stage has frozen
+its result and finishes exporting that result. The host reports the verified outcome even if cancellation
+arrives during teardown.
 
 ## Result and evidence
 
@@ -95,15 +101,16 @@ A lock left by a dead run is never stolen. On `wpisnik-emulator`, read `~/tmp/wp
 against `runs/<run-id>/.wpisnik-run`. Check for processes before doing anything to the directory or lock:
 
 ```sh
-ssh wpisnik-emulator "pgrep -u \$(id -u) -af -- '[-]avd wpisnik-gate-|run-device-gate[.]sh --(remote|in-shell)|gate-process[.]py run|adb (-P 503[7]|-L acceptfd:[0-9]+) nodaemon'"
+ssh wpisnik-emulator "pgrep -u \$(id -u) -af -- '[-]avd wpisnik-gate-|run-device-gate[.]sh --(launch|remote|in-shell)|gate-process[.]py run|adb (-P 503[7]|-L acceptfd:[0-9]+) nodaemon'"
 ```
 
 For a kept fixture, use the retained source in that run to run `tools/emulator/git-servers.sh stop "$S"`, with `S`
 set to the absolute `~/tmp/wpisnik-gate/runs/<run-id>/servers` path. Use the run's `.#emulator` shell and private
 `ANDROID_AVD_HOME` (`runs/<run-id>/avd`) for `avdmanager delete avd -n wpisnik-gate-<run-id>` if needed. Verify the
 fixture process trees and both fixture listeners are gone, and inspect any remaining processes or ports rather
-than terminating another user's adb server or AVD. The private `out/.scopes/` records identify the original
-supervisors and their leaders by PID and start time; do not treat recorded PID numbers as current identities.
+than terminating another user's adb server or AVD. The private `home/.launch/` and `out/.scopes/` records
+identify the original supervisors and their leaders by PID and start time; do not treat recorded PID numbers
+as current identities.
 Preserve needed evidence before removing the directory.
 Remove a `STALE-RUN` or kept directory by hand only after checking no process of that run is alive. Only when
 there is no live run and you have verified that the lock still belongs to the dead run, remove its `owner` file

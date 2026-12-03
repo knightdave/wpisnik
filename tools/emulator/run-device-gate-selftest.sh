@@ -367,6 +367,10 @@ case ${1-} in
     authorize) [[ ! -e $GATE_TEST_ROOT/device/refuse-authorization ]] || exit 1 ;;
     reset) ;;
     stop)
+        if [[ ${GATE_FAULT-} == stalled-stop ]]; then
+            : >"$GATE_TEST_ROOT/teardown.ready"
+            while :; do sleep .1; done
+        fi
         if [[ ${GATE_FAULT-} == late-interrupt ]]; then
             touch "$GATE_TEST_ROOT/teardown.ready"
             for ((i=0; i<300; i++)); do
@@ -457,6 +461,10 @@ if [[ $PWD == "$root"/remote.*/tmp/wpisnik-gate/runs/*/src ]]; then
 fi
 source "$GATE_TEST_ROOT/fake-lib.sh"
 write_fake_helpers nix "$@"
+if [[ ${GATE_FAULT-} == interrupted-nix ]]; then
+    python3 "$GATE_TEST_ROOT/worker.py" nix &
+    until [[ -e $GATE_TEST_ROOT/nix-release ]]; do sleep .05; done
+fi
 if [[ -n ${GATE_TEST_REMOTE-} ]]; then printf '%s\n' "$PWD" "$@" >"$GATE_TEST_ROOT/nix-stage.txt"; fi
 [[ $# -ge 4 && $1 == develop && $3 == --command ]] || exit 99
 shift 3
@@ -2081,23 +2089,12 @@ else
 fi
 while :; do sleep .1; done
 FAKE_EMULATOR
-export GATE_TEST_PGREP GATE_TEST_OWNER
+export GATE_TEST_PGREP
 GATE_TEST_PGREP=$(type -P pgrep)
-GATE_TEST_OWNER=$$
 cat >"$fakes/pgrep" <<'FAKE_PGREP'
 #!/usr/bin/env bash
 set -euo pipefail
 if [[ -z ${GATE_TEST_REMOTE-} ]]; then exec "$GATE_TEST_PGREP" "$@"; fi
-if [[ $1 == -g ]]; then
-    if [[ ${GATE_FAULT-} == emulator ]]; then
-        # A simulated surviving group for liveness only. Signals still go
-        # only to the actual spawned group's recorded pgid, never this pid.
-        printf '%s\n' "$GATE_TEST_OWNER"
-    else
-        exec "$GATE_TEST_PGREP" "$@"
-    fi
-    exit
-fi
 pattern=${*: -1}
 case $pattern in
     *'wpisnik-gate-'*) [[ -e $GATE_TEST_ROOT/emulator.ready || ${GATE_FAULT-} == emulator ]] ;;
@@ -2133,9 +2130,10 @@ driver_case() {
     mkdir -p -- "$remote_gate/runs"
     rm -f -- "$t/ssh.calls" "$t/rsync.calls" "$t/gradlew.calls" "$t/gradle-src.txt" "$t/ss.after" \
         "$t/installed.calls" "$t/nix-stage.txt" "$t/emulator.calls" "$t/emulator.ready" "$t/hold-emulator" "$t/adb.ready" \
-        "$t/adb-lost" "$t/adb-replacement-bound" "$t/"*.worker "$t/service.stopped" "$t/foreign-launch"
+        "$t/adb-lost" "$t/adb-replacement-bound" "$t/"*.worker "$t/service.stopped" "$t/foreign-launch" \
+        "$t/nix-release" "$t/teardown.ready"
     printf '%s\n' "$1" >"$t/driver-fault"
-    declare -px GATE_TEST_ROOT GATE_TEST_REMOTE GATE_FAULT ANDROID_HOME GATE_TEST_PGREP GATE_TEST_OWNER GATE_TEST_SS >"$t/fake-dev-shell"
+    declare -px GATE_TEST_ROOT GATE_TEST_REMOTE GATE_FAULT ANDROID_HOME GATE_TEST_PGREP GATE_TEST_SS >"$t/fake-dev-shell"
     rm -f -- "$t/java-home-set" "$t/nix-env.txt"
     fresh_device
 }
@@ -2502,6 +2500,164 @@ for fault in build install stale fail; do
             [[ -d $remote_gate/runs/$stale/avd/wpisnik-gate-$stale.avd &&
                 -f $remote_gate/runs/$stale/avd/wpisnik-gate-$stale.ini ]] || fail_case stale-avd-changed ;;
         fail) grep -q '^OUTCOME=CHECK_FAILED ' "$evidence/provenance.txt" || fail_case fail-provenance ;;
+    esac
+done
+
+# Only the throwaway Git object for the stalled teardown has a short command
+# deadline. Use a private index; leave the checked-out files and refs alone.
+short_git=("${fixture_git[@]:0:${#fixture_git[@]}-3}" "GIT_INDEX_FILE=$t/short.index" "${fixture_git[@]: -3}")
+"${short_git[@]}" read-tree "$commit"
+short_driver=$(awk '{
+    sub(/stage_command fixture-stop 240 /, "stage_command fixture-stop 1 ")
+    sub(/cancel_deadline=\$\(\(SECONDS \+ 600\)\)/, "cancel_deadline=$((SECONDS + 2))")
+    print
+}' "$driver" |
+    "${short_git[@]}" hash-object -w --stdin)
+"${short_git[@]}" update-index --cacheinfo "100755,$short_driver,tools/emulator/run-device-gate.sh"
+short_tree=$("${short_git[@]}" write-tree)
+[[ $short_tree != "$tree" ]] || fail_case short-teardown-bound-not-installed
+short_commit=$("${short_git[@]}" -c user.name=Gate -c user.email=gate@example.invalid commit-tree "$short_tree" -m 'Short synthetic teardown deadline')
+
+for fault in stalled-stop interrupted-nix lost-emulator-proof stalled-stage; do
+    driver_case "$fault"
+    # Reach final teardown without waiting for the synthetic check phases.
+    if [[ $fault == stalled-stop ]]; then : >"$dev/install-fail"; fi
+    python3 - "$driver" "$t" "$remote_gate" "$fault" "$short_commit" <<'PY_STARTUP_WORKERS' || fail_case "$fault lifetime"
+import ctypes
+import os
+from pathlib import Path
+import signal
+import subprocess as sp
+import sys
+import time
+
+cmd, root, gate, fault, short_commit = sys.argv[1:]
+root, gate = Path(root), Path(gate)
+assert ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) == 0  # Adopt any leaked test process.
+signal.signal(signal.SIGINT, signal.default_int_handler)
+
+
+def current(path):
+    try:
+        pid, start = path.read_text().split()
+        fields = Path(f'/proc/{pid}/stat').read_text().rsplit(') ', 1)[1].split()
+    except (FileNotFoundError, ValueError):
+        return None
+    if fields[19] == start:
+        return int(pid)
+    return None
+
+
+def pin(path):
+    pid = current(path)
+    assert pid is not None, path
+    fd = os.pidfd_open(pid)
+    assert current(path) == pid, path
+    return fd
+
+
+args = [cmd, '--image', 'newest']
+if fault in ('stalled-stop', 'stalled-stage'):
+    args += ['--commit', short_commit]
+if fault in ('lost-emulator-proof', 'stalled-stage'):
+    (root / 'hold-emulator').touch()
+with (root / 'driver.log').open('wb') as log:
+    owner = sp.Popen(args, stdout=log, stderr=sp.STDOUT)
+    stalled = None
+    try:
+        ready = root / {'stalled-stop': 'teardown.ready', 'interrupted-nix': 'nix.worker',
+                        'lost-emulator-proof': 'emulator.ready', 'stalled-stage': 'emulator.ready'}[fault]
+        for _ in range(1200):
+            if ready.is_file() and (fault != 'interrupted-nix' or ready.read_text().endswith('\n')):
+                break
+            assert owner.poll() is None
+            time.sleep(.05)
+        else:
+            raise AssertionError(f'no {ready.name} barrier')
+        run = (gate / '.state/lock.d/owner').read_text().strip()
+        out = gate / 'runs' / run / 'out'
+        if fault == 'stalled-stop':
+            prefix = out / '.scopes/fixture-stop'
+            stalled = pin(prefix.with_suffix('.owner'))
+            # Keep the actual supervisor live, and unable to reap or issue
+            # its witness, even after its command/TERM/KILL deadline passes.
+            signal.pidfd_send_signal(stalled, signal.SIGSTOP)
+            assert owner.wait(timeout=46) == 3
+            pid = current(prefix.with_suffix('.owner'))
+            assert pid is not None
+            assert Path(f'/proc/{pid}/stat').read_text().rsplit(') ', 1)[1].split()[0] in ('T', 't')
+            assert not prefix.with_suffix('.reaped').exists()
+        elif fault == 'stalled-stage':
+            launch = out.parent / 'home/.launch'
+            assert os.readlink(launch / 'handoff') == 'stage'
+            # The fake nix execs the real stage in its original process.
+            stalled = pin(launch / 'nix.child')
+            signal.pidfd_send_signal(stalled, signal.SIGSTOP)
+            owner.send_signal(signal.SIGINT)
+            assert owner.wait(timeout=12) == 3
+            assert not (launch / 'nix.reaped').exists()
+            assert (launch / 'cancel').exists()
+        elif fault == 'interrupted-nix':
+            assert not out.exists()
+            owner.send_signal(signal.SIGINT)
+            assert owner.wait(timeout=18) == 2
+            assert current(ready) is None, 'detached realization worker was not reaped'
+            assert not (root / 'nix-stage.txt').exists()
+        else:
+            (out / '.scopes/emulator.reaped').mkdir()
+            owner.send_signal(signal.SIGINT)
+            assert owner.wait(timeout=40) == 3
+        assert not (out / 'export').exists()
+    finally:
+        if stalled is not None:
+            try:
+                signal.pidfd_send_signal(stalled, signal.SIGCONT)
+            except ProcessLookupError:
+                pass
+            finally:
+                os.close(stalled)
+        # Unblock the red driver and reap only identities created by this test.
+        (root / 'nix-release').touch()
+        (root / 'hold-emulator').unlink(missing_ok=True)
+        for path in root.glob('*.worker'):
+            if current(path) is not None:
+                with os.fdopen(pin(path), 'rb') as fd:
+                    signal.pidfd_send_signal(fd.fileno(), signal.SIGKILL)
+        if owner.poll() is None:
+            owner.wait(timeout=45)
+        deadline = time.monotonic() + 15
+        while True:
+            try:
+                if os.waitpid(-1, os.WNOHANG)[0] == 0:
+                    assert time.monotonic() < deadline, 'unreaped test process'
+                    time.sleep(.05)
+            except ChildProcessError:
+                break
+PY_STARTUP_WORKERS
+    case $fault in
+        interrupted-nix)
+            driver_result 2 2
+            cleaned
+            short_evidence
+            provenance_is 'OUTCOME=HARNESS_ERROR interrupted' DIRTY=clean
+            absent_path "$t/gradlew.calls"
+            absent_path "$t/emulator.calls" ;;
+        lost-emulator-proof)
+            driver_result 3 3
+            kept EMULATOR=present
+            absent_path "$t/emulator.ready"
+            short_evidence ;;
+        stalled-stage)
+            driver_result 3 3
+            line_is 'RUNDIR=kept' "$t/driver.log"
+            line_is 'LOCK=held' "$t/driver.log"
+            line_is '[wpisnik-emulator] HARNESS_ERROR workers' "$t/driver.log"
+            short_evidence ;;
+        stalled-stop)
+            driver_result 3 3
+            kept SERVERS=present
+            line_is '[wpisnik-emulator] HARNESS_ERROR workers' "$t/driver.log"
+            short_evidence ;;
     esac
 done
 

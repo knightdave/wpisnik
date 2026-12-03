@@ -88,6 +88,23 @@ def reply_lease(control, listener, leader, leader_start, owner, owner_start):
             pass  # Lost client or backend. No lease will be used.
 
 
+def launch_stopping(directory, requested, exited):
+    handoff = directory / 'handoff'
+    try:
+        if requested and not (directory / 'cancel').exists():
+            (directory / 'cancel').touch()
+        if requested or exited:
+            # Compete with the stage's atomic admission. Once it wins, let
+            # it stop its own workers; never signal them from the Nix scope.
+            try:
+                handoff.symlink_to('stop')
+            except FileExistsError:
+                pass
+        return os.readlink(handoff) == 'stop' if handoff.is_symlink() else False
+    except OSError:
+        return False  # If handoff cannot be checked, do not signal the tree.
+
+
 def scope(prefix, owner, owner_start, mode, limit, command):
     owner_fd = pin(owner, owner_start)
     if os.getppid() != owner:
@@ -116,7 +133,8 @@ def scope(prefix, owner, owner_start, mode, limit, command):
             # Loss of evidence is not permission to abandon live children.
             recording_failed = True
     try:
-        if poll.poll(0) or prefix.with_suffix('.stop').exists():
+        launch_cancelled = mode == 'launch' and launch_stopping(prefix.parent, (prefix.parent / 'cancel').exists(), False)
+        if poll.poll(0) or prefix.with_suffix('.stop').exists() or launch_cancelled:
             raise InterruptedError('owner cancelled before launch')
         if mode == 'adb':
             listener = adb_listener()
@@ -171,6 +189,11 @@ def scope(prefix, owner, owner_start, mode, limit, command):
         now = time.monotonic()
         stop = recording_failed or bool(poll.poll(0)) or prefix.with_suffix('.stop').exists()
         timed_out |= rc is None and now >= deadline
+        if mode == 'launch':
+            if not launch_stopping(prefix.parent, stop or timed_out or (prefix.parent / 'cancel').exists(), rc is not None):
+                time.sleep(.025)
+                continue
+            stop = True
         if mode == 'fixture' and not stop:
             # The starter is interruptible, but its registered servers live
             # until git-servers stop. Stay their subreaper throughout teardown.
@@ -312,9 +335,16 @@ def main(args):
     verb, *params = args
     if verb == 'run':
         path, owner, start, mode, limit, *command = params
-        if mode not in ('transient', 'fixture', 'adb') or (mode != 'adb' and not command):
+        if mode not in ('transient', 'fixture', 'adb', 'launch') or (mode != 'adb' and not command):
             return 2
         return scope(Path(path), int(owner), start, mode, int(limit), command)
+    if verb == 'handoff' and len(params) == 1:
+        directory = Path(params[0])
+        pid, start = read_record(directory / 'nix', '.owner')
+        if not member(os.getppid(), int(pid), start):
+            return 2
+        (directory / 'handoff').symlink_to('stage')
+        return 0
     if verb == 'adb':
         return adb_client(Path(params[0]), params[1:])
     if verb == 'transport' and len(params) == 2:
