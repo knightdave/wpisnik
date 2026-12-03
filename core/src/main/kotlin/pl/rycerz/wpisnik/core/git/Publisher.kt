@@ -1,0 +1,66 @@
+package pl.rycerz.wpisnik.core.git
+
+import org.eclipse.jgit.lib.Constants
+import org.eclipse.jgit.lib.ObjectInserter
+
+/** How to reach one repository. */
+data class RemoteSpec(val url: String, val branch: String?, val auth: Auth)   // branch null: the remote's HEAD
+
+sealed interface Auth {
+    /** An unencrypted OpenSSH private key file, in memory only. */
+    class SshKey(val privateKey: ByteArray) : Auth
+    class Password(val user: String, val secret: CharArray) : Auth
+}
+
+/** Asked for every host key a server presents. Return true to go on. */
+fun interface HostKeyTrust { fun accept(offer: HostKeyOffer): Boolean }
+data class HostKeyOffer(val host: String, val port: Int, val keyType: String, val fingerprint: String)  // "SHA256:..." as ssh-keygen -lf prints
+
+data class Identity(val name: String, val email: String)
+data class TreeEntry(val path: String, val blobId: String, val mode: Int)     // mode as git stores it, 0o160000 is a submodule link
+data class CheckResult(val headBranch: String, val branches: List<String>, val canPush: Boolean, val filterSupported: Boolean)
+data class SyncProgress(val receivedBytes: Long)                             // response bytes this sync call has consumed, counted where JGit reads the connection streams
+data class SyncResult(val tip: String, val filtered: Boolean)
+
+/** One commit. */
+data class Change(
+    val message: String,
+    val writes: Map<String, ByteArray>,          // path to new content
+    val deletes: Set<String>,
+    val expect: Map<String, String?>,            // path to the blob id it must have at the tip; null means it must not exist
+    val time: java.time.OffsetDateTime,          // author and commit time
+)
+
+sealed interface PublishResult {
+    /** pushes: the push attempts this call made, 1 to 3; 2 exactly when the first was rejected because the branch moved. */
+    data class Done(val commits: List<String>, val tip: String, val pushes: Int) : PublishResult
+    /** changes[index] does not apply because [path] is not what its expect says, or is a path conflict (then actualBlobId may be a tree or gitlink id). Nothing was pushed. */
+    data class Stale(val index: Int, val path: String, val actualBlobId: String?) : PublishResult
+}
+
+interface Publisher : AutoCloseable {
+    /** Connects, reads every branch, runs the filtered fetch, tests the push service. Changes nothing on the server. */
+    fun check(): CheckResult
+    /** Depth 1 fetch of the branch with filter blob:limit=102400. Throws NoFilter when the server cannot filter and allowFullTip is false. */
+    fun sync(allowFullTip: Boolean = false, progress: (SyncProgress) -> Unit = {}): SyncResult
+    /** Entries at the synced tip whose path starts with prefix. Empty before the first sync. */
+    fun list(prefix: String = ""): List<TreeEntry>
+    /** Content at the synced tip; null when the path does not exist; throws NotLocal when the filter left the blob out. */
+    fun read(path: String): ByteArray?
+    /** Downloads blobs the filter left out. */
+    fun fetch(paths: List<String>): Map<String, ByteArray>
+    /** One commit per change on top of the synced tip, one push. On a rejected push: sync, check every expect again, rebuild, at most three rounds. */
+    fun publish(changes: List<Change>, author: Identity): PublishResult
+}
+
+object Publishers {
+    /** dir is the bare repository's directory in app storage; it is created when missing. Throws IllegalStateException, changing
+     *  nothing, when dir caches another url or branch, holds a half-made repository or stores no remote.origin.url: the caller opens
+     *  a new directory. Throws IllegalArgumentException, before touching dir, for an http(s) URL with user info, query or fragment,
+     *  an ssh URL with a password, an empty explicit branch, or a scheme the auth does not fit. */
+    fun open(dir: java.io.File, remote: RemoteSpec, trust: HostKeyTrust): Publisher =
+        JGitPublisher(dir, remote, trust)
+    /** The git blob id (40 hex characters) of content, computed without a repository. */
+    fun blobId(content: ByteArray): String =
+        ObjectInserter.Formatter().idFor(Constants.OBJ_BLOB, content).name()
+}
