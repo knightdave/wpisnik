@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests 1 to 10 use only synthetic logcat files, no host, emulator or network.
+# Tests 1 to 10 use synthetic logs; device checks use fakes, never a real device or socket.
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 scanner=$here/scan-log.sh
@@ -246,6 +246,794 @@ source_test='
 '
 expect_result source-only 0 sourced bash -c "$source_test" bash "$scanner"
 expect_result source-as-zero 0 sourced bash -c "$source_test" "$scanner"
+finish_check
+
+# Device checks: put all executable fakes and the fixed-path repository under $t.
+export GATE_TEST_ROOT=$t
+fakes=$t/fakes
+repo=$t/repo
+mkdir -p "$fakes" "$repo/tools/emulator" "$repo/gradle"
+export PATH=$fakes:$PATH
+# The fake adb and evidence readers use Python assertions.
+unset PYTHONOPTIMIZE WPISNIK_PHASE_TIMEOUT
+cp "$here/run-device-gate.sh" "$scanner" "$repo/tools/emulator/"
+cp "$here/../../gradle/libs.versions.toml" "$repo/gradle/"
+printf '# Synthetic gate checkout\n' >"$repo/README.md"
+
+# shellcheck source=/dev/null
+source /dev/stdin <<'FAKE_HELPERS'
+write_fake_helpers() {
+    local root=$1
+    shift
+    printf '%s\n' "$@" '---' >>"$GATE_TEST_ROOT/$root.calls"
+    printf '%s\n' "$@" '---' >>"$GATE_TEST_ROOT/sequence.calls"
+}
+write_fixture_env() (
+    umask 077
+    local s=$1 ssh_port=$2 http_port=$3
+    mkdir -p "$s/tls"
+    printf 'synthetic password !\n' >"$s/password file"
+    printf 'synthetic CA\nwith a second line\n' >"$s/tls/ca.pem"
+    printf 'synthetic unrelated CA\n' >"$s/tls/other-ca.pem"
+    printf '%s=%q\n' SSH_PORT "$ssh_port" HTTP_PORT "$http_port" HTTP_USER 'synthetic user' \
+        HTTP_PASSWORD_FILE "$s/password file" HOST_FP 'SHA256:dGVzdA==' SRV "$s/srv" POSTS 12 GIT_USER fixture \
+        CA_PEM "$s/tls/ca.pem" OTHER_CA_PEM "$s/tls/other-ca.pem" PP_KEY 'c3ludGhldGljCg==' \
+        PP_PUB 'ssh-ed25519 AAAA' >"$s/env"
+)
+FAKE_HELPERS
+declare -f write_fake_helpers write_fixture_env >"$t/fake-lib.sh"
+
+cat >"$repo/tools/emulator/git-servers.sh" <<'FAKE_SERVERS'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$GATE_TEST_ROOT/fake-lib.sh"
+write_fake_helpers git-servers "$@"
+case ${1-} in
+    start)
+        [[ $# == 4 && $3 =~ ^187[0-3][0-9]$ && $4 =~ ^187[0-3][0-9]$ && $3 != "$4" ]] || exit 1
+        write_fixture_env "$2" "$3" "$4"
+        mkdir -p "$2/sshd"
+        printf 'synthetic sshd log\n' >"$2/sshd/sshd.log"
+        printf 'synthetic http log\n' >"$2/http.log"
+        ;;
+    authorize|reset) ;;
+    stop)
+        if [[ -f $2/left-sshd ]]; then printf 'LEFT sshd\n'; exit 1; fi
+        printf 'STOPPED\n'
+        ;;
+    *) exit 99 ;;
+esac
+FAKE_SERVERS
+cat >"$repo/gradlew" <<'FAKE_GRADLE'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$GATE_TEST_ROOT/fake-lib.sh"
+write_fake_helpers gradlew "$@"
+for path in devicetest/build/outputs/apk/debug/devicetest-debug.apk \
+    devicetest/build/outputs/apk/release/devicetest-release.apk \
+    gateprobe/build/outputs/apk/debug/gateprobe-debug.apk \
+    app/build/outputs/apk/release/app-release-unsigned.apk \
+    devicetest/build/outputs/mapping/release/mapping.txt; do
+    mkdir -p "${path%/*}"
+    printf 'synthetic %s\n' "${path##*/}" >"$path"
+done
+FAKE_GRADLE
+cat >"$fakes/ss" <<'FAKE_SS'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$GATE_TEST_ROOT/fake-lib.sh"
+write_fake_helpers ss "$@"
+cat "$GATE_TEST_ROOT/ss.answer"
+FAKE_SS
+cat >"$fakes/nix" <<'FAKE_NIX'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$GATE_TEST_ROOT/fake-lib.sh"
+write_fake_helpers nix "$@"
+[[ $# -ge 4 && $1 == develop && $3 == --command ]] || exit 99
+shift 3
+exec "$@"
+FAKE_NIX
+: >"$t/ss.answer"
+
+cat >"$fakes/adb" <<'FAKE_ADB'
+#!/usr/bin/env python3
+import hashlib
+import json
+import os
+import re
+import shlex
+import sys
+import time
+from pathlib import Path
+
+root = Path(os.environ['GATE_TEST_ROOT'])
+dev = root / 'device'
+args = sys.argv[1:]
+
+def append(file, *fields):
+    with file.open('a') as f:
+        f.write('\n'.join((*fields, '---', '')))
+
+def event(*fields):
+    append(root / 'sequence.calls', *fields)
+
+append(root / 'adb.calls', *args)
+event(*args)
+assert len(args) >= 3 and args[0] == '-s' and args[1] == 'fake-serial', args
+args = args[2:]
+app = 'pl.rycerz.wpisnik.devicetest'
+probe = 'pl.rycerz.wpisnik.gateprobe'
+other = 'org.example.foreign'
+uids = {app: '10123', probe: '10124' if not (dev / 'same-uid').exists() else '10123'}
+
+def read(name, default=''):
+    p = dev / name
+    return p.read_text() if p.exists() else default
+
+def put(name, value=''):
+    (dev / name).write_text(value)
+
+def exists(name):
+    return (dev / name).exists()
+
+def remove(name):
+    (dev / name).unlink(missing_ok=True)
+
+def offline():
+    sys.exit('error: device offline')
+
+def base(package):
+    return f'/data/app/~~Ab_c-d==/{package}-Xy_Z==/base.apk'
+
+def active():
+    data = read('active')
+    return json.loads(data) if data else None
+
+def phase_data(a, name):
+    return read(f'fixtures/{a["nonce"]}/{name}') if a else ''
+
+def ready(a):
+    return time.monotonic() - a['launched'] >= float(phase_data(a, 'delay') or '0')
+
+def crash():
+    a = active()
+    return read('old-crash') + phase_data(a, 'crash')
+
+if args[0] == 'install':
+    assert len(args) == 3 and args[1] == '-t', args
+    apk = Path(args[2])
+    package = {'devicetest-debug.apk': app, 'devicetest-release.apk': app,
+               'gateprobe-debug.apk': probe}[apk.name]
+    if exists('install-fail'):
+        sys.exit('Failure [synthetic]')
+    put(package, '0\n')
+    put(f'hash-{package}', hashlib.sha256(apk.read_bytes()).hexdigest())
+    if exists('install-partial'):
+        sys.exit('Failure [synthetic partial install]')
+    print('Success')
+elif args[0] == 'uninstall':
+    package = args[1]
+    if not exists('uninstall-stays'):
+        remove(package)
+        put(f'uninstalled-{package}')
+    print('Success')
+elif args[0] == 'logcat':
+    assert '-c' not in args
+    if '-b' in args:
+        assert args[1:6] == ['-d', '-b', 'crash', '-v', 'threadtime'] and f'--uid={uids[app]}' in args
+        if exists('refuse-crash-uid'):
+            sys.exit('logcat: unrecognised --uid option')
+        sys.stdout.write(crash())
+    elif '-d' in args:
+        if exists('offline-dump'):
+            offline()
+        a = active()
+        text = phase_data(a, 'dump') + (phase_data(a, 'done') if a and ready(a) else '')
+        if exists('stopped'):
+            text += phase_data(a, 'late')
+        selector = next((arg[6:] for arg in args if arg.startswith('--pid=')), None)
+        for line in text.splitlines():
+            if selector is None or line.split()[2] == selector:
+                print(line)
+    else:
+        assert args[1:6] == ['-v', 'threadtime', '-T', '12-03 14:15:16.000', '-s'], args
+        assert args[6:] in (['WpisnikCheck:I'], ['WpisnikProbe:I', 'WpisnikCheck:I']), args
+        while (a := active()) is None:
+            time.sleep(.025)
+        sys.stdout.write(phase_data(a, 'tag'))
+        sys.stdout.flush()
+        while not ready(a):
+            time.sleep(.025)
+        if done := phase_data(a, 'done'):
+            event('tag-done', a['nonce'])
+            sys.stdout.write(done)
+            sys.stdout.flush()
+        while True:
+            time.sleep(.25)
+elif args[0] == 'shell':
+    assert len(args) == 2, args
+    cmd = args[1]
+    tokens = shlex.split(cmd)
+    if cmd == "date +'%m-%d %H:%M:%S.000'":
+        remove('active')
+        remove('stopped')
+        print('12-03 14:15:16.000')
+    elif cmd == 'getprop ro.build.version.sdk':
+        print(read('sdk', '37').strip())
+    elif cmd == 'getprop ro.product.cpu.abi':
+        print(read('abi', 'x86_64').strip())
+    elif cmd.startswith('dumpsys package '):
+        package = tokens[2].removesuffix(';')
+        assert cmd in (f'dumpsys package {package}', f'dumpsys package {package}; echo dumpsys-exit=$?')
+        if exists('query-offline'):
+            offline()
+        if not exists('query-empty'):
+            if exists('query-unknown'):
+                print("Can't find service: package")
+            else:
+                print('Packages:')
+                print(f'  Package [{other}] (unrelated):')
+                if exists(package):
+                    print(f'  Package [{package}] (synthetic):')
+                    for user in read(package).splitlines():
+                        print(f'    User {user}: installed=true')
+                    if package == probe and exists('probe-dump-permission'):
+                        print('      android.permission.DUMP: granted=true, flags=[ USER_SET ]')
+                print('Dexopt state:')
+                if not exists(package):
+                    print(f'  Unable to find package: {package}')
+                else:
+                    mode = read('dexopt', 'speed').strip()
+                    print(f'  [{package}]')
+                    print(f'    path: {base(package)}')
+                    if mode == 'verify' or mode == 'wrong-path' or (mode == 'probe-only' and package != probe):
+                        print('      x86_64: [status=verify] [reason=install]')
+                    elif mode == 'wrong-isa':
+                        print('      arm64: [status=speed] [reason=cmdline]')
+                    else:
+                        print('      x86_64: [status=speed] [reason=cmdline]')
+                    if mode == 'wrong-path':
+                        print(f'    path: {base(package)}/different.apk')
+                        print('      x86_64: [status=speed] [reason=cmdline]')
+                print('Compiler stats:')
+                print(f'  [{other}]')
+            if cmd.endswith('echo dumpsys-exit=$?'):
+                print('dumpsys-exit=0')
+                if not exists(package):
+                    event('absent', package)
+                    if exists('handoff') and exists(f'uninstalled-{package}') and package == app:
+                        put(package, '0\n')
+                        event('reinstalled-by-someone-else', package)
+    elif match := re.fullmatch(r'p=\$\(pm path ([\w.]+)\) && sha256sum "\$\{p#package:\}"', cmd):
+        package = match[1]
+        if not exists(package):
+            sys.exit(1)
+        sha = '0' * 64 if exists('wrong-sha') else read(f'hash-{package}')
+        print(f'{sha}  {base(package)}')
+    elif tokens[:2] == ['pm', 'path']:
+        if exists(tokens[2]):
+            print(f'package:{base(tokens[2])}')
+    elif tokens[:4] == ['pm', 'list', 'packages', '-U']:
+        for package in tokens[4:] or (app, probe):
+            if exists(package):
+                print(f'package:{package} uid:{uids[package]}')
+    elif tokens[:2] == ['pm', 'grant']:
+        assert tokens == ['pm', 'grant', app, 'android.permission.ACCESS_LOCAL_NETWORK'], tokens
+    elif tokens[:2] == ['pidof', 'a']:
+        if exists('slow-adb'):
+            time.sleep(30)
+        print('765')
+    elif tokens[0] == 'pidof':
+        if exists('pid-offline'):
+            offline()
+        assert cmd == f'pidof {app}; echo pidof-exit=$?', cmd
+        a = active()
+        pid = phase_data(a, 'pid').strip()
+        if pid and (not exists('stopped') or exists('survive-stop')):
+            print(pid)
+            print('pidof-exit=0')
+        else:
+            event('pidof-empty', app)
+            print('pidof-exit=1')
+    elif tokens == ['am', 'force-stop', app]:
+        put('stopped')
+    elif tokens[:4] == ['am', 'start', '-W', '-n']:
+        assert tokens[4] in (f'{app}/.CheckActivity', f'{probe}/.ProbeActivity'), tokens[:5]
+        nonce = tokens[tokens.index('nonce') + 1]
+        assert (dev / 'fixtures' / nonce).is_dir(), nonce
+        put('active.pending', json.dumps({'nonce': nonce, 'launched': time.monotonic()}))
+        (dev / 'active.pending').rename(dev / 'active')
+        print('Status: ok')
+    elif tokens[:6] == ['cmd', 'package', 'compile', '-m', 'speed', '-f']:
+        assert len(tokens) == 7 and exists(tokens[6]), tokens
+        print('Success')
+    else:
+        sys.exit('unrecognised fake shell operation')
+else:
+    sys.exit('unrecognised fake adb operation')
+FAKE_ADB
+chmod +x "$fakes/"* "$repo/gradlew" "$repo/tools/emulator/git-servers.sh"
+fixture_git=(env -i PATH="$PATH" HOME="$HOME" LC_ALL=C GIT_CONFIG_NOSYSTEM=1
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CEILING_DIRECTORIES="$t" GIT_TERMINAL_PROMPT=0
+    GIT_NO_REPLACE_OBJECTS=1 git -C "$repo")
+"${fixture_git[@]}" init -q --template=
+"${fixture_git[@]}" add -- README.md tools/emulator gradlew gradle/libs.versions.toml
+"${fixture_git[@]}" -c user.name=Gate -c user.email=gate@example.invalid commit -qm 'Synthetic gate checkout'
+
+# Task 8's real script is sourced only for the two pure text helpers.
+# shellcheck source=tools/emulator/git-servers.sh
+WPISNIK_GIT_SERVERS_LIB=1 source "$here/git-servers.sh"
+check=11
+S=$t/state
+config=$(sshd_config_text "$S" 18700)
+expect_result listen-address 0 'ListenAddress 127.0.0.1' grep '^ListenAddress' <<<"$config"
+expect_result no-password-auth 0 'PasswordAuthentication no' grep '^PasswordAuthentication' <<<"$config"
+expect_result disable-forwarding 0 'DisableForwarding yes' grep '^DisableForwarding' <<<"$config"
+expect_result forced-command 0 "restrict,command=\"$S/sshd/git-ssh-gate\" ssh-ed25519 AAAA" authorize_line "$S" 'ssh-ed25519 AAAA'
+# shellcheck source=/dev/null
+WPISNIK_GATE_LIB=1 source "$repo/tools/emulator/run-device-gate.sh"
+ARTIFACTS=(debug=devicetest-debug.apk release=devicetest-release.apk probe=gateprobe-debug.apk app=app-release-unsigned.apk mapping=release-mapping.txt)
+app=pl.rycerz.wpisnik.devicetest
+probe=pl.rycerz.wpisnik.gateprobe
+# shellcheck disable=SC2034 # Consumed by the library in the fake checkout.
+INSTALLS=("debug=$app" "release=$app" "probe=$probe")
+# shellcheck disable=SC2034
+SERIAL=fake-serial RUN_ID=r1 OUT=$t/out APKS=$t/apks IMAGE=newest WANT_SDK=37 HOSTADDR=10.0.2.2
+mkdir "$APKS"
+for artifact in "${ARTIFACTS[@]}"; do printf 'synthetic %s\n' "${artifact#*=}" >"$APKS/${artifact#*=}"; done
+
+dev=$t/device
+fresh_device() {
+    local path
+    for path in "$dev" "$OUT"; do if [[ -d $path ]]; then find "$path" -depth -delete; fi; done
+    mkdir -p "$dev/fixtures" "$OUT"
+    : >"$t/adb.calls"
+    : >"$t/sequence.calls"
+    : >"$t/git-servers.calls"
+    : >"$t/timeout.calls"
+}
+fresh_device
+"$repo/tools/emulator/git-servers.sh" start "$S" 18700 18701
+expect_result min-image 0 'system-images;android-33;default;x86_64' image_for min
+expect_result newest-image 0 'system-images;android-37.0;default;x86_64' image_for newest
+expect_result min-sdk 0 33 sdk_for min
+expect_result newest-sdk 0 37 sdk_for newest
+
+extras=$(run_extras)
+mapfile -t extras_lines <<<"$extras"
+# Compare every emitted value including both PEM files' final newline bytes.
+(
+    # shellcheck source=/dev/null
+    source "$S/env" || exit 1
+    [[ ${#extras_lines[@]} == 11 ]] || exit 1
+    decoded_equals() { printf '%s' "$1" | base64 -d | cmp -s -- - "$2"; }
+    # shellcheck disable=SC2153 # These fixture variables are in the sourced file.
+    decoded_equals "${extras_lines[0]}" <(printf 'ssh://%s@%s:%s%s/site.git' "$GIT_USER" "$HOSTADDR" "$SSH_PORT" "$SRV") &&
+    decoded_equals "${extras_lines[1]}" <(printf 'https://%s:%s/site.git' "$HOSTADDR" "$HTTP_PORT") &&
+    decoded_equals "${extras_lines[2]}" <(printf 'https://%s:%s/nofilter.git' "$HOSTADDR" "$HTTP_PORT") &&
+    decoded_equals "${extras_lines[3]}" <(printf '%s' "$HTTP_USER") &&
+    decoded_equals "${extras_lines[4]}" <(printf '%s' "$(<"$HTTP_PASSWORD_FILE")") &&
+    [[ $HTTP_PASSWORD_FILE == "$S/password file" && $(<"$HTTP_PASSWORD_FILE") == 'synthetic password !' ]] &&
+    decoded_equals "${extras_lines[5]}" <(printf '%s' "$HOST_FP") &&
+    [[ ${extras_lines[6]} == "$POSTS" ]] &&
+    decoded_equals "${extras_lines[7]}" "$CA_PEM" && decoded_equals "${extras_lines[8]}" "$OTHER_CA_PEM" &&
+    [[ ${extras_lines[9]} == "$PP_KEY" && $PP_PUB == 'ssh-ed25519 AAAA' ]] &&
+    decoded_equals "${extras_lines[10]}" <(printf '%s' "$PP_PUB")
+) || fail_case fixture-extra-round-trip
+
+expect_result shell-space 2 'HARNESS_ERROR dadb-shell' dadb shell 'pidof %s' 'a b'
+expect_result shell-quote 2 'HARNESS_ERROR dadb-shell' dadb shell 'pidof %s' "a'b"
+expect_result shell-short 2 'HARNESS_ERROR dadb-shell' dadb shell 'pidof %s'
+expect_result shell-short-two 2 'HARNESS_ERROR dadb-shell' dadb shell '%s %s' x
+expect_result shell-directive 2 'HARNESS_ERROR dadb-shell' dadb shell '%d' 1
+expect_result timeout-zero 2 'HARNESS_ERROR dadb-timeout' dadb --timeout 0 shell 'pidof %s' a
+expect_result timeout-text 2 'HARNESS_ERROR dadb-timeout' dadb --timeout x shell 'pidof %s' a
+expect_result timeout-missing 2 'HARNESS_ERROR dadb-timeout' dadb --timeout
+cmp -s -- /dev/null "$t/adb.calls" || fail_case invalid-adb-call
+
+export REAL_TIMEOUT
+REAL_TIMEOUT=$(type -P timeout)
+mkdir "$t/timeout-bin"
+cat >"$t/timeout-bin/timeout" <<'FAKE_TIMEOUT'
+#!/usr/bin/env bash
+printf '%s\n' "$@" '---' >>"$GATE_TEST_ROOT/timeout.calls"
+exec "$REAL_TIMEOUT" "$@"
+FAKE_TIMEOUT
+chmod +x "$t/timeout-bin/timeout"
+# Use the timeout stand-in only when a check inspects its argument records.
+for bound in default 600 default; do
+    if [[ $bound == default ]]; then
+        PATH=$t/timeout-bin:$PATH expect_result default-bound 0 765 dadb shell 'pidof %s' a
+    else
+        PATH=$t/timeout-bin:$PATH expect_result override-bound 0 765 dadb --timeout "$bound" shell 'pidof %s' a
+    fi
+done
+{
+    for bound in 60 600 60; do printf '%s\n' -k 5 "$bound" adb -s "$SERIAL" shell 'pidof a' ---; done
+} | cmp -s -- - "$t/timeout.calls" || fail_case timeout-order
+: >"$dev/slow-adb"
+started=$SECONDS
+rc=0
+PATH=$t/timeout-bin:$PATH dadb --timeout 1 shell 'pidof %s' a >/dev/null || rc=$?
+[[ $rc != 0 && $((SECONDS - started)) -lt 10 ]] || fail_case bounded-hang
+finish_check
+
+# Write records separately for the live tag stream, the final dump and DONE.
+# DONE has its own delay. A late diagnostic is visible only after force-stop.
+make_phase() {
+    local label=$1 kind=$2 pid=$3 mode=${4:-good} build=${5:-debug} f n text total=17 pub=$key
+    local nonce=$RUN_ID-$build-$label
+    f=$dev/fixtures/$nonce
+    mkdir "$f"
+    if [[ $label == *2 || $mode == different-key ]]; then pub='ssh-ed25519 ZWZnaA=='; fi
+    case $mode in
+        crash-before|no-start)
+            if [[ $mode == crash-before ]]; then crash_block "$pid" >"$f/crash"; fi
+            return 0
+            ;;
+        old-done) printf '3\n' >"$f/delay" ;;
+    esac
+    record "WPISNIK-START $kind pid=$pid nonce=$nonce" WpisnikCheck "$pid" >"$f/dump"
+    if [[ $mode == second-start ]]; then record "WPISNIK-START $kind pid=$pid nonce=$nonce" WpisnikCheck "$pid" >>"$f/dump"; fi
+    if [[ $mode == crash ]]; then
+        cp "$f/dump" "$f/tag"
+        crash_block "$pid" >>"$f/dump"
+        return 0
+    fi
+    printf '%s\n' "$pid" >"$f/pid"
+    record "WPISNIK-PUBKEY $pub synthetic-comment" WpisnikCheck "$pid" >>"$f/dump"
+    if [[ $kind == keygen ]]; then
+        total=1
+        record 'WPISNIK-CHECK 1 PASS keygen: synthetic' WpisnikCheck "$pid" >>"$f/dump"
+    else
+        for n in "${!run_names[@]}"; do
+            text="$((n + 1)) PASS ${run_names[n]}"
+            if [[ $mode == fail && $n == 6 ]]; then text="7 FAIL ${run_names[n]}"; fi
+            record "WPISNIK-CHECK $text: synthetic" WpisnikCheck "$pid"
+        done >>"$f/dump"
+    fi
+    {
+        if [[ $mode == old-done ]]; then record 'WPISNIK-DONE 17/17' WpisnikCheck 1999; fi
+        cat "$f/dump"
+    } >"$f/tag"
+    if [[ $mode != no-done ]]; then record "WPISNIK-DONE $total/$total" WpisnikCheck "$pid" >"$f/done"; fi
+    if [[ $mode == late ]]; then record 'java.lang.NoSuchMethodError: x' Runtime "$pid" E >"$f/late"; fi
+}
+
+crash_block() {
+    local pid=$1
+    record 'FATAL EXCEPTION: main' AndroidRuntime "$pid" E
+    record "Process: $app, PID: $pid" AndroidRuntime "$pid" E
+    record 'java.lang.IllegalStateException: synthetic' AndroidRuntime "$pid" E
+    record '    at synthetic.Example.run(Example.java:1)' AndroidRuntime "$pid" E
+}
+
+make_probe() {
+    local mode=${1:-denied} nonce=$RUN_ID-debug-probe f
+    f=$dev/fixtures/$nonce
+    mkdir "$f"
+    {
+        record "WPISNIK-PROBE start pid=3001 uid=10124 nonce=$nonce" WpisnikProbe 3001
+        if [[ $mode == started ]]; then
+            record 'WPISNIK-PROBE started' WpisnikProbe 3001
+        else
+            record "WPISNIK-PROBE denied Permission Denial: starting $app/.CheckActivity requires android.permission.DUMP" WpisnikProbe 3001
+        fi
+    } >"$f/tag"
+    if [[ $mode == unexpected-start ]]; then
+        printf '1\n' >"$f/delay"
+        record "WPISNIK-START run pid=3011 nonce=$nonce" WpisnikCheck 3011 >"$f/done"
+    fi
+}
+
+seed_app() { printf '0\n' >"$dev/$app"; }
+new_phase() {
+    fresh_device
+    seed_app
+    make_phase run1 run 4242 "$1"
+}
+
+check=12
+new_phase old-done
+started=$SECONDS
+expect_result foreign-done 0 PASS phase debug run1 run
+[[ $((SECONDS - started)) -ge 3 ]] || fail_case foreign-done-ended-wait
+new_phase second-start
+expect_result second-start 2 'HARNESS_ERROR start' phase debug run1 run
+new_phase crash-before
+crash_block 1999 >"$dev/old-crash"
+expected_crash=$dev/fixtures/$RUN_ID-debug-run1/crash
+WPISNIK_PHASE_TIMEOUT=3 expect_result crash-before-start 1 'CHECK_FAILED crash-before-start' phase debug run1 run
+cmp -s -- "$expected_crash" "$OUT/newest-debug-run1.crash.txt" || fail_case crash-before-evidence
+new_phase no-start
+WPISNIK_PHASE_TIMEOUT=3 expect_result no-start 2 'HARNESS_ERROR no-start' phase debug run1 run
+new_phase no-start
+crash_block 1999 >"$dev/old-crash"
+WPISNIK_PHASE_TIMEOUT=3 expect_result old-crash-same-second 2 'HARNESS_ERROR no-start' phase debug run1 run
+[[ ! -e $OUT/newest-debug-run1.crash.txt ]] || fail_case old-crash-evidence
+new_phase crash
+expect_result process-died 1 'CHECK_FAILED crash' phase debug run1 run
+new_phase no-done
+WPISNIK_PHASE_TIMEOUT=3 expect_result timeout 2 'HARNESS_ERROR done' phase debug run1 run
+[[ -s $OUT/newest-debug-run1.txt ]] || fail_case timeout-log
+grep -Eq '^newest-debug-run1 .* TIMEOUT=yes ' "$OUT/status.txt" || fail_case timeout-status
+new_phase good
+: >"$dev/offline-dump"
+expect_result offline-dump 2 'HARNESS_ERROR adb' phase debug run1 run
+new_phase good
+: >"$dev/refuse-crash-uid"
+expect_result refuse-crash-uid 2 'HARNESS_ERROR adb' phase debug run1 run
+expect_result no-broadened-crash-read 0 1 grep -xc logcat "$t/adb.calls"
+fresh_device
+expect_result pidof-absent 0 '' proc_pids
+: >"$dev/pid-offline"
+expect_result pidof-offline 2 'HARNESS_ERROR adb' proc_pids
+new_phase late
+expect_result late-linkage 1 'CHECK_FAILED linkage java.lang.NoSuchMethodError: x' phase debug run1 run
+python3 - "$t/sequence.calls" "$app" <<'PY_LATE' || fail_case late-capture-order
+import sys
+from pathlib import Path
+calls = Path(sys.argv[1]).read_text().splitlines()
+stop = calls.index(f'am force-stop {sys.argv[2]}')
+empty = calls.index('pidof-empty', stop)
+dump = calls.index('--pid=4242', empty)
+assert stop < empty < dump
+PY_LATE
+finish_check
+
+make_build() {
+    local fault=${1:-good} p1=4001 p2=4002 fault1=good build=${2:-debug}
+    if [[ $fault == same-process ]]; then p2=$p1; fi
+    case $fault in fail|different-key) fault1=$fault ;; esac
+    make_phase keygen1 keygen "$p1" good "$build"
+    make_phase run1 run "$p2" "$fault1" "$build"
+    make_phase keygen2 keygen 4003 good "$build"
+    make_phase run2 run 4004 good "$build"
+    if [[ $build == debug ]]; then
+        case $fault in started|unexpected-start) make_probe "$fault" ;; *) make_probe ;; esac
+    fi
+}
+
+check=13
+fresh_device
+make_build
+rc=0
+PATH=$t/timeout-bin:$PATH build_sequence debug || rc=$?
+[[ $rc == 0 ]] || fail_case "good-emulator-status-$rc"
+{
+    printf 'newest-debug-%s PASS\n' install protected keygen1 run1 compile keygen2 run2
+} | cmp -s -- - "$OUT/summary.txt" || fail_case emulator-summary
+python3 - "$t" "$app" "$probe" <<'PY_SEQUENCE' || fail_case emulator-sequence
+from collections import Counter
+from pathlib import Path
+import hashlib
+import sys
+
+root, app, probe = Path(sys.argv[1]), *sys.argv[2:]
+def reads(file):
+    return [block.splitlines() for block in (root / file).read_text().split('\n---\n') if block]
+
+def shell(command):
+    return ['-s', 'fake-serial', 'shell', command]
+
+def adb(*args):
+    return ['-s', 'fake-serial', *args]
+
+def query(package):
+    return shell(f'dumpsys package {package}; echo dumpsys-exit=$?')
+
+def measure(package):
+    return shell(f'p=$(pm path {package}) && sha256sum "${{p#package:}}"')
+
+apks, out = root / 'apks', root / 'out'
+qa, qp = query(app), query(probe)
+installs = [adb('install', '-t', str(apks / name)) for name in ('devicetest-debug.apk', 'gateprobe-debug.apk')]
+dump_at = '12-03 14:15:16.000'
+phase_calls = [
+    shell(f'am start -W -n {app}/.CheckActivity --es phase {kind} --es nonce r1-debug-{label}')
+    for kind, label in [('keygen', 'keygen1'), ('run', 'run1'), ('keygen', 'keygen2'), ('run', 'run2')]
+]
+for launch in (phase_calls[1], phase_calls[3]):
+    launch[3] = next(call[3] for call in reads('adb.calls') if call[:3] == launch[:3] and call[3].startswith(launch[3] + ' --es sshUrl '))
+    assert launch[3].split()[12::3] == ['sshUrl', 'httpUrl', 'noFilterUrl', 'httpUser', 'httpPassword',
+                                      'hostFp', 'posts', 'caPem', 'otherCaPem', 'ppKey', 'ppPub']
+    assert '--ei posts 12' in launch[3]
+
+def phase(i, label):
+    return [phase_calls[i], ['tag-done', f'r1-debug-{label}'], shell(f'am force-stop {app}'),
+            shell(f'pidof {app}; echo pidof-exit=$?'), ['pidof-empty', app],
+            adb('logcat', '-d', '-v', 'threadtime', '-T', dump_at, f'--pid={4001+i}')]
+
+def server(op, *args):
+    return [op, str(root / 'state'), *args]
+
+expected = [shell('getprop ro.build.version.sdk'), qa, ['absent', app], installs[0], measure(app),
+            shell(f'pm grant {app} android.permission.ACCESS_LOCAL_NETWORK'), qp, ['absent', probe],
+            installs[1], measure(probe), shell('pm list packages -U'), shell(f'dumpsys package {probe}'),
+            shell(f'am start -W -n {probe}/.ProbeActivity --es nonce r1-debug-probe'), qp,
+            adb('uninstall', probe), qp, ['absent', probe],
+            *phase(0, 'keygen1'), server('authorize', 'ssh-ed25519 YWJjZA=='), *phase(1, 'run1'),
+            shell(f'cmd package compile -m speed -f {app}'), shell(f'dumpsys package {app}'), server('reset'),
+            *phase(2, 'keygen2'), server('authorize', 'ssh-ed25519 ZWZnaA=='), *phase(3, 'run2'),
+            shell(f'dumpsys package {app}'), server('reset'), qa, adb('uninstall', app), qa, ['absent', app]]
+sequence = reads('sequence.calls')
+for want in expected:
+    index = sequence.index(want)
+    sequence = sequence[index + 1:]
+assert not (out / '.owned').read_text()
+assert (out / '.measured').read_text().splitlines() == [
+    f'INSTALLED_{label}=' + hashlib.sha256(Path(call[-1]).read_bytes()).hexdigest()
+    for label, call in zip(('debug', 'probe'), installs)
+]
+for n in (1, 2):
+    dexopt = (out / f'newest-debug-dexopt-{n}.txt').read_text()
+    assert 'org.example.foreign' not in dexopt
+    assert '[status=speed]' in dexopt
+calls = reads('adb.calls')
+assert all(len(a) == 4 for a in calls if a[2] == 'shell')
+assert not any('-c' in a or '-r' in a or any('run-as' in x for x in a) for a in calls)
+expected_bounds = []
+phase_bounds = iter((150, 630, 150, 630))
+for call in calls:
+    bound = 60
+    if call[2] == 'install':
+        bound = 180
+    elif call == shell(f'cmd package compile -m speed -f {app}'):
+        bound = 300
+    elif call[-1] == 'WpisnikCheck:I' and 'WpisnikProbe:I' not in call:
+        bound = next(phase_bounds)
+    expected_bounds.append(('-k', '5', str(bound), 'adb', *call))
+assert next(phase_bounds, None) is None
+assert Counter(map(tuple, reads('timeout.calls'))) == Counter(expected_bounds)
+status = (out / 'status.txt').read_text().splitlines()
+assert len(status) == 7
+assert all(line.split()[0] == step.split()[0] and
+           [x.partition('=')[0] for x in line.split()[1:]] ==
+           'INSTALL GRANT LAUNCH PID TIMEOUT EXIT LOGS SCAN'.split()
+           for line, step in zip(status, (out / 'summary.txt').read_text().splitlines()))
+PY_SEQUENCE
+fresh_device
+make_build
+rc=0
+HOSTADDR=127.0.0.1 WANT_SDK='' build_sequence debug || rc=$?
+[[ $rc == 0 ]] || fail_case "good-pixel-status-$rc"
+printf 'newest-debug-%s PASS\n' install keygen1 run1 compile keygen2 run2 | cmp -s -- - "$OUT/summary.txt" || fail_case pixel-summary
+rc=0
+grep -Eq 'gateprobe|pm grant|ro.build.version.sdk' "$t/adb.calls" || rc=$?
+[[ $rc == 1 ]] || fail_case pixel-probe-grant-or-sdk
+finish_check
+
+check=14
+build_result() {
+    local label=$1 want=$2 status=$3 build=${4:-debug} rc=0
+    build_sequence "$build" || rc=$?
+    [[ $rc == "$status" ]] || fail_case "$label: build status $rc expected $status"
+    if [[ $want == *' ' ]]; then
+        grep -Fq -- "$IMAGE-$build-$want" "$OUT/summary.txt" || fail_case "$label: missing summary prefix [$want]"
+    else
+        grep -Fxq -- "$IMAGE-$build-$want" "$OUT/summary.txt" || fail_case "$label: missing summary [$want]"
+    fi
+}
+no_install_or_uninstall() {
+    local rc=0
+    grep -Exq 'install|uninstall' "$t/adb.calls" || rc=$?
+    [[ $rc == 1 ]] || fail_case "$1: unexpected install/uninstall"
+}
+count_uninstall() {
+    local count rc=0
+    count=$(grep -xc uninstall "$t/adb.calls") || rc=$?
+    [[ $rc -le 1 && $count == "$2" ]] || fail_case "$1: uninstall count [$count], expected $2"
+}
+
+fresh_device
+printf '10\n' >"$dev/$app"
+build_result user-10 'install HARNESS_ERROR present' 2
+no_install_or_uninstall user-10
+for fault in query-offline query-empty query-unknown; do
+    fresh_device
+    : >"$dev/$fault"
+    build_result "$fault" 'install HARNESS_ERROR package-query' 2
+    no_install_or_uninstall "$fault"
+done
+fresh_device
+make_build
+: >"$dev/handoff"
+HOSTADDR=127.0.0.1 expect_result handoff-debug 0 '' build_sequence debug
+HOSTADDR=127.0.0.1 build_result handoff 'install HARNESS_ERROR present' 2 release
+count_uninstall handoff 1
+cmp -s -- /dev/null "$OUT/.owned" || fail_case stale-ownership
+# shellcheck disable=SC2016 # awk's $0 is the recorded argument.
+expect_result handoff-app-uninstall 0 1 awk -v p="$app" 'prev=="uninstall" && $0==p {n++} {prev=$0} END {print n+0}' "$t/adb.calls"
+
+fresh_device
+expect_result cleanup-install 0 '' install_measured debug
+: >"$dev/query-offline"
+expect_result cleanup-query 2 "HARNESS_ERROR uninstall $app" uninstall_owned "$app"
+count_uninstall cleanup-query 0
+expect_result cleanup-owned 0 "$app" grep -Fx "$app" "$OUT/.owned"
+
+for fault in install-fail install-partial; do
+    fresh_device
+    : >"$dev/$fault"
+    build_result "$fault" 'install HARNESS_ERROR install' 2
+    expect_result "$fault-early-end" 0 "newest-debug-install HARNESS_ERROR install" grep . "$OUT/summary.txt"
+    if [[ $fault == install-partial ]]; then
+        count_uninstall "$fault" 1
+        expect_result partial-absent 0 '' package_absent
+    else
+        count_uninstall "$fault" 0
+    fi
+    cmp -s -- /dev/null "$OUT/.owned" || fail_case "$fault: ownership retained"
+done
+fresh_device
+printf '0\n' >"$dev/$probe"
+build_result probe-present 'protected HARNESS_ERROR present' 2
+count_uninstall probe-present 1
+[[ -f $dev/$probe ]] || fail_case probe-not-owned
+fresh_device
+printf '34\n' >"$dev/sdk"
+WANT_SDK=33 build_result wrong-sdk 'install HARNESS_ERROR sdk' 2
+no_install_or_uninstall wrong-sdk
+fresh_device
+: >"$dev/wrong-sha"
+build_result wrong-sha 'install HARNESS_ERROR installed-apk' 2
+count_uninstall wrong-sha 1
+
+# Later build faults do not need the protection step again.
+HOSTADDR=127.0.0.1
+for fault in verify wrong-path wrong-isa; do
+    fresh_device
+    make_build
+    printf '%s\n' "$fault" >"$dev/dexopt"
+    build_result "$fault" 'compile HARNESS_ERROR compile-status ' 2
+done
+fresh_device
+seed_app
+printf '0\n' >"$dev/$probe"
+printf 'probe-only\n' >"$dev/dexopt"
+expect_result package-compile 0 '' compile_speed debug 1 "$probe"
+{
+    printf '%s\n' "cmd package compile -m speed -f $probe" "pm path $probe" "dumpsys package $probe"
+} | cmp -s -- - <(grep -E '^(cmd package compile|pm path|dumpsys package)' "$t/adb.calls") || fail_case package-compile-target
+expect_result default-compile 2 'HARNESS_ERROR compile-status *' compile_speed debug 2
+
+new_phase good
+: >"$dev/survive-stop"
+expect_result unverified-stop 2 'HARNESS_ERROR stop' phase debug run1 run
+[[ -s $OUT/newest-debug-run1.txt ]] || fail_case unverified-stop-missing-log
+for fault in same-process fail different-key; do
+    fresh_device
+    make_build "$fault"
+    case $fault in
+        same-process) build_result "$fault" 'run1 HARNESS_ERROR same-process' 2 ;;
+        fail) build_result "$fault" 'run1 CHECK_FAILED check 7 http-no-filter' 1 ;;
+        different-key) build_result "$fault" 'run1 CHECK_FAILED pubkey' 1 ;;
+    esac
+done
+# A failed keygen can have a syntactically valid public key, but it is never used.
+fresh_device
+make_build
+record 'WPISNIK-CHECK 1 FAIL keygen: synthetic' WpisnikCheck 4001 >>"$dev/fixtures/$RUN_ID-debug-keygen1/dump"
+cp "$dev/fixtures/$RUN_ID-debug-keygen1/dump" "$dev/fixtures/$RUN_ID-debug-keygen1/tag"
+record 'WPISNIK-DONE 0/1' WpisnikCheck 4001 >"$dev/fixtures/$RUN_ID-debug-keygen1/done"
+build_result no-authorize-on-failed-scan 'keygen1 CHECK_FAILED check 1 keygen' 1
+cmp -s -- /dev/null "$t/git-servers.calls" || fail_case authorized-key-from-failed-scan
+
+HOSTADDR=10.0.2.2
+for fault in started unexpected-start probe-dump-permission same-uid; do
+    fresh_device
+    make_build "$fault"
+    case $fault in
+        started|unexpected-start) build_result "$fault" 'protected CHECK_FAILED activity-not-protected' 1 ;;
+        *) : >"$dev/$fault"; build_result "$fault" 'protected HARNESS_ERROR probe' 2 ;;
+    esac
+done
+fresh_device
+make_build
+: >"$dev/uninstall-stays"
+HOSTADDR=127.0.0.1 build_result retained-package "run2 HARNESS_ERROR uninstall $app" 2
+[[ -f $dev/$app && -s $OUT/.owned ]] || fail_case unverified-uninstall-dropped-ownership
 finish_check
 
 exit "$failed"
