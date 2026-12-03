@@ -173,17 +173,41 @@ uninstall_owned() {
     _gate_disown "$package" && [[ $uninstall_rc == 0 ]] || { _gate_harness uninstall "$package"; return; }
 }
 
-proc_pids() {
+_gate_read_pids() {
     local LC_ALL=C answer pids
-    answer=$(dadb --timeout "${1:-60}" shell 'pidof %s; echo pidof-exit=$?' "$(_gate_app)" 2>&1) || { _gate_harness adb; return; }
+    answer=$(dadb --timeout "$1" shell 'pidof %s; echo pidof-exit=$?' "$(_gate_app)" 2>&1) || return $?
     if [[ $answer == pidof-exit=1 ]]; then return 0; fi
     pids=${answer%$'\n'pidof-exit=0}
     if [[ $answer != "$pids" && $pids =~ ^[1-9][0-9]*(\ +[1-9][0-9]*)*$ ]]; then
         printf '%s\n' "$pids"
     else
-        _gate_harness adb
+        return 2
     fi
 }
+
+proc_pids() {
+    _gate_read_pids "${1:-60}" || _gate_harness adb
+}
+
+_gate_phase_pids() (
+    # A normal query can use dadb's default bound. When the phase owns the
+    # shorter timer, distinguish that timer firing from the adb exit status.
+    if (( $1 > 60 )); then proc_pids; return; fi
+    # shellcheck disable=SC2329 # dadb calls this subshell's budgeted wrapper.
+    bounded() {
+        local seconds=$1 notice rc=0
+        shift
+        # fd 3 carries the pidof answer. Only GNU timeout writes the captured
+        # diagnostic, even if adb itself fails with status 124 or 137.
+        {
+            notice=$(LC_ALL=C timeout --verbose -k 5 "$seconds" sh -c 'exec "$@" 2>&1' sh "$@" 2>&1 >&3) || rc=$?
+        } 3>&1
+        if [[ $rc == 0 ]]; then return 0; fi
+        if [[ ( $rc == 124 || $rc == 137 ) && $notice == *'sending signal TERM'* ]]; then return 124; fi
+        return 1
+    }
+    _gate_read_pids "$1"
+)
 
 _gate_still_running() {
     local pids
@@ -414,8 +438,8 @@ _gate_wait_launch() {
     launch_pid=''
     case $rc in
         0) launch_status=ok ;;
-        1) _gate_harness launch; return ;;
-        *) _gate_harness adb; return ;;
+        1) launch_failure=launch ;;
+        *) launch_failure=adb ;;
     esac
 }
 
@@ -433,7 +457,7 @@ _gate_phase() {
     local build=$1 label=$2 kind=$3 nonce=$RUN_ID-$1-$2 limits limit start_limit t0 listing uid crash cursor response
     local deadline start_deadline tag_state saw_done starts pids failure='' stop_rc=0 log_rc=0 pid_log_rc=0
     local dump_state dump_pid final_state final_pid final_done final_starts final_tag=$OUT/.tag-$label.final.txt
-    local observed_pid missed_start=no launch_epoch remaining extras
+    local observed_pid missed_start=no launch_epoch remaining extras pid_rc=0 launch_failure=''
     local -a values=()
     local path=$OUT/$IMAGE-$build-$label
     limits=$(_gate_phase_limits "$kind") || { _gate_harness phase; return; }
@@ -461,9 +485,9 @@ _gate_phase() {
     launch_pid=$!
     while :; do
         if [[ -n $launch_pid ]] && ! alive "$launch_pid"; then
-            _gate_wait_launch || return $?
+            _gate_wait_launch
         fi
-        if ! tag_state=$(_gate_tag_state "$stream_log" "$kind" "$nonce") || ! alive "$stream"; then
+        if ! tag_state=$(_gate_tag_state "$stream_log" "$kind" "$nonce"); then
             failure=adb
             break
         fi
@@ -474,6 +498,8 @@ _gate_phase() {
             break
         fi
         phase_pid=$observed_pid
+        if ! alive "$stream"; then failure=adb; break; fi
+        if [[ -n $launch_failure ]]; then break; fi
         # Read the PID for evidence even on the last poll, but never accept a
         # DONE observed at/after the deadline. pidof itself can consume time.
         if (( SECONDS >= deadline )); then phase_timeout=yes; break; fi
@@ -482,9 +508,10 @@ _gate_phase() {
             # A slow pidof must also fit inside the remaining phase time.
             remaining=$((deadline - SECONDS))
             if (( remaining <= 0 )); then phase_timeout=yes; break; fi
-            if (( remaining > 60 )); then remaining=60; fi
-            pids=$(proc_pids "$remaining") || failure=adb
-            if (( SECONDS >= deadline )); then failure=''; phase_timeout=yes; break; fi
+            pids=$(_gate_phase_pids "$remaining") || pid_rc=$?
+            if [[ $pid_rc == 124 ]]; then phase_timeout=yes; break; fi
+            if [[ $pid_rc != 0 ]]; then failure=adb; fi
+            if (( SECONDS >= deadline )); then phase_timeout=yes; break; fi
             if [[ -n $failure || " $pids " != *" $phase_pid "* ]]; then break; fi
         fi
         sleep 1
@@ -492,13 +519,15 @@ _gate_phase() {
     # The post-stop snapshot owns the remaining START check. Reap the live
     # reader now so its watchdog cannot expire during a valid final dump.
     _gate_end_stream || failure=adb
-    _gate_wait_launch || return $?
+    # Sample the no-START crash buffer at polling exit. A launch reply can
+    # arrive much later and must not extend the crash observation window.
+    if [[ $phase_pid == - && -z $failure && -z $launch_failure ]]; then
+        crash=$(_gate_crash_read "$t0" "$uid" "$cursor") || failure=adb
+    fi
+    _gate_wait_launch
     if [[ $phase_pid == - ]]; then
+        [[ -z $launch_failure ]] || { _gate_harness "$launch_failure"; return; }
         [[ -z $failure ]] || { _gate_harness "$failure"; return; }
-        if ! crash=$(_gate_crash_read "$t0" "$uid" "$cursor"); then
-            _gate_harness adb
-            return
-        fi
         if [[ -n $crash ]]; then
             printf '%s\n' "$crash" >"$path.crash.txt" || { _gate_harness evidence; return; }
             logs_status=crash
@@ -529,6 +558,7 @@ _gate_phase() {
     fi
     if [[ $pid_log_rc == 0 && $log_rc == 0 ]]; then logs_status=ok; else logs_status=failed; fi
     [[ $stop_rc == 0 ]] || { _gate_harness stop; return; }
+    [[ -z $launch_failure ]] || { _gate_harness "$launch_failure"; return; }
     [[ $pid_log_rc == 0 && $log_rc == 0 && -z $failure ]] || { _gate_harness adb; return; }
     [[ $missed_start == no ]] || { _gate_harness no-start; return; }
     [[ $phase_timeout == no ]] || { _gate_harness 'done'; return; }
