@@ -2,19 +2,23 @@ package pl.rycerz.wpisnik.core.git
 
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.io.StreamCorruptedException
 import java.security.KeyPair
 import javax.crypto.AEADBadTagException
 import org.apache.sshd.common.NamedResource
 import org.apache.sshd.common.config.keys.FilePasswordProvider
 import org.apache.sshd.common.config.keys.FilePasswordProvider.ResourceDecodeResult
+import org.apache.sshd.common.config.keys.KeyEntryResolver
 import org.apache.sshd.common.config.keys.KeyUtils
 import org.apache.sshd.common.config.keys.PublicKeyEntry
 import org.apache.sshd.common.config.keys.loader.openssh.OpenSSHKeyPairResourceParser
+import org.apache.sshd.common.config.keys.loader.openssh.OpenSSHKdfOptions
 import org.apache.sshd.common.config.keys.writer.openssh.OpenSSHKeyPairResourceWriter
 import org.apache.sshd.common.digest.BuiltinDigests
 import org.apache.sshd.common.keyprovider.KeyPairProvider
 import org.apache.sshd.common.session.SessionContext
+import org.apache.sshd.common.signature.BuiltinSignatures
 
 object SshKeys {
     data class Generated(val privateKey: ByteArray, val publicLine: String) {
@@ -43,9 +47,10 @@ object SshKeys {
         return try {
             val provider = OpenSshPasswordProvider(passphrase)
             val pairs = keyFile.inputStream().use { stream ->
-                OpenSSHKeyPairResourceParser.INSTANCE.loadKeyPairs(null, NamedResource.ofName("imported"), provider, stream)
+                SingleKeyParser.loadKeyPairs(null, NamedResource.ofName("imported"), provider, stream)
             }
             val pair = pairs.singleOrNull() ?: return Imported.Unsupported
+            if (!pair.canVerifyOwnSignature()) return Imported.Unsupported
             Imported.Ok(writeUnencrypted(pair, ""), PublicKeyEntry.toString(pair.public))
         } catch (_: NeedsPassphraseSignal) {
             Imported.NeedsPassphrase
@@ -59,6 +64,36 @@ object SshKeys {
     fun fingerprint(publicLine: String): String {
         val key = PublicKeyEntry.parsePublicKeyEntry(publicLine).resolvePublicKey(null, null, null)
         return KeyUtils.getFingerPrint(BuiltinDigests.sha256, key)
+    }
+
+    private fun KeyPair.canVerifyOwnSignature(): Boolean {
+        val type = KeyUtils.getKeyType(public)
+        val factory = when (type) {
+            KeyPairProvider.SSH_RSA -> BuiltinSignatures.rsaSHA256
+            else -> BuiltinSignatures.fromFactoryName(type) ?: return false
+        }
+        val signature = factory.create()
+        val message = "Wpisnik SSH key import".toByteArray()
+        signature.initSigner(null, private)
+        signature.update(null, message)
+        val proof = signature.sign(null)
+        signature.initVerifier(null, public)
+        signature.update(null, message)
+        return signature.verify(null, proof)
+    }
+
+    private object SingleKeyParser : OpenSSHKeyPairResourceParser() {
+        override fun resolveKdfOptions(
+            session: SessionContext?, resourceKey: NamedResource, beginMarker: String, endMarker: String,
+            stream: InputStream, headers: Map<String, String>,
+        ): OpenSSHKdfOptions {
+            val options = super.resolveKdfOptions(session, resourceKey, beginMarker, endMarker, stream, headers)
+            // sshd passes a decoded in-memory envelope. Its next field sizes the public-key list.
+            stream.mark(Int.SIZE_BYTES)
+            if (KeyEntryResolver.decodeInt(stream) != 1) throw StreamCorruptedException("Expected one SSH key")
+            stream.reset()
+            return options
+        }
     }
 
     private fun writeUnencrypted(pair: KeyPair, comment: String): ByteArray {

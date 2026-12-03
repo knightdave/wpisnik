@@ -1,8 +1,10 @@
 package pl.rycerz.wpisnik.core.git
 
 import java.io.File
+import java.nio.ByteBuffer
 import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermissions
+import java.util.Base64
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -61,6 +63,56 @@ class SshKeysTest {
         val sample = byteArrayOf(1, 2, 3)
         assertEquals("Generated(<redacted>)", SshKeys.Generated(sample, "sample").toString())
         assertEquals("Ok(<redacted>)", SshKeys.Imported.Ok(sample, "sample").toString())
+    }
+
+    @Test fun importRejectsAnUnrelatedOuterPublicKey() {
+        val key = SshKeys.generateEd25519("first")
+        val other = SshKeys.generateEd25519("second")
+        val otherPublic = Base64.getDecoder().decode(other.publicLine.split(" ")[1])
+        val mismatched = editEnvelope(key.privateKey) { buffer ->
+            assertEquals(1, buffer.int)
+            assertEquals(otherPublic.size, buffer.int)
+            buffer.put(otherPublic)
+        }
+        assertTrue(SshKeys.import(mismatched, null) === SshKeys.Imported.Unsupported)
+    }
+
+    @Test fun importRejectsAnEmptyEnvelopeAlongsideAValidOne() {
+        val key = SshKeys.generateEd25519("test")
+        val empty = editEnvelope(key.privateKey) { it.putInt(0) }
+        assertTrue(SshKeys.import(empty + key.privateKey, null) === SshKeys.Imported.Unsupported)
+    }
+
+    @Test fun importOfAeadKeyChecksThePassphrase() {
+        val key = File(tmp.root, "gcm")
+        sshKeygen("-q", "-t", "ed25519", "-Z", "aes256-gcm@openssh.com", "-N", "fixture", "-f", key.path)
+        val bytes = key.readBytes()
+        val ok = SshKeys.import(bytes, "fixture".toCharArray()) as SshKeys.Imported.Ok
+        assertEquals(twoFields(File(key.path + ".pub").readText()), ok.publicLine)
+        assertTrue(SshKeys.import(bytes, "wrong".toCharArray()) === SshKeys.Imported.WrongPassphrase)
+    }
+
+    @Test fun matchingRsaAndEcdsaKeysRemainImportable() {
+        for (type in listOf("rsa", "ecdsa")) {
+            val file = File(tmp.root, type)
+            sshKeygen("-q", "-t", type, "-N", "", "-f", file.path)
+            val imported = SshKeys.import(file.readBytes(), null) as SshKeys.Imported.Ok
+            assertEquals(twoFields(File(file.path + ".pub").readText()), imported.publicLine)
+        }
+    }
+
+    private fun editEnvelope(key: ByteArray, editFromKeyCount: (ByteBuffer) -> Unit): ByteArray {
+        val lines = key.decodeToString().trim().lines()
+        val bytes = Base64.getDecoder().decode(lines.drop(1).dropLast(1).joinToString(""))
+        val buffer = ByteBuffer.wrap(bytes)
+        buffer.position("openssh-key-v1".length + 1)
+        repeat(3) { // cipher name, KDF name, KDF options
+            val length = buffer.int
+            buffer.position(buffer.position() + length)
+        }
+        editFromKeyCount(buffer)
+        val body = Base64.getEncoder().encodeToString(bytes)
+        return "${lines.first()}\n$body\n${lines.last()}\n".toByteArray()
     }
 
     private fun twoFields(line: String): String = line.trim().split(" ").take(2).joinToString(" ")
