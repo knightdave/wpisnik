@@ -255,7 +255,7 @@ repo=$t/repo
 mkdir -p "$fakes" "$repo/tools/emulator" "$repo/gradle"
 export PATH=$fakes:$PATH
 # The fake adb and evidence readers use Python assertions.
-unset PYTHONOPTIMIZE WPISNIK_PHASE_TIMEOUT ANDROID_LOG_TAGS
+unset PYTHONOPTIMIZE WPISNIK_PHASE_TIMEOUT
 cp "$here/run-device-gate.sh" "$scanner" "$repo/tools/emulator/"
 cp "$here/../../gradle/libs.versions.toml" "$repo/gradle/"
 printf '# Synthetic gate checkout\n' >"$repo/README.md"
@@ -436,6 +436,8 @@ elif args[0] == 'uninstall':
         put(f'uninstalled-{package}')
     print('Success')
 elif args[0] == 'logcat':
+    if 'ANDROID_LOG_TAGS' in os.environ:
+        put('inherited-log-tags')
     assert '-c' not in args
     if '-b' in args:
         assert args[1:6] == ['-d', '-b', 'crash', '-v', 'threadtime'] and f'--uid={uids[app]}' in args
@@ -680,7 +682,7 @@ for bound in default 600 default; do
     fi
 done
 {
-    for bound in 60 600 60; do printf '%s\n' -k 5 "$bound" adb -s "$SERIAL" shell 'pidof a' ---; done
+    for bound in 60 600 60; do printf '%s\n' -k 5 "$bound" env -u ANDROID_LOG_TAGS adb -s "$SERIAL" shell 'pidof a' ---; done
 } | cmp -s -- - "$t/timeout.calls" || fail_case timeout-order
 : >"$dev/slow-adb"
 started=$SECONDS
@@ -887,7 +889,8 @@ expect_result pidof-absent 0 '' proc_pids
 : >"$dev/pid-offline"
 expect_result pidof-offline 2 'HARNESS_ERROR adb' proc_pids
 new_phase late
-ANDROID_LOG_TAGS='WpisnikCheck:I *:S' expect_result late-linkage 1 'CHECK_FAILED linkage java.lang.NoSuchMethodError: x' phase debug run1 run
+ANDROID_LOG_TAGS='WpisnikCheck:I Runtime:S AndroidRuntime:S *:S' expect_result late-linkage 1 'CHECK_FAILED linkage java.lang.NoSuchMethodError: x' phase debug run1 run
+[[ ! -e $dev/inherited-log-tags ]] || fail_case logcat-inherited-host-filter
 grep -Fq 'java.lang.NoSuchMethodError: x' "$OUT/newest-debug-run1.full.txt" || fail_case unfiltered-full-dump
 python3 - "$t/sequence.calls" "$app" <<'PY_LATE' || fail_case late-capture-order
 import sys
@@ -1002,7 +1005,7 @@ for call in calls:
         bound = 300
     elif call[2:4] == ['logcat', '-v'] and call[-1] == 'WpisnikCheck:I' and 'WpisnikProbe:I' not in call:
         bound = next(phase_bounds)
-    expected_bounds.append(('-k', '5', str(bound), 'adb', *call))
+    expected_bounds.append(('-k', '5', str(bound), 'env', '-u', 'ANDROID_LOG_TAGS', 'adb', *call))
 assert next(phase_bounds, None) is None
 assert Counter(map(tuple, reads('timeout.calls'))) == Counter(expected_bounds)
 status = (out / 'status.txt').read_text().splitlines()

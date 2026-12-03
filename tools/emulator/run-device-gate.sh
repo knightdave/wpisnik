@@ -47,7 +47,8 @@ dadb() {
         printf -v cmd -- "$format" "$@" || { _gate_harness dadb-shell; return; }
         set -- shell "$cmd"
     fi
-    bounded "$limit" adb -s "$SERIAL" "$@"
+    # Keep the host developer's tag filters out of device evidence.
+    bounded "$limit" env -u ANDROID_LOG_TAGS adb -s "$SERIAL" "$@"
 }
 
 _gate_catalog_version() {
