@@ -127,18 +127,27 @@ internal class GateVmListener(
     override fun execute(callback: Runnable) {
         synchronized(executor) {
             // A StrictMode call already in flight can hold the old executor after restore.
-            if (!executor.isShutdown) executor.execute {
-                try {
-                    callback.run()
-                } catch (failure: Throwable) {
-                    // Report via the phase worker so DONE cannot race a listener crash.
-                    callbackFailure.compareAndSet(null, failure)
-                } finally {
-                    // A callback that survives a timed-out or interrupted close can still
-                    // write the framework's saved policy when its runnable finally exits.
-                    if (drainAborted) restorePolicy()
-                }
+            if (!executor.isShutdown) {
+                executor.execute { runCallback(callback) }
+                return
             }
+            nonSdk.incrementAndGet()
+        }
+        // The framework still reported a violation. Preserve the evidence without running
+        // its policy-changing wrapper after the phase has restored the baseline.
+        log.line("WPISNIK-NONSDK notification delivered after listener shutdown")
+    }
+
+    private fun runCallback(callback: Runnable) {
+        try {
+            callback.run()
+        } catch (failure: Throwable) {
+            // Report via the phase worker so DONE cannot race a listener crash.
+            callbackFailure.compareAndSet(null, failure)
+        } finally {
+            // A callback that survives a timed-out or interrupted close can still
+            // write the framework's saved policy when its runnable finally exits.
+            if (drainAborted) restorePolicy()
         }
     }
 

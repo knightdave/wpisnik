@@ -109,6 +109,17 @@ class GateLifecycleTest {
         checkPolicyRestoration(callbackFails = true)
     }
 
+    @Test fun lateStrictModeDeliveryIsCountedAndLoggedWithoutRunningTheFrameworkCallback() {
+        val records = mutableListOf<String>()
+        val listener = GateVmListener(CheckLog { records.add(it) }) {}
+        listener.close()
+
+        listener.execute { throw AssertionError("closed listener ran the framework callback") }
+
+        assertEquals(1, listener.nonSdk.get())
+        assertEquals(listOf("WPISNIK-NONSDK notification delivered after listener shutdown"), records)
+    }
+
     @Test fun interruptedDrainRestoresPolicyWhenTheOutstandingCallbackExits() {
         val baseline = Any()
         val current = AtomicReference(Any())
