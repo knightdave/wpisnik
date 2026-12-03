@@ -230,6 +230,32 @@ class GitTestServerTest {
         }
     }
 
+    @Test fun brokenReceiveFixtureFailsItsOwningTestOnBothTransports() {
+        for (ssh in listOf(false, true)) {
+            val server = GitTestServer(tmp.newFolder())
+            val failure = assertThrows(java.io.IOException::class.java) {
+                server.use {
+                    SiteRepoBuilder.build(it.root, "site")
+                    it.git("site", "branch", "-m", "main", "renamed")
+                    it.receiveFault = GitTestServer.ReceiveFault.TRUNCATED
+                    if (ssh) {
+                        val key = SshKeys.generateEd25519("fixture")
+                        it.authorize(key.publicLine)
+                        assertEquals(128, minaExit(it, key, "git-receive-pack '/site.git'"))
+                    } else {
+                        val url = java.net.URI(it.httpUrl("site") + "/info/refs?service=git-receive-pack")
+                        val auth = "${GitTestServer.WRITER}:${GitTestServer.WRITER_PASSWORD}".toByteArray()
+                        val request = java.net.http.HttpRequest.newBuilder(url)
+                            .header("Authorization", "Basic " + java.util.Base64.getEncoder().encodeToString(auth)).build()
+                        assertEquals(500, java.net.http.HttpClient.newHttpClient()
+                            .send(request, java.net.http.HttpResponse.BodyHandlers.discarding()).statusCode())
+                    }
+                }
+            }
+            assertTrue(failure.cause?.message.orEmpty().contains("Fixture subprocess exited"))
+        }
+    }
+
     private fun httpUrl(server: GitTestServer, user: String, password: String) =
         server.httpUrl("site").replace("://", "://$user:$password@")
 
@@ -298,5 +324,246 @@ class GitTestServerTest {
             session.auth().verify(5, SECONDS)
             useSession(session, checkNotNull(hostKey))
         }
+    }
+
+    @Test fun gitDoesNotDiscoverAnEnclosingRepository() {
+        val outer = tmp.newFolder("outer")
+        val child = outer.resolve("pre-init").apply { check(mkdir()) }
+        val key = "fixture.enclosing"
+        GitProcess.run(outer, "init", "-q", "--template=")
+        GitProcess.run(outer, "config", key, "outer-only")
+        val args = listOf("git", "config", "--get", key)
+        assertEquals("outer-only", GitProcess.text(outer, "config", "--get", key))
+        for (dir in listOf(child, null)) {
+            val builder = GitProcess.builder(dir, args)
+            if (dir == null) {
+                // The worker cwd is not ours to modify. Verify the explicit private cwd too.
+                assertEquals(File(builder.environment().getValue("HOME")).canonicalFile, builder.directory())
+            }
+            val process = builder.start()
+            try {
+                assertTrue(process.waitFor(5, SECONDS))
+                assertEquals(1, process.exitValue()) // git config: key not found, not a launch or config error.
+                assertEquals("", process.inputStream.readAllBytes().decodeToString())
+            } finally {
+                if (process.isAlive) process.destroyForcibly().waitFor(5, SECONDS)
+            }
+        }
+        GitProcess.run(child, "init", "-q", "--template=")
+        GitProcess.run(child, "config", key, "own-repository")
+        assertEquals("own-repository", GitProcess.text(child, "config", "--get", key))
+        assertEquals("outer-only", GitProcess.text(outer, "config", "--get", key))
+    }
+
+    @Test fun httpBackendReapsAnOrphanBeforeFinishingTheResponse() {
+        val pid = tmp.root.resolve("orphan-pid")
+        fakeBackend("""
+            import pathlib, subprocess, sys
+            child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True)
+            pathlib.Path(sys.argv[1]).write_text(str(child.pid))
+            sys.stdout.write('Content-Type: text/plain\r\n\r\ncomplete')
+        """, pid.path).use { server ->
+            assertEquals(200 to "complete", readBackendResponse(server))
+            val child = awaitFixturePid(pid)
+            assertFalse("Orphan $child must already be reaped", pidAlive(child))
+        }
+    }
+
+    @Test fun silentHttpBackendIsReapedWithinFiveSecondsOfTheRequest() {
+        val pid = tmp.root.resolve("silent-pid")
+        fakeBackend(silentBackend, pid.path).use { server ->
+            val start = System.nanoTime()
+            val backend = backendSocket(server).use {
+                val running = awaitFixturePid(pid)
+                assertTrue(pidAlive(running))
+                running
+            }
+            assertPidGone(backend, start + SECONDS.toNanos(5))
+        }
+    }
+
+    @Test fun liveHttpClientGets504IfTheBackendNeverSpeaks() {
+        val pid = tmp.root.resolve("timeout-pid")
+        fakeBackend(silentBackend, pid.path).use { server ->
+            assertEquals(504 to "", readBackendResponse(server))
+            assertFalse(pidAlive(awaitFixturePid(pid)))
+        }
+    }
+
+    @Test fun closeAwaitsItsBackendTreeWithoutStoppingAnotherProcess() {
+        val pid = tmp.root.resolve("owned-pid")
+        val childPid = tmp.root.resolve("owned-child-pid")
+        val other = GitProcess.builder(null, listOf("python3", "-I", "-c", "import time; time.sleep(90)")).start()
+        try {
+            fakeBackend("""
+                import os, pathlib, subprocess, sys, time
+                child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True)
+                pathlib.Path(sys.argv[2]).write_text(str(child.pid))
+                pathlib.Path(sys.argv[1]).write_text(str(os.getpid()))
+                time.sleep(60)
+            """, pid.path, childPid.path).use { server ->
+                backendSocket(server).use {
+                    val backend = awaitFixturePid(pid)
+                    val child = awaitFixturePid(childPid)
+                    assertTrue(pidAlive(backend))
+                    assertTrue(pidAlive(child))
+                    server.close()
+                    assertFalse("close left backend $backend alive", pidAlive(backend))
+                    assertFalse("close left child $child alive", pidAlive(child))
+                    assertTrue("close stopped an unrelated process", other.isAlive)
+                }
+            }
+        } finally {
+            assertTrue(other.destroyForcibly().waitFor(5, SECONDS))
+        }
+    }
+
+    @Test fun httpClientWriteCancellationIsNotABackendFailure() {
+        val pid = tmp.root.resolve("cancelled-pid")
+        val go = tmp.root.resolve("send-response")
+        fakeBackend("""
+            import os, pathlib, sys, time
+            pathlib.Path(sys.argv[1]).write_text(str(os.getpid()))
+            while not pathlib.Path(sys.argv[2]).exists():
+                time.sleep(0.01)
+            sys.stdout.buffer.write(b'Content-Type: text/plain\r\n\r\n')
+            while True:
+                sys.stdout.buffer.write(b'x' * 65536)
+                sys.stdout.buffer.flush()
+        """, pid.path, go.path).use { server ->
+            val started = System.nanoTime()
+            val backend = backendSocket(server).use { socket ->
+                socket.setSoLinger(true, 0) // RST causes a failed response write, not just a silent read.
+                awaitFixturePid(pid)
+            }
+            go.writeText("go")
+            assertPidGone(backend, started + SECONDS.toNanos(3))
+        }
+    }
+
+    @Test fun httpBackendFailureSurfacesEvenAfterA200Response() {
+        val e = assertThrows(java.io.IOException::class.java) {
+            fakeBackend("""
+                import sys
+                sys.stdout.write('Content-Type: text/plain\r\n\r\napparently successful')
+                sys.stderr.write('fixture diagnostic after CGI headers\n')
+                sys.exit(42)
+            """).use { server ->
+                assertEquals(200 to "apparently successful", readBackendResponse(server))
+            }
+        }
+        assertTrue(e.toString(), e.message!!.contains("fixture failed"))
+        assertTrue(e.cause.toString(), e.cause!!.message!!.contains("exited 42: fixture diagnostic after CGI headers"))
+    }
+
+    @Test fun httpBackendFailureBeforeHeadersReturns500WithADiagnosticAtClose() {
+        val e = assertThrows(java.io.IOException::class.java) {
+            fakeBackend("""
+                import sys
+                sys.stderr.write('fixture diagnostic before CGI headers\n')
+                sys.exit(43)
+            """).use { server ->
+                assertEquals(500 to "", readBackendResponse(server))
+            }
+        }
+        assertTrue(e.cause.toString(), e.cause!!.message!!.contains("exited 43: fixture diagnostic before CGI headers"))
+    }
+
+    @Test fun explicitCgiErrorStatusIsNotABackendFailure() {
+        fakeBackend("""
+            import sys
+            sys.stdout.write('Status: 404 Not Found\r\nContent-Type: text/plain\r\n\r\nnot found')
+            sys.stderr.write('fixture CGI rejection\n')
+            sys.exit(1)
+        """).use { server ->
+            assertEquals(404 to "not found", readBackendResponse(server))
+        }
+    }
+
+    @Test fun fixtureLimitsHaveDistinctErrors() {
+        fakeBackend("raise AssertionError('oversize requests must not start a backend')").use { server ->
+            backendSocket(server, "POST", "Content-Length: 33554433\r\n").use { socket ->
+                assertTrue(socket.getInputStream().bufferedReader().readLine().contains(" 413 "))
+            }
+            val compressed = ByteArrayOutputStream().apply {
+                java.util.zip.GZIPOutputStream(this).use { gzip ->
+                    val chunk = ByteArray(1024 * 1024)
+                    repeat(32) { gzip.write(chunk) }
+                    gzip.write(0)
+                }
+            }.toByteArray()
+            backendSocket(server, "POST", "Content-Encoding: gzip\r\nContent-Length: ${compressed.size}\r\n", compressed).use {
+                assertTrue(it.getInputStream().bufferedReader().readLine().contains(" 413 "))
+            }
+        }
+        val e = assertThrows(FixtureSizeLimitException::class.java) {
+            GitProcess.exec(null, listOf("python3", "-I", "-c", "import sys; sys.stdout.buffer.write(bytes(67108865))"))
+        }
+        assertEquals("Fixture subprocess stdout exceeded 67108864 bytes", e.message)
+    }
+
+    private val silentBackend = """
+        import os, pathlib, sys, time
+        pathlib.Path(sys.argv[1]).write_text(str(os.getpid()))
+        time.sleep(60)
+    """
+
+    private fun fakeBackend(script: String, vararg args: String): GitTestServer {
+        val root = tmp.newFolder()
+        GitProcess.run(null, "init", "-q", "--bare", "--template=", root.resolve("site.git").path)
+        return GitTestServer(root, listOf("python3", "-I", "-c", script.trimIndent(), *args))
+    }
+
+    private fun backendAuthorization(): String = "Basic " + java.util.Base64.getEncoder().encodeToString(
+        "${GitTestServer.WRITER}:${GitTestServer.WRITER_PASSWORD}".toByteArray(),
+    )
+
+    private fun readBackendResponse(server: GitTestServer): Pair<Int, String> {
+        val conn = java.net.URI.create(server.httpUrl("site") + "/info/refs?service=git-upload-pack")
+            .toURL().openConnection() as java.net.HttpURLConnection
+        conn.instanceFollowRedirects = false
+        conn.connectTimeout = 5_000
+        conn.readTimeout = 6_000
+        conn.setRequestProperty("Authorization", backendAuthorization())
+        try {
+            val status = conn.responseCode
+            val body = (if (status >= 400) conn.errorStream else conn.inputStream)?.use { it.readAllBytes().decodeToString() }.orEmpty()
+            return status to body
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun backendSocket(
+        server: GitTestServer, method: String = "GET", extraHeaders: String = "", body: ByteArray = ByteArray(0),
+    ): java.net.Socket {
+        val endpoint = if (method == "GET") "info/refs?service=git-upload-pack" else "git-upload-pack"
+        val socket = java.net.Socket("127.0.0.1", server.httpPort)
+        try {
+            socket.soTimeout = 6_000
+            val headers = "$method /site.git/$endpoint HTTP/1.1\r\nHost: 127.0.0.1\r\n" +
+                "Authorization: ${backendAuthorization()}\r\nConnection: close\r\n$extraHeaders\r\n"
+            socket.getOutputStream().apply { write(headers.toByteArray()); write(body); flush() }
+            return socket
+        } catch (e: Exception) {
+            socket.close()
+            throw e
+        }
+    }
+
+    private fun awaitFixturePid(file: File): Long {
+        val until = System.nanoTime() + SECONDS.toNanos(3)
+        while (System.nanoTime() < until) {
+            if (file.isFile) file.readText().toLongOrNull()?.let { return it }
+            Thread.sleep(10)
+        }
+        error("Backend did not write ${file.name}")
+    }
+
+    private fun pidAlive(pid: Long): Boolean = ProcessHandle.of(pid).isPresent
+
+    private fun assertPidGone(pid: Long, deadline: Long) {
+        while (pidAlive(pid) && System.nanoTime() < deadline) Thread.sleep(10)
+        assertFalse("Backend $pid was not reaped by its deadline", pidAlive(pid))
     }
 }
