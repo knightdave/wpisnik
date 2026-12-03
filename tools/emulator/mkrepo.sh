@@ -12,7 +12,7 @@ cleanup() { find "$work" -depth -delete; }
 trap cleanup EXIT
 
 fixture_git() {
-    env -i PATH="$PATH" HOME="$work/home" LC_ALL=C GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 git "$@"
+    env -i PATH="$PATH" HOME="$work/home" LC_ALL=C GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CEILING_DIRECTORIES="$out" GIT_TERMINAL_PROMPT=0 git -C "$work" "$@"
 }
 commit() {
     local message=$1

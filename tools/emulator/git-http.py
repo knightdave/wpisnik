@@ -99,7 +99,13 @@ class Handler(BaseHTTPRequestHandler):
         size = int(lengths[0])
         if size > MAX_BODY:
             raise BadBody
-        return self.read_exact(size)
+        if not size:
+            return b''
+        first = self.read_exact(1)
+        # Correlate a live connection with a server-side body read, not just
+        # a sent client packet. The peer port and fixed route are not secrets.
+        self.server.log.write(f'BODY-READ {self.route} peer-port={self.client_address[1]}\n')
+        return first + self.read_exact(size - 1)
 
     def authenticated(self):
         auth = self.headers.get_all('Authorization', [])

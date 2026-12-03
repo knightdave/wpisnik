@@ -15,9 +15,26 @@ PROC = Path('/proc')
 PR_SET_CHILD_SUBREAPER = 36
 
 
+PF_KTHREAD = 0x00200000
+EXITED = ('Z', 'X', 'x')
+
+
 def stat(pid):
     fields = (PROC / str(pid) / 'stat').read_text(errors='replace').rsplit(') ', 1)[1].split()
-    return fields[0], int(fields[1]), fields[19]  # state, PPID, starttime
+    return fields[0], int(fields[1]), fields[19], int(fields[6])  # state, PPID, starttime, flags
+
+
+def gone(pid, start, *, exited_ok=True):
+    try:
+        state, _, ticks, _ = stat(pid)
+    except (FileNotFoundError, ProcessLookupError):
+        # An absent stat file on a still-present entry is not proof of exit.
+        try:
+            (PROC / str(pid)).stat()
+        except (FileNotFoundError, ProcessLookupError):
+            return True
+        raise
+    return (exited_ok and state in EXITED) or bool(start and ticks != start)
 
 
 def signal_process(pid, start, sig, identity=()):
@@ -26,19 +43,24 @@ def signal_process(pid, start, sig, identity=()):
     try:
         fd = os.pidfd_open(pid)
         try:
-            state, _, ticks = stat(pid)
-            if ticks != start or state == 'Z':
+            state, _, ticks, _ = stat(pid)
+            if ticks != start or state in EXITED:
                 return False
             if identity:
+                script, log, life = map(os.fsencode, identity)
                 args = (PROC / str(pid) / 'cmdline').read_bytes().split(b'\0')
-                if args[1:5] != [b'-I', *map(os.fsencode, identity), b'--']:
-                    return False
+                if args[1:7] != [b'-I', script, log, b'--registered', life, b'--']:
+                    if gone(pid, start):
+                        return False
+                    raise ValueError('supervisor command identity changed')
             signal.pidfd_send_signal(fd, sig)
             return True
         finally:
             os.close(fd)
     except (FileNotFoundError, ProcessLookupError):
-        return False
+        if gone(pid, start):
+            return False
+        raise
 
 
 def descendants(root):
@@ -55,18 +77,26 @@ def descendants(root):
                 if child in seen:
                     continue
                 try:
-                    state, ppid, start = stat(child)
+                    state, ppid, start, _ = stat(child)
                     same_parent = stat(parent)[2] == parent_start
                 except FileNotFoundError:
                     continue
                 if ppid == parent and same_parent:
                     seen.add(child)
                     pending.append((child, start))
-                    if state != 'Z':
+                    if state not in EXITED:
                         yield child, start
 
 
-def supervise(log_path, command):
+def write_lifecycle(prefix, suffix, text):
+    with open(f'{prefix}.{suffix}', 'x', encoding='ascii') as evidence:
+        evidence.write(text + '\n')
+        if suffix == 'reaped':
+            evidence.flush()
+            os.fsync(evidence.fileno())
+
+
+def supervise(log_path, command, registration=None):
     requested = False
 
     def stop(_signal, _frame):
@@ -80,11 +110,22 @@ def supervise(log_path, command):
         raise OSError(ctypes.get_errno(), 'prctl')
 
     with open(log_path, 'a', buffering=1, encoding='ascii') as log:
-        if requested:
-            return 0
-        leader = subprocess.Popen(command, stdin=subprocess.DEVNULL)
-        deadline = None
+        disposition = None
+        if registration is not None:
+            pid = os.getpid()
+            identity = f'{pid} {stat(pid)[2]}'
+            write_lifecycle(registration, 'ready', identity)
+            # The only writer belongs to the starter. EOF before a positive
+            # acknowledgement never reaches Popen, including on registration failure.
+            disposition = 'ACK' if sys.stdin.buffer.readline(7) == b'LAUNCH\n' else 'EOF'
+        leader = None
         own_exit = False
+        if not requested and disposition != 'EOF':
+            try:
+                leader = subprocess.Popen(command, stdin=subprocess.DEVNULL)
+            except OSError:
+                own_exit = True
+        deadline = None
         sent_term = set()
         next_left = 0
 
@@ -105,12 +146,16 @@ def supervise(log_path, command):
                     break
                 if pid == 0:
                     break
-                if pid == leader.pid and leader.returncode is None:
+                if leader is not None and pid == leader.pid and leader.returncode is None:
                     leader.returncode = os.waitstatus_to_exitcode(status)
                     if not requested:
                         own_exit = True
                         note(f'LEADER-EXIT {leader.returncode}')
             if no_children:
+                # Unlike a sample of /proc, ECHILD from this subreaper proves
+                # that its backend and all adopted descendants have been reaped.
+                if registration is not None:
+                    write_lifecycle(registration, 'reaped', f'{identity} {disposition}')
                 return int(own_exit)
             if requested or own_exit:
                 now = time.monotonic()
@@ -136,43 +181,125 @@ def supervise(log_path, command):
             time.sleep(0.05)
 
 
+def numeric_entries(directory):
+    return [p.name for p in directory.iterdir() if p.name.isascii() and p.name.isdecimal()]
+
+
+def require_unfiltered_proc():
+    # A filtered listing is not a successful scan, even if every listed cwd is readable.
+    for line in (PROC / 'self/mountinfo').read_text().splitlines():
+        mount, _, fs = line.partition(' - ')
+        if mount.split()[4] == str(PROC) and fs.split()[0] == 'proc':
+            options = mount.split()[5].split(',') + fs.split()[2].split(',')
+            if any(opt.startswith('hidepid=') and opt not in ('hidepid=0', 'hidepid=off') for opt in options):
+                raise ValueError('filtered /proc')
+            return
+    raise ValueError('could not identify /proc mount')
+
+
 def cwd_checks(state, baseline, snapshot):
-    # Unprivileged /proc cannot show some pre-existing tasks (e.g. systemd's
-    # user session). Record only their identities before any server is spawned.
-    # A new unreadable same-UID process is NOT accepted as a clean check.
+    require_unfiltered_proc()
     old = set() if snapshot else set(Path(baseline).read_text().splitlines())
-    bad = False
-    for entry in PROC.iterdir():
-        if not entry.name.isascii() or not entry.name.isdecimal():
-            continue
+    limited = bad = False
+    unresolved = []
+
+    def invisible(pid, start):
+        nonlocal limited, bad
+        identity = f'{pid} {start}'
+        if gone(pid, start):
+            return
+        entry = PROC / pid
+        # /proc directory ownership can become root for a non-dumpable task.
+        # Use the actual credential fields, and don't guess if those are hidden.
         try:
-            proc_state, _, start = stat(entry.name)
-            if proc_state == 'Z' or entry.stat().st_uid != os.getuid():
+            uids = next(line for line in (entry / 'status').read_text().splitlines() if line.startswith('Uid:'))
+        except (FileNotFoundError, ProcessLookupError):
+            if gone(pid, start):
+                return
+            raise
+        except StopIteration as exc:
+            raise ValueError('missing task uid') from exc
+        if gone(pid, start):
+            return
+        fields = uids.split()[1:]
+        if len(fields) != 4 or not all(uid.isascii() and uid.isdecimal() for uid in fields):
+            raise ValueError('invalid task uid')
+        same_uid = str(os.getuid()) in fields
+        if snapshot:
+            if same_uid:
+                print(identity)
+        elif same_uid and identity not in old:
+            print(f'LEFT process {pid}: cwd unreadable')
+            bad = True
+        else:
+            limited = True
+
+    def inspect_cwd(tid, start, *, retry=False):
+        nonlocal bad
+        try:
+            cwd = os.readlink(PROC / tid / 'cwd').removesuffix(' (deleted)')
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            if not gone(tid, start):
+                if retry:
+                    invisible(tid, start)
+                else:
+                    unresolved.append((tid, start))
+            return
+        if not snapshot and (cwd == state or cwd.startswith(state + '/')) and not gone(tid, start):
+            print(f'LEFT process {tid}: cwd under state')
+            bad = True
+
+    for pid in numeric_entries(PROC):
+        try:
+            _, _, leader_start, flags = stat(pid)
+        except (FileNotFoundError, ProcessLookupError):
+            if gone(pid, ''):
                 continue
-            identity = f'{entry.name} {start}'
+            raise
+        if flags & PF_KTHREAD:
+            continue  # Kernel tasks have no userspace cwd.
+        try:
+            tasks = numeric_entries(PROC / pid / 'task')
+        except (FileNotFoundError, ProcessLookupError):
+            # A zombie leader can still have running threads. An unverifiable
+            # task listing is a scan failure, not a limited cwd observation.
+            if gone(pid, leader_start, exited_ok=False):
+                continue
+            raise
+        for tid in tasks:
             try:
-                cwd = os.readlink(entry / 'cwd').removesuffix(' (deleted)')
-            except PermissionError:
-                if snapshot:
-                    print(identity)
-                elif identity not in old:
-                    print(f'LEFT process {entry.name}')
-                    bad = True
+                proc_state, _, start, flags = stat(tid)
+            except (FileNotFoundError, ProcessLookupError):
+                if gone(tid, ''):
+                    continue
+                raise
+            if proc_state in EXITED or flags & PF_KTHREAD:
                 continue
-            if not snapshot and (cwd == state or cwd.startswith(state + '/')):
-                print(f'LEFT process {entry.name}')
-                bad = True
-        except FileNotFoundError:
-            continue  # The task exited (or no longer has a working directory).
-    return int(bad)
+            inspect_cwd(tid, start)
+    if unresolved:
+        # A task can be between releasing its cwd and becoming a zombie, or
+        # in exec. Recheck once, but never infer exit from a cwd error alone.
+        time.sleep(0.02)
+        for tid, start in unresolved:
+            if not gone(tid, start):
+                inspect_cwd(tid, start, retry=True)
+    return 1 if bad else 3 if limited else 0
 
 
 def main(args):
-    if len(args) in (3, 5) and args[0] == '--term':
+    if len(args) in (3, 6) and args[0] == '--term':
         pid = int(args[1])
         if pid <= 1:
             return 2
         return 0 if signal_process(pid, args[2], signal.SIGTERM, args[3:]) else 3
+    if len(args) in (3, 4) and args[0] in ('--gone', '--wait-gone'):
+        pid, start = args[1:3]
+        deadline = time.monotonic() + (float(args[3]) if len(args) == 4 else 0)
+        while not gone(int(pid), start):
+            if time.monotonic() >= deadline:
+                return 1
+            time.sleep(0.05)
+        return 0
     if len(args) == 3 and args[0] == '--child':
         try:
             return int(stat(int(args[1]))[1] != int(args[2]))
@@ -182,7 +309,13 @@ def main(args):
         return cwd_checks(args[1], None, snapshot=True)
     if len(args) == 3 and args[0] == '--cwd-check':
         return cwd_checks(args[1], args[2], snapshot=False)
-    if len(args) >= 3 and args[1] == '--':
+    if len(args) >= 5 and args[1] == '--registered' and args[3] == '--':
+        log, registration, command = args[0], args[2], args[4:]
+    elif len(args) >= 3 and args[1] == '--':
+        log, registration, command = args[0], None, args[2:]
+    else:
+        return 2
+    if command:
         # Fail before spawning if the kernel or Python does not support pidfds.
         try:
             os.close(os.pidfd_open(os.getpid()))
@@ -191,7 +324,7 @@ def main(args):
                 print('wpisnik-supervisor: pidfd unavailable', file=sys.stderr)
                 return 1
             raise
-        return supervise(args[0], args[2:])
+        return supervise(log, command, registration)
     return 2
 
 
