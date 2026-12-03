@@ -1,7 +1,30 @@
 #!/usr/bin/env bash
-# Tests 1 to 10 use synthetic logs; device checks use fakes, never a real device or socket.
+# Synthetic device and fixture processes; their fixed ports exist only in this test netns.
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+if [[ ${1-} != --in-test-net ]]; then
+    # Single-UID user namespaces display host root as the overflow UID.
+    # Preserve the identity of root-owned ancestors for the synthetic remote.
+    root_dirs=''
+    ancestor=$(realpath -e -- "$HOME")
+    while :; do
+        if [[ $(stat -c '%u' -- "$ancestor") == 0 ]]; then
+            root_dirs+=" $(stat -c '%d:%i' -- "$ancestor")"
+        fi
+        [[ $ancestor != / ]] || break
+        ancestor=$(dirname -- "$ancestor")
+    done
+    export GATE_TEST_ROOT_DIRS="$root_dirs " GATE_TEST_PARENT_NET
+    GATE_TEST_PARENT_NET=$(readlink /proc/self/ns/net)
+    # shellcheck disable=SC2016 # Expanded inside the test namespace.
+    exec unshare --user --map-current-user --keep-caps --net bash -c '
+        [[ $(readlink /proc/self/ns/net) != "$2" ]] || exit 99
+        ip link set lo up || exit 99
+        exec bash "$1" --in-test-net
+    ' bash "$here/run-device-gate-selftest.sh" "$(readlink /proc/self/ns/net)"
+fi
+[[ -n ${GATE_TEST_PARENT_NET-} && $(readlink /proc/self/ns/net) != "$GATE_TEST_PARENT_NET" ]] || exit 99
+export LC_ALL=C
 scanner=$here/scan-log.sh
 mkdir -p "$HOME/tmp"
 t=$(mktemp -d "$HOME/tmp/wpisnik-gate-selftest.XXXXXX")
@@ -253,10 +276,24 @@ export GATE_TEST_ROOT=$t
 fakes=$t/fakes
 repo=$t/repo
 mkdir -p "$fakes" "$repo/tools/emulator" "$repo/gradle"
+# Model only the original root UID for those exact inodes. All other stat
+# fields, including permission bits on every component, come from the kernel.
+{
+    printf '#!/usr/bin/env bash\nreal_stat=%q\nroot_dirs=%q\n' "$(type -P stat)" "$GATE_TEST_ROOT_DIRS"
+    cat <<'FAKE_STAT'
+if [[ $# == 4 && $1 == -c && $2 == %u && $3 == -- ]]; then
+    inode=$("$real_stat" -c '%d:%i' -- "$4") || exit 1
+    if [[ $root_dirs == *" $inode "* ]]; then printf '0\n'; exit 0; fi
+fi
+exec "$real_stat" "$@"
+FAKE_STAT
+} >"$fakes/stat"
+chmod +x "$fakes/stat"
 export PATH=$fakes:$PATH
 # The fake adb and evidence readers use Python assertions.
 unset PYTHONOPTIMIZE WPISNIK_PHASE_TIMEOUT GATE_TEST_REMOTE GATE_FAULT
-cp "$here/run-device-gate.sh" "$scanner" "$repo/tools/emulator/"
+cp "$here/run-device-gate.sh" "$scanner" "$here/supervise.py" "$repo/tools/emulator/"
+if [[ -f $here/gate-process.py ]]; then cp "$here/gate-process.py" "$repo/tools/emulator/"; fi
 cp "$here/../../gradle/libs.versions.toml" "$repo/gradle/"
 printf '# Synthetic gate checkout\n' >"$repo/README.md"
 
@@ -313,6 +350,17 @@ case ${1-} in
                     mv -- "$2/sshd" "$GATE_TEST_ROOT/foreign-log"
                     ln -s -- "$GATE_TEST_ROOT/foreign-log" "$2/sshd" ;;
                 partial) rm -f -- "$2/env"; exit 1 ;;
+                good)
+                    python3 "$GATE_TEST_ROOT/worker.py" service &
+                    for ((j=0; j<100; j++)); do
+                        [[ ! -s $GATE_TEST_ROOT/service.worker ]] || break
+                        sleep .01
+                    done
+                    [[ -s $GATE_TEST_ROOT/service.worker ]] ;;
+                interrupted-fixture)
+                    python3 "$GATE_TEST_ROOT/worker.py" fixture &
+                    python3 "$GATE_TEST_ROOT/worker.py" service &
+                    while :; do sleep .1; done ;;
             esac
         fi
         ;;
@@ -330,10 +378,14 @@ case ${1-} in
         if [[ -f $2/left-sshd ]]; then printf 'LEFT sshd\n'; exit 1; fi
         case ${GATE_FAULT-} in
             good)
+                python3 "$GATE_TEST_ROOT/worker.py" stop-service
                 printf 'fixture teardown diagnostic\n' >&2
                 printf 'STOPPED fixture\n'
                 ;;
             bad-stop-record) printf 'STOPPED\n\n' ;;
+            interrupted-fixture)
+                python3 "$GATE_TEST_ROOT/worker.py" stop-service
+                printf 'STOPPED\n' ;;
             *) printf 'STOPPED\n' ;;
         esac
         ;;
@@ -351,6 +403,10 @@ if [[ -n ${GATE_TEST_REMOTE-} ]]; then
     find . -path ./.git -prune -o -type f -print | sort >"$GATE_TEST_ROOT/gradle-files.txt"
     while IFS= read -r path; do sha256sum -- "$path"; done <"$GATE_TEST_ROOT/gradle-files.txt" >"$GATE_TEST_ROOT/gradle-src.txt"
     [[ ${GATE_FAULT-} != build ]] || exit 1
+    if [[ ${GATE_FAULT-} == interrupted-build || ${GATE_FAULT-} == lost-worker-proof ]]; then
+        python3 "$GATE_TEST_ROOT/worker.py" build &
+        while :; do sleep .1; done
+    fi
 fi
 for path in devicetest/build/outputs/apk/debug/devicetest-debug.apk \
     devicetest/build/outputs/apk/release/devicetest-release.apk \
@@ -363,13 +419,19 @@ for path in devicetest/build/outputs/apk/debug/devicetest-debug.apk \
     printf 'synthetic %s\n' "$name" >"$path"
 done
 FAKE_GRADLE
+export GATE_TEST_SS
+GATE_TEST_SS=$(type -P ss)
 cat >"$fakes/ss" <<'FAKE_SS'
 #!/usr/bin/env bash
 set -euo pipefail
 source "$GATE_TEST_ROOT/fake-lib.sh"
 write_fake_helpers ss "$@"
 if [[ -n ${GATE_TEST_REMOTE-} ]]; then
-    if [[ -s $GATE_TEST_ROOT/adb.ready && ( $# == 1 || ${2-} == 'sport = :5037' ) ]]; then
+    if [[ $1 == -Htnpe || ${2-} == 'sport = :5554' || ${2-} == 'sport = :5555' ]]; then
+        exec "$GATE_TEST_SS" "$@"
+    fi
+    if [[ $# == 1 ]]; then "$GATE_TEST_SS" "$@" || exit 99; fi
+    if [[ -s $GATE_TEST_ROOT/adb.ready && ${2-} == 'sport = :5037' ]]; then
         if [[ $1 == -Hltnp ]]; then
             printf 'LISTEN 0 1 127.0.0.1:5037 0.0.0.0:* users:(("adb",pid=%s,fd=3))\n' "$(<"$GATE_TEST_ROOT/adb.ready")"
         else printf 'LISTEN 0 1 127.0.0.1:5037 0.0.0.0:*\n'; fi
@@ -410,7 +472,9 @@ import os
 import re
 import shlex
 import signal
+import socket
 import struct
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -431,20 +495,38 @@ event(*args)
 serial = 'fake-serial'
 if os.environ.get('GATE_TEST_REMOTE'):
     serial = 'emulator-5554'
-    if args == ['-P', '5037', 'nodaemon', 'server']:
+    if args == ['-P', '5037', 'nodaemon', 'server'] or (args[:1] == ['-L'] and args[2:] == ['nodaemon', 'server']):
         ready_file = root / 'adb.ready'
+        listener = socket.socket(fileno=int(args[1].removeprefix('acceptfd:'))) if args[0] == '-L' else None
         def stop(*_):
             ready_file.unlink(missing_ok=True)
             sys.exit(0)
         signal.signal(signal.SIGTERM, stop)
         ready_file.write_text(str(os.getpid()))
+        transport = None
         while True:
-            time.sleep(.1)
-    if args == ['devices']:
+            if listener is not None and transport is None:
+                try:
+                    transport = socket.create_connection(('127.0.0.1', 5555), timeout=.1)
+                except OSError:
+                    pass
+            time.sleep(.05)
+    protected = args[:4] == ['-H', '127.0.0.1', '-P', '5037']
+    if protected:
+        args = args[4:]
+    if args in (['devices'], ['devices', '-l']):
         print('List of devices attached')
         if (root / 'emulator.ready').exists() and not (root / 'hold-emulator').exists():
-            print(f'{serial}\tdevice')
+            desc = ' product:test model:test device:test transport_id:73' if args[-1] == '-l' else ''
+            print(f'{serial}\tdevice{desc}')
         sys.exit(0)
+    if args == ['-s', serial, 'emu', 'avd', 'name']:
+        name = (root / 'emulator.name').read_text().strip()
+        print('wpisnik-gate-foreign' if (root / 'driver-fault').read_text().strip() == 'foreign-avd' else name)
+        sys.exit(0)
+    if protected:
+        assert args[:2] == ['-t', '73'], args
+        args[:2] = ['-s', serial]
 assert len(args) >= 3 and args[:2] == ['-s', serial], args
 args = args[2:]
 app = 'pl.rycerz.wpisnik.devicetest'
@@ -582,6 +664,9 @@ elif args[0] == 'logcat':
     else:
         assert args[1:6] == ['-v', 'threadtime', '-T', '12-03 14:15:16.000', '-s'], args
         assert args[6:] in (['WpisnikCheck:I'], ['WpisnikProbe:I', 'WpisnikCheck:I']), args
+        fault = root / 'driver-fault'
+        if args[6:] == ['WpisnikCheck:I'] and fault.exists() and fault.read_text().strip() == 'interrupted-phase':
+            subprocess.Popen([sys.executable, root / 'worker.py', 'phase'])
         while (a := active()) is None:
             time.sleep(.025)
         if exists('late-first-start'):
@@ -607,6 +692,27 @@ elif args[0] == 'shell':
         remove('stopped')
         print('12-03 14:15:16.000')
     elif cmd == 'getprop sys.boot_completed' and serial == 'emulator-5554':
+        if (root / 'driver-fault').read_text().strip() == 'adb-replaced':
+            pid = int((root / 'adb.ready').read_text())
+            fd = os.pidfd_open(pid)
+            try:
+                signal.pidfd_send_signal(fd, signal.SIGTERM)
+            finally:
+                os.close(fd)
+            (root / 'adb-lost').touch()
+            for _ in range(100):
+                if not (root / 'adb.ready').exists():
+                    break
+                time.sleep(.01)
+            with socket.socket() as replacement:
+                replacement.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                try:
+                    replacement.bind(('127.0.0.1', 5037))
+                except OSError:
+                    pass
+                else:
+                    replacement.listen()
+                    (root / 'adb-replacement-bound').touch()
         print('1')
     elif cmd == 'setprop log.tag.adbd S' and serial == 'emulator-5554':
         pass
@@ -1246,7 +1352,13 @@ for call in calls:
         bound = next(phase_bounds)
     expected_bounds.append(('-k', '5', str(bound), 'env', '-u', 'ANDROID_LOG_TAGS', 'adb', *call))
 assert next(phase_bounds, None) is None
-assert Counter(map(tuple, reads('timeout.calls'))) == Counter(expected_bounds)
+bounds = reads('timeout.calls')
+term = [c for c in bounds if c[3:5] == ['python3', '-IB']]
+if (root / 'repo/tools/emulator/gate-process.py').is_file():
+    assert len(term) == 5
+    assert all(c[:3] == ['-k', '5', '5'] and c[5] == str(root / 'repo/tools/emulator/gate-process.py') and
+               c[6] == 'term' and len(c) == 9 and all(v.isdecimal() for v in c[7:]) for c in term)
+assert Counter(tuple(c) for c in bounds if c not in term) == Counter(expected_bounds)
 status = (out / 'status.txt').read_text().splitlines()
 assert len(status) == 7
 assert all(line.split()[0] == step.split()[0] and
@@ -1905,6 +2017,45 @@ case $1 in
     *) exit 99 ;;
 esac
 FAKE_AVD
+cat >"$t/worker.py" <<'FAKE_WORKER'
+import os
+import signal
+import socket
+import sys
+import time
+from pathlib import Path
+
+root = Path(__file__).parent
+mode = sys.argv[1]
+
+def identity(pid):
+    return (Path('/proc') / str(pid) / 'stat').read_text().rsplit(') ', 1)[1].split()[19]
+
+if mode == 'stop-service':
+    pid, start = (root / 'service.worker').read_text().split()
+    fd = os.pidfd_open(int(pid))
+    assert identity(pid) == start
+    signal.pidfd_send_signal(fd, signal.SIGKILL)
+    (root / 'service.stopped').touch()
+    sys.exit(0)
+
+if mode == 'emulator-sockets':
+    servers = [socket.socket() for _ in range(2)]
+    for port, server in zip((5554, 5555), servers):
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        server.bind(('127.0.0.1', port))
+        server.listen()
+    (root / 'emulator.ready').write_text(str(os.getpid()))
+    while True:
+        connections = [servers[1].accept()[0]]
+        time.sleep(120)
+
+os.setsid()  # Escape the worker's original process group, including GNU timeout's.
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+(root / f'{mode}.worker').write_text(f'{os.getpid()} {identity(os.getpid())}\n')
+while True:
+    time.sleep(.1)
+FAKE_WORKER
 cat >"$fakes/emulator" <<'FAKE_EMULATOR'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -1918,7 +2069,13 @@ RUN_ID=${2#wpisnik-gate-}
 if [[ $(<"$root/driver-fault") == fail ]]; then make_build fail; else make_build; fi
 make_build good release
 trap 'rm -f -- "$root/emulator.ready"; exit 0' TERM
-printf '%s\n' "$$" >"$root/emulator.ready"
+printf '%s\n' "$2" >"$root/emulator.name"
+if [[ $(<"$root/driver-fault") == foreign-listener ]]; then
+    # The test owner, not the emulator's subtree, will bind the two ports.
+    : >"$root/foreign-launch"
+else
+    python3 "$root/worker.py" emulator-sockets &
+fi
 while :; do sleep .1; done
 FAKE_EMULATOR
 export GATE_TEST_PGREP GATE_TEST_OWNER
@@ -1972,9 +2129,10 @@ driver_case() {
     remote_gate=$GATE_TEST_REMOTE/tmp/wpisnik-gate
     mkdir -p -- "$remote_gate/runs"
     rm -f -- "$t/ssh.calls" "$t/rsync.calls" "$t/gradlew.calls" "$t/gradle-src.txt" "$t/ss.after" \
-        "$t/installed.calls" "$t/nix-stage.txt" "$t/emulator.calls" "$t/emulator.ready" "$t/hold-emulator" "$t/adb.ready"
+        "$t/installed.calls" "$t/nix-stage.txt" "$t/emulator.calls" "$t/emulator.ready" "$t/hold-emulator" "$t/adb.ready" \
+        "$t/adb-lost" "$t/adb-replacement-bound" "$t/"*.worker "$t/service.stopped" "$t/foreign-launch"
     printf '%s\n' "$1" >"$t/driver-fault"
-    declare -px GATE_TEST_ROOT GATE_TEST_REMOTE GATE_FAULT ANDROID_HOME GATE_TEST_PGREP GATE_TEST_OWNER >"$t/fake-dev-shell"
+    declare -px GATE_TEST_ROOT GATE_TEST_REMOTE GATE_FAULT ANDROID_HOME GATE_TEST_PGREP GATE_TEST_OWNER GATE_TEST_SS >"$t/fake-dev-shell"
     rm -f -- "$t/java-home-set" "$t/nix-env.txt"
     fresh_device
 }
@@ -2108,6 +2266,7 @@ for fault in good duplicate; do
     done <"$t/installed.calls"
     [[ $(grep -c '^INSTALLED_' "$t/installed.calls") == 3 ]] || fail_case install-measurement-count
     if [[ $fault == good ]]; then
+        [[ -f $t/service.stopped ]] || fail_case fixture-service-did-not-reach-stop
         printf 'STOPPED fixture\n' | cmp -s -- - "$evidence/servers-stop.txt" || fail_case teardown-scope
         printf 'fixture teardown diagnostic\n' | cmp -s -- - "$evidence/servers-stop.err" || fail_case teardown-diagnostic
         home="$rundir/home"
@@ -2141,10 +2300,15 @@ assert len(starts) == 1
 for call in ssh[ssh.index(starts[0]) + 1:]:
     assert call[2:] == ['bash', '-s'], call
 adb = calls('adb')
-server = [['start-server'], ['kill-server'], ['devices'], ['-P', '5037', 'nodaemon', 'server']]
-assert all(c in server or c[:2] == ['-s', 'emulator-5554'] for c in adb)
-quiet = adb.index(['-s', 'emulator-5554', 'shell', 'setprop log.tag.adbd S'])
-assert quiet < min(i for i, c in enumerate(adb) if c[2:3] == ['install'])
+assert len([c for c in adb if len(c) == 4 and c[0] == '-L' and c[1].startswith('acceptfd:')
+            and c[2:] == ['nodaemon', 'server']]) == 1, adb
+client = ['-H', '127.0.0.1', '-P', '5037']
+selected = [*client, '-t', '73']
+assert all(c[:4] == client for c in adb[1:]), adb
+console = adb.index([*client, '-s', 'emulator-5554', 'emu', 'avd', 'name'])
+quiet = adb.index([*selected, 'shell', 'setprop log.tag.adbd S'])
+assert console < quiet < min(i for i, c in enumerate(adb) if c[6:7] == ['install'])
+assert all(c[:6] == selected for c in adb[quiet:]), adb
 fixed = {'SHA256SUMS', 'provenance.txt', 'summary.txt', 'status.txt', 'release-mapping.txt', 'sshd.log', 'http.log', 'servers-stop.txt', 'servers-stop.err'}
 assert fixed <= {p.name for p in evidence.iterdir()}
 for p in evidence.iterdir():
@@ -2308,6 +2472,163 @@ for fault in build install stale fail; do
         fail) grep -q '^OUTCOME=CHECK_FAILED ' "$evidence/provenance.txt" || fail_case fail-provenance ;;
     esac
 done
+
+for fault in interrupted-build interrupted-fixture interrupted-phase lost-worker-proof; do
+    driver_case "$fault"
+    python3 - "$driver" "$t" "$remote_gate" "$fault" <<'PY_WORKERS' || fail_case "$fault detached worker survived or service bypassed stop"
+import ctypes
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import time
+
+cmd, root, gate, fault = sys.argv[1:]
+root, gate = Path(root), Path(gate)
+name = 'build' if fault == 'lost-worker-proof' else fault.removeprefix('interrupted-')
+# Adopt a regressing driver's leaked fake workers so that the test can reap them.
+assert ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) == 0
+signal.signal(signal.SIGINT, signal.default_int_handler)
+
+def current(path):
+    pid, start = path.read_text().split()
+    try:
+        fields = Path(f'/proc/{pid}/stat').read_text().rsplit(') ', 1)[1].split()
+    except FileNotFoundError:
+        return None
+    if fields[19] == start:
+        return int(pid)
+    return None
+
+with (root / 'driver.log').open('wb') as log:
+    owner = subprocess.Popen([cmd, '--image', 'newest'], stdout=log, stderr=subprocess.STDOUT)
+    try:
+        ready = [root / f'{name}.worker']
+        if name == 'fixture':
+            ready += [root / 'service.worker']
+        for _ in range(300):
+            if all(p.is_file() and p.read_text().endswith('\n') for p in ready):
+                break
+            assert owner.poll() is None
+            time.sleep(.1)
+        else:
+            raise AssertionError('fake worker never started')
+        if fault == 'lost-worker-proof':
+            run = (gate / '.state/lock.d/owner').read_text().strip()
+            (gate / 'runs' / run / 'out/.scopes/build.reaped').mkdir()
+        owner.send_signal(signal.SIGINT)
+        assert owner.wait(timeout=45) == (3 if fault == 'lost-worker-proof' else 2)
+        assert all(current(p) is None for p in ready), 'driver returned without reaping a detached worker'
+        if name == 'fixture':
+            assert (root / 'service.stopped').is_file(), 'persistent service did not reach fixture stop alive'
+    finally:
+        if owner.poll() is None:
+            owner.terminate()
+            owner.wait(timeout=45)
+        for path in root.glob('*.worker'):
+            if (pid := current(path)) is not None:
+                fd = os.pidfd_open(pid)
+                try:
+                    if current(path) == pid:
+                        signal.pidfd_send_signal(fd, signal.SIGKILL)
+                finally:
+                    os.close(fd)
+        while True:
+            try:
+                os.waitpid(-1, 0)
+            except ChildProcessError:
+                break
+PY_WORKERS
+    if [[ $fault == lost-worker-proof ]]; then
+        driver_result 3 3
+        line_is '[obi-one] HARNESS_ERROR workers' "$t/driver.log"
+        line_is RUNDIR=kept "$t/driver.log"
+        line_is LOCK=held "$t/driver.log"
+        line_is "$run" "$remote_gate/.state/lock.d/owner"
+        short_evidence
+        absent_path "$rundir/out/export"
+    else
+        driver_result 2 2
+        cleaned
+        provenance_is 'OUTCOME=HARNESS_ERROR interrupted'
+    fi
+done
+python3 - "$repo/tools/emulator/gate-process.py" <<'PY_STALE' || fail_case stale-owned-signal
+from pathlib import Path
+import subprocess as sp
+import sys
+
+# A live, benign process with an intentionally stale start-time record. The
+# same production signal primitive reaches it only with its current identity.
+with sp.Popen(['sleep', '120']) as victim:
+    try:
+        start = Path(f'/proc/{victim.pid}/stat').read_text().rsplit(') ', 1)[1].split()[19]
+        cmd = [sys.executable, '-IB', sys.argv[1], 'term', str(victim.pid)]
+        assert sp.run([*cmd, str(int(start) + 1)], timeout=5).returncode == 1
+        assert victim.poll() is None
+        assert sp.run([*cmd, start], timeout=5).returncode == 0
+        assert victim.wait(timeout=5) == -15
+    finally:
+        if victim.poll() is None:
+            victim.terminate()
+PY_STALE
+for fault in foreign-avd adb-replaced; do
+    driver_case "$fault"
+    driver_run 2 --image newest
+    cleaned
+    provenance_is 'OUTCOME=HARNESS_ERROR adb'
+    not_matching '^(install|setprop log.tag.adbd S|-G)$' "$t/adb.calls"
+    absent_path "$t/adb-replacement-bound"
+    if [[ $fault == adb-replaced ]]; then [[ -f $t/adb-lost ]] || fail_case adb-did-not-exit; fi
+done
+
+driver_case foreign-listener
+python3 - "$driver" "$t" "$remote_gate" <<'PY_FOREIGN' || fail_case foreign-listener-ownership
+from pathlib import Path
+import socket
+import subprocess as sp
+import sys
+import time
+
+cmd, root, gate = sys.argv[1:]
+root, gate = Path(root), Path(gate)
+with (root / 'driver.log').open('wb') as log:
+    owner = sp.Popen([cmd, '--image', 'newest'], stdout=log, stderr=sp.STDOUT)
+    try:
+        for _ in range(300):
+            if (root / 'foreign-launch').exists():
+                break
+            assert owner.poll() is None
+            time.sleep(.1)
+        else:
+            raise AssertionError('no fake emulator launch')
+        run = (gate / '.state/lock.d/owner').read_text().strip()
+        lease = gate / 'runs' / run / 'out/.scopes/adb.lease'
+        if lease.is_file():
+            # Even a same-UID program that knows the abstract socket name is
+            # outside the stage's process tree and must not receive the fd.
+            with socket.socket(socket.AF_UNIX) as control:
+                control.settimeout(4)
+                control.connect('\0' + lease.read_text().split()[2])
+                assert control.recv(1) == b''
+        with sp.Popen([sys.executable, root / 'worker.py', 'emulator-sockets']) as foreign:
+            try:
+                assert owner.wait(timeout=45) == 3
+                assert foreign.poll() is None, 'driver signalled a foreign listener owner'
+                assert 'setprop log.tag.adbd S' not in (root / 'adb.calls').read_text()
+                assert '\ninstall\n' not in (root / 'adb.calls').read_text()
+            finally:
+                if foreign.poll() is None:
+                    foreign.terminate()
+    finally:
+        if owner.poll() is None:
+            owner.terminate()
+            owner.wait(timeout=45)
+PY_FOREIGN
+driver_result 3 3
+kept PORTS=open
+provenance_is 'OUTCOME=HARNESS_ERROR adb'
 finish_check
 
 check=21

@@ -47,8 +47,14 @@ dadb() {
         printf -v cmd -- "$format" "$@" || { _gate_harness dadb-shell; return; }
         set -- shell "$cmd"
     fi
-    # Keep the host developer's tag filters out of device evidence.
-    bounded "$limit" env -u ANDROID_LOG_TAGS adb -s "$SERIAL" "$@"
+    # The remote stage never uses the unowned, caller-supplied library transport.
+    if [[ -n ${GATE_SCOPES-} ]]; then
+        [[ ${TRANSPORT_ID-} =~ ^[1-9][0-9]*$ ]] || { _gate_harness adb; return; }
+        stage_adb "$limit" -t "$TRANSPORT_ID" "$@"
+    else
+        # Task 9b's independently sourced library, not the remote driver.
+        bounded "$limit" env -u ANDROID_LOG_TAGS adb -s "$SERIAL" "$@"
+    fi
 }
 
 _gate_catalog_version() {
@@ -364,8 +370,8 @@ else:
 ' "$2" "$3" "$(_gate_app)"
 )
 
-# The async subshell execs timeout, so $! is the supervisor PID, not a shell
-# between us and adb. TERM to timeout ends adb as well; wait reaps the supervisor.
+# The async subshell execs timeout, so $! is its identity, not an intermediate
+# shell. The enclosing scenario scope also reaps any escaped descendants.
 _gate_stream() {
     local log=$1
     shift
@@ -376,13 +382,18 @@ _gate_stream() {
             dadb "$@"
         ) &
         stream=$!
+        if ! child_start "$stream" "$BASHPID" stream_start; then
+            wait "$stream" 2>/dev/null || :
+            stream=''
+            return 1
+        fi
     } >"$log" 2>"$log.err"
 }
 
 _gate_end_stream() {
     local rc=0 stopping=no
     [[ -n $stream ]] || return 0
-    if alive "$stream" && kill -TERM "$stream" 2>/dev/null; then stopping=yes; fi
+    if bounded 5 python3 -IB "$HERE/gate-process.py" term "$stream" "$stream_start" 2>/dev/null; then stopping=yes; fi
     wait "$stream" 2>/dev/null || rc=$?
     stream=''
     [[ $stopping == yes && $rc == 143 && ! -s $stream_log.err ]]
@@ -581,7 +592,7 @@ _gate_phase() {
 
 phase() (
     local rc=0 result='' launch_status=- phase_pid=- phase_timeout=no logs_status=- scan_status=-
-    local stream='' stream_log='' launch_pid=''
+    local stream='' stream_start='' stream_log='' launch_pid=''
     trap 'if [[ -n $stream ]]; then _gate_end_stream || true; fi
           if [[ -n $launch_pid ]]; then wait "$launch_pid" || true; fi' EXIT
     # Run in this subshell (not a command substitution) so we can reap our child
@@ -662,7 +673,7 @@ _gate_probe_launch() {
 
 probe_protection() (
     local probe probe_uid result state rc=0 nonce=$RUN_ID-$1-probe
-    local install_status=failed launch_status=- phase_pid=- logs_status=- stream='' stream_log=''
+    local install_status=failed launch_status=- phase_pid=- logs_status=- stream='' stream_start='' stream_log=''
     if [[ $HOSTADDR != 10.0.2.2 ]]; then
         _gate_harness probe
         return
@@ -1269,23 +1280,6 @@ gate_steps() {
 }
 
 # Lifecycle helpers adapted from Apofis tools/emulator/run-e2e.sh.
-group_alive() {
-    local p pids rc=0
-    pids=$(bounded 5 pgrep -g "$1") || rc=$?
-    # A probe error is not proof that the group is gone.
-    case $rc in 1) return 1 ;; 0) ;; *) return 0 ;; esac
-    for p in $pids; do alive "$p" && return 0; done
-    return 1
-}
-# Stops process $1: TERM, a bounded wait, then KILL. Never hangs.
-stop_pid() {
-    alive "$1" || return 0
-    kill -TERM "$1" 2>/dev/null || :
-    wait_gone 10 alive "$1" && return 0
-    kill -KILL "$1" 2>/dev/null || :
-    wait_gone 5 alive "$1"
-}
-
 # Removes a directory tree without rm -rf: files with rm -f, then the emptied directories with rmdir, deepest first.
 remove_tree() {
     [ -e "$1" ] || return 0
@@ -1389,7 +1383,7 @@ probe() {
     for name in EMULATOR ADB SERVERS; do
         case $name in
             EMULATOR) re="[-]avd wpisnik-gate-$run( |$)" ;;
-            ADB) re='adb -P 503[7] nodaemon' ;;
+            ADB) re='adb (-P 503[7]|-L acceptfd:[0-9]+) nodaemon' ;;
             SERVERS) re="runs/$run/servers/supervise[.]py" ;;
         esac
         r=0
@@ -1513,91 +1507,144 @@ stage_die() {
     exit 2
 }
 
-stage_interrupted() { if [[ $STAGE_INTERRUPTED == yes ]]; then stage_die interrupted; fi; }
+stage_interrupted() { if [[ $STAGE_INTERRUPTED == yes && $STAGE_FINISHING == no ]]; then stage_die interrupted; fi; }
 
 # A heartbeat every 5 s. EOF means the controlling host went away; STOP lets
 # that host interrupt and still receive the final export over the same SSH.
 heartbeat() {
-    local owner=$1 status=0
+    local status=0
     trap '' PIPE
     while :; do
         status=0
-        IFS= read -r -t 5 -u "$CONTROL_IN" _ || status=$?
+        IFS= read -r -t 5 _ || status=$?
         if (( status <= 128 )) || ! printf 'HEARTBEAT %s\n' "$RUN_ID" 2>/dev/null; then
-            kill -TERM "$owner" 2>/dev/null || :
+            bounded 5 python3 -IB "$HERE/gate-process.py" term "$STAGE_OWNER" "$STAGE_OWNER_START" 2>/dev/null || :
             return
         fi
     done
 }
 
-# Long external steps run in timeout's process group, so wait is interruptible.
+# Capture the start time without forking between launch and inspection. The
+# stream must still be a child of the launching shell, not a recycled PID.
+child_start() {
+    local raw
+    local -a fields
+    IFS= read -r raw 2>/dev/null <"/proc/$1/stat" || return 1
+    read -r -a fields <<<"${raw##*) }"
+    [[ ${fields[0]-} != Z && ${fields[19]-} =~ ^[0-9]+$ && ( $2 == - || ${fields[1]-} == "$2" ) ]] || return 1
+    printf -v "$3" '%s' "${fields[19]}"
+}
+
+scope_spawn() {
+    local kind=$1 name=$2 limit=$3
+    shift 3
+    ( exec setsid python3 -IB "$HERE/gate-process.py" run "$GATE_SCOPES/$name" \
+        "$STAGE_OWNER" "$STAGE_OWNER_START" "$kind" "$limit" "$@" ) \
+        <&0 {CONTROL_IN}<&- {STAGE_STDOUT}>&- {STAGE_STDERR}>&- &
+    SCOPE_PID[$name]=$!
+}
+
+scope_reaped() {
+    local name=$1 pid=${SCOPE_PID[$1]-} owner proof
+    [[ -n $pid ]] || return 0
+    [[ -f $GATE_SCOPES/$name.owner && -f $GATE_SCOPES/$name.reaped ]] || return 1
+    owner=$(<"$GATE_SCOPES/$name.owner") proof=$(<"$GATE_SCOPES/$name.reaped")
+    [[ $owner == "$pid "* && $owner == "$proof" ]] || return 1
+    wait "$pid" 2>/dev/null || :
+    unset 'SCOPE_PID[$name]'
+}
+
+scope_stop() {
+    local name=$1 deadline=$((SECONDS + 12))
+    [[ -n ${SCOPE_PID[$name]-} ]] || return 0
+    : >"$GATE_SCOPES/$name.stop" || return 1
+    until scope_reaped "$name"; do
+        (( SECONDS < deadline )) || return 1
+        sleep .1
+    done
+}
+
+# wait on the supervisor, never on a numeric process group. If interrupted,
+# stage_finish requests shutdown and waits for its separate ECHILD witness.
 stage_command() {
-    local rc=0
-    ( exec timeout -k 5 "$@" ) <&0 {CONTROL_IN}<&- &
-    WORK_PID=$!
+    local name=$1 limit=$2 rc=0
+    shift 2
     stage_interrupted
-    wait "$WORK_PID" || rc=$?
+    scope_spawn transient "$name" "$limit" "$@"
     stage_interrupted
-    WORK_PID=''
+    wait "${SCOPE_PID[$name]}" || rc=$?
+    stage_interrupted
+    scope_reaped "$name" || return 2
     return "$rc"
 }
 
-pid_start() {
-    local stat
-    local -a fields
-    IFS= read -r stat <"/proc/$1/stat" || return 1
-    read -r -a fields <<<"${stat##*) }"
-    [[ ${fields[0]-} != Z && ${fields[19]-} =~ ^[0-9]+$ ]] || return 1
-    printf '%s\n' "${fields[19]}"
+# The fixture starter's leader may finish while Task 8's deliberately
+# persistent services remain in its scope. Only fixture stop ends that scope.
+stage_fixture_result() {
+    local deadline=$((SECONDS + $1)) state
+    until [[ -f $GATE_SCOPES/fixture.result ]]; do
+        if [[ ${2-} != cleanup ]]; then stage_interrupted; fi
+        (( SECONDS < deadline )) || return 2
+        sleep .1
+    done
+    state=$(<"$GATE_SCOPES/fixture.result")
+    [[ $state =~ ^[0-9]{1,3}$ ]] || return 2
+    if [[ ${2-} != cleanup ]]; then stage_interrupted; return "$state"; fi
 }
 
-adb_owned() { [[ -n $ADB_START && $(pid_start "$ADB_PID" 2>/dev/null) == "$ADB_START" ]]; }
-
-adb_listener_owned() {
-    local list
-    list=$(bounded 10 ss -Hltnp 'sport = :5037') && adb_owned || return 1
-    # Do not let a different process winning the port race become our server.
-    awk -v owner="pid=$ADB_PID," '
-        {
-            found = 0
-            while (match($0, /pid=[0-9]+,/)) {
-                if (substr($0, RSTART, RLENGTH) == owner) found = 1; else foreign = 1
-                $0 = substr($0, RSTART + RLENGTH)
-            }
-            if (!found) foreign = 1
-        }
-        END { exit (NR == 0 || foreign) }
-    ' <<<"$list"
+stage_adb() {
+    local limit=$1
+    shift
+    bounded "$limit" env -u ANDROID_LOG_TAGS python3 -IB "$HERE/gate-process.py" adb "$GATE_SCOPES/adb" "$@"
 }
 
-stop_adb() {
-    [[ -n $ADB_PID ]] || return 0
-    if [[ -z $ADB_START ]]; then
-        # No identity was recorded. Do not send a signal on a bare PID.
-        if alive "$ADB_PID"; then return 1; fi
-        return 0
-    fi
-    adb_owned || return 0
-    kill -TERM -- "$ADB_PID" 2>/dev/null || :
-    wait_gone 10 adb_owned && return 0
-    if adb_owned; then kill -KILL -- "$ADB_PID" 2>/dev/null || :; fi
-    wait_gone 5 adb_owned
+# Resolve the serial to a never-reused ID in the pinned foreground server.
+# Correlate that listing with the owned console and the established transport.
+stage_boot() {
+    local list next link name answer sdk_level sdk_model sdk_fingerprint id transport_re
+    transport_re=$'^List of devices attached\nemulator-5554[[:blank:]]+device([[:blank:]]+[^[:space:]]+)*[[:blank:]]+transport_id:([1-9][0-9]*)$'
+    while :; do
+        [[ ! -e $GATE_SCOPES/emulator.result ]] || return 2
+        list=$(stage_adb 10 devices -l) || return 2
+        list=${list//$'\r'/}
+        if [[ $list =~ $transport_re ]]; then
+            id=${BASH_REMATCH[2]}
+            link=$(stage_link) || return 2
+            name=$(stage_adb 10 -s "$SERIAL" emu avd name) || return 2
+            name=${name//$'\r'/}
+            [[ $name == "$AVD" || $name == "$AVD"$'\nOK' ]] || return 2
+            next=$(stage_adb 10 devices -l) || return 2
+            [[ ${next//$'\r'/} == "$list" && $(stage_link) == "$link" ]] || return 2
+            TRANSPORT_ID=$id
+            break
+        fi
+        [[ $list == 'List of devices attached' || $list =~ ^$'List of devices attached\nemulator-5554'[[:blank:]]+offline([[:blank:]]+[^[:space:]]+)*$ ]] || return 2
+        sleep 1
+    done
+    # A transport disappearance is fatal, not an invitation to select another.
+    while :; do
+        answer=$(dadb --timeout 10 shell 'getprop sys.boot_completed') || return 2
+        [[ ${answer//$'\r'/} != 1 ]] || break
+        sleep 1
+    done
+    dadb shell 'setprop log.tag.adbd S' && dadb logcat -G 16M &&
+        sdk_level=$(dadb shell 'getprop ro.build.version.sdk') &&
+        sdk_fingerprint=$(dadb shell 'getprop ro.build.fingerprint') &&
+        sdk_model=$(dadb shell 'getprop ro.product.model') || return 2
+    measure IMAGE "$IMAGE_ID" && measure SERIAL "$SERIAL" && measure SDK "${sdk_level//$'\r'/}" &&
+        measure FINGERPRINT "${sdk_fingerprint//$'\r'/}" && measure MODEL "${sdk_model//$'\r'/}" &&
+        printf '%s\n' "$TRANSPORT_ID" >"$GATE_SCOPES/transport"
 }
 
-stop_emulator() {
-    [[ -n $EMU_PGID ]] || return 0
-    kill -TERM -- "-$EMU_PGID" 2>/dev/null || :
-    if ! wait_gone 10 group_alive "$EMU_PGID"; then
-        kill -KILL -- "-$EMU_PGID" 2>/dev/null || :
-        wait_gone 5 group_alive "$EMU_PGID" || return 1
-    fi
-    ! alive "$EMU_PGID" && ! group_alive "$EMU_PGID"
+stage_link() {
+    bounded 10 python3 -IB "$HERE/gate-process.py" transport "$GATE_SCOPES/emulator" "$GATE_SCOPES/adb"
 }
 
 delete_avd() {
     [[ $AVD_ATTEMPT == yes ]] || return 0
-    bounded 120 avdmanager delete avd -n "$AVD" >>"$OUT/avdmanager.log" 2>&1 </dev/null || :
-    [[ $(path_state "$ANDROID_AVD_HOME/$AVD.avd") == absent && $(path_state "$ANDROID_AVD_HOME/$AVD.ini") == absent ]]
+    stage_command avd-delete 120 avdmanager delete avd -n "$AVD" >>"$OUT/avdmanager.log" 2>&1 </dev/null || :
+    [[ -z ${SCOPE_PID[avd-delete]-} && $(path_state "$ANDROID_AVD_HOME/$AVD.avd") == absent &&
+        $(path_state "$ANDROID_AVD_HOME/$AVD.ini") == absent ]]
 }
 
 export_run() {
@@ -1623,39 +1670,41 @@ export_run() {
 }
 
 stage_finish() {
-    local rc=$1 work=absent emu=absent adb=absent servers=absent avd=absent ports line
+    local rc=$1 work=absent emu=absent adb=absent servers=absent avd=absent ports line scope_name
     trap - EXIT
     trap '' HUP INT TERM PIPE
+    STAGE_FINISHING=yes
     set +e
     # A signal can reach us inside stage_command with stdout redirected to a
     # private build/start log. Cleanup protocol always uses the SSH stream.
     exec 1>&"$STAGE_STDOUT" 2>&"$STAGE_STDERR"
-    if [[ -n $WORK_PID ]]; then
-        if [[ $WORK_GROUP == yes ]]; then
-            # The scenario's shell is its own job; do not signal the SSH shell.
-            kill -TERM -- "-$WORK_PID" 2>/dev/null
-            if ! wait_gone 10 group_alive "$WORK_PID"; then
-                kill -KILL -- "-$WORK_PID" 2>/dev/null
-                wait_gone 5 group_alive "$WORK_PID" || work=present
+    for scope_name in build prepare accel avd-create boot steps; do
+        scope_stop "$scope_name" || work=present
+    done
+    scope_stop emulator || emu=present
+    scope_stop adb || adb=present
+    if [[ $FIXTURE_ATTEMPT == yes ]]; then
+        # Do not race the starter's own transactional teardown. On cancellation
+        # stop just its leader first, not its Task 8 services.
+        : >"$GATE_SCOPES/fixture.cancel"
+        if ! stage_fixture_result 20 cleanup; then servers=present
+        elif [[ -e $S/.wpisnik-servers || -L $S/.wpisnik-servers ]]; then
+            # Preserve the Task 8 stop record and its scope verbatim.
+            if ! _gate_dir "$S" || ! stage_command fixture-stop 240 "$HERE/git-servers.sh" stop "$S" \
+                >"$OUT/servers-stop.txt" 2>"$OUT/servers-stop.err"; then
+                servers=present
+            elif ! tail -n 1 -- "$OUT/servers-stop.txt" | cmp -s - <(printf 'STOPPED\n') &&
+                 ! tail -n 1 -- "$OUT/servers-stop.txt" | cmp -s - <(printf 'STOPPED fixture\n'); then
+                servers=present
             fi
-            if alive "$WORK_PID"; then work=present; fi
-        else
-            stop_pid "$WORK_PID" || work=present
         fi
+        scope_stop fixture-stop || work=present
+        scope_stop fixture || work=present
     fi
-    stop_emulator || emu=present
-    stop_adb || adb=present
-    if [[ $FIXTURE_ATTEMPT == yes && ( -e $S/.wpisnik-servers || -L $S/.wpisnik-servers ) ]]; then
-        # Retain the original stdout and stderr. Task 8's final line records
-        # whether procfs allowed a full check or only a fixture-scoped check.
-        if ! _gate_dir "$S" || ! bounded 240 "$HERE/git-servers.sh" stop "$S" >"$OUT/servers-stop.txt" 2>"$OUT/servers-stop.err"; then
-            servers=present
-        elif ! tail -n 1 -- "$OUT/servers-stop.txt" | cmp -s - <(printf 'STOPPED\n') &&
-             ! tail -n 1 -- "$OUT/servers-stop.txt" | cmp -s - <(printf 'STOPPED fixture\n'); then
-            servers=present
-        fi
-    fi
-    delete_avd || avd=present
+    if [[ $work == absent && $emu == absent ]]; then
+        delete_avd || avd=present
+        scope_stop avd-delete || work=present
+    elif [[ $AVD_ATTEMPT == yes ]]; then avd=present; fi
     if [[ $STAGE_BASELINE == not-taken ]]; then
         # No service has been attempted. The host still compares against its
         # pre-run baseline; here we only require a readable listener listing.
@@ -1664,7 +1713,7 @@ stage_finish() {
     else
         ports=$(ports_state "$PORT_RANGES" "$STAGE_BASELINE" "$SSH_PORT_SELECTED" "$HTTP_PORT_SELECTED")
     fi
-    if [[ -n $HEARTBEAT_PID ]]; then stop_pid "$HEARTBEAT_PID"; fi
+    scope_stop heartbeat || work=present
     if [[ $STAGE_INTERRUPTED == yes ]]; then STAGE_OUTCOME='HARNESS_ERROR interrupted' rc=2
     elif [[ -z $STAGE_OUTCOME ]]; then
         if [[ $rc == 0 && $STEPS_DONE == yes ]]; then STAGE_OUTCOME=PASS
@@ -1681,11 +1730,15 @@ stage_finish() {
     fi
     local -a facts=("EMULATOR=$emu" "ADB=$adb" "SERVERS=$servers" "AVD=$avd" "PORTS=$ports")
     printf 'CLEANUP %s %s\n' "$RUN_ID" "${facts[*]}"
+    if [[ $work != absent ]]; then
+        printf '%s\n' 'HARNESS_ERROR workers'
+        exit 2  # Unknown quiescence: do not write into, export or authorize removal of this run.
+    fi
     if ! record_provenance "$STAGE_OUTCOME" "${facts[@]}" >/dev/null; then
         printf '%s\n' 'HARNESS_ERROR provenance'
         exit 2
     fi
-    if [[ $work != absent || $emu != absent || $adb != absent || $servers != absent ]] || ! export_run; then
+    if [[ $emu != absent || $adb != absent || $servers != absent ]] || ! export_run; then
         printf '%s\n' 'HARNESS_ERROR export'
         if (( rc < 2 )); then rc=2; fi
     fi
@@ -1717,7 +1770,11 @@ launch_stage() {
 }
 
 remote_stage() {
-    local root=${WPISNIK_GATE_ROOT-} image_id sdk_fingerprint sdk_model sdk_level list answer p rc=0
+    local root=${WPISNIK_GATE_ROOT-} answer p rc=0 deadline
+    # Re-source the verified driver for each supervised scenario command.
+    # shellcheck disable=SC2016 # Expanded inside the worker Bash.
+    local worker='source "$1"; shift; scenario_gate; "$@"'
+    local driver=$HERE/run-device-gate.sh
     if [[ $# != 4 || $root != /*/tmp/wpisnik-gate || $HOME != "$root/runs/${1-}/home" ]] ||
         ! _gate_id "$1" || [[ $2 != min && $2 != newest ]] ||
         ! _gate_sha "$3" || ! _gate_sha "$4" || ! _gate_run_owned "$root" "$1" ||
@@ -1730,19 +1787,21 @@ remote_stage() {
     RUN_ID=$1 IMAGE=$2 SOURCE=$3 TREE=$4 DIRTY=clean
     RUN_PATH=$root/runs/$RUN_ID OUT=$root/runs/$RUN_ID/out APKS=$root/runs/$RUN_ID/out/apks
     AVD=wpisnik-gate-$RUN_ID S=$RUN_PATH/servers
-    WORK_PID='' WORK_GROUP=no EMU_PGID='' ADB_PID='' ADB_START='' HEARTBEAT_PID=''
-    AVD_ATTEMPT=no FIXTURE_ATTEMPT=no STAGE_INTERRUPTED=no STEPS_DONE=no STAGE_OUTCOME=''
+    AVD_ATTEMPT=no FIXTURE_ATTEMPT=no STAGE_INTERRUPTED=no STAGE_FINISHING=no STEPS_DONE=no STAGE_OUTCOME=''
     STAGE_BASELINE=not-taken SSH_PORT_SELECTED=- HTTP_PORT_SELECTED=-
+    declare -Ag SCOPE_PID=()
+    STAGE_OWNER=$BASHPID
+    child_start "$STAGE_OWNER" - STAGE_OWNER_START || { _gate_harness setup; return; }
+    export RUN_ID IMAGE OUT APKS S AVD STAGE_OWNER STAGE_OWNER_START GATE_SCOPES=$OUT/.scopes
+    mkdir -m 700 -- "$GATE_SCOPES" || { _gate_harness setup; return; }
     scenario_gate
     exec {STAGE_STDOUT}>&1 {STAGE_STDERR}>&2
     trap 'stage_finish "$?"' EXIT
     trap 'STAGE_INTERRUPTED=yes' INT TERM HUP
     exec {CONTROL_IN}<&0 </dev/null
-    local owner=$BASHPID
-    heartbeat "$owner" &
-    HEARTBEAT_PID=$!
-    stage_interrupted
     ulimit -c 0 || stage_die core
+    scope_spawn transient heartbeat 7200 bash -euo pipefail -c "$worker" bash "$driver" heartbeat <&"$CONTROL_IN"
+    stage_interrupted
 
     if ! _gate_dir "$RUN_PATH/home" || ! _gate_dir "$RUN_PATH/avd"; then stage_die setup; fi
     export HOME=$RUN_PATH/home ANDROID_AVD_HOME=$RUN_PATH/avd
@@ -1758,8 +1817,8 @@ remote_stage() {
     unset ANDROID_ADB_SERVER_ADDRESS ANDROID_ADB_SERVER_PORT ADB_SERVER_SOCKET ANDROID_SERIAL ADB_VENDOR_KEYS ADB_TRACE
     mkdir -p -- "$APKS" "$ANDROID_USER_HOME" "$XDG_RUNTIME_DIR" "$TMPDIR" || stage_die setup
     # shellcheck disable=SC2086 # scenario interface is a fixed list of task words.
-    stage_command 1200 ./gradlew $GRADLE_TASKS >"$OUT/gradle.log" 2>&1 || stage_die build
-    "$PREPARE" >/dev/null 2>&1 || stage_die build
+    stage_command build 1200 ./gradlew $GRADLE_TASKS >"$OUT/gradle.log" 2>&1 || stage_die build
+    stage_command prepare 120 bash -euo pipefail -c "$worker" bash "$driver" "$PREPARE" >"$OUT/prepare.log" 2>&1 || stage_die build
     stage_interrupted
 
     answer=$(listeners_now "$PORT_RANGES") || answer=LISTENERS=unknown
@@ -1780,30 +1839,26 @@ remote_stage() {
     stage_interrupted
     # Even a failed or interrupted start may have written fixture secrets.
     FIXTURE_ATTEMPT=yes
-    stage_command 240 "$HERE/git-servers.sh" start "$S" "$SSH_PORT_SELECTED" "$HTTP_PORT_SELECTED" \
-        >"$OUT/servers-start.log" 2>&1 || stage_die servers
+    scope_spawn fixture fixture 240 "$HERE/git-servers.sh" start "$S" "$SSH_PORT_SELECTED" "$HTTP_PORT_SELECTED" \
+        >"$OUT/servers-start.log" 2>&1
+    stage_fixture_result 248 || stage_die servers
 
-    setsid adb -P 5037 nodaemon server </dev/null >"$OUT/adb-server.log" 2>&1 {CONTROL_IN}<&- &
-    ADB_PID=$!
-    ADB_START=$(pid_start "$ADB_PID" 2>/dev/null) || stage_die adb
-    stage_interrupted
-    local start=$SECONDS
-    while :; do
-        rc=0
-        free_port 5037 >/dev/null || rc=$?
-        adb_owned || stage_die adb
-        if [[ $rc == 1 ]]; then adb_listener_owned || stage_die adb; break; fi
-        [[ $rc == 0 && $((SECONDS - start)) -lt 15 ]] || stage_die adb
+    scope_spawn adb adb 7200 </dev/null >"$OUT/adb-server.log" 2>&1
+    deadline=$((SECONDS + 15))
+    until [[ -f $GATE_SCOPES/adb.lease ]]; do
         stage_interrupted
-        sleep .5
+        [[ ! -e $GATE_SCOPES/adb.result && $SECONDS -lt $deadline ]] || stage_die adb
+        sleep .1
     done
-    stage_command 60 emulator -accel-check >"$OUT/accel-check.txt" 2>&1 || stage_die boot
-    if ! image_id=$(image_for "$IMAGE") || ! WANT_SDK=$(sdk_for "$IMAGE"); then stage_die image; fi
+    stage_command accel 60 emulator -accel-check >"$OUT/accel-check.txt" 2>&1 || stage_die boot
+    if ! IMAGE_ID=$(image_for "$IMAGE") || ! WANT_SDK=$(sdk_for "$IMAGE"); then stage_die image; fi
+    export IMAGE_ID WANT_SDK
     [[ $(path_state "$ANDROID_AVD_HOME/$AVD.ini") == absent && $(path_state "$ANDROID_AVD_HOME/$AVD.avd") == absent ]] || stage_die avd
     AVD_ATTEMPT=yes
-    stage_command 300 avdmanager create avd -n "$AVD" -k "$image_id" -d pixel_7 \
+    stage_command avd-create 300 avdmanager create avd -n "$AVD" -k "$IMAGE_ID" -d pixel_7 \
         < <(printf 'no\n') >"$OUT/avdmanager.log" 2>&1 || stage_die avd
     stage_interrupted
+    for p in 5554 5555; do free_port "$p" >/dev/null || stage_die ports; done
 
     # Same clean emulator environment as Apofis. All writable locations are
     # inside the run directory; no inherited credentials or emulator options.
@@ -1813,46 +1868,19 @@ remote_stage() {
         TMPDIR TMP TEMP XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_RUNTIME_DIR; do
         [[ -z ${!v-} ]] || envs+=("$v=${!v}")
     done
-    start=$SECONDS
-    setsid env -i "${envs[@]}" emulator -avd "$AVD" -port 5554 -no-window -no-audio -no-snapshot \
+    scope_spawn transient emulator 7200 env -i "${envs[@]}" emulator -avd "$AVD" -port 5554 -no-window -no-audio -no-snapshot \
         -wipe-data -no-boot-anim -no-metrics -crash-report-mode disabled -accel on -gpu swiftshader_indirect \
-        -cores 4 -memory 4096 </dev/null >"$OUT/emulator.log" 2>&1 {CONTROL_IN}<&- &
-    EMU_PGID=$!
-    SERIAL=emulator-5554 HOSTADDR=10.0.2.2
-    while :; do
-        stage_interrupted
-        (( SECONDS - start < 300 )) || stage_die boot
-        alive "$EMU_PGID" || group_alive "$EMU_PGID" || stage_die boot
-        adb_listener_owned || stage_die adb
-        list=$(bounded 10 adb devices 2>/dev/null) || stage_die adb
-        list=${list//$'\r'/}
-        case $list in
-            'List of devices attached'|$'List of devices attached\nemulator-5554\toffline') ;;
-            $'List of devices attached\nemulator-5554\tdevice')
-                if answer=$(dadb --timeout 10 shell 'getprop sys.boot_completed' 2>/dev/null) && [[ ${answer//$'\r'/} == 1 ]]; then break; fi ;;
-            *) stage_die adb ;;
-        esac
-        sleep 1
-    done
-    if ! dadb shell 'setprop log.tag.adbd S' >/dev/null 2>&1 || ! dadb logcat -G 16M >/dev/null 2>&1 ||
-        ! sdk_level=$(dadb shell 'getprop ro.build.version.sdk' 2>/dev/null) ||
-        ! sdk_fingerprint=$(dadb shell 'getprop ro.build.fingerprint' 2>/dev/null) ||
-        ! sdk_model=$(dadb shell 'getprop ro.product.model' 2>/dev/null); then stage_die adb; fi
-    if ! measure IMAGE "$image_id" || ! measure SERIAL "$SERIAL" || ! measure SDK "${sdk_level//$'\r'/}" ||
-        ! measure FINGERPRINT "${sdk_fingerprint//$'\r'/}" || ! measure MODEL "${sdk_model//$'\r'/}"; then stage_die evidence; fi
-    stage_interrupted
-
-    # Job control gives the asynchronous scenario shell a process group owned
-    # by this run, separate from the SSH channel and the persistent services.
-    WORK_GROUP=yes
-    set -m
-    "$STEPS" </dev/null >"$OUT/steps.log" 2>&1 {CONTROL_IN}<&- &
-    WORK_PID=$!
-    set +m
+        -cores 4 -memory 4096 </dev/null >"$OUT/emulator.log" 2>&1
+    export SERIAL=emulator-5554 HOSTADDR=10.0.2.2
+    stage_command boot 300 bash -euo pipefail -c "$worker" bash "$driver" stage_boot >"$OUT/boot.log" 2>&1 || {
+        if [[ $? == 124 || -f $GATE_SCOPES/emulator.result ]]; then stage_die boot; fi
+        stage_die adb
+    }
+    IFS= read -r TRANSPORT_ID <"$GATE_SCOPES/transport" && [[ $TRANSPORT_ID =~ ^[1-9][0-9]*$ ]] || stage_die adb
+    export TRANSPORT_ID
     rc=0
-    wait "$WORK_PID" || rc=$?
-    stage_interrupted
-    WORK_PID='' STEPS_DONE=yes
+    stage_command steps 3600 bash -euo pipefail -c "$worker" bash "$driver" "$STEPS" >"$OUT/steps.log" 2>&1 || rc=$?
+    STEPS_DONE=yes
     exit "$rc"
 }
 
@@ -1972,7 +2000,7 @@ read_stage_report() {
                     'HARNESS_ERROR remote-entry'|'HARNESS_ERROR core'|'HARNESS_ERROR setup'|'HARNESS_ERROR build'|\
                     'HARNESS_ERROR servers'|'HARNESS_ERROR adb'|'HARNESS_ERROR boot'|'HARNESS_ERROR avd'|\
                     'HARNESS_ERROR image'|'HARNESS_ERROR evidence'|'HARNESS_ERROR provenance'|'HARNESS_ERROR export'|\
-                    'HARNESS_ERROR ports'|'HARNESS_ERROR interrupted')
+                    'HARNESS_ERROR ports'|'HARNESS_ERROR workers'|'HARNESS_ERROR interrupted')
                         HOST_OUTCOME=$line; printf '[obi-one] %s\n' "$line" ;;
                 esac ;;
         esac
