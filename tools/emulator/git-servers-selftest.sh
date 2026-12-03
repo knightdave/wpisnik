@@ -8,7 +8,7 @@ servers=$here/git-servers.sh
 mkdir -p "$HOME/tmp"
 t=$(mktemp -d "$HOME/tmp/wpisnik-servers-selftest.XXXXXX")
 mkdir "$t/home" "$t/client"
-declare -a states=() frozen=() helpers=()
+declare -a states=() frozen=() helpers=() stop_attempts=()
 n=0 name=setup
 stat_tail() { local stat; IFS= read -r stat <"/proc/$1/stat" || return; printf '%s\n' "${stat##*) }"; }
 alive() { local stat; stat=$(stat_tail "$1" 2>/dev/null) || return 1; [[ ${stat%% *} != Z ]]; }
@@ -34,7 +34,8 @@ report_stop() {
 # A directory without a forwarded marker may still contain the only copy of a
 # stop diagnostic. EXIT retries allocate their own directories.
 start_stop_attempt() {
-    stop_attempt=$(mktemp -d "$t/stop-${1##*/}.XXXXXX")
+    stop_attempt=$(mktemp -d "$t/stop-${1##*/}.XXXXXX") || return 1
+    stop_attempts+=("$stop_attempt")
 }
 stop_fixture() {
     local rc=0
@@ -72,8 +73,8 @@ cleanup() {
         stop_fixture "$state" || result=1
     done
     for record in "${helpers[@]}"; do await_helper "$record" || result=1; done
-    for attempt in "$t"/stop-*; do
-        if [[ -d $attempt && ! -f $attempt/forwarded ]]; then
+    for attempt in "${stop_attempts[@]}"; do
+        if [[ ! -f $attempt/forwarded || -L $attempt/forwarded || -L $attempt ]]; then
             printf 'Retained stop evidence: %s\n' "$attempt" >&2
             result=1
         fi
