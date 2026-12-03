@@ -408,6 +408,8 @@ def crash_dump():
         sys.exit('logcat: unrecognised --uid option')
     a = active()
     records = read('old-crash') + phase_data(a, 'crash')
+    if a and exists('late-first-start') and time.monotonic() - a['launched'] >= 4:
+        records += phase_data(a, 'late-crash')
     if not binary:
         for entry in records.splitlines():
             message, pid, tag, level, tid, millis = json.loads(entry)
@@ -587,6 +589,16 @@ elif args[0] == 'shell':
         if exists('pid-offline'):
             offline()
         assert cmd == f'pidof {app}; echo pidof-exit=$?', cmd
+        if exists('pid-query-result') and not exists('stopped'):
+            result = read('pid-query-result')
+            if result == 'malformed':
+                print('bad pidof reply')
+                sys.exit(0)
+            if result == 'noisy':
+                print('pidof-exit=1')
+                print('unexpected diagnostic', file=sys.stderr)
+                sys.exit(0)
+            sys.exit(int(result))
         if exists('slow-phase-pidof') and not exists('stopped'):
             time.sleep(10)
         a = active()
@@ -712,6 +724,15 @@ record = '\n'.join([*sys.argv[1:], '---', '']).encode()
 with open(os.path.join(os.environ['GATE_TEST_ROOT'], 'timeout.calls'), 'ab', buffering=0) as calls:
     if calls.write(record) != len(record):
         sys.exit('incomplete timeout call record')
+# Simulate a descheduled owner receiving an already completed pidof reply.
+device = os.path.join(os.environ['GATE_TEST_ROOT'], 'device')
+if ('pidof' in sys.argv[-1] and os.path.exists(os.path.join(device, 'pid-query-result'))
+        and not os.path.exists(os.path.join(device, 'stopped'))):
+    import subprocess
+    import time
+    status = subprocess.run([os.environ['REAL_TIMEOUT'], *sys.argv[1:]], check=False).returncode
+    time.sleep(4)
+    sys.exit(status)
 os.execv(os.environ['REAL_TIMEOUT'], ['timeout', *sys.argv[1:]])
 FAKE_TIMEOUT
 chmod +x "$t/timeout-bin/timeout"
@@ -951,17 +972,43 @@ python3 - "$t/timeout.calls" "$app" <<'PY_PID_BOUND' || fail_case phase-pid-quer
 from pathlib import Path
 import sys
 calls = [block.splitlines() for block in Path(sys.argv[1]).read_text().split('\n---\n') if block]
-bounds = [int(call[2]) for call in calls if call[-1] == f'pidof {sys.argv[2]}; echo pidof-exit=$?']
+bounds = [int(call[call.index('-k') + 2]) for call in calls if call[-1] == f'pidof {sys.argv[2]}; echo pidof-exit=$?']
 assert len(bounds) == 2 and 1 <= bounds[0] <= 4 and bounds[1] == 60, bounds
 PY_PID_BOUND
+# Snapshot, cleanup and pidof results when a launch acknowledgement is outstanding.
 new_phase good
-printf '3' >"$dev/launch-reply-delay"
-printf 'timeout' >"$dev/launch-status"
-expect_result markers-before-refused-launch 2 'HARNESS_ERROR launch' short_phase 10 5 debug run1 run
-new_phase good
-printf '3' >"$dev/launch-reply-delay"
-: >"$dev/launch-exit-error"
-expect_result markers-before-adb-failure 2 'HARNESS_ERROR adb' short_phase 10 5 debug run1 run
+: >"$dev/late-first-start"
+printf '6' >"$dev/launch-reply-delay"
+crash_entry "$(crash_lines 4242)" >"$dev/fixtures/$RUN_ID-debug-run1/late-crash"
+expect_result crash-after-start-cutoff 2 'HARNESS_ERROR no-start' short_phase 12 2 debug run1 run
+[[ ! -e $OUT/newest-debug-run1.crash.txt ]] || fail_case crash-past-cutoff-exported
+new_phase crash-before
+printf '5' >"$dev/launch-reply-delay"
+printf 'error' >"$dev/launch-status"
+expect_result crash-refused-launch 2 'HARNESS_ERROR launch' short_phase 12 2 debug run1 run
+[[ ! -e $OUT/newest-debug-run1.crash.txt ]] || fail_case unconfirmed-crash-exported
+for kind in refused disconnected; do
+    for mode in good partial; do
+        new_phase "$mode"
+        printf '3' >"$dev/launch-reply-delay"
+        reason=launch
+        if [[ $kind == refused ]]; then printf 'timeout' >"$dev/launch-status"
+        else : >"$dev/launch-exit-error"; reason=adb; fi
+        expect_result "cleanup-$kind-$mode" 2 "HARNESS_ERROR $reason" short_phase 12 5 debug run1 run
+        [[ -s $OUT/newest-debug-run1.txt && -f $dev/stopped ]] || fail_case "missing-stop-or-dump-$kind-$mode"
+        grep -Fxq 'pidof-empty' "$t/sequence.calls" || fail_case "unverified-stop-$kind-$mode"
+        scan=0
+        if [[ $mode == partial ]]; then scan=2; fi
+        grep -Eq " LAUNCH=failed PID=4242 TIMEOUT=no EXIT=2 LOGS=ok SCAN=$scan$" "$OUT/status.txt" ||
+            fail_case "lost-launch-evidence-$kind-$mode"
+    done
+done
+for reply in 1 124 malformed noisy; do
+    new_phase partial
+    printf '%s' "$reply" >"$dev/pid-query-result"
+    PATH=$t/timeout-bin:$PATH expect_result "failed-pid-query-at-deadline-$reply" 2 'HARNESS_ERROR adb' short_phase 4 30 debug run1 run
+    grep -Eq ' TIMEOUT=yes EXIT=2 LOGS=ok SCAN=2$' "$OUT/status.txt" || fail_case "pid-query-status-$reply"
+done
 new_phase good
 : >"$dev/slow-final-dump"
 expect_result completed-before-slow-dump 0 PASS short_phase 12 5 debug run1 run
