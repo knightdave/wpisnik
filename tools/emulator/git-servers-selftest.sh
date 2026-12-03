@@ -1,0 +1,512 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+umask 077
+export LC_ALL=C
+
+here=$(cd -- "$(dirname -- "$0")" && pwd -P)
+servers=$here/git-servers.sh
+mkdir -p "$HOME/tmp"
+t=$(mktemp -d "$HOME/tmp/wpisnik-servers-selftest.XXXXXX")
+mkdir "$t/home"
+declare -a states=() frozen=() helpers=()
+n=0 name=setup
+stat_tail() { local stat; IFS= read -r stat <"/proc/$1/stat" || return; printf '%s\n' "${stat##*) }"; }
+alive() { local stat; stat=$(stat_tail "$1" 2>/dev/null) || return 1; [[ ${stat%% *} != Z ]]; }
+pid_record() {
+    local stat
+    local -a fields
+    stat=$(stat_tail "$1") || return 1
+    read -ra fields <<< "$stat"
+    printf '%s %s\n' "$1" "${fields[19]}"
+}
+remember() { local record; record=$(pid_record "$1"); helpers+=("$record"); }
+# Only signal the exact process the selftest recorded, including during an EXIT trap.
+signal_record() {
+    local pid ticks
+    read -r pid ticks <<< "$2"
+    python3 -I - "$1" "$pid" "$ticks" <<'PY'
+import os, signal, sys
+sig, pid, start = sys.argv[1:]
+try:
+    fd = os.pidfd_open(int(pid))
+    with open(f'/proc/{pid}/stat') as f:
+        if f.read().rsplit(') ', 1)[1].split()[19] == start:
+            signal.pidfd_send_signal(fd, getattr(signal, 'SIG' + sig))
+except (ProcessLookupError, FileNotFoundError):
+    pass
+PY
+}
+cleanup() {
+    local rc=$? result=0 state out record
+    trap - EXIT ERR INT TERM HUP
+    set +e
+    for record in "${frozen[@]}"; do signal_record CONT "$record" || result=1; done
+    for record in "${helpers[@]}"; do signal_record TERM "$record" || result=1; done
+    for state in "${states[@]}"; do
+        # A refused start against an occupied port should not create a state directory.
+        [[ -e $state ]] || continue
+        out=$(bash "$servers" stop "$state")
+        if [[ $? != 0 || ${out##*$'\n'} != STOPPED ]]; then result=1; fi
+    done
+    for record in "${helpers[@]}"; do wait_until helper_gone "$record" || result=1; done
+    if (( result == 0 )); then
+        find "$t" -depth ! -type d -delete && find "$t" -depth -type d -delete || result=1
+    fi
+    if (( result != 0 )); then printf 'KEPT %s\n' "$t"; exit 1; fi
+    exit "$rc"
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
+trap 'printf "FAIL %s %s (line %s)\n" "$n" "$name" "$LINENO" >&2' ERR
+begin() { n=$1 name=$2; }
+ok() { printf 'ok %s %s\n' "$n" "$name"; }
+git_clean() {
+    env -i PATH="$PATH" HOME="$t/home" LC_ALL=C GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 git "$@"
+}
+commit() { git_clean -C "$1" -c user.name=Fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm "$2"; }
+new_state() { state=$t/$1; states+=("$state"); }
+fail_status() { local expected=$1 rc=0; shift; "$@" || rc=$?; [[ $rc == "$expected" ]]; }
+no_match() { local rc=0; grep -q -- "$1" "$2" || rc=$?; [[ $rc == 1 ]]; }
+empty_port() { local listeners; listeners=$(ss -Hltn "sport = :$1") && [[ -z $listeners ]]; }
+pick_ports() {
+    local p out
+    ports=()
+    for ((p=18740; p<=18759; ++p)); do
+        out=$(ss -Hltn "sport = :$p")
+        if [[ -z $out ]]; then ports+=("$p"); fi
+        if (( ${#ports[@]} == 2 )); then return 0; fi
+    done
+    return 1
+}
+listener() {
+    local state=$1 name=$2 port=$3 line spid start tail child address sockets
+    local one_owner='^users:\(\("[^"]+",pid=([0-9]+),fd=[0-9]+\)\)$'
+    local -a fields
+    read -r spid start 2>/dev/null <"$state/pids/$name" || return 1
+    line=$(ss -Hltnp "sport = :$port") || return 1
+    read -r _ _ _ address _ sockets <<< "$line"
+    [[ $line != *$'\n'* && $address == "127.0.0.1:$port" && $sockets =~ $one_owner ]] || return 1
+    child=${BASH_REMATCH[1]}
+    tail=$(stat_tail "$child") || return 1
+    [[ ${tail#* } == "$spid "* ]] || return 1
+    tail=$(stat_tail "$spid") || return 1
+    read -ra fields <<< "$tail"
+    [[ ${fields[19]} == "$start" ]]
+}
+helper_gone() {
+    local pid current
+    read -r pid _ <<< "$1"
+    if ! alive "$pid"; then return 0; fi
+    current=$(pid_record "$pid") || return 1
+    [[ $current != "$1" ]]
+}
+wait_until() {
+    local i
+    for ((i=0; i<50; i++)); do
+        if "$@"; then return 0; fi
+        sleep 0.2
+    done
+    return 1
+}
+proc_tree() {
+    python3 -I - "$@" <<'PY'
+from pathlib import Path
+import sys
+
+def walk(pid):
+    print(pid)
+    for f in Path(f'/proc/{pid}/task').glob('*/children'):
+        for child in f.read_text().split():
+            walk(child)
+
+for pid in sys.argv[1:]:
+    walk(pid)
+PY
+}
+not_alive() { local pid; for pid; do if alive "$pid"; then return 1; fi; done; }
+records_gone() {
+    local f pid _start
+    for f in "$1"/pids/*; do
+        [[ -f $f ]] || continue
+        read -r pid _start <"$f"
+        not_alive "$pid"
+    done
+}
+no_cwds() {
+    python3 -I - "$1" <<'PY'
+import os, sys
+state = sys.argv[1]
+for entry in os.scandir('/proc'):
+    if entry.name.isdecimal():
+        try:
+            if entry.stat().st_uid != os.getuid():
+                continue
+            cwd = os.readlink(entry.path + '/cwd').removesuffix(' (deleted)')
+        except FileNotFoundError:
+            continue
+        except PermissionError:
+            # Unrelated non-dumpable processes can be invisible even to our UID.
+            # The stop command independently checks the state and recorded tree.
+            continue
+        if cwd == state or cwd.startswith(state + '/'):
+            sys.exit(1)
+PY
+}
+
+begin 1 startup
+pick_ports
+ssh_port=${ports[0]} http_port=${ports[1]}
+new_state s1
+s1=$state
+git_clean init --bare -q -b main --template= "$t/outside.git"
+git_clean init -q -b main --template= "$t/outside-work"
+printf 'Synthetic outside fixture\n' >"$t/outside-work/README"
+git_clean -C "$t/outside-work" add README
+commit "$t/outside-work" fixture
+git_clean -C "$t/outside-work" push -q "$t/outside.git" main
+printf '[uploadpack]\nallowFilter = false\n' >"$t/hostile.gitconfig"
+GIT_DIR="$t/outside.git" GIT_CONFIG_GLOBAL="$t/hostile.gitconfig" bash "$servers" start "$s1" "$ssh_port" "$http_port"
+# shellcheck disable=SC1091
+source "$s1/env"
+listener "$s1" sshd "$ssh_port"
+listener "$s1" http "$http_port"
+[[ $(stat -c %a "$s1") == 700 ]]
+for f in "$s1/env" "$s1/http.pass" "$s1/pp_ed25519" "$s1/sshd/host_ed25519" "$s1/tls/server.key"; do
+    [[ $(stat -c %a "$f") == 600 ]]
+done
+# shellcheck disable=SC2016
+printf '#!/usr/bin/env bash\nexec head -n 1 -- "$HTTP_PASSWORD_FILE"\n' >"$t/askpass"
+chmod 700 "$t/askpass"
+https() {
+    # Git/libcurl with GSSAPI can otherwise prefer Negotiate over Basic. The
+    # device checks exercise JGit's own policy, not this CLI setting.
+    timeout -k 5 45 env -i PATH="$PATH" HOME="$t/home" LC_ALL=C GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 \
+        GIT_ASKPASS="$t/askpass" HTTP_PASSWORD_FILE="${PASS_FILE:-$HTTP_PASSWORD_FILE}" git \
+        -c http.proactiveAuth=basic -c http.followRedirects=false "$@"
+}
+tls_git() { https -c "http.sslCAInfo=$CA_PEM" "$@"; }
+base="https://gate@127.0.0.1:$http_port"
+site="$base/site.git"
+read -r type key _ <"$s1/sshd/host_ed25519.pub"
+printf '[127.0.0.1]:%s %s %s\n' "$ssh_port" "$type" "$key" >"$t/known"
+hermetic=(-F /dev/null -o IdentityAgent=none -o IdentitiesOnly=yes -o BatchMode=yes -o PasswordAuthentication=no
+    -o KbdInteractiveAuthentication=no -o "UserKnownHostsFile=$t/known" -o GlobalKnownHostsFile=/dev/null
+    -o StrictHostKeyChecking=yes -o LogLevel=VERBOSE -o ConnectTimeout=5)
+ssh_to() {
+    local keyfile=$1; shift
+    timeout -k 5 30 env -u SSH_AUTH_SOCK ssh "${hermetic[@]}" -i "$keyfile" -p "$ssh_port" "$GIT_USER@127.0.0.1" "$@"
+}
+ssh_git() {
+    local keyfile=$1 ssh_command; shift
+    printf -v ssh_command '%q ' ssh "${hermetic[@]}" -i "$keyfile"
+    timeout -k 5 30 env -i PATH="$PATH" HOME="$t/home" LC_ALL=C GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 \
+        GIT_SSH_COMMAND="$ssh_command" git "$@"
+}
+ssh_site="ssh://$GIT_USER@127.0.0.1:$ssh_port$SRV/site.git"
+ok
+
+begin 2 'partial clone and fixture shape'
+tls_git clone -q --bare --depth 1 --filter=blob:limit=102400 "$site" "$t/partial.git"
+[[ $(git_clean -C "$t/partial.git" rev-list --objects --missing=print main | grep -c '^?') == 3 ]]
+[[ $(git_clean -C "$t/partial.git" ls-tree --name-only main astro.config.mjs) == astro.config.mjs ]]
+git_clean -C "$t/partial.git" show main:src/content/post/post-12.md >"$t/post"
+grep -qx 'title: "Post 12"' "$t/post"
+grep -qx 'publishDate: 2026-01-12T10:00:00Z' "$t/post"
+[[ $(git_clean -C "$SRV/site.git" diff --name-only preview main) == src/content/post/post-12.md ]]
+git_clean -C "$SRV/site.git" ls-tree -r --name-only main public/media/ >"$t/media"
+mapfile -t images <"$t/media"
+[[ ${#images[@]} == 3 ]]
+for image in "${images[@]}"; do
+    sha=${image##*/}; sha=${sha%.webp}
+    [[ $sha =~ ^[a-f0-9]{64}$ && $image == "public/media/${sha:0:2}/${sha:2:2}/${sha:4:2}/$sha.webp" ]]
+    [[ $(git_clean -C "$SRV/site.git" cat-file -s "main:$image") == 300000 ]]
+    hash=$(git_clean -C "$SRV/site.git" show "main:$image" | sha256sum)
+    [[ ${hash%% *} == "$sha" ]]
+done
+ok
+
+begin 3 'wrong password'
+printf 'synthetic wrong password\n' >"$t/wrong"
+PASS_FILE="$t/wrong" fail_status 128 tls_git clone --bare --depth 1 --filter=blob:limit=102400 "$site" "$t/wrong.git" >"$t/out" 2>&1
+grep -q 'Authentication failed' "$t/out"
+ok
+
+begin 4 'nofilter fallback'
+tls_git clone -q --bare --depth 1 --filter=blob:limit=102400 "$base/nofilter.git" "$t/nofilter.git" 2>"$t/out"
+grep -q 'filtering not recognized by server' "$t/out"
+ok
+
+begin 5 'authorized SSH clone and push'
+ssh-keygen -q -t ed25519 -N '' -C device -f "$t/device"
+bash "$servers" authorize "$s1" "$(<"$t/device.pub")"
+ssh_git "$t/device" clone -q "$ssh_site" "$t/work" 2>"$t/out"
+printf 'Synthetic SSH change\n' >"$t/work/ssh-change"
+git_clean -C "$t/work" add ssh-change
+commit "$t/work" 'SSH change'
+ssh_git "$t/device" -C "$t/work" push -q origin main main:refs/heads/junk 2>"$t/out"
+pp=$t/pp
+printf '%s' "$PP_KEY" | base64 -d >"$pp"
+ssh-keygen -q -p -P 'right horse' -N '' -f "$pp" >"$t/out"
+ssh_git "$pp" ls-remote "$ssh_site" >"$t/refs" 2>"$t/out"
+grep -q 'refs/heads/junk$' "$t/refs"
+ok
+
+begin 6 'ordinary SSH scope denials'
+refs=$(git_clean -C "$t/outside.git" show-ref)
+accepted=$(grep -c 'Accepted publickey' "$s1/sshd/sshd.log")
+ln -s site.git "$SRV/link.git"
+for original in id "git-upload-pack '$t/outside.git'" "git-receive-pack '$t/outside.git'" \
+    "git-upload-pack '$SRV/link.git'" "git-upload-pack '$SRV/site.git' extra" "git-upload-pack '$SRV/../srv/site.git'"; do
+    fail_status 1 ssh_to "$t/device" "$original" >"$t/stdout" 2>"$t/out"
+    awk '/Authenticated to 127\.0\.0\.1/{auth=1} /wpisnik-gate: refused/{if(auth) ok=1} END{exit !ok}' "$t/out"
+    ((accepted+=1))
+    [[ $(grep -c 'Accepted publickey' "$s1/sshd/sshd.log") == "$accepted" ]]
+done
+fail_status 128 ssh_git "$t/device" ls-remote "ssh://$GIT_USER@127.0.0.1:$ssh_port$t/outside.git" >"$t/stdout" 2>"$t/out"
+awk '/Authenticated to 127\.0\.0\.1/{auth=1} /wpisnik-gate: refused/{if(auth) ok=1} END{exit !ok}' "$t/out"
+[[ $(grep -c 'Accepted publickey' "$s1/sshd/sshd.log") == "$((accepted+1))" ]]
+[[ $(git_clean -C "$t/outside.git" show-ref) == "$refs" ]]
+[[ $(git_clean -C "$t/outside.git" for-each-ref --format='%(refname)') == refs/heads/main ]]
+ssh-keygen -q -t ed25519 -N '' -C unknown -f "$t/unknown"
+fail_status 255 ssh_to "$t/unknown" id >"$t/stdout" 2>"$t/out"
+no_match 'Authenticated to' "$t/out"
+ok
+
+begin 7 'public line validation'
+keys=$s1/sshd/authorized_keys
+cp -f "$keys" "$t/keys"
+fail_status 1 bash "$servers" authorize "$s1" "command=\"sh\" $(<"$t/device.pub")"
+fail_status 1 bash "$servers" authorize "$s1" "$(<"$t/device.pub")"$'\n'"$(<"$t/unknown.pub")"
+cmp "$keys" "$t/keys"
+ok
+
+begin 8 'keys and trust material'
+fingerprint=$(ssh-keygen -lf "$s1/sshd/host_ed25519.pub")
+read -r _ fp _ <<< "$fingerprint"
+[[ $fp == "$HOST_FP" ]]
+printf '%s' "$PP_KEY" | base64 -d >"$t/locked"
+[[ $(ssh-keygen -y -P 'right horse' -f "$t/locked") == "$PP_PUB" ]]
+fail_status 255 ssh-keygen -y -P '' -f "$t/locked" >"$t/out" 2>&1
+openssl verify -CAfile "$CA_PEM" "$s1/tls/server.pem" >"$t/out"
+fail_status 2 openssl verify -CAfile "$OTHER_CA_PEM" "$s1/tls/server.pem" >"$t/out" 2>&1
+ok
+
+begin 9 'TLS trust and HTTP push framing'
+tls_git ls-remote "$site" >"$t/refs"
+fail_status 128 https ls-remote "$site" >"$t/stdout" 2>"$t/out"
+grep -qi 'certificate' "$t/out"
+fail_status 128 https -c "http.sslCAInfo=$OTHER_CA_PEM" ls-remote "$site" >"$t/stdout" 2>"$t/out"
+grep -qi 'certificate' "$t/out"
+openssl x509 -in "$s1/tls/server.pem" -noout -ext subjectAltName >"$t/out"
+grep -Fq 'IP Address:127.0.0.1' "$t/out"
+grep -Fq 'IP Address:10.0.2.2' "$t/out"
+python3 -I - "$http_port" "$CA_PEM" "$HTTP_PASSWORD_FILE" <<'PY'
+import base64, http.client, ssl, sys
+from contextlib import closing
+from pathlib import Path
+port, cafile, password = sys.argv[1:]
+with closing(http.client.HTTPSConnection('127.0.0.1', int(port), context=ssl.create_default_context(cafile=cafile), timeout=5)) as conn:
+    conn.request('GET', '/site.git/info/refs?service=git-upload-pack')
+    response = conn.getresponse()
+    assert response.status == 401
+    assert response.headers.get_all('WWW-Authenticate') == ['Negotiate', 'Basic realm="git"']
+    response.read()
+    token = base64.b64encode(b'gate:' + Path(password).read_bytes().strip()).decode('ascii')
+    for path in ('/outside.git/info/refs?service=git-upload-pack', '/site.git/HEAD'):
+        conn.request('GET', path, headers={'Authorization': 'Basic ' + token})
+        response = conn.getresponse()
+        assert response.status == 404
+        response.read()
+PY
+tls_git clone -q "$site" "$t/http-work"
+printf 'Synthetic HTTPS change\n' >"$t/http-work/http-change"
+git_clean -C "$t/http-work" add http-change
+commit "$t/http-work" small
+tls_git -C "$t/http-work" push -q origin main:refs/heads/junk-http
+remote_tip=$(git_clean -C "$SRV/site.git" rev-parse junk-http)
+local_tip=$(git_clean -C "$t/http-work" rev-parse main)
+[[ $remote_tip == "$local_tip" ]]
+[[ $(grep -c 'POST /site.git/git-receive-pack 200 gate framing=length$' "$s1/http.log") == 1 ]]
+no_match 'POST /site.git/git-receive-pack .*framing=chunked' "$s1/http.log"
+head -c 300000 /dev/urandom >"$t/http-work/large"
+git_clean -C "$t/http-work" add large
+commit "$t/http-work" large
+tls_git -C "$t/http-work" -c http.postBuffer=65536 push -q origin main:refs/heads/junk-http
+remote_tip=$(git_clean -C "$SRV/site.git" rev-parse junk-http)
+local_tip=$(git_clean -C "$t/http-work" rev-parse main)
+[[ $remote_tip == "$local_tip" ]]
+# Git can send a length-framed probe before the chunked request.
+[[ $(grep -c 'POST /site.git/git-receive-pack 200 gate framing=chunked$' "$s1/http.log") == 1 ]]
+ok
+
+begin 10 reset
+head -n 1 "$keys" >"$t/pp-key-line"
+cp -f "$s1/pids/sshd" "$s1/pids/http" "$t"
+bash "$servers" reset "$s1"
+[[ $(git_clean -C "$SRV/site.git" for-each-ref --format='%(refname)') == $'refs/heads/main\nrefs/heads/preview' ]]
+tree_entry=$(git_clean -C "$SRV/site.git" ls-tree main -- ssh-change)
+[[ -z $tree_entry ]]
+fail_status 255 ssh_to "$t/device" "git-upload-pack '$SRV/site.git'" >"$t/stdout" 2>"$t/out"
+no_match 'Authenticated to' "$t/out"
+ssh_git "$pp" ls-remote "$ssh_site" >"$t/refs" 2>"$t/out"
+[[ $(ssh-keygen -lf "$s1/sshd/host_ed25519.pub") == "$fingerprint" ]]
+head -n 1 "$keys" >"$t/keys"
+cmp "$t/pp-key-line" "$t/keys"
+cmp "$s1/pids/sshd" "$t/sshd"
+cmp "$s1/pids/http" "$t/http"
+listener "$s1" sshd "$ssh_port"
+listener "$s1" http "$http_port"
+tls_git ls-remote "$site" >"$t/refs"
+ok
+
+begin 11 'startup failures and interruption'
+pick_ports
+p=${ports[0]} q=${ports[1]}
+for service in sshd http; do
+    new_state "failure-$service"
+    WPISNIK_GS_FAIL_AFTER=$service fail_status 1 bash "$servers" start "$state" "$p" "$q"
+    test -s "$state/pids/$service"
+    records_gone "$state"
+    empty_port "$p"
+    empty_port "$q"
+    no_cwds "$state"
+done
+python3 -I -c 'import pathlib,socket,sys,time; s=socket.socket(); s.bind(("127.0.0.1",int(sys.argv[1]))); s.listen(); pathlib.Path(sys.argv[2]).touch(); time.sleep(60)' "$p" "$t/bound" &
+bound=$!; remember "$bound"
+wait_until test -f "$t/bound"
+new_state busy
+fail_status 1 bash "$servers" start "$state" "$p" "$q"
+[[ ! -e $state/pids/sshd && ! -e $state/pids/http ]]
+alive "$bound"
+signal_record TERM "${helpers[-1]}"
+wait_until not_alive "$bound"
+empty_port "$p"
+mkdir "$t/existing"
+printf 'untouched\n' >"$t/existing/keep"
+fail_status 1 bash "$servers" start "$t/existing" "$p" "$q"
+[[ $(ls -A "$t/existing") == keep && $(<"$t/existing/keep") == untouched ]]
+new_state interrupted
+WPISNIK_GS_PAUSE_AFTER=sshd bash "$servers" start "$state" "$p" "$q" &
+starting=$!; remember "$starting"
+wait_until listener "$state" sshd "$p"
+read -r supervisor _ <"$state/pids/sshd"
+tree=$(proc_tree "$supervisor")
+mapfile -t pids <<< "$tree"
+signal_record TERM "${helpers[-1]}"
+wait_until not_alive "$starting"
+rc=0; wait "$starting" || rc=$?
+[[ $rc != 0 ]]
+not_alive "${pids[@]}"
+records_gone "$state"
+empty_port "$p"
+empty_port "$q"
+no_cwds "$state"
+ok
+
+begin 12 'foreign, stopped, and orphaned processes'
+new_state stale
+bash "$servers" start "$state" "$p" "$q"
+[[ $(bash "$servers" stop "$state") == STOPPED ]]
+sleep 300 &
+foreign=$!; remember "$foreign"
+read -r _ ticks <"$state/pids/sshd"
+if [[ "$foreign $ticks" == "${helpers[-1]}" ]]; then ticks=0; fi
+printf '%s %s\n' "$foreign" "$ticks" >"$state/pids/sshd"
+bash "$servers" stop "$state" >"$t/out"
+grep -qx 'STALE sshd' "$t/out"
+grep -qx STOPPED "$t/out"
+alive "$foreign"
+# Even a matching start time cannot make an unrelated process a supervisor.
+printf '%s\n' "${helpers[-1]}" >"$state/pids/sshd"
+bash "$servers" stop "$state" >"$t/out"
+grep -qx 'STALE sshd' "$t/out"
+grep -qx STOPPED "$t/out"
+alive "$foreign"
+mkdir -p "$t/unmarked/pids"
+printf '%s\n' "${helpers[-1]}" >"$t/unmarked/pids/sshd"
+fail_status 1 bash "$servers" stop "$t/unmarked"
+alive "$foreign"
+new_state stuck
+bash "$servers" start "$state" "$p" "$q"
+read -r frozen_pid _ <"$state/pids/sshd"
+frozen_record=$(pid_record "$frozen_pid")
+frozen+=("$frozen_record")
+signal_record STOP "${frozen[-1]}"
+cp -f "$state/pids/sshd" "$state/pids/http" "$t"
+WPISNIK_GS_STOP_WAIT=3 fail_status 1 bash "$servers" stop "$state" >"$t/out"
+grep -qx 'LEFT sshd' "$t/out"
+cmp "$state/pids/sshd" "$t/sshd"
+cmp "$state/pids/http" "$t/http"
+signal_record CONT "${frozen[-1]}"
+stop_output=$(bash "$servers" stop "$state")
+[[ ${stop_output##*$'\n'} == STOPPED ]]
+# shellcheck disable=SC2016
+python3 -I "$here/supervise.py" "$t/sup.log" -- sh -c 'sleep 300 & echo "$!" >"$1"; exit 0' sh "$t/orphan" &
+orphan_supervisor=$!; remember "$orphan_supervisor"
+wait_until test -s "$t/orphan"
+orphan=$(<"$t/orphan")
+for ((i=0; i<50; i++)); do
+    if not_alive "$orphan"; then break; fi
+    alive "$orphan_supervisor"
+    sleep 0.2
+done
+not_alive "$orphan"
+wait_until not_alive "$orphan_supervisor"
+fail_status 1 wait "$orphan_supervisor"
+grep -qx 'LEADER-EXIT 0' "$t/sup.log"
+ok
+
+begin 13 'stop closes live sessions'
+mkfifo "$t/input"
+# Separate children rather than an anonymous pipeline, so cleanup can identify both.
+sleep 60 >"$t/input" &
+keeper=$!; remember "$keeper"
+env -u SSH_AUTH_SOCK ssh "${hermetic[@]}" -i "$pp" -p "$ssh_port" "$GIT_USER@127.0.0.1" \
+    "git-upload-pack '$SRV/site.git'" <"$t/input" >"$t/adv" 2>"$t/ssh-held" &
+ssh_client=$!; remember "$ssh_client"
+flush_received() { local last; last=$(tail -c 4 "$t/adv" 2>/dev/null) && [[ $last == 0000 ]]; }
+wait_until flush_received
+read -r ssh_sup _ <"$s1/pids/sshd"
+read -r http_sup _ <"$s1/pids/http"
+tree=$(proc_tree "$ssh_sup")
+mapfile -t pids <<< "$tree"
+python3 -I - "${pids[@]}" <<'PY'
+from pathlib import Path
+import sys
+for pid in sys.argv[1:]:
+    args = Path(f'/proc/{pid}/cmdline').read_bytes().split(b'\0')
+    exe = args[0].rsplit(b'/', 1)[-1]
+    if exe == b'git-upload-pack' or (exe == b'git' and args[1:2] == [b'upload-pack']):
+        break
+else:
+    sys.exit(1)
+PY
+python3 -I -c '
+import base64, pathlib, socket, ssl, sys
+ca, pw, port, ready = sys.argv[1:]
+ctx = ssl.create_default_context(cafile=ca)
+with ctx.wrap_socket(socket.create_connection(("127.0.0.1", int(port)), timeout=20), server_hostname="127.0.0.1") as s:
+    token = base64.b64encode(b"gate:" + pathlib.Path(pw).read_bytes().strip())
+    s.sendall(b"POST /site.git/git-upload-pack HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Basic " + token +
+              b"\r\nContent-Type: application/x-git-upload-pack-request\r\nContent-Length: 8\r\n\r\n0000")
+    pathlib.Path(ready).touch()
+    try:
+        if s.recv(1):
+            sys.exit(1)
+    except ConnectionResetError:
+        pass
+' "$CA_PEM" "$HTTP_PASSWORD_FILE" "$http_port" "$t/http-held" &
+http_client=$!; remember "$http_client"
+wait_until test -f "$t/http-held"
+tree=$(proc_tree "$ssh_sup" "$http_sup")
+mapfile -t pids <<< "$tree"
+[[ $(bash "$servers" stop "$s1") == STOPPED ]]
+wait_until not_alive "$ssh_client" "$http_client"
+wait "$http_client"
+signal_record TERM "${helpers[-3]}"
+not_alive "${pids[@]}"
+no_cwds "$s1"
+empty_port "$ssh_port"
+empty_port "$http_port"
+[[ -d $s1 ]]
+ok
