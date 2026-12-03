@@ -14,6 +14,8 @@ dependencies {
     }
     implementation(libs.sshd.osgi)
     implementation(libs.eddsa)
+    testFixturesImplementation(libs.sshd.osgi)
+    testFixturesImplementation(libs.eddsa)
     testImplementation(libs.junit)
 }
 
