@@ -33,6 +33,8 @@ import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.URL
 import java.net.URLStreamHandler
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
 import java.util.Base64
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
@@ -243,6 +245,45 @@ class JGitPublisherReadTest(transport: String) : JGitPublisherTestBase(transport
             assertEquals(next, db.exactRef("refs/remotes/origin/main").objectId.name())
             assertTrue(db.objectDatabase.shallowCommits.containsAll(listOf(site.tip, next).map(ObjectId::fromString)))
         }
+    }
+
+    @Test fun failedShallowReplacementPreservesTheReopenedCache() {
+        val dir = tmp.newFolder()
+        val post = site.posts.first()
+        Publishers.open(dir, remote(), trustAll).use { it.sync() }
+        val shallow = File(dir, "shallow")
+        val before = shallow.readBytes()
+        val next = server.commitDirect("site", post.path, "replacement".toByteArray())
+        server.git("site", "config", "uploadpack.allowFilter", "false")
+        val attempts = AtomicInteger()
+        JGitPublisher(dir, remote(), trustAll) { staged, destination ->
+            attempts.incrementAndGet()
+            assertEquals(shallow.toPath(), destination)
+            assertEquals(destination.parent, staged.parent)
+            assertNotEquals(File(dir, "shallow.lock").toPath(), staged)
+            assertTrue(File(dir, "shallow.lock").isFile)
+            assertArrayEquals(before, shallow.readBytes())
+            assertEquals(setOf(site.tip, next), Files.readAllLines(staged).toSet())
+            throw AtomicMoveNotSupportedException(staged.toString(), destination.toString(), "fixture refusal")
+        }.use { publisher ->
+            val failure = assertThrows(GitError.Unexpected::class.java) { publisher.sync(allowFullTip = true) }
+            assertTrue(failure.causeChain().any { it is AtomicMoveNotSupportedException })
+        }
+        assertEquals(1, attempts.get())
+        assertArrayEquals(before, shallow.readBytes())
+        assertFalse(File(dir, "shallow.lock").exists())
+        assertTrue(dir.list()!!.none { it.startsWith("shallow-") || it.startsWith("full-tip-") })
+        repo(dir).use { db ->
+            assertEquals(site.tip, db.exactRef("refs/remotes/origin/main").objectId.name())
+            assertEquals(setOf(ObjectId.fromString(site.tip)), db.objectDatabase.shallowCommits)
+            assertFalse(db.config.getBoolean("wpisnik", "allowFullTip", false))
+        }
+        Publishers.open(dir, remote(), trustAll).use { publisher ->
+            assertArrayEquals(post.content, publisher.read(post.path))
+            assertEquals(SyncResult(next, filtered = false), publisher.sync(allowFullTip = true))
+            assertArrayEquals("replacement".toByteArray(), publisher.read(post.path))
+        }
+        assertEquals(setOf(site.tip, next), shallow.readLines().toSet())
     }
 
     @Test fun listAndReadWorkWithoutWorkingTree() {
