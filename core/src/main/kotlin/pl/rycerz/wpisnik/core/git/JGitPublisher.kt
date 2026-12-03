@@ -43,6 +43,9 @@ import java.net.URI
 import java.net.URISyntaxException
 import java.net.URL
 import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.security.KeyPair
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -56,7 +59,14 @@ private const val TIMEOUT_SECONDS = 30
 private const val HEADS = "refs/heads/"
 private fun trackingRef(branch: String) = "refs/remotes/$ORIGIN/$branch"
 
-internal class JGitPublisher(dir: File, private val remote: RemoteSpec, private val trust: HostKeyTrust) : Publisher {
+internal class JGitPublisher(
+    dir: File,
+    private val remote: RemoteSpec,
+    private val trust: HostKeyTrust,
+    private val replaceShallow: (Path, Path) -> Unit = { source, target ->
+        Files.move(source, target, ATOMIC_MOVE, REPLACE_EXISTING)
+    },
+) : Publisher {
     private val uri = checkedRemote(remote)
     private val home = File(dir, "home")
     private val repo: Repository
@@ -208,13 +218,18 @@ internal class JGitPublisher(dir: File, private val remote: RemoteSpec, private 
             val boundaries = if (shallow.exists()) shallow.readLines() else emptyList()
             if (boundaries.any { !ObjectId.isId(it) }) throw IOException("invalid shallow metadata")
             if (tip.name() in boundaries) return
-            lock.outputStream.bufferedWriter(Charsets.US_ASCII).use { writer ->
-                for (id in boundaries + tip.name()) {
-                    writer.write(id)
-                    writer.write("\n")
+            // LockFile.commit() can unlink its destination on a failed rename. Keep the writer lock
+            // until a single atomic move from a separate file has installed the finished boundary list.
+            val staged = Files.createTempFile(shallow.toPath().parent, "shallow-", ".tmp")
+            AutoCloseable { Files.deleteIfExists(staged) }.use {
+                Files.newBufferedWriter(staged, Charsets.US_ASCII).use { writer ->
+                    for (id in boundaries + tip.name()) {
+                        writer.write(id)
+                        writer.write("\n")
+                    }
                 }
+                replaceShallow(staged, shallow.toPath())
             }
-            if (!lock.commit()) throw IOException("could not save shallow metadata")
         } finally {
             lock.unlock()
         }
