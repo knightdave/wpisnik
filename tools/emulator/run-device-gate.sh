@@ -283,30 +283,41 @@ _gate_uid() {
 }
 
 _gate_crash_read() {
-    dadb logcat -d -b crash -v threadtime -T "$1" "--uid=$2" 2>/dev/null
+    # An explicit filter suppresses the host adb's ANDROID_LOG_TAGS default.
+    dadb logcat -d -b crash -v threadtime -T "$1" "--uid=$2" '*:V' 2>/dev/null
 }
 
-# Count only contiguous AndroidRuntime blocks naming our package, or emit those
-# after a cursor. Timestamps alone cannot distinguish crashes in the same second.
+# threadtime repeats the same prefix on every line of a multiline entry.
+# Keep a candidate per thread so interleaving does not lend a Process line to
+# the wrong fatal header. A new timestamp or priority on that thread is not a
+# continuation. Count attributed entries in header order for the launch cursor.
 _gate_crash_blocks() {
     LC_ALL=C awk -v pkg="$(_gate_app)" -v cursor="$1" '
-        function flush() {
-            if (ours && ++count > cursor && cursor >= 0) printf "%s", block
-            block = ""; p = ""; ours = 0
-        }
-        {
-            if (!match($0, /^[0-9]{2}-[0-9]{2} [0-9:.]+ +[0-9]+ +[0-9]+ [EF] AndroidRuntime *: /)) {
-                flush(); next
-            }
+        match($0, /^[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3} +[0-9]+ +[0-9]+ [EF] AndroidRuntime *: /) {
             body = substr($0, RLENGTH + 1)
-            if (body ~ /^FATAL EXCEPTION:/ || $3 != p) flush()
-            if (body ~ /^FATAL EXCEPTION:/) p = $3
-            if (p) {
-                block = block $0 "\n"
-                if (body == "Process: " pkg ", PID: " p) ours = 1
+            thread = $3 SUBSEP $4
+            stamp = $1 " " $2 " " $5
+            if (body ~ /^FATAL EXCEPTION:/) {
+                id = active[thread] = ++entries
+                prefix[id] = stamp
+            } else {
+                id = active[thread]
+                if (!id) next
+                if (prefix[id] != stamp || (!ours[id] && body != "Process: " pkg ", PID: " $3)) {
+                    delete active[thread]
+                    next
+                }
+                ours[id] = 1
             }
+            if (cursor >= 0) block[id] = block[id] $0 "\n"
         }
-        END { flush(); if (cursor < 0) print count + 0; else if (count < cursor) exit 2 }
+        END {
+            for (id = 1; id <= entries; id++) {
+                if (ours[id] && ++count > cursor && cursor >= 0) printf "%s", block[id]
+            }
+            if (cursor < 0) print count + 0
+            else if (count < cursor) exit 2
+        }
     '
 }
 
@@ -375,17 +386,23 @@ _gate_launch_phase() {
     fi
 }
 
-_gate_phase() {
-    local build=$1 label=$2 kind=$3 nonce=$RUN_ID-$1-$2 limit t0 listing uid crash cursor response
-    local deadline start_deadline tag_state saw_done starts pids failure='' stop_rc=0 log_rc=0 dump_state dump_pid
-    local path=$OUT/$IMAGE-$build-$label
-    case $kind in
-        keygen) limit=120 ;;
-        run) limit=600 ;;
-        *) _gate_harness phase; return ;;
+# Fixed phase and no-START limits. The selftest redefines this private helper
+# inside a subshell on a fake device; the normal path reads no override.
+_gate_phase_limits() {
+    case $1 in
+        keygen) printf '120 30\n' ;;
+        run) printf '600 30\n' ;;
+        *) return 2 ;;
     esac
-    limit=${WPISNIK_PHASE_TIMEOUT:-$limit}
-    [[ $limit =~ ^[1-9][0-9]{0,3}$ && $limit -le 9969 ]] || { _gate_harness phase-timeout; return; }
+}
+
+_gate_phase() {
+    local build=$1 label=$2 kind=$3 nonce=$RUN_ID-$1-$2 limits limit start_limit t0 listing uid crash cursor response
+    local deadline start_deadline tag_state saw_done starts pids failure='' stop_rc=0 log_rc=0 pid_log_rc=0
+    local dump_state dump_pid final_state final_pid final_done final_starts final_tag=$OUT/.tag-$label.final.txt
+    local path=$OUT/$IMAGE-$build-$label
+    limits=$(_gate_phase_limits "$kind") || { _gate_harness phase; return; }
+    read -r limit start_limit <<<"$limits"
     if ! t0=$(_gate_t0) || ! listing=$(dadb shell 'pm list packages -U %s' "$(_gate_app)" 2>&1) ||
         ! uid=$(_gate_uid "$(_gate_app)" <<<"$listing") || ! crash=$(_gate_crash_read "$t0" "$uid") ||
         ! cursor=$(_gate_crash_blocks -1 <<<"$crash"); then
@@ -398,21 +415,24 @@ _gate_phase() {
     response=$(_gate_launch_phase "$kind" "$nonce" 2>&1) || { _gate_harness adb; return; }
     grep -Fxq 'Status: ok' <<<"$response" || { _gate_harness launch; return; }
     launch_status=ok
-    deadline=$((SECONDS + limit)) start_deadline=$((SECONDS + 30))
+    deadline=$((SECONDS + limit)) start_deadline=$((SECONDS + start_limit))
     while :; do
         if ! tag_state=$(_gate_tag_state "$stream_log" "$kind" "$nonce") || ! alive "$stream"; then
             failure=adb
             break
         fi
         read -r phase_pid saw_done starts <<<"$tag_state"
+        # Read the PID for evidence even on the last poll, but never accept a
+        # DONE observed at/after the deadline. pidof itself can consume time.
+        if (( SECONDS >= deadline )); then phase_timeout=yes; break; fi
         if [[ $phase_pid != - ]]; then
             if [[ $saw_done == yes ]]; then break; fi
-            if ! pids=$(proc_pids); then failure=adb; break; fi
-            if [[ " $pids " != *" $phase_pid "* ]]; then break; fi
+            pids=$(proc_pids) || failure=adb
+            if (( SECONDS >= deadline )); then phase_timeout=yes; break; fi
+            if [[ -n $failure || " $pids " != *" $phase_pid "* ]]; then break; fi
         elif (( SECONDS >= start_deadline )); then
             break
         fi
-        if (( SECONDS >= deadline )); then phase_timeout=yes; break; fi
         sleep 1
     done
     if [[ $phase_pid == - ]]; then
@@ -424,39 +444,50 @@ _gate_phase() {
         if [[ -n $crash ]]; then
             printf '%s\n' "$crash" >"$path.crash.txt" || { _gate_harness evidence; return; }
             logs_status=crash
-            _gate_check_failed crash-before-start
-        else
-            _gate_harness no-start
+        fi
+        if [[ $phase_timeout == yes ]]; then _gate_harness 'done'
+        elif [[ -n $crash ]]; then _gate_check_failed crash-before-start
+        else _gate_harness no-start
         fi
         return
     fi
 
     force_stop_verified || stop_rc=$?
     # Include the crash buffer and anything written after DONE. A failed stop
-    # still leaves diagnostic evidence, but can never yield a passing scan.
-    dadb logcat -d -v threadtime -T "$t0" "--pid=$phase_pid" >"$path.txt" 2>/dev/null || log_rc=$?
-    if [[ $HOSTADDR == 10.0.2.2 ]]; then
-        dadb logcat -d -v threadtime -T "$t0" >"$path.full.txt" 2>/dev/null || log_rc=$?
+    # still leaves diagnostic evidence, but can never yield a passing phase.
+    dadb logcat -d -v threadtime -T "$t0" "--pid=$phase_pid" '*:V' >"$path.txt" 2>/dev/null || pid_log_rc=$?
+    if [[ $stop_rc == 0 ]]; then
+        # Killing the live reader cannot certify it drained everything. Read
+        # the tag again after verified stop, without a PID filter. Keep this
+        # all-PID evidence private, including on the Pixel.
+        dadb logcat -d -v threadtime -T "$t0" -s WpisnikCheck:I >"$final_tag" 2>/dev/null || log_rc=$?
     fi
-    if [[ $log_rc == 0 ]]; then logs_status=ok; else logs_status=failed; fi
+    if [[ $HOSTADDR == 10.0.2.2 ]]; then
+        dadb logcat -d -v threadtime -T "$t0" '*:V' >"$path.full.txt" 2>/dev/null || log_rc=$?
+    fi
+    if [[ $pid_log_rc == 0 ]]; then
+        scan_status=0
+        response=$(scan_log "$path.txt" "$kind" "$nonce") || scan_status=$?
+    fi
+    if [[ $pid_log_rc == 0 && $log_rc == 0 ]]; then logs_status=ok; else logs_status=failed; fi
     [[ $stop_rc == 0 ]] || { _gate_harness stop; return; }
-    [[ $log_rc == 0 && -z $failure ]] || { _gate_harness adb; return; }
-    dump_state=$(_gate_tag_state "$path.txt" "$kind" "$nonce") || { _gate_harness adb; return; }
+    [[ $pid_log_rc == 0 && $log_rc == 0 && -z $failure ]] || { _gate_harness adb; return; }
+    [[ $phase_timeout == no ]] || { _gate_harness 'done'; return; }
+    if ! dump_state=$(_gate_tag_state "$path.txt" "$kind" "$nonce") ||
+        ! final_state=$(_gate_tag_state "$final_tag" "$kind" "$nonce"); then
+        _gate_harness adb
+        return
+    fi
     read -r dump_pid _ _ <<<"$dump_state"
-    if [[ $starts -gt 1 || ( $dump_pid != - && $dump_pid != "$phase_pid" ) ]]; then
-        scan_status=2
+    read -r final_pid final_done final_starts <<<"$final_state"
+    if [[ $starts -gt 1 || $final_starts != 1 || $final_pid != "$phase_pid" ||
+        ( $dump_pid != - && $dump_pid != "$phase_pid" ) ]]; then
         _gate_harness start
         return
     fi
-    scan_status=0
-    response=$(scan_log "$path.txt" "$kind" "$nonce") || scan_status=$?
-    if [[ $phase_timeout == yes && ( $response == PASS || $response == 'HARNESS_ERROR done '* ) ]]; then
-        scan_status=2
-        _gate_harness 'done'
-    else
-        printf '%s\n' "$response"
-        return "$scan_status"
-    fi
+    if [[ $response == PASS && $final_done != yes ]]; then _gate_harness 'done'; return; fi
+    printf '%s\n' "$response"
+    return "$scan_status"
 }
 
 phase() (
