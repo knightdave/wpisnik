@@ -13,6 +13,8 @@ import org.apache.sshd.client.SshClient
 import org.apache.sshd.client.channel.ClientChannelEvent
 import org.apache.sshd.client.config.hosts.HostConfigEntryResolver
 import org.apache.sshd.client.session.ClientSession
+import org.apache.sshd.common.SshException
+import org.apache.sshd.common.config.keys.PublicKeyEntry
 import org.apache.sshd.common.NamedResource
 import org.apache.sshd.common.config.keys.KeyUtils
 import org.apache.sshd.common.config.keys.loader.openssh.OpenSSHKeyPairResourceParser
@@ -58,7 +60,13 @@ class GitTestServerTest {
             git("ls-tree", "main", SiteRepoBuilder.GITLINK_PATH),
         )
         val noFilter = SiteRepoBuilder.build(tmp.root.resolve("srv"), "nofilter", allowFilter = false)
-        assertThrows(Exception::class.java) { GitProcess.text(noFilter.dir, "config", "uploadpack.allowFilter") }
+        val lookup = GitProcess.builder(noFilter.dir, listOf("git", "config", "--get", "uploadpack.allowFilter")).start()
+        try {
+            assertTrue(lookup.waitFor(5, SECONDS))
+            assertEquals(1, lookup.exitValue())
+        } finally {
+            lookup.destroyForcibly()
+        }
         val repeated = SiteRepoBuilder.build(tmp.newFolder("repeat"), "site", withSubmodule = true)
         assertEquals(site.tip, repeated.tip)
         assertNotEquals(site.images.map { it.blobId }, noFilter.images.map { it.blobId })
@@ -89,11 +97,22 @@ class GitTestServerTest {
             val wt = tmp.root.resolve("wt")
             GitProcess.run(null, "clone", reader, wt.path)
             GitProcess.run(wt, "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "x")
+            val attempts = server.pushSessions
+            val endpoint = java.net.URI(server.httpUrl("site") + "/info/refs?service=git-receive-pack").toURL()
+            val unauthenticated = endpoint.openConnection() as java.net.HttpURLConnection
+            try {
+                assertEquals(401, unauthenticated.responseCode)
+            } finally {
+                unauthenticated.disconnect()
+            }
+            assertEquals(attempts, server.pushSessions)
             val e = assertThrows(Exception::class.java) { GitProcess.run(wt, "push", reader, "HEAD:main") }
             assertTrue(e.message, e.message!!.contains("403"))
+            assertEquals(attempts + 1, server.pushSessions)
             val before = server.reflogCount("site")
             GitProcess.run(wt, "push", writer, "HEAD:main")
             assertEquals(before + 1, server.reflogCount("site"))
+            assertEquals(attempts + 2, server.pushSessions)
         }
     }
 
@@ -105,15 +124,109 @@ class GitTestServerTest {
             val advert = mina(server, key, "git-upload-pack '/site.git'")
             assertTrue(advert, advert.contains("refs/heads/main") && advert.contains(" filter"))
             val stranger = SshKeys.generateEd25519("x")
-            assertThrows(Exception::class.java) { mina(server, stranger, "git-upload-pack '/site.git'") }
+            val denial = assertThrows(SshException::class.java) {
+                withMina(server, stranger) { _, _ -> fail("Unknown key authenticated") }
+            }
+            assertTrue(denial.message, denial.message.orEmpty().contains("No more authentication methods"))
             assertEquals(127, minaExit(server, key, "sh -c id"))
             assertEquals(127, minaExit(server, key, "git-upload-pack '/nested/../site.git'"))
             Files.createSymbolicLink(server.root.resolve("alias.git").toPath(), site.dir.toPath())
             assertEquals(127, minaExit(server, key, "git-upload-pack '/alias.git'"))
             val ro = SshKeys.generateEd25519("ro")
             server.authorize(ro.publicLine, readOnly = true)
+            val attempts = server.pushSessions
             assertEquals(1, minaExit(server, ro, "git-receive-pack '/site.git'"))
+            assertEquals(attempts + 1, server.pushSessions)
             assertEquals(server.hostKeyFingerprint, minaHostFingerprint(server, key))
+        }
+    }
+
+    @Test fun siteNamesWithTheSameJavaHashGetDifferentImages() {
+        val root = tmp.newFolder("sites")
+        val first = SiteRepoBuilder.build(root, "Aa")
+        val second = SiteRepoBuilder.build(root, "BB")
+        assertNotEquals(first.images.first().blobId, second.images.first().blobId)
+    }
+
+    @Test fun concurrentHookInvocationsClaimTheSameMoveOnce() {
+        GitTestServer(tmp.newFolder("srv")).use { server ->
+            val site = SiteRepoBuilder.build(server.root, "site")
+            val target = server.moveMainDuringNextPush("site", "README.md", "updated".toByteArray(), "fixture policy")
+            val hook = site.dir.resolve("hooks/pre-receive").path
+            val calls = (1..2).map { GitProcess.builder(site.dir, listOf(hook)).start() }
+            try {
+                for (call in calls) assertTrue(call.waitFor(5, SECONDS))
+                assertEquals(listOf(0, 1), calls.map { it.exitValue() }.sorted())
+                val refusal = calls.single { it.exitValue() == 1 }
+                assertEquals("fixture policy", refusal.errorStream.bufferedReader().readText().trim())
+                assertEquals(target, server.git("site", "rev-parse", "main"))
+            } finally {
+                calls.forEach { it.destroyForcibly() }
+            }
+        }
+    }
+
+    @Test fun receiveFaultRecordsUseMainWhenAnotherBranchSortsFirst() {
+        GitTestServer(tmp.newFolder("srv")).use { server ->
+            val site = SiteRepoBuilder.build(server.root, "site")
+            server.git("site", "branch", "aaa", "preview")
+            val key = SshKeys.generateEd25519("fixture")
+            server.authorize(key.publicLine)
+            val client = java.net.http.HttpClient.newHttpClient()
+            val auth = "${GitTestServer.WRITER}:${GitTestServer.WRITER_PASSWORD}".toByteArray()
+            val request = java.net.http.HttpRequest.newBuilder(
+                java.net.URI(server.httpUrl("site") + "/info/refs?service=git-receive-pack"),
+            ).header("Authorization", "Basic " + java.util.Base64.getEncoder().encodeToString(auth)).build()
+            withMina(server, key) { session, _ ->
+                for (fault in listOf(GitTestServer.ReceiveFault.TRUNCATED, GitTestServer.ReceiveFault.BAD_SENTINEL,
+                    GitTestServer.ReceiveFault.BAD_NAME)) {
+                    server.receiveFault = fault
+                    val http = client.send(request, java.net.http.HttpResponse.BodyHandlers.ofString())
+                    assertEquals(200, http.statusCode())
+                    val service = "001f# service=git-receive-pack\n0000"
+                    assertTrue(http.body().startsWith(service))
+                    val payload = http.body().removePrefix(service)
+                    session.createExecChannel("git-receive-pack '/site.git'").use { channel ->
+                        val stdout = ByteArrayOutputStream()
+                        channel.setOut(stdout)
+                        channel.open().verify(5, SECONDS)
+                        assertTrue(ClientChannelEvent.CLOSED in channel.waitFor(setOf(ClientChannelEvent.CLOSED), 5000))
+                        assertEquals(payload, stdout.toString(Charsets.UTF_8))
+                    }
+                    val end = payload.take(4).toInt(16)
+                    val name = if (fault == GitTestServer.ReceiveFault.BAD_SENTINEL) "capabilities^{}" else "refs/heads/main"
+                    assertEquals("${site.tip} $name", payload.substring(4, end).substringBefore('\u0000'))
+                    assertTrue(payload.substring(4, end).contains('\u0000'))
+                    val tail = when (fault) {
+                        GitTestServer.ReceiveFault.TRUNCATED -> ""
+                        GitTestServer.ReceiveFault.BAD_NAME -> "0032${site.tip} main\n0000"
+                        else -> "0000"
+                    }
+                    assertEquals(tail, payload.substring(end))
+                }
+            }
+        }
+    }
+
+    @Test fun receiveHangupLeavesSiblingUploadChannelUsable() {
+        GitTestServer(tmp.newFolder("srv")).use { server ->
+            SiteRepoBuilder.build(server.root, "site")
+            val key = SshKeys.generateEd25519("fixture")
+            server.authorize(key.publicLine)
+            server.receiveFault = GitTestServer.ReceiveFault.HANG_UP
+            withMina(server, key) { session, _ ->
+                session.createExecChannel("git-upload-pack '/site.git'").use { upload ->
+                    upload.open().verify(5, SECONDS)
+                    assertEquals(4, upload.invertedOut.readNBytes(4).size)
+                    session.createExecChannel("git-receive-pack '/site.git'").use { receive ->
+                        receive.open().verify(5, SECONDS)
+                        assertTrue(ClientChannelEvent.CLOSED in receive.waitFor(setOf(ClientChannelEvent.CLOSED), 5000))
+                    }
+                    upload.invertedIn.apply { write("0000".toByteArray()); flush() }
+                    assertTrue(ClientChannelEvent.CLOSED in upload.waitFor(setOf(ClientChannelEvent.CLOSED), 5000))
+                    assertEquals(0, upload.exitStatus)
+                }
+            }
         }
     }
 
@@ -163,7 +276,7 @@ class GitTestServerTest {
         }
 
     private fun minaHostFingerprint(server: GitTestServer, key: SshKeys.Generated): String =
-        withMina(server, key) { _, hostKey -> KeyUtils.getFingerPrint(BuiltinDigests.sha256, hostKey) }
+        withMina(server, key) { _, hostKey -> SshKeys.fingerprint(PublicKeyEntry.toString(hostKey)) }
 
     private fun <T> withMina(
         server: GitTestServer, key: SshKeys.Generated, useSession: (ClientSession, PublicKey) -> T,
