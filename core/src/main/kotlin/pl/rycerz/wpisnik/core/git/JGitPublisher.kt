@@ -153,14 +153,7 @@ internal class JGitPublisher(dir: File, private val remote: RemoteSpec, private 
         val source = "$HEADS$branch"
         val destination = trackingRef(branch)
         val old = repo.exactRef(destination)?.objectId
-        val tip = if (canNegotiateFullTip(destination, old)) {
-            // Keep JGit's in-memory shallow set private to this attempt if its on-disk write fails.
-            FileRepositoryBuilder().setGitDir(repo.directory).setBare().setFS(repo.fs).build().use { direct ->
-                fetchCompleteTip(direct, source, call)
-            }
-        } else {
-            fetchFullTipWithoutHaves(source, call)
-        }
+        val tip = fetchFullTipInPrivateView(source, old, call)
         RevWalk(repo).use { walk ->
             if (walk.parseCommit(tip).parentCount != 0) throw IOException("full-tip depth boundary was not saved")
         }
@@ -173,12 +166,7 @@ internal class JGitPublisher(dir: File, private val remote: RemoteSpec, private 
         tip
     }
 
-    private fun canNegotiateFullTip(destination: String, old: ObjectId?): Boolean {
-        if (repo.additionalHaves.isNotEmpty() || repo.refDatabase.refs.any {
-                it.name != destination || it.isSymbolic || it.objectId != old
-            }) return false
-        if (old == null) return true
-        // The only eligible have must be complete, and must not lead negotiation into older commits.
+    private fun isCompleteShallowTip(old: ObjectId): Boolean {
         if (old !in repo.objectDatabase.shallowCommits) return false
         return try {
             verifyFullTip(repo, old)
@@ -188,9 +176,8 @@ internal class JGitPublisher(dir: File, private val remote: RemoteSpec, private 
         }
     }
 
-    private fun fetchFullTipWithoutHaves(source: String, call: TransportCall): ObjectId {
-        // JGit negotiates local ref tips as haves even for a depth-one want. The temporary view
-        // has private refs and shallow metadata, while its pack parser writes directly to the cache.
+    private fun fetchFullTipInPrivateView(source: String, old: ObjectId?, call: TransportCall): ObjectId {
+        // JGit rewrites the negotiated shallow set before receiving the pack. Only objects are shared.
         val metadata = Files.createTempDirectory(repo.directory.toPath(), "full-tip-")
         return AutoCloseable {
             Files.walk(metadata).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach(Files::delete) }
@@ -199,6 +186,12 @@ internal class JGitPublisher(dir: File, private val remote: RemoteSpec, private 
                 .setObjectDirectory(File(repo.directory, Constants.OBJECTS)).build().use { view ->
                     view.config.fromText(repo.config.toText())
                     if (view.additionalHaves.isNotEmpty()) throw IOException("full-tip fetch view has additional haves")
+                    if (old != null && isCompleteShallowTip(old)) {
+                        // Offer only the verified base, with no traversal into its unavailable history.
+                        Files.write(metadata.resolve(Constants.SHALLOW), Constants.encode("${old.name()}\n"))
+                        val base = view.updateRef("refs/heads/base").apply { setNewObjectId(old) }
+                        if (base.update() != RefUpdate.Result.NEW) throw IOException("could not seed private fetch ref")
+                    }
                     val fetched = fetchCompleteTip(view, source, call)
                     if (fetched in view.objectDatabase.shallowCommits) recordShallowBoundary(fetched)
                     fetched
