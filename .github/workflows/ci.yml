@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install Android SDK packages from the version catalog
+        shell: python
+        run: |
+          import os
+          import subprocess
+          import tomllib
+          from pathlib import Path
+
+          with open("gradle/libs.versions.toml", "rb") as catalog:
+              versions = tomllib.load(catalog)["versions"]
+          sdk = Path(os.environ["ANDROID_HOME"])
+          platform = f'platforms;android-{versions["compileSdk"]}.{versions["compileSdkMinor"]}'
+          build_tools = f'build-tools;{versions["buildTools"]}'
+          subprocess.run([sdk / "cmdline-tools/latest/bin/sdkmanager", platform, build_tools], check=True)
+      - name: Run JVM tests and build debug APKs
+        run: ./gradlew --no-daemon :core:test :devicetest:testDebugUnitTest :app:assembleDebug :devicetest:assembleDebug
