@@ -255,7 +255,7 @@ repo=$t/repo
 mkdir -p "$fakes" "$repo/tools/emulator" "$repo/gradle"
 export PATH=$fakes:$PATH
 # The fake adb and evidence readers use Python assertions.
-unset PYTHONOPTIMIZE WPISNIK_PHASE_TIMEOUT
+unset PYTHONOPTIMIZE WPISNIK_PHASE_TIMEOUT GATE_TEST_REMOTE GATE_FAULT
 cp "$here/run-device-gate.sh" "$scanner" "$repo/tools/emulator/"
 cp "$here/../../gradle/libs.versions.toml" "$repo/gradle/"
 printf '# Synthetic gate checkout\n' >"$repo/README.md"
@@ -295,12 +295,39 @@ case ${1-} in
         mkdir -p "$2/sshd"
         printf 'synthetic sshd log\n' >"$2/sshd/sshd.log"
         printf 'synthetic http log\n' >"$2/http.log"
+        if [[ -n ${GATE_TEST_REMOTE-} ]]; then
+            : >"$2/.wpisnik-servers"
+            printf '%s\n' "$3" >"$2/ssh-port"
+            {
+                printf '%s\n' 'synthetic password !' 'c3ludGhldGljCg=='
+                printf '%s' 'synthetic password !' | base64
+            } >>"$2/http.log"
+            # A complete filename must be passed as one argument; a newline
+            # filename cannot be represented by evidence_files at all.
+            printf 'synthetic evidence\n' >"$2/../out/newest-debug-extra line.txt"
+            case ${GATE_FAULT-} in
+                servers) : >"$2/left-sshd" ;;
+                ports) printf 'LISTEN 0 1 127.0.0.1:%s 0.0.0.0:*\n' "$3" >"$GATE_TEST_ROOT/ss.after" ;;
+                newline) touch -- "$2/../out/"$'newest-debug-bad\nname.txt' ;;
+                linked-log)
+                    mv -- "$2/sshd" "$GATE_TEST_ROOT/foreign-log"
+                    ln -s -- "$GATE_TEST_ROOT/foreign-log" "$2/sshd" ;;
+                partial) rm -f -- "$2/env"; exit 1 ;;
+            esac
+        fi
         ;;
     authorize) [[ ! -e $GATE_TEST_ROOT/device/refuse-authorization ]] || exit 1 ;;
     reset) ;;
     stop)
         if [[ -f $2/left-sshd ]]; then printf 'LEFT sshd\n'; exit 1; fi
-        printf 'STOPPED\n'
+        case ${GATE_FAULT-} in
+            good)
+                printf 'fixture teardown diagnostic\n' >&2
+                printf 'STOPPED fixture\n'
+                ;;
+            bad-stop-record) printf 'STOPPED\n\n' ;;
+            *) printf 'STOPPED\n' ;;
+        esac
         ;;
     *) exit 99 ;;
 esac
@@ -310,13 +337,21 @@ cat >"$repo/gradlew" <<'FAKE_GRADLE'
 set -euo pipefail
 source "$GATE_TEST_ROOT/fake-lib.sh"
 write_fake_helpers gradlew "$@"
+if [[ -n ${GATE_TEST_REMOTE-} ]]; then
+    printf '%s\n' "$PWD" "$HOME" "$ANDROID_HOME" >"$GATE_TEST_ROOT/gradle-env.txt"
+    find . -path ./.git -prune -o -type f -print | sort >"$GATE_TEST_ROOT/gradle-files.txt"
+    while IFS= read -r path; do sha256sum -- "$path"; done <"$GATE_TEST_ROOT/gradle-files.txt" >"$GATE_TEST_ROOT/gradle-src.txt"
+    [[ ${GATE_FAULT-} != build ]] || exit 1
+fi
 for path in devicetest/build/outputs/apk/debug/devicetest-debug.apk \
     devicetest/build/outputs/apk/release/devicetest-release.apk \
     gateprobe/build/outputs/apk/debug/gateprobe-debug.apk \
     app/build/outputs/apk/release/app-release-unsigned.apk \
     devicetest/build/outputs/mapping/release/mapping.txt; do
     mkdir -p "${path%/*}"
-    printf 'synthetic %s\n' "${path##*/}" >"$path"
+    name=${path##*/}
+    if [[ ${GATE_FAULT-} == duplicate && $name == devicetest-release.apk ]]; then name=devicetest-debug.apk; fi
+    printf 'synthetic %s\n' "$name" >"$path"
 done
 FAKE_GRADLE
 cat >"$fakes/ss" <<'FAKE_SS'
@@ -324,6 +359,18 @@ cat >"$fakes/ss" <<'FAKE_SS'
 set -euo pipefail
 source "$GATE_TEST_ROOT/fake-lib.sh"
 write_fake_helpers ss "$@"
+if [[ -n ${GATE_TEST_REMOTE-} ]]; then
+    if [[ -s $GATE_TEST_ROOT/adb.ready && ( $# == 1 || ${2-} == 'sport = :5037' ) ]]; then
+        if [[ $1 == -Hltnp ]]; then
+            printf 'LISTEN 0 1 127.0.0.1:5037 0.0.0.0:* users:(("adb",pid=%s,fd=3))\n' "$(<"$GATE_TEST_ROOT/adb.ready")"
+        else printf 'LISTEN 0 1 127.0.0.1:5037 0.0.0.0:*\n'; fi
+    fi
+    # The listener appears to the build host's postcheck, not the stage's
+    # own cleanup snapshot. Checking only the latter would delete the run.
+    if [[ $# == 1 && $HOME == "$GATE_TEST_REMOTE" && -f $GATE_TEST_ROOT/ss.after ]]; then
+        cat "$GATE_TEST_ROOT/ss.after"
+    fi
+fi
 cat "$GATE_TEST_ROOT/ss.answer"
 FAKE_SS
 cat >"$fakes/nix" <<'FAKE_NIX'
@@ -331,6 +378,7 @@ cat >"$fakes/nix" <<'FAKE_NIX'
 set -euo pipefail
 source "$GATE_TEST_ROOT/fake-lib.sh"
 write_fake_helpers nix "$@"
+if [[ -n ${GATE_TEST_REMOTE-} ]]; then printf '%s\n' "$PWD" "$@" >"$GATE_TEST_ROOT/nix-stage.txt"; fi
 [[ $# -ge 4 && $1 == develop && $3 == --command ]] || exit 99
 shift 3
 exec "$@"
@@ -344,6 +392,7 @@ import json
 import os
 import re
 import shlex
+import signal
 import struct
 import sys
 import time
@@ -362,7 +411,24 @@ def event(*fields):
 
 append(root / 'adb.calls', *args)
 event(*args)
-assert len(args) >= 3 and args[0] == '-s' and args[1] == 'fake-serial', args
+serial = 'fake-serial'
+if os.environ.get('GATE_TEST_REMOTE'):
+    serial = 'emulator-5554'
+    if args == ['-P', '5037', 'nodaemon', 'server']:
+        ready_file = root / 'adb.ready'
+        def stop(*_):
+            ready_file.unlink(missing_ok=True)
+            sys.exit(0)
+        signal.signal(signal.SIGTERM, stop)
+        ready_file.write_text(str(os.getpid()))
+        while True:
+            time.sleep(.1)
+    if args == ['devices']:
+        print('List of devices attached')
+        if (root / 'emulator.ready').exists() and not (root / 'hold-emulator').exists():
+            print(f'{serial}\tdevice')
+        sys.exit(0)
+assert len(args) >= 3 and args[:2] == ['-s', serial], args
 args = args[2:]
 app = 'pl.rycerz.wpisnik.devicetest'
 probe = 'pl.rycerz.wpisnik.gateprobe'
@@ -461,6 +527,7 @@ if args[0] == 'install':
         sys.exit('Failure [synthetic]')
     put(package, '0\n')
     put(f'hash-{package}', hashlib.sha256(apk.read_bytes()).hexdigest())
+    put('installed-build', apk.name.removeprefix('devicetest-').removesuffix('.apk'))
     if exists('install-partial'):
         sys.exit('Failure [synthetic partial install]')
     print('Success')
@@ -470,6 +537,8 @@ elif args[0] == 'uninstall':
         remove(package)
         put(f'uninstalled-{package}')
     print('Success')
+elif args == ['logcat', '-G', '16M']:
+    assert serial == 'emulator-5554'
 elif args[0] == 'logcat':
     if 'ANDROID_LOG_TAGS' in os.environ:
         put('inherited-log-tags')
@@ -520,6 +589,12 @@ elif args[0] == 'shell':
         remove('active')
         remove('stopped')
         print('12-03 14:15:16.000')
+    elif cmd == 'getprop sys.boot_completed' and serial == 'emulator-5554':
+        print('1')
+    elif cmd == 'setprop log.tag.adbd S' and serial == 'emulator-5554':
+        pass
+    elif cmd in ('getprop ro.build.fingerprint', 'getprop ro.product.model') and serial == 'emulator-5554':
+        print('synthetic device')
     elif cmd == 'getprop ro.build.version.sdk':
         print(read('sdk', '37').strip())
     elif cmd == 'getprop ro.product.cpu.abi':
@@ -572,6 +647,9 @@ elif args[0] == 'shell':
             sys.exit(1)
         sha = '0' * 64 if exists('wrong-sha') else read(f'hash-{package}')
         print(f'{sha}  {base(package)}')
+        if serial == 'emulator-5554':
+            name = 'probe' if package == probe else read('installed-build')
+            append(root / 'installed.calls', f'INSTALLED_{name}={sha}')
     elif tokens[:2] == ['pm', 'path']:
         if exists(tokens[2]):
             print(f'package:{base(tokens[2])}')
@@ -1760,6 +1838,475 @@ if declare -F record_provenance export_evidence evidence_files import_evidence b
 else
     fail_case 'evidence library functions missing'
 fi
+finish_check
+
+# Driver checks use a separate fake remote home per case. SSH executes only
+# locally, and every Android/fixture executable is synthetic. Emulator fakes
+# get no test variables through env -i: their paths supply the fixture root.
+cat >"$fakes/ssh" <<'FAKE_SSH'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$GATE_TEST_ROOT/fake-lib.sh"
+while [[ ${1-} == -o ]]; do shift 2; done
+[[ $# -ge 2 && $1 == obi-one ]] || exit 99
+export HOME=$GATE_TEST_REMOTE
+cd -- "$HOME"
+write_fake_helpers ssh "$PWD" "$@"
+shift
+exec bash -c "$*"
+FAKE_SSH
+cat >"$fakes/rsync" <<'FAKE_RSYNC'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$GATE_TEST_ROOT/fake-lib.sh"
+write_fake_helpers rsync "$@"
+[[ ${GATE_FAULT-} != export ]] || exit 1
+args=("$@")
+source_path=${args[-2]}
+destination=${args[-1]}
+[[ $source_path =~ ^obi-one:tmp/wpisnik-gate/runs/[0-9]{8}-[0-9]{6}-[0-9a-z]{4}/out/export/$ &&
+   $destination == "$GATE_TEST_ROOT/"* ]] || exit 99
+cp -PR -- "$GATE_TEST_REMOTE/${source_path#obi-one:}." "$destination"
+FAKE_RSYNC
+cat >"$fakes/avdmanager" <<'FAKE_AVD'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$GATE_TEST_ROOT/fake-lib.sh"
+write_fake_helpers avdmanager "$@"
+[[ ${ANDROID_AVD_HOME-} == "$GATE_TEST_REMOTE/tmp/wpisnik-gate/runs/"*/avd &&
+   $2 == avd && $3 == -n && $4 == wpisnik-gate-* ]] || exit 99
+case $1 in
+    create) mkdir -- "$ANDROID_AVD_HOME/$4.avd"; touch -- "$ANDROID_AVD_HOME/$4.ini" ;;
+    delete)
+        if [[ ${GATE_FAULT-} != avd ]]; then
+            rm -f -- "$ANDROID_AVD_HOME/$4.ini"
+            rmdir -- "$ANDROID_AVD_HOME/$4.avd"
+        fi
+        ;;
+    *) exit 99 ;;
+esac
+FAKE_AVD
+cat >"$fakes/emulator" <<'FAKE_EMULATOR'
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(cd -P -- "$(dirname -- "$0")/.." && pwd -P)
+printf '%s\n' "$@" '---' >>"$root/emulator.calls"
+if [[ $* == -accel-check ]]; then exit 0; fi
+[[ $# -ge 4 && $1 == -avd && $2 == wpisnik-gate-* && $3 == -port && $4 == 5554 &&
+   $HOME == "$root/"*/tmp/wpisnik-gate/runs/"${2#wpisnik-gate-}"/home ]] || exit 99
+source "$root/phase-fixtures.sh"
+RUN_ID=${2#wpisnik-gate-}
+if [[ $(<"$root/driver-fault") == fail ]]; then make_build fail; else make_build; fi
+make_build good release
+trap 'rm -f -- "$root/emulator.ready"; exit 0' TERM
+printf '%s\n' "$$" >"$root/emulator.ready"
+while :; do sleep .1; done
+FAKE_EMULATOR
+export GATE_TEST_PGREP GATE_TEST_OWNER
+GATE_TEST_PGREP=$(type -P pgrep)
+GATE_TEST_OWNER=$$
+cat >"$fakes/pgrep" <<'FAKE_PGREP'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ -z ${GATE_TEST_REMOTE-} ]]; then exec "$GATE_TEST_PGREP" "$@"; fi
+if [[ $1 == -g ]]; then
+    if [[ ${GATE_FAULT-} == emulator ]]; then
+        # A simulated surviving group for liveness only. Signals still go
+        # only to the actual spawned group's recorded pgid, never this pid.
+        printf '%s\n' "$GATE_TEST_OWNER"
+    else
+        exec "$GATE_TEST_PGREP" "$@"
+    fi
+    exit
+fi
+pattern=${*: -1}
+case $pattern in
+    *'wpisnik-gate-'*) [[ -e $GATE_TEST_ROOT/emulator.ready || ${GATE_FAULT-} == emulator ]] ;;
+    *'nodaemon'*) [[ -e $GATE_TEST_ROOT/adb.ready ]] ;;
+    *'servers/supervise'*) [[ ${GATE_FAULT-} == servers ]] ;;
+    *'run-device-gate'*) exit 1 ;;
+    *) exit 99 ;;
+esac
+FAKE_PGREP
+chmod +x "$fakes/"*
+{
+    declare -p run_names key app dev
+    declare -f record make_phase make_probe make_build
+} >"$t/phase-fixtures.sh"
+export ANDROID_HOME=$t/sdk WPISNIK_EVIDENCE GATE_TEST_REMOTE GATE_FAULT
+mkdir "$ANDROID_HOME"
+driver=$repo/tools/emulator/run-device-gate.sh
+commit=$("${fixture_git[@]}" rev-parse HEAD)
+tree=$("${fixture_git[@]}" rev-parse 'HEAD^{tree}')
+other=$t/other
+other_git=("${fixture_git[@]:0:${#fixture_git[@]}-1}" "$other")
+mkdir -- "$other"
+"${other_git[@]}" init -q --template=
+"${other_git[@]}" -c user.name=Gate -c user.email=gate@example.invalid commit -qm 'Other synthetic checkout' --allow-empty
+driver_steps=(debug-install debug-protected debug-keygen1 debug-run1 debug-compile debug-keygen2 debug-run2
+    release-install release-keygen1 release-run1 release-compile release-keygen2 release-run2)
+
+driver_case() {
+    GATE_FAULT=$1
+    GATE_TEST_REMOTE=$(mktemp -d -- "$t/remote.XXXXXX")
+    WPISNIK_EVIDENCE=$GATE_TEST_REMOTE/evidence
+    remote_gate=$GATE_TEST_REMOTE/tmp/wpisnik-gate
+    mkdir -p -- "$remote_gate/runs"
+    rm -f -- "$t/ssh.calls" "$t/rsync.calls" "$t/gradlew.calls" "$t/gradle-src.txt" "$t/ss.after" \
+        "$t/installed.calls" "$t/nix-stage.txt" "$t/emulator.calls" "$t/emulator.ready" "$t/hold-emulator" "$t/adb.ready"
+    printf '%s\n' "$1" >"$t/driver-fault"
+    fresh_device
+}
+
+driver_run() {
+    local want=$1 rc=0
+    shift
+    "$driver" "$@" >"$t/driver.log" 2>&1 || rc=$?
+    driver_result "$want" "$rc"
+}
+
+driver_result() {
+    local first
+    [[ $1 == "$2" ]] || fail_case "$GATE_FAULT driver exit $2, expected $1"
+    IFS= read -r first <"$t/driver.log" || first=''
+    run=${first#RUN }
+    if [[ $first != "RUN $run" || ! $run =~ ^[0-9]{8}-[0-9]{6}-[0-9a-z]{4}$ ]]; then run=; fi
+    rundir=$remote_gate/runs/$run
+    evidence=$WPISNIK_EVIDENCE/$run
+}
+
+no_contact() {
+    absent_path "$t/ssh.calls"
+    absent_path "$t/rsync.calls"
+    absent_path "$t/gradlew.calls"
+}
+
+line_is() { grep -Fxq -- "$1" "$2" || fail_case "missing $1"; }
+not_matching() {
+    local rc=0
+    grep -Eq -- "$1" "$2" || rc=$?
+    [[ $rc == 1 ]] || fail_case "unexpected match or read failure: $1"
+}
+
+cleaned() {
+    [[ -n $run ]] || { fail_case missing-run; return; }
+    printf '%s\n' EMULATOR=absent ADB=absent SERVERS=absent AVD=absent PORTS=closed RUNDIR=absent LOCK=released \
+        "EVIDENCE $evidence" | cmp -s -- - <(tail -n 8 "$t/driver.log") || fail_case clean-postcheck
+    absent_path "$rundir"
+    absent_path "$remote_gate/.state/lock.d"
+}
+
+kept() {
+    [[ -n $run && -d $rundir ]] || { fail_case missing-kept-run; return; }
+    line_is "$1" "$t/driver.log"
+    line_is RUNDIR=kept "$t/driver.log"
+    line_is LOCK=held "$t/driver.log"
+    line_is "$run" "$remote_gate/.state/lock.d/owner"
+    [[ -f $rundir/servers/.wpisnik-servers ]] || fail_case missing-kept-server-state
+}
+
+provenance_is() {
+    local entry count
+    for entry; do
+        line_is "$entry" "$evidence/provenance.txt"
+        count=$(grep -c "^${entry%%=*}=" "$evidence/provenance.txt") || count=0
+        [[ $count == 1 ]] || fail_case "provenance count for ${entry%%=*}: $count"
+    done
+}
+
+short_evidence() {
+    printf '%s\n' SHA256SUMS provenance.txt | cmp -s -- - <(find "$evidence" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort) ||
+        fail_case short-evidence-contents
+}
+
+check=16
+driver_case arguments
+for opt in invalid missing; do
+    args=()
+    if [[ $opt == invalid ]]; then args=(--image 30); fi
+    driver_run 2 "${args[@]}"
+    grep -q '^refused:' "$t/driver.log" || fail_case "not an option refusal: $opt"
+    no_contact
+done
+printf 'modified\n' >>"$repo/README.md"
+driver_run 2 --image newest
+no_contact
+"${fixture_git[@]}" restore -- README.md
+: >"$repo/extra.txt"
+driver_run 2 --image newest
+no_contact
+GIT_DIR=$other/.git GIT_WORK_TREE=$other driver_run 2 --image newest
+no_contact
+rm -f -- "$repo/extra.txt"
+finish_check
+# The intended first red boundary is the missing driver, not a cascade of
+# subsequent fixture failures due to the unimplemented CLI.
+if [[ $failed != 0 ]]; then exit "$failed"; fi
+
+check=17
+driver_case locked
+stale=20001201-010203-dead
+mkdir -p -- "$remote_gate/.state/lock.d"
+printf '%s\n' "$stale" >"$remote_gate/.state/lock.d/owner"
+driver_run 2 --image newest
+[[ -n $run ]] || fail_case missing-lock-refusal-run
+line_is "$stale" "$remote_gate/.state/lock.d/owner"
+not_matching '(^|[[:space:]])tar([[:space:]]|$)' "$t/ssh.calls"
+absent_path "$t/rsync.calls"
+absent_path "$t/gradlew.calls"
+finish_check
+
+check=18
+for fault in good duplicate; do
+    driver_case "$fault"
+    driver_run 0 --image newest
+    cleaned
+    provenance_is "SOURCE=$commit" "TREE=$tree" DIRTY=clean OUTCOME=PASS \
+        EMULATOR=absent ADB=absent SERVERS=absent AVD=absent PORTS=closed
+    while IFS= read -r installed; do
+        [[ $installed == --- ]] || provenance_is "$installed"
+    done <"$t/installed.calls"
+    [[ $(grep -c '^INSTALLED_' "$t/installed.calls") == 3 ]] || fail_case install-measurement-count
+    if [[ $fault == good ]]; then
+        printf 'STOPPED fixture\n' | cmp -s -- - "$evidence/servers-stop.txt" || fail_case teardown-scope
+        printf 'fixture teardown diagnostic\n' | cmp -s -- - "$evidence/servers-stop.err" || fail_case teardown-diagnostic
+        expect_result driver-bundle 0 "BUNDLE OK $run" bundle_ok "$evidence" newest "$commit" "${driver_steps[*]}" 'debug release probe'
+    else
+        expect_result driver-duplicate 1 'BUNDLE BAD 2: debug and release have the same artifact hash' \
+            bundle_ok "$evidence" newest "$commit" "${driver_steps[*]}" 'debug release probe'
+    fi
+    printf 'newest-%s PASS\n' "${driver_steps[@]}" | cmp -s -- - "$evidence/summary.txt" || fail_case driver-summary
+    printf '%s\n' :devicetest:assembleDebug :devicetest:assembleRelease :gateprobe:assembleDebug :app:assembleRelease --- |
+        cmp -s -- - "$t/gradlew.calls" || fail_case driver-gradle-args
+    printf '%s\n' "$rundir/src" "$rundir/home" "$t/sdk" | cmp -s -- - "$t/gradle-env.txt" || fail_case driver-gradle-env
+    printf '%s\n' "$rundir/src" develop .#emulator --command bash tools/emulator/run-device-gate.sh --remote "$run" newest "$commit" "$tree" |
+        cmp -s -- - "$t/nix-stage.txt" || fail_case driver-archived-command
+    [[ -f $evidence/newest-debug-extra\ line.txt ]] || fail_case evidence-path-with-space
+    python3 - "$t" "$evidence" <<'PY_DRIVER' || fail_case driver-transcript
+import base64
+import re
+import sys
+from pathlib import Path
+root, evidence = map(Path, sys.argv[1:])
+def calls(name):
+    return [block.splitlines() for block in (root / f'{name}.calls').read_text().split('\n---\n') if block]
+ssh = calls('ssh')
+assert ssh and all(call[1] == 'obi-one' for call in ssh)
+starts = [call for call in ssh if 'nix develop' in ' '.join(call)]
+assert len(starts) == 1 and 'tools/emulator/run-device-gate.sh --remote' in ' '.join(starts[0])
+for call in ssh[ssh.index(starts[0]) + 1:]:
+    assert call[2:] == ['bash', '-s'], call
+adb = calls('adb')
+server = [['start-server'], ['kill-server'], ['devices'], ['-P', '5037', 'nodaemon', 'server']]
+assert all(c in server or c[:2] == ['-s', 'emulator-5554'] for c in adb)
+quiet = adb.index(['-s', 'emulator-5554', 'shell', 'setprop log.tag.adbd S'])
+assert quiet < min(i for i, c in enumerate(adb) if c[2:3] == ['install'])
+fixed = {'SHA256SUMS', 'provenance.txt', 'summary.txt', 'status.txt', 'release-mapping.txt', 'sshd.log', 'http.log', 'servers-stop.txt', 'servers-stop.err'}
+assert fixed <= {p.name for p in evidence.iterdir()}
+for p in evidence.iterdir():
+    assert p.name in fixed or re.fullmatch(r'newest-(debug|release)-.*\.txt', p.name), p
+    for secret in (b'synthetic password !', base64.b64encode(b'synthetic password !'), b'c3ludGhldGljCg=='):
+        assert secret not in p.read_bytes(), p
+PY_DRIVER
+done
+finish_check
+
+check=19
+for fault in emulator avd servers bad-stop-record ports export newline linked-log partial; do
+    driver_case "$fault"
+    driver_run 3 --image newest
+    case $fault in
+        emulator) kept EMULATOR=present ;;
+        avd) kept AVD=present ;;
+        servers|bad-stop-record) kept SERVERS=present ;;
+        ports)
+            kept PORTS=open
+            [[ -f $evidence/summary.txt ]] || fail_case ports-import
+            provenance_is PORTS=closed
+            ;;
+        export) kept 'RUNDIR=kept'; short_evidence; [[ -d $rundir/out/export ]] || fail_case lost-export ;;
+        newline|linked-log|partial)
+            kept 'RUNDIR=kept'; short_evidence
+            absent_path "$rundir/out/export"
+            ;;
+    esac
+    kept_id=$run
+    driver_run 2 --image newest
+    line_is "$kept_id" "$remote_gate/.state/lock.d/owner"
+done
+finish_check
+
+check=20
+driver_case interrupted
+: >"$t/hold-emulator"
+python3 - "$driver" "$t" "$remote_gate" "$commit" "$tree" <<'PY_INTERRUPT' || fail_case interrupt-exercise
+from pathlib import Path
+import os
+import re
+import shutil
+import signal
+import subprocess as sp
+import sys
+import time
+
+driver, root, gate, commit, tree = sys.argv[1:]
+root, gate = Path(root), Path(gate)
+# With a foreground subprocess the driver can trap SIGINT; a noninteractive
+# Bash async list would start it with SIGINT ignored.
+signal.signal(signal.SIGINT, signal.default_int_handler)
+env = dict(os.environ, HOME=os.environ['GATE_TEST_REMOTE'])
+with (root / 'driver.log').open('wb') as log:
+    owner = sp.Popen([driver, '--image', 'newest'], stdout=log, stderr=sp.STDOUT)
+    try:
+        for _ in range(300):
+            if (root / 'emulator.ready').exists():
+                break
+            assert owner.poll() is None
+            time.sleep(.1)
+        else:
+            raise AssertionError('no emulator start')
+        run = (gate / '.state/lock.d/owner').read_text().strip()
+        assert re.fullmatch(r'[0-9]{8}-[0-9]{6}-[0-9a-z]{4}', run)
+        active = gate / 'runs' / run
+        foreign = gate / 'runs/20001201-010203-beef'
+        shutil.copytree(active / 'src/tools', foreign / 'src/tools')
+        (foreign / '.wpisnik-run').write_text(f'{foreign.name}\n')
+        server = active / 'servers/.wpisnik-servers'
+        before = server.stat().st_ino
+        out_before = (active / 'out').stat().st_ino
+        for path in (active, foreign):
+            result = sp.run(['bash', str(path / 'src/tools/emulator/run-device-gate.sh'), '--remote', path.name,
+                             'newest', commit, tree], cwd=path / 'src', env=env,
+                            stdout=sp.PIPE, stderr=sp.STDOUT, text=True, timeout=10)
+            assert (result.returncode, result.stdout.strip()) == (2, 'HARNESS_ERROR remote-entry'), result
+        assert (gate / '.state/lock.d/owner').read_text().strip() == run
+        assert (active / '.wpisnik-run').read_text().strip() == run
+        assert server.stat().st_ino == before and (active / 'out').stat().st_ino == out_before
+        assert not (foreign / 'out').exists()
+        owner.send_signal(signal.SIGINT)
+        assert owner.wait(timeout=45) == 2
+    finally:
+        if owner.poll() is None:
+            owner.terminate()
+            owner.wait(timeout=45)
+PY_INTERRUPT
+driver_result 2 2
+cleaned
+provenance_is 'OUTCOME=HARNESS_ERROR interrupted'
+
+for fault in build install stale fail; do
+    driver_case "$fault"
+    case $fault in
+        build) want=2 ;;
+        install) : >"$dev/install-fail"; want=2 ;;
+        stale)
+            mkdir -p -- "$remote_gate/runs/$stale/avd/wpisnik-gate-$stale.avd"
+            printf '%s\n' "$stale" >"$remote_gate/runs/$stale/.wpisnik-run"
+            : >"$remote_gate/runs/$stale/avd/wpisnik-gate-$stale.ini"
+            want=0 ;;
+        fail) want=1 ;;
+    esac
+    driver_run "$want" --image newest
+    cleaned
+    case $fault in
+        build)
+            line_is '[obi-one] HARNESS_ERROR build' "$t/driver.log"
+            absent_path "$t/emulator.calls"
+            absent_path "$t/emulator.ready"
+            not_matching '^(-P|devices|-s)$' "$t/adb.calls"
+            short_evidence
+            provenance_is 'OUTCOME=HARNESS_ERROR build' SHA256_debug=- SHA256_release=- SHA256_probe=- \
+                SHA256_app=- SHA256_mapping=- INSTALLED_debug=- INSTALLED_release=- INSTALLED_probe=- ;;
+        install) provenance_is 'OUTCOME=HARNESS_ERROR install' ;;
+        stale)
+            line_is "STALE-RUN $stale" "$t/driver.log"
+            line_is "$stale" "$remote_gate/runs/$stale/.wpisnik-run"
+            [[ -d $remote_gate/runs/$stale/avd/wpisnik-gate-$stale.avd &&
+                -f $remote_gate/runs/$stale/avd/wpisnik-gate-$stale.ini ]] || fail_case stale-avd-changed ;;
+        fail) grep -q '^OUTCOME=CHECK_FAILED ' "$evidence/provenance.txt" || fail_case fail-provenance ;;
+    esac
+done
+finish_check
+
+check=21
+driver_case bad-commit
+"${fixture_git[@]}" -c user.name=Gate -c user.email=gate@example.invalid tag -am 'Synthetic tag' v0 "$commit"
+tag=$("${fixture_git[@]}" rev-parse v0)
+driver_run 2 --image newest --commit
+line_is 'refused: --commit needs a full commit id' "$t/driver.log"
+no_contact
+driver_run 2 --image newest --commit "$commit" --commit "$commit"
+line_is 'refused: --commit needs a full commit id' "$t/driver.log"
+no_contact
+for revision in "${commit:0:7}" HEAD "${commit^^}" "$tree" "$tag" "$(printf '%040d' 0)"; do
+    driver_run 2 --image newest --commit "$revision"
+    line_is 'refused: --commit needs a full commit id' "$t/driver.log"
+    no_contact
+done
+finish_check
+
+check=22
+# Give each selected commit its own fixture tree; return to C before any run.
+original_branch=$("${fixture_git[@]}" symbolic-ref --short HEAD)
+fixture_commit() { "${fixture_git[@]}" -c user.name=Gate -c user.email=gate@example.invalid commit -qm "$1"; }
+"${fixture_git[@]}" switch -qc fixture-ignored "$commit"
+printf 'ignored.txt\n' >"$repo/.gitignore"
+: >"$repo/ignored.txt"
+"${fixture_git[@]}" add .gitignore
+"${fixture_git[@]}" add -f ignored.txt
+fixture_commit 'Tracked ignored file'
+d=$("${fixture_git[@]}" rev-parse HEAD)
+"${fixture_git[@]}" switch -qc fixture-export-ignore "$commit"
+printf 'README.md export-ignore\n' >"$repo/.gitattributes"
+"${fixture_git[@]}" add .gitattributes
+fixture_commit 'Export ignored file'
+e=$("${fixture_git[@]}" rev-parse HEAD)
+"${fixture_git[@]}" switch -qc fixture-replace "$commit"
+printf 'replacement README\n' >"$repo/README.md"
+"${fixture_git[@]}" add README.md
+fixture_commit 'Replacement tree'
+f=$("${fixture_git[@]}" rev-parse HEAD)
+"${fixture_git[@]}" switch -q "$original_branch"
+readme_sha=$("${fixture_git[@]}" show "$commit:README.md" | sha256sum)
+
+source_is_c() {
+    cleaned
+    provenance_is "SOURCE=$commit" "TREE=$tree" DIRTY=clean
+    line_is "${readme_sha%% *}  ./README.md" "$t/gradle-src.txt"
+}
+
+driver_case dirty-explicit
+printf 'modified in checkout\n' >"$repo/README.md"
+printf 'untracked in checkout\n' >"$repo/extra.txt"
+driver_run 0 --image newest --commit "$commit"
+source_is_c
+not_matching '^\./extra\.txt$' "$t/gradle-files.txt"
+line_is 'modified in checkout' "$repo/README.md"
+line_is 'untracked in checkout' "$repo/extra.txt"
+"${fixture_git[@]}" restore -- README.md
+rm -f -- "$repo/extra.txt"
+
+for revision in "$d" "$e"; do
+    driver_case tree-mismatch
+    driver_run 2 --image newest --commit "$revision"
+    if written=$(grep -E '^HARNESS_ERROR source-tree [0-9a-f]{40}$' "$t/driver.log"); then
+        provenance_is "OUTCOME=$written" "SOURCE=$revision" "TREE=$("${fixture_git[@]}" rev-parse "$revision^{tree}")" DIRTY=-
+    else fail_case source-tree-diagnostic; fi
+    cleaned
+    short_evidence
+    absent_path "$t/gradlew.calls"
+    absent_path "$t/nix-stage.txt"
+done
+
+driver_case replacement
+"${fixture_git[@]}" replace "$commit" "$f"
+driver_run 0 --image newest --commit "$commit"
+source_is_c
+"${fixture_git[@]}" replace -d "$commit" >/dev/null
+
+driver_case selector
+GIT_DIR=$other/.git GIT_WORK_TREE=$other driver_run 0 --image newest
+source_is_c
 finish_check
 
 exit "$failed"
