@@ -7,6 +7,7 @@ import org.eclipse.jgit.dircache.DirCache
 import org.eclipse.jgit.dircache.DirCacheEditor
 import org.eclipse.jgit.dircache.DirCacheEntry
 import org.eclipse.jgit.dircache.InvalidPathException
+import org.eclipse.jgit.errors.LargeObjectException
 import org.eclipse.jgit.errors.MissingObjectException
 import org.eclipse.jgit.errors.NoRemoteRepositoryException
 import org.eclipse.jgit.internal.storage.file.LockFile
@@ -41,6 +42,7 @@ import org.eclipse.jgit.transport.http.JDKHttpConnection
 import org.eclipse.jgit.transport.http.JDKHttpConnectionFactory
 import org.eclipse.jgit.treewalk.TreeWalk
 import org.eclipse.jgit.util.FS
+import org.eclipse.jgit.util.IO
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FilterInputStream
@@ -69,6 +71,7 @@ import kotlin.concurrent.thread
 
 private const val ORIGIN = "origin"
 private const val WPISNIK = "wpisnik"
+private const val TIP_FILTER = "blob:limit=102400"
 private const val TIMEOUT_SECONDS = 30
 private const val MAX_PUSH_ATTEMPTS = 3
 private const val HEADS = "refs/heads/"
@@ -160,7 +163,7 @@ internal class JGitPublisher(
             .setRefSpecs(RefSpec("+$source:$destination"))
             .setTransportConfigCallback { transport ->
                 call.configure(transport)
-                transport.filterSpec = FilterSpec.fromFilterLine("blob:limit=102400")
+                transport.filterSpec = FilterSpec.fromFilterLine(TIP_FILTER)
             }
             .call()
         val advertised = result.getAdvertisedRef(source)?.objectId?.takeUnless { it == ObjectId.zeroId() }
@@ -425,7 +428,7 @@ internal class JGitPublisher(
             Transport.open(view, uri).use { transport ->
                 call.configure(transport)
                 transport.tagOpt = TagOpt.NO_TAGS
-                transport.filterSpec = FilterSpec.fromFilterLine("blob:none")
+                transport.filterSpec = FilterSpec.fromFilterLine(TIP_FILTER)
                 transport.fetch(NullProgressMonitor.INSTANCE, ids.map { RefSpec(it.name()) })
             }
         }
@@ -491,17 +494,24 @@ internal class JGitPublisher(
     // True means the push succeeded, false means there is old-id evidence for a retry.
     private fun push(branch: String, base: ObjectId, next: ObjectId): Boolean {
         val target = "$HEADS$branch"
-        val (update, messages) = transportCall { call ->
+        val (update, result) = transportCall { call ->
             Transport.open(repo, ORIGIN).use { transport ->
                 call.configure(transport)
-                // Do not let JGit update a tracking ref implicitly; only OK advances our cache.
+                // Install the tracking ref ourselves after checking the receive result.
                 val update = RemoteRefUpdate(repo, null, next, target, false, null, base)
                 val result = transport.push(NullProgressMonitor.INSTANCE, listOf(update))
-                update to result.messages
+                update to result
             }
         }
         when (update.status) {
             Status.OK -> return true
+            Status.UP_TO_DATE -> {
+                // A previous attempt can install the commit remotely and fail its local tracking update.
+                if (result.getAdvertisedRef(target)?.objectId != next) {
+                    throw GitError.Unexpected(IOException("receive advertisement did not confirm the requested tip"))
+                }
+                return true
+            }
             Status.REJECTED_NONFASTFORWARD, Status.REJECTED_REMOTE_CHANGED -> return false
             Status.REJECTED_OTHER_REASON -> {
                 // Git reports a different spelling of the ref transaction failure across versions.
@@ -512,7 +522,7 @@ internal class JGitPublisher(
             }
             else -> Unit
         }
-        throw GitError.PushRefused(messages.trimEnd().ifBlank { update.message?.takeUnless { it.isBlank() } ?: update.status.name })
+        throw GitError.PushRefused(result.messages.trimEnd().ifBlank { update.message?.takeUnless { it.isBlank() } ?: update.status.name })
     }
 
     override fun close() = repo.close()
@@ -542,8 +552,8 @@ private fun deletePrivateMetadata(path: Path) {
 private data class TreeValue(val id: ObjectId, val mode: FileMode)
 
 private fun entryAt(reader: ObjectReader, tree: ObjectId, path: String): TreeValue? {
-    // PathFilter trims trailing slashes; do not turn one spelling into another entry.
-    if (path.isEmpty() || path.endsWith('/')) return null
+    // JGit trims trailing slashes and substitutes '?' for unpaired surrogates.
+    if (path.isEmpty() || path.endsWith('/') || !Charsets.UTF_8.newEncoder().canEncode(path)) return null
     return TreeWalk.forPath(reader, path, tree)?.use { TreeValue(it.getObjectId(0), it.getFileMode(0)) }
 }
 
@@ -551,9 +561,22 @@ private fun blobAt(reader: ObjectReader, tree: ObjectId, path: String): ObjectId
     entryAt(reader, tree, path)?.takeIf { it.mode.objectType == Constants.OBJ_BLOB }?.id
 
 private fun readBlob(reader: ObjectReader, path: String, id: ObjectId): ByteArray = try {
-    reader.open(id, Constants.OBJ_BLOB).bytes
+    val loader = reader.open(id, Constants.OBJ_BLOB)
+    if (!loader.isLarge) loader.bytes else loader.openStream().use { input ->
+        val size = input.size
+        if (size !in 0..Int.MAX_VALUE.toLong()) throw LargeObjectException.ExceedsByteArrayLimit()
+        val bytes = try {
+            ByteArray(size.toInt())
+        } catch (e: OutOfMemoryError) {
+            throw LargeObjectException.OutOfMemory(e)
+        }
+        IO.readFully(input, bytes, 0, bytes.size)
+        bytes
+    }
 } catch (_: MissingObjectException) {
     throw GitError.NotLocal(path)
+} catch (e: LargeObjectException) {
+    throw GitError.Unexpected(e)
 }
 
 private fun Change.touchedPaths(): Set<String> = writes.keys + deletes
@@ -568,6 +591,10 @@ private fun parentPaths(path: String): Sequence<String> = sequence {
 
 private fun validateWritePaths(change: Change) {
     val paths = change.touchedPaths()
+    val encoder = Charsets.UTF_8.newEncoder()
+    for (path in paths + change.expect.keys) {
+        require(encoder.canEncode(path)) { "invalid Unicode in Git path" }
+    }
     for (path in paths) {
         DirCacheEntry(path) // Check the Git path, even for a delete of an absent file.
         require(parentPaths(path).none { it in paths }) { "a change touches a file and a path inside it" }
@@ -599,8 +626,15 @@ private fun seedIndex(reader: ObjectReader, tree: ObjectId): DirCache = DirCache
     }
 }
 
-private fun checkedSeed(reader: ObjectReader, tree: ObjectId): DirCache = try {
-    val index = seedIndex(reader, tree)
+private fun checkedSeed(reader: ObjectReader, tree: ObjectId): DirCache {
+    val index = try {
+        seedIndex(reader, tree)
+    } catch (e: InvalidPathException) {
+        throw IOException("the base tree cannot be rebuilt from the index", e)
+    } catch (e: IllegalStateException) {
+        // DirCacheBuilder rejects duplicate and conflicting entries while finishing the seed.
+        throw IOException("the base tree cannot be rebuilt from the index", e)
+    }
     // DirCache.writeTree calls insert(), which the stock Formatter does not implement.
     val rebuilt = object : ObjectInserter.Formatter() {
         override fun insert(type: Int, data: ByteArray, offset: Int, length: Int): ObjectId =
@@ -609,9 +643,7 @@ private fun checkedSeed(reader: ObjectReader, tree: ObjectId): DirCache = try {
         override fun insert(type: Int, length: Long, input: InputStream): ObjectId = idFor(type, length, input)
     }.use { index.writeTree(it) }
     if (rebuilt != tree) throw IOException("the base tree cannot be rebuilt from the index")
-    index
-} catch (e: InvalidPathException) {
-    throw IOException("the base tree cannot be rebuilt from the index", e)
+    return index
 }
 
 private fun applyChange(index: DirCache, ins: ObjectInserter, change: Change) {
