@@ -31,6 +31,7 @@ android {
 
 dependencies {
     implementation(project(":core"))
+    implementation(libs.jgit)
     testImplementation(libs.junit)
     testImplementation(testFixtures(project(":core")))
 }

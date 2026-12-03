@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "wpisnik"
-include(":core", ":app", ":devicetest")
+include(":core", ":app", ":devicetest", ":gateprobe")
