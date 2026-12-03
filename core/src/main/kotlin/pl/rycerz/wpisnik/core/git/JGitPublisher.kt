@@ -3,13 +3,22 @@ package pl.rycerz.wpisnik.core.git
 import org.apache.sshd.common.NamedResource
 import org.apache.sshd.common.config.keys.loader.openssh.OpenSSHKeyPairResourceParser
 import org.eclipse.jgit.api.Git
+import org.eclipse.jgit.dircache.DirCache
+import org.eclipse.jgit.dircache.DirCacheEditor
+import org.eclipse.jgit.dircache.DirCacheEntry
+import org.eclipse.jgit.dircache.InvalidPathException
 import org.eclipse.jgit.errors.MissingObjectException
 import org.eclipse.jgit.errors.NoRemoteRepositoryException
 import org.eclipse.jgit.internal.storage.file.LockFile
+import org.eclipse.jgit.lib.CommitBuilder
 import org.eclipse.jgit.lib.Config
 import org.eclipse.jgit.lib.Constants
+import org.eclipse.jgit.lib.FileMode
 import org.eclipse.jgit.lib.NullProgressMonitor
 import org.eclipse.jgit.lib.ObjectId
+import org.eclipse.jgit.lib.ObjectInserter
+import org.eclipse.jgit.lib.ObjectReader
+import org.eclipse.jgit.lib.PersonIdent
 import org.eclipse.jgit.lib.Ref
 import org.eclipse.jgit.lib.RefUpdate
 import org.eclipse.jgit.lib.Repository
@@ -19,6 +28,8 @@ import org.eclipse.jgit.storage.file.FileRepositoryBuilder
 import org.eclipse.jgit.transport.FilterSpec
 import org.eclipse.jgit.transport.PacketLineIn
 import org.eclipse.jgit.transport.RefSpec
+import org.eclipse.jgit.transport.RemoteRefUpdate
+import org.eclipse.jgit.transport.RemoteRefUpdate.Status
 import org.eclipse.jgit.transport.SshTransport
 import org.eclipse.jgit.transport.TagOpt
 import org.eclipse.jgit.transport.Transport
@@ -42,10 +53,13 @@ import java.net.Proxy
 import java.net.URI
 import java.net.URISyntaxException
 import java.net.URL
+import java.nio.file.FileVisitResult
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import java.nio.file.attribute.BasicFileAttributes
 import java.security.KeyPair
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -56,6 +70,7 @@ import kotlin.concurrent.thread
 private const val ORIGIN = "origin"
 private const val WPISNIK = "wpisnik"
 private const val TIMEOUT_SECONDS = 30
+private const val MAX_PUSH_ATTEMPTS = 3
 private const val HEADS = "refs/heads/"
 private fun trackingRef(branch: String) = "refs/remotes/$ORIGIN/$branch"
 
@@ -186,26 +201,28 @@ internal class JGitPublisher(
         }
     }
 
-    private fun fetchFullTipInPrivateView(source: String, old: ObjectId?, call: TransportCall): ObjectId {
-        // JGit rewrites the negotiated shallow set before receiving the pack. Only objects are shared.
-        val metadata = Files.createTempDirectory(repo.directory.toPath(), "full-tip-")
-        return AutoCloseable {
-            Files.walk(metadata).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach(Files::delete) }
-        }.use {
+    private fun fetchFullTipInPrivateView(source: String, old: ObjectId?, call: TransportCall): ObjectId =
+        withPrivateObjectView("full-tip-") { view, metadata ->
+            // JGit rewrites the negotiated shallow set before receiving the pack. Only objects are shared.
+            view.config.fromText(repo.config.toText())
+            if (view.additionalHaves.isNotEmpty()) throw IOException("full-tip fetch view has additional haves")
+            if (old != null && isCompleteShallowTip(old)) {
+                // Offer only the verified base, with no traversal into its unavailable history.
+                Files.write(metadata.resolve(Constants.SHALLOW), Constants.encode("${old.name()}\n"))
+                val base = view.updateRef("refs/heads/base").apply { setNewObjectId(old) }
+                if (base.update() != RefUpdate.Result.NEW) throw IOException("could not seed private fetch ref")
+            }
+            val fetched = fetchCompleteTip(view, source, call)
+            if (fetched in view.objectDatabase.shallowCommits) recordShallowBoundary(fetched)
+            fetched
+        }
+
+    private fun <T> withPrivateObjectView(prefix: String, block: (Repository, Path) -> T): T {
+        val metadata = Files.createTempDirectory(repo.directory.toPath(), prefix)
+        return AutoCloseable { deletePrivateMetadata(metadata) }.use {
+            // Never call create() here: this view shares the existing object database.
             FileRepositoryBuilder().setGitDir(metadata.toFile()).setBare().setFS(repo.fs)
-                .setObjectDirectory(File(repo.directory, Constants.OBJECTS)).build().use { view ->
-                    view.config.fromText(repo.config.toText())
-                    if (view.additionalHaves.isNotEmpty()) throw IOException("full-tip fetch view has additional haves")
-                    if (old != null && isCompleteShallowTip(old)) {
-                        // Offer only the verified base, with no traversal into its unavailable history.
-                        Files.write(metadata.resolve(Constants.SHALLOW), Constants.encode("${old.name()}\n"))
-                        val base = view.updateRef("refs/heads/base").apply { setNewObjectId(old) }
-                        if (base.update() != RefUpdate.Result.NEW) throw IOException("could not seed private fetch ref")
-                    }
-                    val fetched = fetchCompleteTip(view, source, call)
-                    if (fetched in view.objectDatabase.shallowCommits) recordShallowBoundary(fetched)
-                    fetched
-                }
+                .setObjectDirectory(File(repo.directory, Constants.OBJECTS)).build().use { block(it, metadata) }
         }
     }
 
@@ -266,13 +283,13 @@ internal class JGitPublisher(
         }
     }
 
-    private fun verifyTrackingUpdate(destination: String, tip: ObjectId, result: RefUpdate.Result) {
+    private fun verifyTrackingUpdate(destination: String, tip: ObjectId, result: RefUpdate.Result, operation: String = "fetch") {
         when (result) {
             RefUpdate.Result.NEW, RefUpdate.Result.FAST_FORWARD, RefUpdate.Result.FORCED, RefUpdate.Result.NO_CHANGE -> Unit
-            else -> throw IOException("fetch tracking ref update failed: $result")
+            else -> throw IOException("$operation tracking ref update failed: $result")
         }
         if (repo.exactRef(destination)?.objectId != tip) {
-            throw IOException("fetch did not install the advertised tip")
+            throw IOException("$operation did not install the advertised tip")
         }
     }
 
@@ -328,19 +345,11 @@ internal class JGitPublisher(
     }
 
     override fun read(path: String): ByteArray? {
-        // PathFilter trims trailing slashes; do not turn one spelling into another entry.
         if (path.isEmpty() || path.endsWith('/')) return null
         val tip = tip() ?: return null
-        val blob = RevWalk(repo).use { walk ->
-            TreeWalk.forPath(repo, path, walk.parseCommit(tip).tree)?.use { entry ->
-                if (entry.getFileMode(0).objectType != Constants.OBJ_BLOB) return null
-                entry.getObjectId(0)
-            }
-        } ?: return null
-        return try {
-            repo.open(blob, Constants.OBJ_BLOB).bytes
-        } catch (_: MissingObjectException) {
-            throw GitError.NotLocal(path)
+        return RevWalk(repo).use { walk ->
+            val blob = blobAt(walk.objectReader, walk.parseCommit(tip).tree, path) ?: return null
+            readBlob(walk.objectReader, path, blob)
         }
     }
 
@@ -388,10 +397,240 @@ internal class JGitPublisher(
         }
     }
 
-    override fun fetch(paths: List<String>): Map<String, ByteArray> = throw NotImplementedError()
-    override fun publish(changes: List<Change>, author: Identity): PublishResult = throw NotImplementedError()
+    override fun fetch(paths: List<String>): Map<String, ByteArray> = gitIo {
+        val tip = tip() ?: return@gitIo emptyMap()
+        val blobs = linkedMapOf<String, ObjectId>()
+        val missing = mutableSetOf<ObjectId>()
+        RevWalk(repo).use { walk ->
+            val tree = walk.parseCommit(tip).tree
+            val reader = walk.objectReader
+            for (path in paths) {
+                val id = blobAt(reader, tree, path) ?: continue
+                blobs[path] = id
+                if (!reader.has(id, Constants.OBJ_BLOB)) missing += id
+            }
+        }
+        if (missing.isNotEmpty()) fetchMissingBlobs(missing)
+        repo.newObjectReader().use { reader -> blobs.mapValues { (path, id) -> readBlob(reader, path, id) } }
+    }
+
+    private fun fetchMissingBlobs(ids: Set<ObjectId>) = transportCall { call ->
+        // A want by blob ID must not offer the main repo's refs as haves.
+        withPrivateObjectView("side-") { view, metadata ->
+            Files.createDirectories(metadata.resolve("refs/heads"))
+            Files.write(metadata.resolve(Constants.HEAD), Constants.encode("ref: refs/heads/none\n"))
+            view.config.configureCacheSafety()
+            view.config.save()
+            if (view.additionalHaves.isNotEmpty()) throw IOException("blob fetch view has additional haves")
+            Transport.open(view, uri).use { transport ->
+                call.configure(transport)
+                transport.tagOpt = TagOpt.NO_TAGS
+                transport.filterSpec = FilterSpec.fromFilterLine("blob:none")
+                transport.fetch(NullProgressMonitor.INSTANCE, ids.map { RefSpec(it.name()) })
+            }
+        }
+    }
+
+    override fun publish(changes: List<Change>, author: Identity): PublishResult {
+        val branch = checkNotNull(storedBranch()) { "publish requires a successful sync" }
+        changes.forEach(::validateWritePaths)
+        val allowFullTip = repo.config.getBoolean(WPISNIK, "allowFullTip", false)
+        val destination = trackingRef(branch)
+        for (round in 1..MAX_PUSH_ATTEMPTS) {
+            val base = checkNotNull(tip()) { "publish requires a successful sync" }
+            when (val batch = gitIo { buildBatch(base, changes, author) }) {
+                is Batch.Stale -> return batch.result
+                is Batch.Built -> if (push(branch, base, batch.tip)) {
+                    gitIo {
+                        val update = repo.updateRef(destination, true).apply {
+                            setExpectedOldObjectId(base)
+                            setNewObjectId(batch.tip)
+                        }
+                        verifyTrackingUpdate(destination, batch.tip, update.update(), "push")
+                    }
+                    return PublishResult.Done(batch.commits, batch.tip.name(), pushes = round)
+                }
+            }
+            if (round < MAX_PUSH_ATTEMPTS) sync(allowFullTip = allowFullTip)
+        }
+        throw GitError.PushRefused("the branch moved during each of $MAX_PUSH_ATTEMPTS attempts")
+    }
+
+    private sealed interface Batch {
+        data class Stale(val result: PublishResult.Stale) : Batch
+        data class Built(val tip: ObjectId, val commits: List<String>) : Batch
+    }
+
+    private fun buildBatch(base: ObjectId, changes: List<Change>, author: Identity): Batch =
+        repo.newObjectInserter().use { ins ->
+            ins.newReader().use { reader ->
+                var tree = RevWalk(reader).use { it.parseCommit(base).tree.copy() }
+                var parent = base
+                val commits = ArrayList<String>(changes.size)
+                val seed = checkedSeed(reader, tree)
+                for ((i, change) in changes.withIndex()) {
+                    staleChange(reader, tree, i, change)?.let { return Batch.Stale(it) }
+                    val index = if (i == 0) seed else seedIndex(reader, tree)
+                    applyChange(index, ins, change)
+                    tree = index.writeTree(ins)
+                    val who = PersonIdent(author.name, author.email, change.time.toInstant(), change.time.offset)
+                    parent = ins.insert(CommitBuilder().apply {
+                        setTreeId(tree)
+                        setParentId(parent)
+                        setAuthor(who)
+                        setCommitter(who)
+                        setMessage(change.message)
+                    })
+                    commits += parent.name()
+                }
+                ins.flush()
+                Batch.Built(parent, commits)
+            }
+        }
+
+    // True means the push succeeded, false means there is old-id evidence for a retry.
+    private fun push(branch: String, base: ObjectId, next: ObjectId): Boolean {
+        val target = "$HEADS$branch"
+        val (update, messages) = transportCall { call ->
+            Transport.open(repo, ORIGIN).use { transport ->
+                call.configure(transport)
+                // Do not let JGit update a tracking ref implicitly; only OK advances our cache.
+                val update = RemoteRefUpdate(repo, null, next, target, false, null, base)
+                val result = transport.push(NullProgressMonitor.INSTANCE, listOf(update))
+                update to result.messages
+            }
+        }
+        when (update.status) {
+            Status.OK -> return true
+            Status.REJECTED_NONFASTFORWARD, Status.REJECTED_REMOTE_CHANGED -> return false
+            Status.REJECTED_OTHER_REASON -> {
+                // Git reports a different spelling of the ref transaction failure across versions.
+                // Do not probe a hook or policy rejection, even if another writer moved the branch.
+                if ((update.message == "incorrect old value provided" || update.message == "failed to update ref") &&
+                    advertise()[target]?.objectId != base
+                ) return false
+            }
+            else -> Unit
+        }
+        throw GitError.PushRefused(messages.trimEnd().ifBlank { update.message?.takeUnless { it.isBlank() } ?: update.status.name })
+    }
 
     override fun close() = repo.close()
+}
+
+private inline fun <T> gitIo(block: () -> T): T = try {
+    block()
+} catch (e: IOException) {
+    throw GitError.Unexpected(e)
+}
+
+private fun deletePrivateMetadata(path: Path) {
+    Files.walkFileTree(path, object : SimpleFileVisitor<Path>() {
+        override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+            Files.delete(file)
+            return FileVisitResult.CONTINUE
+        }
+
+        override fun postVisitDirectory(dir: Path, exc: IOException?): FileVisitResult {
+            if (exc != null) throw exc
+            Files.delete(dir)
+            return FileVisitResult.CONTINUE
+        }
+    })
+}
+
+private data class TreeValue(val id: ObjectId, val mode: FileMode)
+
+private fun entryAt(reader: ObjectReader, tree: ObjectId, path: String): TreeValue? {
+    // PathFilter trims trailing slashes; do not turn one spelling into another entry.
+    if (path.isEmpty() || path.endsWith('/')) return null
+    return TreeWalk.forPath(reader, path, tree)?.use { TreeValue(it.getObjectId(0), it.getFileMode(0)) }
+}
+
+private fun blobAt(reader: ObjectReader, tree: ObjectId, path: String): ObjectId? =
+    entryAt(reader, tree, path)?.takeIf { it.mode.objectType == Constants.OBJ_BLOB }?.id
+
+private fun readBlob(reader: ObjectReader, path: String, id: ObjectId): ByteArray = try {
+    reader.open(id, Constants.OBJ_BLOB).bytes
+} catch (_: MissingObjectException) {
+    throw GitError.NotLocal(path)
+}
+
+private fun Change.touchedPaths(): Set<String> = writes.keys + deletes
+
+private fun parentPaths(path: String): Sequence<String> = sequence {
+    var slash = path.indexOf('/')
+    while (slash >= 0) {
+        yield(path.substring(0, slash))
+        slash = path.indexOf('/', slash + 1)
+    }
+}
+
+private fun validateWritePaths(change: Change) {
+    val paths = change.touchedPaths()
+    for (path in paths) {
+        DirCacheEntry(path) // Check the Git path, even for a delete of an absent file.
+        require(parentPaths(path).none { it in paths }) { "a change touches a file and a path inside it" }
+    }
+}
+
+private fun staleChange(reader: ObjectReader, tree: ObjectId, index: Int, change: Change): PublishResult.Stale? {
+    for ((path, expected) in change.expect) {
+        val actual = entryAt(reader, tree, path)?.id?.name()
+        if (actual != expected) return PublishResult.Stale(index, path, actual)
+    }
+    for (path in change.touchedPaths()) {
+        for (parent in parentPaths(path)) {
+            val entry = entryAt(reader, tree, parent) ?: break
+            if (entry.mode != FileMode.TREE) return PublishResult.Stale(index, parent, entry.id.name())
+        }
+        val entry = entryAt(reader, tree, path) ?: continue
+        if (entry.mode == FileMode.TREE || entry.mode == FileMode.GITLINK) {
+            return PublishResult.Stale(index, path, entry.id.name())
+        }
+    }
+    return null
+}
+
+private fun seedIndex(reader: ObjectReader, tree: ObjectId): DirCache = DirCache.newInCore().apply {
+    builder().apply {
+        addTree(ByteArray(0), 0, reader, tree)
+        finish()
+    }
+}
+
+private fun checkedSeed(reader: ObjectReader, tree: ObjectId): DirCache = try {
+    val index = seedIndex(reader, tree)
+    // DirCache.writeTree calls insert(), which the stock Formatter does not implement.
+    val rebuilt = object : ObjectInserter.Formatter() {
+        override fun insert(type: Int, data: ByteArray, offset: Int, length: Int): ObjectId =
+            idFor(type, data, offset, length)
+
+        override fun insert(type: Int, length: Long, input: InputStream): ObjectId = idFor(type, length, input)
+    }.use { index.writeTree(it) }
+    if (rebuilt != tree) throw IOException("the base tree cannot be rebuilt from the index")
+    index
+} catch (e: InvalidPathException) {
+    throw IOException("the base tree cannot be rebuilt from the index", e)
+}
+
+private fun applyChange(index: DirCache, ins: ObjectInserter, change: Change) {
+    val editor = index.editor()
+    for (path in change.deletes) {
+        if (path !in change.writes) editor.add(DirCacheEditor.DeletePath(path))
+    }
+    for ((path, bytes) in change.writes) {
+        val id = ins.insert(Constants.OBJ_BLOB, bytes)
+        editor.add(object : DirCacheEditor.PathEdit(path) {
+            override fun apply(entry: DirCacheEntry) {
+                if (entry.fileMode != FileMode.REGULAR_FILE && entry.fileMode != FileMode.EXECUTABLE_FILE) {
+                    entry.fileMode = FileMode.REGULAR_FILE
+                }
+                entry.setObjectId(id)
+            }
+        }.apply { setReplace(false) })
+    }
+    editor.finish()
 }
 
 private val WRITE_DENIALS = listOf(
@@ -450,25 +689,30 @@ private fun openCache(dir: File, home: File, fs: FS, remote: RemoteSpec, exists:
     try {
         if (!exists) repo.create(true)
         val config = repo.config
-        var changed = false
-        fun set(section: String, subsection: String?, key: String, value: String) {
-            if (config.storeString(section, subsection, key, value)) changed = true
-        }
-        set("fetch", null, "autoGC", "false")
-        set("gc", null, "auto", "0")
-        set("gc", null, "autoPackLimit", "0")
-        set("gc", null, "autoDetach", "false")
-        set("http", null, "followRedirects", "false")
+        val changed = config.configureCacheSafety()
         if (!exists) {
-            set("remote", ORIGIN, "url", remote.url)
-            set(WPISNIK, null, "requestedBranch", remote.branch.orEmpty())
+            config.setString("remote", ORIGIN, "url", remote.url)
+            config.setString(WPISNIK, null, "requestedBranch", remote.branch.orEmpty())
         }
-        if (changed) config.save()
+        if (changed || !exists) config.save()
         return repo
     } catch (e: Throwable) {
         repo.close()
         throw e
     }
+}
+
+private fun Config.configureCacheSafety(): Boolean {
+    var changed = false
+    fun set(section: String, key: String, value: String) {
+        if (storeString(section, null, key, value)) changed = true
+    }
+    set("fetch", "autoGC", "false")
+    set("gc", "auto", "0")
+    set("gc", "autoPackLimit", "0")
+    set("gc", "autoDetach", "false")
+    set("http", "followRedirects", "false")
+    return changed
 }
 
 private fun Config.storeString(section: String, subsection: String?, key: String, value: String): Boolean {

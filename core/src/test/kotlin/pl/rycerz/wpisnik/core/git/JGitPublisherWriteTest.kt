@@ -1,0 +1,253 @@
+package pl.rycerz.wpisnik.core.git
+
+import org.eclipse.jgit.lib.ObjectId
+import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.junit.runners.Parameterized
+import java.io.File
+import java.time.OffsetDateTime
+import java.util.Random
+
+@RunWith(Parameterized::class)
+class JGitPublisherWriteTest(transport: String) : JGitPublisherTestBase(transport) {
+    companion object { @JvmStatic @Parameterized.Parameters(name = "{0}") fun transports() = listOf("http", "ssh") }
+
+    private val author = Identity("Test Author", "author@example.invalid")
+    private val time = OffsetDateTime.parse("2026-12-02T10:15:00+01:00")
+    private fun image(seed: Long) = ByteArray(300_000).also { Random(seed).nextBytes(it) }
+    private fun post(n: Int) = "---\ntitle: \"New $n\"\n---\n\nText $n.\n".toByteArray()
+    private fun change(msg: String, writes: Map<String, ByteArray>, deletes: Set<String> = emptySet(), expect: Map<String, String?> = emptyMap()) =
+        Change(msg, writes, deletes, expect, time)
+    private fun serverBlob(path: String) = GitProcess.run(site.dir, "cat-file", "blob", "main:$path")
+    private fun synced(dir: File = tmp.newFolder()) = Publishers.open(dir, remote(), trustAll).also { it.sync() }
+    private fun packNames(dir: File) = File(dir, "objects/pack").list()!!.filter { it.endsWith(".pack") }.toSet()
+    private fun looseObjects(dir: File) = File(dir, "objects").listFiles { f -> f.name.matches(Regex("[0-9a-f]{2}")) }!!
+        .flatMap { d -> d.list()!!.map { d.name + it } }.toSet()
+
+    @Test fun fetchGetsAFilteredBlobThroughASideRepository() {
+        val dir = tmp.newFolder()
+        synced(dir).use { p ->
+            val img = site.images[0]
+            assertArrayEquals(img.content, p.fetch(listOf(img.path, "no/such.webp"))[img.path])
+            assertEquals(setOf(img.path), p.fetch(listOf(img.path, "no/such.webp")).keys)
+            assertArrayEquals(img.content, p.read(img.path))
+            assertEquals(listOf("refs/remotes/origin/main"), repo(dir).use { db -> db.refDatabase.refs.map { it.name } })
+            assertTrue(dir.listFiles()!!.none { it.name.startsWith("side") })
+        }
+    }
+
+    @Test fun publishMakesOneCommitPerChangeAndOnePush() {
+        val before = server.reflogCount("site")
+        val img = image(1); val imgPath = "public/media/new/a.webp"
+        val r = synced().use { it.publish(listOf(change("post: New 1", mapOf("src/content/post/new-1.md" to post(1), imgPath to img)),
+                                                 change("post: New 2", mapOf("src/content/post/new-2.md" to post(2)))), author) } as PublishResult.Done
+        assertEquals(2, r.commits.size)
+        assertEquals(1, r.pushes); assertEquals(1, server.pushSessions)                          // Contract addition 16
+        assertEquals(r.tip, server.git("site", "rev-parse", "main"))
+        assertEquals(before + 1, server.reflogCount("site"))
+        assertEquals(listOf("post: New 2", "post: New 1"), server.git("site", "log", "-2", "--format=%s").lines())
+        assertEquals("Test Author|author@example.invalid|2026-12-02T10:15:00+01:00", server.git("site", "log", "-1", "--format=%an|%ae|%aI"))
+        assertArrayEquals(img, serverBlob(imgPath)); assertArrayEquals(post(2), serverBlob("src/content/post/new-2.md"))
+        server.git("site", "fsck", "--full")
+    }
+
+    @Test fun publishNeverNeedsTheAbsentBlobs() {
+        val dir = tmp.newFolder()
+        synced(dir).use { it.publish(listOf(change("post: New 1", mapOf("src/content/post/new-1.md" to post(1)))), author) }
+        repo(dir).use { db -> site.images.forEach { assertFalse(db.objectDatabase.has(ObjectId.fromString(it.blobId))) } }
+        site.images.forEach { assertArrayEquals(it.content, serverBlob(it.path)) }
+        server.git("site", "fsck", "--full")
+    }
+
+    @Test fun replaceAndDeleteTouchOnlyTheirPaths() {
+        val lsBefore = server.git("site", "ls-tree", "-r", "main").lines()
+        val edited = site.posts[0].path; val gone = site.posts[1].path
+        synced().use { it.publish(listOf(change("edit: Post 01", mapOf(edited to post(9)), deletes = setOf(gone))), author) }
+        val lsAfter = server.git("site", "ls-tree", "-r", "main").lines()
+        assertEquals(lsBefore.filterNot { it.endsWith("\t$edited") || it.endsWith("\t$gone") }, lsAfter.filterNot { it.endsWith("\t$edited") })
+        assertArrayEquals(post(9), serverBlob(edited))
+        // Contract addition 19: a tracked empty subtree, which the index would drop, makes publish refuse before any push
+        val empty = GitProcess.run(site.dir, "mktree").decodeToString().trim()                    // the empty tree
+        val withEmpty = GitProcess.run(site.dir, "mktree", stdin = GitProcess.run(site.dir, "ls-tree", "main") + "040000 tree $empty\tkeep\n".toByteArray()).decodeToString().trim()
+        server.git("site", "update-ref", "refs/heads/main", server.git("site", "commit-tree", withEmpty, "-p", "main", "-m", "empty dir"))
+        val tip = server.git("site", "rev-parse", "main"); val sessions = server.pushSessions
+        synced().use { p -> assertThrows(GitError.Unexpected::class.java) { p.publish(listOf(change("post: New 1", mapOf("src/content/post/new-1.md" to post(1)))), author) } }
+        assertEquals(tip, server.git("site", "rev-parse", "main")); assertEquals(sessions, server.pushSessions)
+    }
+
+    @Test fun submoduleLinkSurvivesAPublish() {
+        val sub = SiteRepoBuilder.build(server.root, "withsub", withSubmodule = true)
+        val linkBefore = server.git("withsub", "ls-tree", "main", SiteRepoBuilder.GITLINK_PATH)
+        val modulesBefore = server.git("withsub", "rev-parse", "main:.gitmodules")
+        Publishers.open(tmp.newFolder(), remote("withsub"), trustAll).use {
+            it.sync()
+            val link = SiteRepoBuilder.GITLINK_PATH
+            assertEquals(PublishResult.Stale(0, link, SiteRepoBuilder.GITLINK_ID), it.publish(listOf(change("x", mapOf("$link/x.md" to post(3)))), author))
+            assertEquals(PublishResult.Stale(0, link, SiteRepoBuilder.GITLINK_ID), it.publish(listOf(change("x", emptyMap(), deletes = setOf(link))), author))
+            it.publish(listOf(change("post: New 1", mapOf("src/content/post/new-1.md" to post(1)))), author)
+        }
+        assertEquals(linkBefore, server.git("withsub", "ls-tree", "main", SiteRepoBuilder.GITLINK_PATH))
+        assertEquals(modulesBefore, server.git("withsub", "rev-parse", "main:.gitmodules"))
+        assertEquals(SiteRepoBuilder.GITLINK_ID, sub.gitlink)
+    }
+
+    // Review Focus 2
+    @Test fun rejectedPushIsRecoveredBySyncAndRebuild() {
+        synced().use { p ->
+            val other = server.commitDirect("site", "README.md", "changed elsewhere\n".toByteArray())
+            val r = p.publish(listOf(change("post: New 1", mapOf("src/content/post/new-1.md" to post(1)))), author) as PublishResult.Done
+            assertEquals(other, server.git("site", "rev-parse", "${r.tip}^"))
+            assertEquals("changed elsewhere", server.git("site", "show", "main:README.md"))
+            assertEquals(2, server.pushSessions); assertEquals(server.pushSessions, r.pushes)   // device check 11 relies on this equality
+        }
+    }
+
+    // Review Focus 2
+    @Test fun rejectedPushWithEditedExpectedFileReturnsStale() {
+        val path = site.posts[0].path
+        synced().use { p ->
+            val tipOnServer = server.commitDirect("site", path, post(7))
+            val r = p.publish(listOf(change("edit: Post 01", mapOf(path to post(8)), expect = mapOf(path to site.posts[0].blobId))), author)
+            assertEquals(PublishResult.Stale(0, path, Publishers.blobId(post(7))), r)
+            assertEquals(tipOnServer, server.git("site", "rev-parse", "main"))
+        }
+    }
+
+    @Test fun expectMismatchReturnsStaleAndPushesNothing() {
+        val before = server.reflogCount("site")
+        val existing = site.posts[2].path
+        val r = synced().use { it.publish(listOf(change("post: A", mapOf("src/content/post/a.md" to post(1))),
+                                                 change("post: B", mapOf(existing to post(2)), expect = mapOf(existing to null))), author) }
+        assertEquals(PublishResult.Stale(1, existing, site.posts[2].blobId), r)
+        assertEquals(before, server.reflogCount("site")); assertEquals(0, server.pushSessions)
+    }
+
+    // Review Focus 1
+    @Test fun identicalChangeIsDetectableAfterPush() {
+        val img = image(2); val imgPath = "public/media/new/b.webp"; val md = post(3); val mdPath = "src/content/post/new-3.md"
+        synced().use { it.publish(listOf(change("post: New 3", mapOf(mdPath to md, imgPath to img))), author) }
+        synced().use { fresh ->                                                     // a new process: fresh directory, no memory of the push
+            assertEquals(Publishers.blobId(img), fresh.list(imgPath).single().blobId)
+            assertArrayEquals(md, fresh.read(mdPath))
+            assertThrows(GitError.NotLocal::class.java) { fresh.read(imgPath) }
+        }
+        assertEquals(GitProcess.run(null, "hash-object", "--stdin", stdin = img).decodeToString().trim(), Publishers.blobId(img))
+        assertEquals("e69de29bb2d1d6434b8b29ae775ad8c2e48c5391", Publishers.blobId(ByteArray(0)))
+    }
+
+    @Test fun busyRemoteGivesUpAfterThreeRounds() {
+        synced().use { p ->
+            server.advanceBeforeEachPush = true
+            val e = assertThrows(GitError.PushRefused::class.java) { p.publish(listOf(change("post: New 1", mapOf("src/content/post/new-1.md" to post(1)))), author) }
+            assertEquals("the branch moved during each of 3 attempts", e.serverMessage)
+            assertEquals(3, server.pushSessions)
+            assertTrue(server.git("site", "log", "--format=%s", "main").lines().none { it == "post: New 1" })
+        }
+    }
+
+    // Review finding 13: the branch moves after the advertisement, inside the server's ref update
+    @Test fun branchMovingDuringThePushIsRecovered() {
+        synced().use { p ->
+            val moved = server.moveMainDuringNextPush("site", "README.md", "raced\n".toByteArray())
+            val r = p.publish(listOf(change("post: New 1", mapOf("src/content/post/new-1.md" to post(1)))), author) as PublishResult.Done
+            assertEquals(moved, server.git("site", "rev-parse", "${r.tip}^"))
+            assertEquals("raced", server.git("site", "show", "main:README.md"))                   // the other writer's work survives
+            assertEquals(2, server.pushSessions); assertEquals(server.pushSessions, r.pushes)
+        }
+    }
+
+    @Test fun branchMovingDuringThePushOntoTheExpectedFileIsStale() {
+        val path = site.posts[0].path
+        synced().use { p ->
+            val moved = server.moveMainDuringNextPush("site", path, post(7))
+            val r = p.publish(listOf(change("edit: Post 01", mapOf(path to post(8)), expect = mapOf(path to site.posts[0].blobId))), author)
+            assertEquals(PublishResult.Stale(0, path, Publishers.blobId(post(7))), r)
+            assertEquals(moved, server.git("site", "rev-parse", "main")); assertEquals(1, server.pushSessions)
+        }
+    }
+
+    @Test fun serverRefusalCarriesItsMessage() {
+        val tip = server.git("site", "rev-parse", "main")
+        server.rejectPushesWithHook("site", "deploy frozen")
+        val e = synced().use { p -> assertThrows(GitError.PushRefused::class.java) { p.publish(listOf(change("post: New 1", mapOf("src/content/post/new-1.md" to post(1)))), author) } }
+        assertEquals("deploy frozen", e.serverMessage)                                           // the server's own text, exactly
+        assertEquals(1, server.pushSessions); assertEquals(tip, server.git("site", "rev-parse", "main"))   // a refusal is not retried
+    }
+
+    // Review 2 finding 15: a refusal stays a refusal when another writer also moved the branch
+    @Test fun refusalDuringAConcurrentMoveIsNotRetried() {
+        synced().use { p ->
+            val moved = server.moveMainDuringNextPush("site", "README.md", "raced\n".toByteArray(), rejectWith = "deploy frozen")
+            val e = assertThrows(GitError.PushRefused::class.java) { p.publish(listOf(change("post: New 1", mapOf("src/content/post/new-1.md" to post(1)))), author) }
+            assertEquals("deploy frozen", e.serverMessage)
+            assertEquals(1, server.pushSessions); assertEquals(moved, server.git("site", "rev-parse", "main"))
+        }
+    }
+
+    // Review 2 finding 6: a file and a directory or gitlink never replace each other, also on a raced base
+    @Test fun pathConflictsAreStaleAndTouchNothing() {
+        synced().use { p ->
+            server.commitDirect("site", "notes", "a file\n".toByteArray())                          // another writer puts a file where our directory goes
+            val ls1 = server.git("site", "ls-tree", "-r", "-t", "main")
+            assertEquals(PublishResult.Stale(0, "notes", Publishers.blobId("a file\n".toByteArray())),
+                p.publish(listOf(change("post: N", mapOf("notes/new.md" to post(1)), expect = mapOf("notes/new.md" to null))), author))
+            assertEquals(ls1, server.git("site", "ls-tree", "-r", "-t", "main"))
+            server.commitDirect("site", "drafts/x.md", "x\n".toByteArray())                         // and a directory where our file goes
+            val ls2 = server.git("site", "ls-tree", "-r", "-t", "main")
+            assertEquals(PublishResult.Stale(0, "drafts", server.git("site", "rev-parse", "main:drafts")),
+                p.publish(listOf(change("post: D", mapOf("drafts" to post(2)), expect = mapOf("drafts" to null))), author))
+            assertEquals(ls2, server.git("site", "ls-tree", "-r", "-t", "main"))
+            assertEquals(2, server.pushSessions)                                                     // one rejected push each, nothing pushed after the conflict
+        }
+    }
+
+    // Review finding 12: recovery on a server without filter keeps the caller's consent, and only for that remote
+    @Test fun rejectedPushOnServerWithoutFilterUsesTheStoredChoice() {
+        val nf = SiteRepoBuilder.build(server.root, "nofilter", allowFilter = false)
+        Publishers.open(tmp.newFolder(), remote("nofilter"), trustAll).use { p ->
+            p.sync(allowFullTip = true)
+            val other = server.commitDirect("nofilter", "README.md", "changed elsewhere\n".toByteArray())
+            val r = p.publish(listOf(change("post: New 1", mapOf("src/content/post/new-1.md" to post(1)))), author) as PublishResult.Done
+            assertEquals(other, server.git("nofilter", "rev-parse", "${r.tip}^"))
+            assertEquals(2, server.pushSessions); assertEquals(server.pushSessions, r.pushes)
+            assertArrayEquals(nf.images[0].content, p.read(nf.images[0].path))
+        }
+    }
+
+    // Contract addition 9 (a directory is never switched to another remote, Contract addition 6, so this is the only state without a base)
+    @Test fun publishBeforeTheFirstSyncThrows() {
+        Publishers.open(tmp.newFolder(), remote(), trustAll).use { p ->
+            assertThrows(IllegalStateException::class.java) { p.publish(listOf(change("post: New 1", mapOf("src/content/post/new-1.md" to post(1)))), author) }
+        }
+        assertEquals(0, server.pushSessions)
+    }
+
+    @Test fun gcNeverRunsAndNewObjectsStayLoose() {
+        val dir = tmp.newFolder(); val img = image(3)
+        synced(dir).use { it.publish(listOf(change("post: New 1", mapOf("public/media/new/c.webp" to img))), author) }
+        val id = Publishers.blobId(img)
+        assertTrue(File(dir, "objects/${id.take(2)}/${id.drop(2)}").isFile)
+        repo(dir).use { assertEquals(0, it.config.getInt("gc", "auto", -1)); assertFalse(it.config.getBoolean("fetch", "autogc", true)) }
+    }
+
+    // Review finding 11: past JGit's default pack threshold (gc.autoPackLimit 50) on the main and the side repository
+    @Test fun manyFetchesNeverRepackOrPrune() {
+        assumeTrue(transport == "http")                                   // the gc triggers do not depend on the transport; one run keeps the test short
+        val dir = tmp.newFolder()
+        synced(dir).use { p ->
+            p.publish(listOf(change("post: New 1", mapOf("public/media/new/d.webp" to image(4)))), author)
+            val loose = looseObjects(dir)                                 // a prune would remove these
+            repeat(53) { n -> server.commitDirect("site", "notes/n-$n.md", "n $n\n".toByteArray()); p.sync() }
+            val packsBefore = packNames(dir)
+            assertTrue(packsBefore.size.toString(), packsBefore.size > 52)
+            assertArrayEquals(site.images[0].content, p.fetch(listOf(site.images[0].path))[site.images[0].path])   // side repository fetch
+            assertTrue(packNames(dir).containsAll(packsBefore)); assertEquals(packsBefore.size + 1, packNames(dir).size)
+            assertTrue(looseObjects(dir).containsAll(loose))
+            assertFalse(File(dir, "gc.pid").exists()); assertFalse(File(dir, "gc.log").exists())
+            site.posts.forEach { assertArrayEquals(it.path, it.content, p.read(it.path)) }
+            (0 until 53).forEach { assertArrayEquals("n $it\n".toByteArray(), p.read("notes/n-$it.md")) }
+        }
+    }
+}
