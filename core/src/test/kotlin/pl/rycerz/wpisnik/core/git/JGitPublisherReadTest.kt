@@ -6,7 +6,9 @@ import org.apache.sshd.common.NamedResource
 import org.apache.sshd.common.config.keys.loader.openssh.OpenSSHKeyPairResourceParser
 import org.eclipse.jgit.errors.MissingObjectException
 import org.eclipse.jgit.lib.ObjectId
+import org.eclipse.jgit.revwalk.RevWalk
 import org.eclipse.jgit.transport.CredentialsProvider
+import org.eclipse.jgit.transport.PacketLineIn
 import org.eclipse.jgit.transport.RemoteSession
 import org.eclipse.jgit.transport.SshSessionFactory
 import org.eclipse.jgit.transport.URIish
@@ -105,6 +107,7 @@ class JGitPublisherReadTest(transport: String) : JGitPublisherTestBase(transport
                 if (!allowFullTip) assertThrows(GitError.Unexpected::class.java) { p.check() }
                 repo(dir).use { assertEquals(site.tip, it.exactRef(dest).objectId.name()) }
                 assertArrayEquals(before, File(dir, "config").readBytes())
+                assertTrue(dir.list()!!.none { it.startsWith("full-tip-") })
             } finally {
                 assertTrue(lock.delete())
             }
@@ -112,6 +115,95 @@ class JGitPublisherReadTest(transport: String) : JGitPublisherTestBase(transport
             assertEquals(expected, p.sync(allowFullTip))
             assertEquals(expected, p.sync(allowFullTip)) // NO_CHANGE is still success with depth 1.
             repo(dir).use { assertEquals(allowFullTip, it.config.getBoolean("wpisnik", "allowFullTip", false)) }
+        }
+    }
+
+    @Test fun fullTipFallbackCompletesAnUnchangedFilteredTip() = assertFullTipAfterFilterLoss(advance = false)
+
+    @Test fun fullTipFallbackCompletesAMovedTipWithPreviouslyFilteredImages() = assertFullTipAfterFilterLoss(advance = true)
+
+    private fun assertFullTipAfterFilterLoss(advance: Boolean) {
+        val dir = tmp.newFolder()
+        val partial = SiteRepoBuilder.build(server.root, "filter-loss", withSubmodule = true)
+        val spec = remote("filter-loss").copy(branch = "main")
+        val history = ObjectId.fromString(server.git("filter-loss", "rev-parse", "main^"))
+        Publishers.open(dir, spec, trustAll).use { p ->
+            assertEquals(SyncResult(partial.tip, filtered = true), p.sync())
+            partial.images.forEach { assertThrows(GitError.NotLocal::class.java) { p.read(it.path) } }
+        }
+        val post = partial.posts.first().path
+        val edited = "updated after filtering\n".toByteArray()
+        val tip = if (advance) server.commitDirect("filter-loss", post, edited) else partial.tip
+        for (setting in listOf("allowFilter", "allowTipSHA1InWant", "allowReachableSHA1InWant", "allowAnySHA1InWant")) {
+            server.git("filter-loss", "config", "uploadpack.$setting", "false")
+        }
+        val start: Int
+        Publishers.open(dir, spec, trustAll).use { p ->
+            assertThrows(GitError.NoFilter::class.java) { p.sync() }
+            partial.images.forEach { assertThrows(GitError.NotLocal::class.java) { p.read(it.path) } }
+            val bytes = server.responseBytes
+            start = server.uploadPackBodies.size
+            val progress = mutableListOf<Long>()
+            assertEquals(SyncResult(tip, filtered = false), p.sync(allowFullTip = true) { progress += it.receivedBytes })
+            assertEquals(0L, progress.first())
+            assertTrue(progress.zipWithNext().all { (a, b) -> a <= b })
+            assertEquals(server.responseBytes - bytes, progress.last())
+        }
+        assertTrue(dir.list()!!.none { it.startsWith("full-tip-") })
+        repo(dir).use { db ->
+            assertEquals(listOf("refs/remotes/origin/main"), db.refDatabase.refs.map { it.name })
+            assertTrue(db.config.getBoolean("wpisnik", "allowFullTip", false))
+            assertFalse(db.objectDatabase.has(history))
+            assertFalse(db.objectDatabase.has(ObjectId.fromString(checkNotNull(partial.gitlink))))
+            assertTrue(tip in File(dir, "shallow").readLines())
+            RevWalk(db).use { assertEquals(0, it.parseCommit(ObjectId.fromString(tip)).parentCount) }
+        }
+        server.close()
+        Publishers.open(dir, spec, trustAll).use { p ->
+            partial.images.forEach { assertArrayEquals(it.path, it.content, p.read(it.path)) }
+            assertArrayEquals(partial.atLimit.content, p.read(partial.atLimit.path))
+            assertArrayEquals(if (advance) edited else partial.posts.first().content, p.read(post))
+            assertEquals(partial.gitlink, p.list(SiteRepoBuilder.GITLINK_PATH).single().blobId)
+            assertNull(p.read(SiteRepoBuilder.GITLINK_PATH))
+        }
+        if (transport == "http") {
+            val fetch = server.uploadPackBodies.drop(start).filter { "command=fetch" in it }
+            assertEquals(fetch.toString(), 1, fetch.size)
+            val packets = PacketLineIn(fetch.single().byteInputStream())
+            val lines = generateSequence { packets.readString().takeUnless(PacketLineIn::isEnd) }.toList()
+            assertEquals(lines.toString(), listOf("deepen 1"), lines.filter { it.startsWith("deepen ") })
+            assertEquals(lines.toString(), listOf("want $tip"), lines.filter { it.startsWith("want ") })
+            assertTrue(lines.toString(), lines.none { it.startsWith("have ") || it.startsWith("filter ") })
+        }
+    }
+
+    @Test fun fullTipFallbackRetriesAfterShallowMetadataLock() {
+        val dir = tmp.newFolder()
+        Publishers.open(dir, remote(), trustAll).use { publisher ->
+            val old = publisher.sync().tip
+            val next = server.commitDirect("site", site.posts.first().path, "edited post".toByteArray())
+            server.git("site", "config", "uploadpack.allowFilter", "false")
+            val shallow = File(dir, "shallow")
+            val before = shallow.readBytes()
+            val lock = File(dir, "shallow.lock")
+            assertTrue(lock.createNewFile())
+            try {
+                assertThrows(GitError.Unexpected::class.java) { publisher.sync(allowFullTip = true) }
+                assertArrayEquals(before, shallow.readBytes())
+                repo(dir).use { db ->
+                    assertEquals(old, db.exactRef("refs/remotes/origin/main").objectId.name())
+                    assertFalse(db.config.getBoolean("wpisnik", "allowFullTip", false))
+                }
+            } finally {
+                assertTrue(lock.delete())
+            }
+            assertEquals(SyncResult(next, filtered = false), publisher.sync(allowFullTip = true))
+            assertTrue(next in shallow.readLines())
+            repo(dir).use { db ->
+                RevWalk(db).use { assertEquals(0, it.parseCommit(ObjectId.fromString(next)).parentCount) }
+                assertTrue(db.config.getBoolean("wpisnik", "allowFullTip", false))
+            }
+            assertArrayEquals(site.images.first().content, publisher.read(site.images.first().path))
         }
     }
 

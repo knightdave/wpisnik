@@ -5,8 +5,10 @@ import org.apache.sshd.common.config.keys.loader.openssh.OpenSSHKeyPairResourceP
 import org.eclipse.jgit.api.Git
 import org.eclipse.jgit.errors.MissingObjectException
 import org.eclipse.jgit.errors.NoRemoteRepositoryException
+import org.eclipse.jgit.internal.storage.file.LockFile
 import org.eclipse.jgit.lib.Config
 import org.eclipse.jgit.lib.Constants
+import org.eclipse.jgit.lib.NullProgressMonitor
 import org.eclipse.jgit.lib.ObjectId
 import org.eclipse.jgit.lib.Ref
 import org.eclipse.jgit.lib.RefUpdate
@@ -40,6 +42,7 @@ import java.net.Proxy
 import java.net.URI
 import java.net.URISyntaxException
 import java.net.URL
+import java.nio.file.Files
 import java.security.KeyPair
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -122,7 +125,7 @@ internal class JGitPublisher(dir: File, private val remote: RemoteSpec, private 
         return target.removePrefix(HEADS)
     }
 
-    private fun fetchTip(branch: String, filtered: Boolean, received: AtomicLong): ObjectId = transportCall(received) { call ->
+    private fun fetchFilteredTip(branch: String, received: AtomicLong): ObjectId = transportCall(received) { call ->
         val source = "$HEADS$branch"
         val destination = trackingRef(branch)
         val result = Git(repo).fetch()
@@ -132,7 +135,7 @@ internal class JGitPublisher(dir: File, private val remote: RemoteSpec, private 
             .setRefSpecs(RefSpec("+$source:$destination"))
             .setTransportConfigCallback { transport ->
                 call.configure(transport)
-                if (filtered) transport.filterSpec = FilterSpec.fromFilterLine("blob:limit=102400")
+                transport.filterSpec = FilterSpec.fromFilterLine("blob:limit=102400")
             }
             .call()
         val advertised = result.getAdvertisedRef(source)?.objectId?.takeUnless { it == ObjectId.zeroId() }
@@ -142,14 +145,127 @@ internal class JGitPublisher(dir: File, private val remote: RemoteSpec, private 
         if (update == null || update.remoteName != source || update.newObjectId != advertised) {
             throw IOException("fetch did not report the requested tracking ref update")
         }
-        when (update.result) {
-            RefUpdate.Result.NEW, RefUpdate.Result.FAST_FORWARD, RefUpdate.Result.FORCED, RefUpdate.Result.NO_CHANGE -> Unit
-            else -> throw IOException("fetch tracking ref update failed: ${update.result}")
+        verifyTrackingUpdate(destination, advertised, update.result)
+        advertised
+    }
+
+    private fun fetchFullTip(branch: String, received: AtomicLong): ObjectId = transportCall(received) { call ->
+        val source = "$HEADS$branch"
+        val destination = trackingRef(branch)
+        val old = repo.exactRef(destination)?.objectId
+        val tip = if (canNegotiateFullTip(destination, old)) {
+            // Keep JGit's in-memory shallow set private to this attempt if its on-disk write fails.
+            FileRepositoryBuilder().setGitDir(repo.directory).setBare().setFS(repo.fs).build().use { direct ->
+                fetchCompleteTip(direct, source, call)
+            }
+        } else {
+            fetchFullTipWithoutHaves(source, call)
         }
-        if (repo.exactRef(destination)?.objectId != advertised) {
+        RevWalk(repo).use { walk ->
+            if (walk.parseCommit(tip).parentCount != 0) throw IOException("full-tip depth boundary was not saved")
+        }
+        val update = repo.updateRef(destination, true).apply {
+            setExpectedOldObjectId(old ?: ObjectId.zeroId())
+            setNewObjectId(tip)
+            isForceUpdate = true
+        }
+        verifyTrackingUpdate(destination, tip, update.update())
+        tip
+    }
+
+    private fun canNegotiateFullTip(destination: String, old: ObjectId?): Boolean {
+        if (repo.additionalHaves.isNotEmpty() || repo.refDatabase.refs.any {
+                it.name != destination || it.isSymbolic || it.objectId != old
+            }) return false
+        if (old == null) return true
+        // The only eligible have must be complete, and must not lead negotiation into older commits.
+        if (old !in repo.objectDatabase.shallowCommits) return false
+        return try {
+            verifyFullTip(repo, old)
+            true
+        } catch (_: MissingObjectException) {
+            false
+        }
+    }
+
+    private fun fetchFullTipWithoutHaves(source: String, call: TransportCall): ObjectId {
+        // JGit negotiates local ref tips as haves even for a depth-one want. The temporary view
+        // has private refs and shallow metadata, while its pack parser writes directly to the cache.
+        val metadata = Files.createTempDirectory(repo.directory.toPath(), "full-tip-")
+        return AutoCloseable {
+            Files.walk(metadata).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach(Files::delete) }
+        }.use {
+            FileRepositoryBuilder().setGitDir(metadata.toFile()).setBare().setFS(repo.fs)
+                .setObjectDirectory(File(repo.directory, Constants.OBJECTS)).build().use { view ->
+                    view.config.fromText(repo.config.toText())
+                    if (view.additionalHaves.isNotEmpty()) throw IOException("full-tip fetch view has additional haves")
+                    val fetched = fetchCompleteTip(view, source, call)
+                    if (fetched in view.objectDatabase.shallowCommits) recordShallowBoundary(fetched)
+                    fetched
+                }
+        }
+    }
+
+    private fun recordShallowBoundary(tip: ObjectId) {
+        // Merge with the current file under the Git lock so concurrent additions survive.
+        val shallow = File(repo.directory, Constants.SHALLOW)
+        val lock = LockFile(shallow)
+        if (!lock.lock()) throw IOException("could not lock shallow metadata")
+        try {
+            val boundaries = if (shallow.exists()) shallow.readLines() else emptyList()
+            if (boundaries.any { !ObjectId.isId(it) }) throw IOException("invalid shallow metadata")
+            if (tip.name() in boundaries) return
+            lock.outputStream.bufferedWriter(Charsets.US_ASCII).use { writer ->
+                for (id in boundaries + tip.name()) {
+                    writer.write(id)
+                    writer.write("\n")
+                }
+            }
+            if (!lock.commit()) throw IOException("could not save shallow metadata")
+        } finally {
+            lock.unlock()
+        }
+    }
+
+    // Use this connection's advertised ref, but validate completeness before updating the cache ref.
+    private fun fetchCompleteTip(db: Repository, source: String, call: TransportCall): ObjectId =
+        Transport.open(db, ORIGIN).use { transport ->
+            call.configure(transport)
+            transport.tagOpt = TagOpt.NO_TAGS
+            transport.setDepth(1)
+            transport.openFetch(listOf(RefSpec(source))).use { fetch ->
+                val ref = fetch.getRef(source)?.takeIf { it.objectId != null && it.objectId != ObjectId.zeroId() }
+                    ?: throw IOException("fetch did not advertise the requested branch tip")
+                fetch.fetch(NullProgressMonitor.INSTANCE, listOf(ref), emptySet())
+                ref.objectId.also { verifyFullTip(db, it) }
+            }
+        }
+
+    private fun verifyFullTip(db: Repository, tip: ObjectId) {
+        RevWalk(db).use { walk ->
+            val commit = walk.parseCommit(tip)
+            if (commit.parentCount != 0) throw IOException("full-tip fetch did not establish depth one")
+            TreeWalk(walk.objectReader).use { tree ->
+                tree.addTree(commit.tree)
+                tree.isRecursive = true
+                while (tree.next()) {
+                    // Subtrees are opened by the walk itself; a gitlink belongs to another repository.
+                    if (tree.getFileMode(0).objectType == Constants.OBJ_BLOB) {
+                        tree.objectReader.open(tree.getObjectId(0), Constants.OBJ_BLOB)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun verifyTrackingUpdate(destination: String, tip: ObjectId, result: RefUpdate.Result) {
+        when (result) {
+            RefUpdate.Result.NEW, RefUpdate.Result.FAST_FORWARD, RefUpdate.Result.FORCED, RefUpdate.Result.NO_CHANGE -> Unit
+            else -> throw IOException("fetch tracking ref update failed: $result")
+        }
+        if (repo.exactRef(destination)?.objectId != tip) {
             throw IOException("fetch did not install the advertised tip")
         }
-        advertised
     }
 
     override fun sync(allowFullTip: Boolean, progress: (SyncProgress) -> Unit): SyncResult =
@@ -159,10 +275,10 @@ internal class JGitPublisher(dir: File, private val remote: RemoteSpec, private 
         return SyncMeter(progress).use { meter ->
             val branch = storedBranch() ?: remote.branch ?: advertisedHead ?: headBranch(advertise(meter.begin()))
             val (tip, filtered) = try {
-                fetchTip(branch, true, meter.begin()) to true
+                fetchFilteredTip(branch, meter.begin()) to true
             } catch (e: GitError.NoFilter) {
                 if (!allowFullTip) throw e
-                fetchTip(branch, false, meter.begin()) to false
+                fetchFullTip(branch, meter.begin()) to false
             }
             saveSyncState(branch, filtered)
             SyncResult(tip.name(), filtered)
