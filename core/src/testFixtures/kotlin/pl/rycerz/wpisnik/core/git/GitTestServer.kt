@@ -274,25 +274,34 @@ class GitTestServer @JvmOverloads constructor(
                     else -> return reply(exchange, 404)
                 }
                 if (".." in name) return reply(exchange, 404)
-                val dir = repoDir(name) ?: return reply(exchange, 404)
                 val attempt = if (advert && service == RECEIVE) sessions.incrementAndGet() else null
                 if (service == RECEIVE && user == READER) return reply(exchange, 403)
+                val dir = repoDir(name) ?: return reply(exchange, 404)
                 if (attempt != null) {
-                    advanceIfRequested(name, attempt)
-                    receiveFault?.let { return faultHttp(exchange, it, name, dir) }
+                    val fault = receiveFault
+                    GitProcess.withRequestDeadline(System.nanoTime() + SECONDS.toNanos(HTTP_BACKEND_SECONDS)) {
+                        advanceIfRequested(name, attempt)
+                        if (fault != null) faultHttp(exchange, fault, name, dir)
+                    }
+                    if (fault != null) return
                 }
                 val encoding = exchange.requestHeaders.getFirst("Content-Encoding").orEmpty()
                 if (!advert && (exchange.requestHeaders.getFirst("Content-Length")?.toLongOrNull() ?: 0) > REQUEST_LIMIT) {
                     return reply(exchange, 413)
                 }
-                val body = if (advert) ByteArray(0) else cgiClientIo {
-                    exchange.requestBody.readBounded(REQUEST_LIMIT, "HTTP request")
-                }
-                if (!advert && service == UPLOAD) {
-                    val decoded = if (encoding.equals("gzip", true)) {
-                        GZIPInputStream(body.inputStream()).use { it.readBounded(REQUEST_LIMIT, "decoded HTTP request") }
-                    } else body
-                    receivedUploads.add(decoded.decodeToString())
+                val body = try {
+                    val payload = if (advert) ByteArray(0) else cgiClientIo {
+                        exchange.requestBody.readBounded(REQUEST_LIMIT, "HTTP request")
+                    }
+                    if (!advert && service == UPLOAD) {
+                        val decoded = if (encoding.equals("gzip", true)) {
+                            GZIPInputStream(payload.inputStream()).use { it.readBounded(REQUEST_LIMIT, "decoded HTTP request") }
+                        } else payload
+                        receivedUploads.add(decoded.decodeToString())
+                    }
+                    payload
+                } catch (_: FixtureSizeLimitException) {
+                    return reply(exchange, 413)
                 }
                 val env = mutableMapOf(
                     "GIT_PROJECT_ROOT" to realRoot.toString(), "GIT_HTTP_EXPORT_ALL" to "1", "REMOTE_USER" to user,
@@ -306,8 +315,8 @@ class GitTestServer @JvmOverloads constructor(
                 runHttpBackend(exchange, dir, env, body, gzip)
             } catch (e: InterruptedException) {
                 Thread.currentThread().interrupt()
-            } catch (_: FixtureSizeLimitException) {
-                replyIfUncommitted(exchange, 413)
+            } catch (_: FixtureRequestTimeout) {
+                replyIfUncommitted(exchange, 504)
             } catch (_: CgiClientDisconnected) {
                 // A disconnected client has no response left to receive.
             } catch (e: Exception) {
