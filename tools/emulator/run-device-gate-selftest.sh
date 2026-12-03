@@ -468,6 +468,25 @@ fi
 if [[ -n ${GATE_TEST_REMOTE-} ]]; then printf '%s\n' "$PWD" "$@" >"$GATE_TEST_ROOT/nix-stage.txt"; fi
 [[ $# -ge 4 && $1 == develop && $3 == --command ]] || exit 99
 shift 3
+if [[ ${GATE_FAULT-} == truncated-export ]]; then
+    rc=0
+    "$@" || rc=$?
+    [[ $rc == 1 ]] || exit 99
+    # Keep one run-owned descendant alive after the stage completes.
+    python3 - "$root" </dev/null >/dev/null 2>&1 <<'PY_LINGER' &
+from pathlib import Path
+import sys
+import time
+
+root = Path(sys.argv[1])
+(root / 'linger.ready').touch()
+deadline = time.monotonic() + 120
+while not (root / 'linger.release').exists() and time.monotonic() < deadline:
+    time.sleep(.05)
+(root / 'linger.done').touch()
+PY_LINGER
+    exit "$rc"
+fi
 exec "$@"
 FAKE_NIX
 : >"$t/ss.answer"
@@ -1995,6 +2014,12 @@ export XDG_CONFIG_HOME=$HOME/login-config XDG_CACHE_HOME=$HOME/login-cache
 cd -- "$HOME"
 write_fake_helpers ssh "$PWD" "$@"
 shift
+if [[ ${GATE_FAULT-} == truncated-export && $* == *' --launch '* ]]; then
+    bash -c "$*" >"$GATE_TEST_ROOT/launcher.reply" || :
+    # The host gets the prefix through EXPORT if transmitted, then loses SSH.
+    awk '/^$/ || /^HARNESS_ERROR workers$/ { exit } { print } /^EXPORT / { exit }' "$GATE_TEST_ROOT/launcher.reply"
+    exit 255
+fi
 exec bash -c "$*"
 FAKE_SSH
 cat >"$fakes/rsync" <<'FAKE_RSYNC'
@@ -2077,7 +2102,7 @@ if [[ $* == -accel-check ]]; then exit 0; fi
    $HOME == "$root/"*/tmp/wpisnik-gate/runs/"${2#wpisnik-gate-}"/home ]] || exit 99
 source "$root/phase-fixtures.sh"
 RUN_ID=${2#wpisnik-gate-}
-if [[ $(<"$root/driver-fault") == fail ]]; then make_build fail; else make_build; fi
+if [[ $(<"$root/driver-fault") == fail || $(<"$root/driver-fault") == truncated-export ]]; then make_build fail; else make_build; fi
 make_build good release
 trap 'rm -f -- "$root/emulator.ready"; exit 0' TERM
 printf '%s\n' "$2" >"$root/emulator.name"
@@ -2347,6 +2372,21 @@ done
 finish_check
 
 check=20
+driver_case truncated-export
+driver_run 3 --image newest
+[[ -f $t/linger.ready && ! -e $t/linger.done ]] || fail_case missing-live-nix-descendant
+: >"$t/linger.release"
+for _ in {1..100}; do [[ -f $t/linger.done ]] && break; sleep .05; done
+[[ -f $t/linger.done ]] || fail_case lingering-test-worker
+line_is 'HARNESS_ERROR workers' "$t/launcher.reply"
+not_matching '^EXPORT ' "$t/launcher.reply"
+line_is "CLEANUP $run EMULATOR=absent ADB=absent SERVERS=absent AVD=absent PORTS=closed" "$t/launcher.reply"
+kept RUNDIR=kept
+short_evidence
+absent_path "$t/rsync.calls"
+grep -Eq '^OUTCOME=CHECK_FAILED ' "$rundir/out/export/provenance.txt" || fail_case missing-completed-stage-export
+grep -Eq "^EXPORT $run [0-9a-f]{64}$" "$rundir/home/.launch/stdout" || fail_case missing-private-export-record
+
 driver_case interrupted
 : >"$t/hold-emulator"
 python3 - "$driver" "$t" "$remote_gate" "$commit" "$tree" <<'PY_INTERRUPT' || fail_case interrupt-exercise

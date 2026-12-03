@@ -1823,11 +1823,10 @@ launch_stage() {
             cancel_deadline=$((SECONDS + 600))
         fi
         if (( (reap_deadline && SECONDS >= reap_deadline) || (cancel_deadline && SECONDS >= cancel_deadline) )); then
-            # No completed export is authorized, even if the command has
-            # exited. Replaying a bounded snapshot can retain cleanup facts;
-            # the last line must invalidate any earlier export record.
-            bounded 5 head -c 65536 -- "$GATE_SCOPES/stdout" || :
-            printf '\n%s\n' 'HARNESS_ERROR workers'
+            # Every transmitted prefix must be safe if SSH disconnects.
+            # Only the proved path below may relay the stage's export record.
+            unproved_stage_facts "$1" "$GATE_SCOPES/stdout"
+            printf '%s\n' 'HARNESS_ERROR workers'
             return 2
         fi
         if (( SECONDS >= pulse )); then
@@ -2060,6 +2059,18 @@ import_remote() {
     ' "$manifest" && import_evidence "$LOCAL_TMP/export" "$RUN_ID"
 }
 
+# Decode a bounded snapshot using the host parser and emit only validated
+# resource facts. Partial or duplicate cleanup records are discarded there.
+unproved_stage_facts() (
+    local RUN_ID=$1 STAGE_FACTS='' SSH_PORT_SELECTED=- HTTP_PORT_SELECTED=-
+    local HOST_OUTCOME EXPORT_HASH
+    read_stage_report < <(bounded 5 head -c 65536 -- "$2") >/dev/null
+    if [[ $SSH_PORT_SELECTED != - && $HTTP_PORT_SELECTED != - ]]; then
+        printf 'PORT-PAIR %s %s %s\n' "$RUN_ID" "$SSH_PORT_SELECTED" "$HTTP_PORT_SELECTED"
+    fi
+    if [[ -n $STAGE_FACTS ]]; then printf 'CLEANUP %s %s\n' "$RUN_ID" "$STAGE_FACTS"; fi
+)
+
 read_stage_report() {
     local line pair port_re='187[0-3][0-9]' cleanup_re tail='' export_count=0 cleanup_count=0 pairs=0
     cleanup_re='^(EMULATOR=(absent|present)) (ADB=(absent|present)) (SERVERS=(absent|present)) (AVD=(absent|present)) (PORTS=(closed|open))$'
@@ -2088,7 +2099,7 @@ read_stage_report() {
                         HOST_OUTCOME=$line; printf '[obi-one] %s\n' "$line" ;;
                 esac ;;
         esac
-    done <"$LOCAL_TMP/remote.log"
+    done
     # read leaves a partial final line in the variable on EOF. That is not
     # a completed final protocol record, even if a manifest preceded it.
     if [[ -n $line ]]; then tail=''; fi
@@ -2244,7 +2255,7 @@ main() {
     DIRTY=clean
     rc=0
     run_remote || rc=$?
-    if [[ -f $LOCAL_TMP/remote.log ]]; then read_stage_report; fi
+    if [[ -f $LOCAL_TMP/remote.log ]]; then read_stage_report <"$LOCAL_TMP/remote.log"; fi
     # Once dispatched, cancellation is a request to the remote worker. The
     # stage freezes its result on entry to teardown; a later STOP cannot
     # retroactively change the exit status of a completed, verified export.
