@@ -431,7 +431,7 @@ if args[0] == 'install':
     print('Success')
 elif args[0] == 'uninstall':
     package = args[1]
-    if not exists('uninstall-stays'):
+    if not exists('uninstall-stays') and not (package == probe and exists('probe-uninstall-stays')):
         remove(package)
         put(f'uninstalled-{package}')
     print('Success')
@@ -450,6 +450,9 @@ elif args[0] == 'logcat':
         if exists('stopped'):
             text += phase_data(a, 'late')
         selector = next((arg[6:] for arg in args if arg.startswith('--pid=')), None)
+        if selector and exists('slow-final-dump'):
+            put('dump-in-progress')
+            time.sleep(1)
         if '-s' in args:
             assert args[1:8] == ['-d', '-v', 'threadtime', '-T', '12-03 14:15:16.000', '-s', 'WpisnikCheck:I'], args
             assert selector is None and exists('stopped'), args
@@ -461,6 +464,8 @@ elif args[0] == 'logcat':
         assert args[6:] in (['WpisnikCheck:I'], ['WpisnikProbe:I', 'WpisnikCheck:I']), args
         while (a := active()) is None:
             time.sleep(.025)
+        if exists('late-first-start'):
+            time.sleep(3)
         logcat_write(phase_data(a, 'tag'))
         sys.stdout.flush()
         while not ready(a):
@@ -470,7 +475,9 @@ elif args[0] == 'logcat':
             logcat_write(done)
             sys.stdout.flush()
         while True:
-            time.sleep(.25)
+            if exists('stream-error') or (exists('slow-final-dump') and exists('dump-in-progress')):
+                sys.exit(124)
+            time.sleep(.05)
 elif args[0] == 'shell':
     assert len(args) == 2, args
     cmd = args[1]
@@ -775,11 +782,11 @@ short_phase() (
 )
 
 # shellcheck disable=SC2329 # Invoked by expect_result via expect_timedout.
-late_done_phase() (
+paused_poll_phase() (
     # Pause the polling loop until the delayed DONE is already readable. The
     # fake's clock is independent and force-stop still verifies an empty pidof.
     sleep() { if [[ $1 == 1 ]]; then command sleep 5; else command sleep "$@"; fi; }
-    short_phase 3 30 "$@"
+    short_phase "$@"
 )
 
 expect_timedout() {
@@ -850,7 +857,21 @@ expect_timedout partial-timeout 2 'HARNESS_ERROR checks missing 1' short_phase 3
 new_phase fail-hang
 expect_timedout fail-timeout 1 'CHECK_FAILED check 7 http-no-filter' short_phase 3 30
 new_phase late-done
-expect_timedout late-done-timeout 0 PASS late_done_phase
+expect_timedout late-done-timeout 0 PASS paused_poll_phase 3 30
+new_phase good
+: >"$dev/late-first-start"
+# Hold the next poll until the delayed START and DONE are both readable.
+expect_result first-start-after-deadline 2 'HARNESS_ERROR no-start' paused_poll_phase 15 2 debug run1 run
+expect_result late-start-raw-scan 0 PASS scan_log "$OUT/newest-debug-run1.txt" run "$RUN_ID-debug-run1"
+new_phase good
+: >"$dev/slow-final-dump"
+expect_result completed-before-slow-dump 0 PASS short_phase 12 5 debug run1 run
+new_phase partial
+: >"$dev/slow-final-dump"
+expect_timedout timed-out-before-slow-dump 2 'HARNESS_ERROR checks missing 1' short_phase 3 30
+new_phase partial
+: >"$dev/stream-error"
+expect_result reader-died-during-poll 2 'HARNESS_ERROR adb' short_phase 10 5 debug run1 run
 new_phase good
 WPISNIK_PHASE_TIMEOUT=1 PATH=$t/timeout-bin:$PATH expect_result inherited-phase-limit 0 PASS phase debug run1 run
 expect_result fixed-run-stream-bound 0 1 grep -xc 630 "$t/timeout.calls"
@@ -1145,6 +1166,10 @@ for fault in started unexpected-start probe-dump-permission same-uid; do
         *) : >"$dev/$fault"; build_result "$fault" 'protected HARNESS_ERROR probe' 2 ;;
     esac
 done
+fresh_device
+make_build started
+: >"$dev/probe-uninstall-stays"
+build_result probe-failure-and-cleanup 'protected HARNESS_ERROR probe-uninstall (after CHECK_FAILED activity-not-protected)' 2
 fresh_device
 make_build
 : >"$dev/uninstall-stays"
