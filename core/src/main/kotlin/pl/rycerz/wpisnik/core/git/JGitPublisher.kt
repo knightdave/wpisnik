@@ -183,13 +183,14 @@ internal class JGitPublisher(dir: File, private val remote: RemoteSpec, trust: H
         // PathFilter trims trailing slashes; do not turn one spelling into another entry.
         if (path.isEmpty() || path.endsWith('/')) return null
         val tip = tip() ?: return null
-        return try {
-            RevWalk(repo).use { walk ->
-                TreeWalk.forPath(repo, path, walk.parseCommit(tip).tree)?.use { entry ->
-                    if (entry.getFileMode(0).objectType != Constants.OBJ_BLOB) null
-                    else repo.open(entry.getObjectId(0), Constants.OBJ_BLOB).bytes
-                }
+        val blob = RevWalk(repo).use { walk ->
+            TreeWalk.forPath(repo, path, walk.parseCommit(tip).tree)?.use { entry ->
+                if (entry.getFileMode(0).objectType != Constants.OBJ_BLOB) return null
+                entry.getObjectId(0)
             }
+        } ?: return null
+        return try {
+            repo.open(blob, Constants.OBJ_BLOB).bytes
         } catch (_: MissingObjectException) {
             throw GitError.NotLocal(path)
         }

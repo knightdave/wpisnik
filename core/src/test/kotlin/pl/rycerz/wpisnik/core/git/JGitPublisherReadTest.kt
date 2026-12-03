@@ -4,6 +4,7 @@ import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import org.apache.sshd.common.NamedResource
 import org.apache.sshd.common.config.keys.loader.openssh.OpenSSHKeyPairResourceParser
+import org.eclipse.jgit.errors.MissingObjectException
 import org.eclipse.jgit.lib.ObjectId
 import org.eclipse.jgit.transport.URIish
 import org.eclipse.jgit.transport.http.JDKHttpConnection
@@ -323,8 +324,34 @@ class JGitPublisherReadTest(transport: String) : JGitPublisherTestBase(transport
 
     @Test fun trustIsAskedOnEveryConnect() {
         assumeTrue(transport == "ssh")
-        Publishers.open(tmp.newFolder(), remote(), trustAll).use { it.sync(); it.sync() }
-        assertTrue(offers.size >= 2); assertEquals(1, offers.toSet().size)
+        Publishers.open(tmp.newFolder(), remote(), trustAll).use { publisher ->
+            publisher.sync()
+            val afterFirstSync = offers.size
+            assertTrue(afterFirstSync > 0)
+            publisher.sync()
+            assertTrue(offers.size > afterFirstSync)
+        }
+        assertEquals(setOf(HostKeyOffer("127.0.0.1", server.sshPort, "ssh-ed25519", server.hostKeyFingerprint)), offers.toSet())
+    }
+
+    @Test fun missingCommitAndTreeAreReportedWhenReadingTheCache() {
+        val dir = tmp.newFolder()
+        Publishers.open(dir, remote(), trustAll).use { it.sync() }
+        val olderCommit = server.git("site", "rev-parse", "preview")
+        val olderTree = server.git("site", "rev-parse", "preview^{tree}")
+        val commitBody = GitProcess.run(site.dir, "cat-file", "commit", olderCommit)
+        File(dir, "refs/remotes/origin/main").writeText("$olderCommit\n")
+
+        fun assertMissingObject(expectedId: String) {
+            Publishers.open(dir, remote(), trustAll).use { publisher ->
+                val error = assertThrows(MissingObjectException::class.java) { publisher.read(site.posts.first().path) }
+                assertEquals(expectedId, error.objectId.name())
+            }
+        }
+
+        assertMissingObject(olderCommit)
+        GitProcess.run(dir, "hash-object", "-w", "-t", "commit", "--stdin", stdin = commitBody)
+        assertMissingObject(olderTree)
     }
 
     @Test fun nothingLandsOutsideDir() {
