@@ -17,10 +17,14 @@ import org.apache.sshd.common.keyprovider.KeyPairProvider
 import org.apache.sshd.common.session.SessionContext
 
 object SshKeys {
-    data class Generated(val privateKey: ByteArray, val publicLine: String)
+    data class Generated(val privateKey: ByteArray, val publicLine: String) {
+        override fun toString(): String = "Generated(<redacted>)"
+    }
 
     sealed interface Imported {
-        data class Ok(val privateKey: ByteArray, val publicLine: String) : Imported
+        data class Ok(val privateKey: ByteArray, val publicLine: String) : Imported {
+            override fun toString(): String = "Ok(<redacted>)"
+        }
         data object NeedsPassphrase : Imported
         data object WrongPassphrase : Imported
         data object Unsupported : Imported
