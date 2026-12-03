@@ -11,6 +11,9 @@ import android.widget.ScrollView
 import android.widget.TextView
 import java.io.File
 import java.net.URI
+import java.security.GeneralSecurityException
+import java.security.cert.CertificateException
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.util.Base64
@@ -98,7 +101,16 @@ class CheckActivity : Activity() {
 
     private fun runGate(launch: Intent, log: CheckLog, nonSdk: AtomicInteger, drainListener: () -> Unit): Boolean {
         val config = try {
-            readConfig(launch, onEmulator = Build.HARDWARE in setOf("ranchu", "goldfish"))
+            readConfig(Build.HARDWARE in setOf("ranchu", "goldfish"), launch.getIntExtra("posts", 0), launch::getStringExtra)
+                .also {
+                    try {
+                        Tls.useOnly(checkNotNull(it.caPem))
+                    } catch (_: GeneralSecurityException) {
+                        throw ConfigRefused("could not initialize TLS")
+                    } catch (_: IOException) {
+                        throw ConfigRefused("could not initialize TLS")
+                    }
+                }
         } catch (failure: ConfigRefused) {
             log.line("WPISNIK-CHECK 0 FAIL config: ${failure.message}")
             return false
@@ -128,12 +140,12 @@ class CheckActivity : Activity() {
     }
 }
 
-private class ConfigRefused(reason: String) : Exception(reason)
+internal class ConfigRefused(reason: String) : Exception(reason)
 
-private fun readConfig(launch: Intent, onEmulator: Boolean): GateConfig {
+internal fun readConfig(onEmulator: Boolean, posts: Int, extra: (String) -> String?): GateConfig {
     val base64 = Base64.getDecoder()
     fun bytes(name: String): ByteArray {
-        val value = launch.getStringExtra(name) ?: throw ConfigRefused("missing $name")
+        val value = extra(name) ?: throw ConfigRefused("missing $name")
         return try {
             base64.decode(value)
         } catch (_: IllegalArgumentException) {
@@ -158,8 +170,15 @@ private fun readConfig(launch: Intent, onEmulator: Boolean): GateConfig {
             else uri.scheme == "https" && uri.rawQuery == null && uri.rawFragment == null
         if (!valid) throw ConfigRefused("refused endpoint in $name")
     }
-    val posts = launch.getIntExtra("posts", 0)
     if (posts <= 0) throw ConfigRefused("missing or invalid posts")
+    val ca = text("caPem")
+    val otherCa = text("otherCaPem")
+    fun parse(name: String, pem: String) = try {
+        Tls.certificate(pem)
+    } catch (_: CertificateException) {
+        throw ConfigRefused("invalid certificate in $name")
+    }
+    if (parse("caPem", ca) == parse("otherCaPem", otherCa)) throw ConfigRefused("expected distinct certificates")
     return GateConfig(
         sshUrl = urls.getValue("sshUrl"),
         httpUrl = urls.getValue("httpUrl"),
@@ -170,7 +189,7 @@ private fun readConfig(launch: Intent, onEmulator: Boolean): GateConfig {
         posts = posts,
         passphraseKey = bytes("ppKey"),
         passphraseKeyPublic = text("ppPub"),
-        caPem = text("caPem"),
-        otherCaPem = text("otherCaPem"),
+        caPem = ca,
+        otherCaPem = otherCa,
     )
 }
