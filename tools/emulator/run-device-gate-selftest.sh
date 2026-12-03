@@ -344,6 +344,7 @@ import json
 import os
 import re
 import shlex
+import struct
 import sys
 import time
 from pathlib import Path
@@ -397,9 +398,41 @@ def phase_data(a, name):
 def ready(a):
     return time.monotonic() - a['launched'] >= float(phase_data(a, 'delay') or '0')
 
-def crash():
+def crash_dump():
+    assert args[1:4] == ['-d', '-b', 'crash'], args
+    tail = ['-T', '12-03 14:15:16.000', f'--uid={uids[app]}', '*:V']
+    binary = args[4:] == ['-B', *tail]
+    # The same entry fixtures feed the old text transport for the red run.
+    assert binary or args[4:] == ['-v', 'threadtime', *tail], args
+    if exists('refuse-crash-uid'):
+        sys.exit('logcat: unrecognised --uid option')
     a = active()
-    return read('old-crash') + phase_data(a, 'crash')
+    records = read('old-crash') + phase_data(a, 'crash')
+    if not binary:
+        for entry in records.splitlines():
+            message, pid, tag, level, tid, millis = json.loads(entry)
+            logcat_write(''.join(f'12-03 14:15:16.{millis} {pid:>5} {tid:>5} {level} {tag:<12}: {line}\n'
+                                 for line in message.split('\n')))
+        return
+    def frame(message, pid, tag, level, tid, millis, *, uid=int(uids[app]), lid=4):
+        data = bytes([2 + 'VDIWEF'.index(level)]) + tag.encode() + b'\0' + message.encode() + b'\0'
+        return struct.pack('<HHiIIIII', len(data), 28, int(pid), int(tid),
+                           1796307316, int(millis) * 1_000_000, lid, uid) + data
+    for entry in records.splitlines():
+        sys.stdout.buffer.write(frame(*json.loads(entry)))
+    fault = phase_data(a, 'crash-fault') or read('prelaunch-crash-fault')
+    if fault:
+        sample = ('extra', '4242', 'AndroidRuntime', 'E', '4244', '123')
+        if fault == 'exit':
+            sys.exit('logcat: synthetic nonzero exit after complete frames')
+        bad = {
+            'header': frame(*sample)[:27],
+            'payload': frame(*sample)[:-1],
+            'terminator': frame(*sample)[:-1] + b'x',
+            'uid': frame(*sample, uid=10124),
+            'buffer': frame(*sample, lid=0),
+        }
+        sys.stdout.buffer.write(bad[fault])
 
 def logcat_write(text, pid=None):
     if '-s' in args:
@@ -440,10 +473,7 @@ elif args[0] == 'logcat':
         put('inherited-log-tags')
     assert '-c' not in args
     if '-b' in args:
-        assert args[1:6] == ['-d', '-b', 'crash', '-v', 'threadtime'] and f'--uid={uids[app]}' in args
-        if exists('refuse-crash-uid'):
-            sys.exit('logcat: unrecognised --uid option')
-        logcat_write(crash())
+        crash_dump()
     elif '-d' in args:
         if exists('offline-dump') or ('-s' in args and exists('offline-tag-dump')):
             offline()
@@ -668,9 +698,16 @@ export REAL_TIMEOUT
 REAL_TIMEOUT=$(type -P timeout)
 mkdir "$t/timeout-bin"
 cat >"$t/timeout-bin/timeout" <<'FAKE_TIMEOUT'
-#!/usr/bin/env bash
-printf '%s\n' "$@" '---' >>"$GATE_TEST_ROOT/timeout.calls"
-exec "$REAL_TIMEOUT" "$@"
+#!/usr/bin/env python3
+import os
+import sys
+
+# The live log reader and phase launch can record calls concurrently.
+record = '\n'.join([*sys.argv[1:], '---', '']).encode()
+with open(os.path.join(os.environ['GATE_TEST_ROOT'], 'timeout.calls'), 'ab', buffering=0) as calls:
+    if calls.write(record) != len(record):
+        sys.exit('incomplete timeout call record')
+os.execv(os.environ['REAL_TIMEOUT'], ['timeout', *sys.argv[1:]])
 FAKE_TIMEOUT
 chmod +x "$t/timeout-bin/timeout"
 # Use the timeout stand-in only when a check inspects its argument records.
@@ -701,7 +738,7 @@ make_phase() {
     if [[ $label == *2 || $mode == different-key ]]; then pub='ssh-ed25519 ZWZnaA=='; fi
     case $mode in
         crash-before|no-start)
-            if [[ $mode == crash-before ]]; then crash_block "$pid" >"$f/crash"; fi
+            if [[ $mode == crash-before ]]; then crash_entry "$(crash_lines "$pid")" "$pid" >"$f/crash"; fi
             return 0
             ;;
         old-done) printf '3\n' >"$f/delay" ;;
@@ -742,12 +779,20 @@ make_phase() {
     esac
 }
 
+crash_lines() {
+    printf '%s\n' 'FATAL EXCEPTION: main' "Process: $app, PID: $1" \
+        'java.lang.IllegalStateException: synthetic' '    at synthetic.Example.run(Example.java:1)'
+}
+
 crash_block() {
-    local pid=$1
-    record 'FATAL EXCEPTION: main' AndroidRuntime "$pid" E
-    record "Process: $app, PID: $pid" AndroidRuntime "$pid" E
-    record 'java.lang.IllegalStateException: synthetic' AndroidRuntime "$pid" E
-    record '    at synthetic.Example.run(Example.java:1)' AndroidRuntime "$pid" E
+    local line
+    while IFS= read -r line; do record "$line" AndroidRuntime "$1" E; done < <(crash_lines "$1")
+}
+
+# One fixture line is one platform entry, even when its message spans lines.
+crash_entry() {
+    python3 -c 'import json, sys; print(json.dumps(sys.argv[1:]))' \
+        "$1" "${2:-4242}" "${3:-AndroidRuntime}" "${4:-E}" "${5:-4244}" "${6:-123}"
 }
 
 make_probe() {
@@ -817,39 +862,57 @@ new_phase good
 : >"$dev/empty-tag-dump"
 expect_result final-tag-missing-start 2 'HARNESS_ERROR start' phase debug run1 run
 new_phase crash-before
-crash_block 1999 >"$dev/old-crash"
-expected_crash=$dev/fixtures/$RUN_ID-debug-run1/crash
+crash_entry "$(crash_lines 1999)" 1999 >"$dev/old-crash"
+crash_block 4242 >"$t/attributed-crash"
 expect_result crash-before-start 1 'CHECK_FAILED crash-before-start' short_phase 10 3 debug run1 run
-cmp -s -- "$expected_crash" "$OUT/newest-debug-run1.crash.txt" || fail_case crash-before-evidence
+cmp -s -- "$t/attributed-crash" "$OUT/newest-debug-run1.crash.txt" || fail_case crash-before-evidence
 new_phase crash-before
-crash_block 1999 >"$dev/old-crash"
-crash_fixture=$dev/fixtures/$RUN_ID-debug-run1/crash
-cp "$crash_fixture" "$t/attributed-crash"
+crash_entry "$(crash_lines 1999)" 1999 >"$dev/old-crash"
 {
-    head -n 1 "$t/attributed-crash"
-    record 'FATAL EXCEPTION: unrelated' AndroidRuntime 4242 E 4250
-    record 'Process: org.example.foreign, PID: 4242' AndroidRuntime 4242 E 4250
-    record 'other PID and tag' Runtime 1999 E
-    tail -n +2 "$t/attributed-crash"
-    record 'same PID and time, different TID' AndroidRuntime 4242 E 4251
-    record 'same PID and TID, different timestamp' AndroidRuntime 4242 E 4244 124
-} >"$crash_fixture"
-HOSTADDR=127.0.0.1 ANDROID_LOG_TAGS='WpisnikCheck:I *:S' expect_result interleaved-crash 1 'CHECK_FAILED crash-before-start' short_phase 10 3 debug run1 run
-cmp -s -- "$t/attributed-crash" "$OUT/newest-debug-run1.crash.txt" || fail_case interleaved-crash-evidence
+    crash_entry $'FATAL EXCEPTION: unrelated\nProcess: org.example.foreign, PID: 4242' 4242 AndroidRuntime E 4250
+    crash_entry 'other PID and tag' 1999 Runtime
+    crash_entry "$(crash_lines 4242)"
+    # An independent entry with exactly the same timestamp, PID, TID, priority and tag.
+    crash_entry 'same prefix, unrelated text after the crash'
+    crash_entry 'same PID and time, different TID' 4242 AndroidRuntime E 4251
+    crash_entry 'same PID and TID, different timestamp' 4242 AndroidRuntime E 4244 124
+} >"$dev/fixtures/$RUN_ID-debug-run1/crash"
+HOSTADDR=127.0.0.1 ANDROID_LOG_TAGS='WpisnikCheck:I *:S' expect_result same-prefix-after-crash 1 'CHECK_FAILED crash-before-start' short_phase 10 3 debug run1 run
+cmp -s -- "$t/attributed-crash" "$OUT/newest-debug-run1.crash.txt" || fail_case same-prefix-after-crash-evidence
 new_phase no-start
 {
-    record 'FATAL EXCEPTION: unrelated' AndroidRuntime 4242 E
-    record "Process: $app, PID: 4242" AndroidRuntime 4242 E 4250
-    record "Process: $app, PID: 4242" AndroidRuntime 4242 E 4244 124
+    crash_entry 'FATAL EXCEPTION: unrelated'
+    crash_entry "Process: $app, PID: 4242"
+    crash_entry "Process: $app, PID: 4242" 4242 AndroidRuntime E 4250
+    crash_entry "Process: $app, PID: 4242" 4242 AndroidRuntime E 4244 124
 } >"$dev/fixtures/$RUN_ID-debug-run1/crash"
 HOSTADDR=127.0.0.1 expect_result process-from-another-record 2 'HARNESS_ERROR no-start' short_phase 10 3 debug run1 run
 [[ ! -e $OUT/newest-debug-run1.crash.txt ]] || fail_case unrelated-process-exported
 new_phase no-start
+{
+    crash_entry "$(crash_lines 4242)" 4242 Runtime
+    crash_entry "$(crash_lines 4242)" 4242 AndroidRuntime W
+    crash_entry "$(crash_lines 4242)" 4243
+    crash_entry "FATAL EXCEPTION: main"$'\n'"Process: $app:other, PID: 4242"
+} >"$dev/fixtures/$RUN_ID-debug-run1/crash"
+HOSTADDR=127.0.0.1 expect_result wrong-crash-metadata 2 'HARNESS_ERROR no-start' short_phase 10 1 debug run1 run
+[[ ! -e $OUT/newest-debug-run1.crash.txt ]] || fail_case wrong-crash-metadata-exported
+new_phase no-start
 expect_result no-start 2 'HARNESS_ERROR no-start' short_phase 10 3 debug run1 run
 new_phase no-start
-crash_block 1999 >"$dev/old-crash"
+crash_entry "$(crash_lines 1999)" 1999 >"$dev/old-crash"
 expect_result old-crash-same-second 2 'HARNESS_ERROR no-start' short_phase 10 3 debug run1 run
 [[ ! -e $OUT/newest-debug-run1.crash.txt ]] || fail_case old-crash-evidence
+new_phase good
+printf header >"$dev/prelaunch-crash-fault"
+expect_result malformed-prelaunch-crash 2 'HARNESS_ERROR adb' phase debug run1 run
+[[ ! -e $dev/active ]] || fail_case malformed-prelaunch-crash-launched
+for fault in header payload terminator uid buffer exit; do
+    new_phase crash-before
+    printf '%s' "$fault" >"$dev/fixtures/$RUN_ID-debug-run1/crash-fault"
+    HOSTADDR=127.0.0.1 expect_result "bad-crash-$fault" 2 'HARNESS_ERROR adb' short_phase 10 1 debug run1 run
+    [[ ! -e $OUT/newest-debug-run1.crash.txt ]] || fail_case "bad-crash-$fault-exported"
+done
 new_phase crash
 expect_result process-died 1 'CHECK_FAILED crash' phase debug run1 run
 new_phase no-done

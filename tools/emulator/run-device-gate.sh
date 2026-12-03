@@ -283,44 +283,62 @@ _gate_uid() {
     '
 }
 
-_gate_crash_read() {
-    # An explicit filter suppresses the host adb's ANDROID_LOG_TAGS default.
-    dadb logcat -d -b crash -v threadtime -T "$1" "--uid=$2" '*:V' 2>/dev/null
-}
+# AOSP logcat -B writes a logger_entry (liblog/include/log/log_read.h)
+# and its length-delimited payload. adb logcat uses a raw, non-PTY shell
+# with shell v2 status. Only a count or attributed text can leave this pipe.
+_gate_crash_read() (
+    set -o pipefail
+    dadb logcat -d -b crash -B -T "$1" "--uid=$2" '*:V' 2>/dev/null | python3 -I -c '
+import re
+import struct
+import sys
+from datetime import datetime, timezone
 
-# threadtime repeats the same prefix on every line of a multiline entry.
-# Keep a candidate per thread so interleaving does not lend a Process line to
-# the wrong fatal header. A new timestamp or priority on that thread is not a
-# continuation. Count attributed entries in header order for the launch cursor.
-_gate_crash_blocks() {
-    LC_ALL=C awk -v pkg="$(_gate_app)" -v cursor="$1" '
-        match($0, /^[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3} +[0-9]+ +[0-9]+ [EF] AndroidRuntime *: /) {
-            body = substr($0, RLENGTH + 1)
-            thread = $3 SUBSEP $4
-            stamp = $1 " " $2 " " $5
-            if (body ~ /^FATAL EXCEPTION:/) {
-                id = active[thread] = ++entries
-                prefix[id] = stamp
-            } else {
-                id = active[thread]
-                if (!id) next
-                if (prefix[id] != stamp || (!ours[id] && body != "Process: " pkg ", PID: " $3)) {
-                    delete active[thread]
-                    next
-                }
-                ours[id] = 1
-            }
-            if (cursor >= 0) block[id] = block[id] $0 "\n"
-        }
-        END {
-            for (id = 1; id <= entries; id++) {
-                if (ours[id] && ++count > cursor && cursor >= 0) printf "%s", block[id]
-            }
-            if (cursor < 0) print count + 0
-            else if (count < cursor) exit 2
-        }
-    '
-}
+uid, cursor = map(int, sys.argv[1:3])
+package = sys.argv[3].encode("ascii")
+header = struct.Struct("<HHiIIIII")  # len, hdr_size, pid, tid, sec, nsec, lid, uid
+count = 0
+evidence = []
+source = sys.stdin.buffer
+while raw := source.read(header.size):
+    if len(raw) != header.size:
+        sys.exit(2)
+    length, size, pid, tid, sec, nsec, lid, entry_uid = header.unpack(raw)
+    if (size != header.size or not 3 <= length <= 4068 or pid <= 0
+            or nsec >= 1_000_000_000 or lid != 4 or entry_uid != uid):
+        sys.exit(2)
+    payload = source.read(length)
+    if len(payload) != length or payload[0] > 8:
+        sys.exit(2)
+    fields = payload[1:].split(b"\0")  # tag, message, empty after the final NUL
+    if len(fields) != 3 or fields[2]:
+        sys.exit(2)
+    tag, message, _ = fields
+    if tag != b"AndroidRuntime" or payload[0] not in (6, 7):
+        continue
+    first, _, rest = message.partition(b"\n")
+    process = b"Process: " + package + b", PID: " + str(pid).encode("ascii")
+    if not first.startswith(b"FATAL EXCEPTION:") or rest.partition(b"\n")[0] != process:
+        continue
+    count += 1
+    if cursor < 0 or count <= cursor:
+        continue
+    # Threadtime-shaped evidence in UTC, not the original UID buffer.
+    stamp = datetime.fromtimestamp(sec, timezone.utc).strftime("%m-%d %H:%M:%S")
+    level = "E" if payload[0] == 6 else "F"
+    prefix = f"{stamp}.{nsec // 1_000_000:03d} {pid:5d} {tid:5d} {level} AndroidRuntime: "
+    text = message.decode("utf-8", "backslashreplace").removesuffix("\n")
+    text = re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", lambda m: f"\\x{ord(m[0]):02x}", text)
+    evidence.extend(prefix + line + "\n" for line in text.split("\n"))
+
+if cursor < 0:
+    print(count)
+elif count < cursor:
+    sys.exit(2)
+else:
+    sys.stdout.buffer.write("".join(evidence).encode("utf-8"))
+' "$2" "$3" "$(_gate_app)"
+)
 
 # The async subshell execs timeout, so $! is the supervisor PID, not a shell
 # between us and adb. TERM to timeout ends adb as well; wait reaps the supervisor.
@@ -406,8 +424,7 @@ _gate_phase() {
     limits=$(_gate_phase_limits "$kind") || { _gate_harness phase; return; }
     read -r limit start_limit <<<"$limits"
     if ! t0=$(_gate_t0) || ! listing=$(dadb shell 'pm list packages -U %s' "$(_gate_app)" 2>&1) ||
-        ! uid=$(_gate_uid "$(_gate_app)" <<<"$listing") || ! crash=$(_gate_crash_read "$t0" "$uid") ||
-        ! cursor=$(_gate_crash_blocks -1 <<<"$crash"); then
+        ! uid=$(_gate_uid "$(_gate_app)" <<<"$listing") || ! cursor=$(_gate_crash_read "$t0" "$uid" -1); then
         _gate_harness adb
         return
     fi
@@ -446,7 +463,7 @@ _gate_phase() {
     _gate_end_stream || failure=adb
     if [[ $phase_pid == - ]]; then
         [[ -z $failure ]] || { _gate_harness "$failure"; return; }
-        if ! crash=$(_gate_crash_read "$t0" "$uid") || ! crash=$(_gate_crash_blocks "$cursor" <<<"$crash"); then
+        if ! crash=$(_gate_crash_read "$t0" "$uid" "$cursor"); then
             _gate_harness adb
             return
         fi
