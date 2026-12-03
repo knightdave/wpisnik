@@ -217,7 +217,16 @@ check=10
 expect_result pass-exit 0 '' outcome_exit PASS
 expect_result failed-exit 1 '' outcome_exit 'CHECK_FAILED x'
 expect_result harness-exit 2 '' outcome_exit 'HARNESS_ERROR y'
-# The CLI return codes are also asserted directly in checks 1, 3 and 7.
+# The driver can inherit the library flag when it launches a separate scanner.
+expect_result inherited-pass 0 PASS env WPISNIK_SCAN_LIB=1 "$scanner" "$t/run" run "$nonce"
+expect_result inherited-fail 1 'CHECK_FAILED check 7 http-no-filter' env WPISNIK_SCAN_LIB=1 "$scanner" "$t/fail" run "$nonce"
+expect_result inherited-no-log 2 'HARNESS_ERROR no-log' env WPISNIK_SCAN_LIB=1 "$scanner" "$t/missing-log" run "$nonce"
+# shellcheck disable=SC2329 # expect_result invokes its command argument.
+with_broken_parser() (
+    awk() { return 73; }
+    scan_log "$@"
+)
+expect_result broken-parser 2 'HARNESS_ERROR parser' with_broken_parser "$t/run" run "$nonce"
 # shellcheck disable=SC2016 # the child shell expands its own variables
 expect_result source-only 0 sourced bash -c '
     before=$(set -o)
