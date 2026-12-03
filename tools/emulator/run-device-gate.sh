@@ -1507,21 +1507,18 @@ stage_die() {
     exit 2
 }
 
-stage_interrupted() { if [[ $STAGE_INTERRUPTED == yes && $STAGE_FINISHING == no ]]; then stage_die interrupted; fi; }
+stage_interrupted() {
+    if [[ $STAGE_FINISHING == no && ( $STAGE_INTERRUPTED == yes || -e $GATE_CONTROL/cancel ) ]]; then
+        STAGE_INTERRUPTED=yes
+        stage_die interrupted
+    fi
+}
 
-# A heartbeat every 5 s. EOF means the controlling host went away; STOP lets
-# that host interrupt and still receive the final export over the same SSH.
-heartbeat() {
-    local status=0
-    trap '' PIPE
-    while :; do
-        status=0
-        IFS= read -r -t 5 _ || status=$?
-        if (( status <= 128 )) || ! printf 'HEARTBEAT %s\n' "$RUN_ID" 2>/dev/null; then
-            bounded 5 python3 -IB "$HERE/gate-process.py" term "$STAGE_OWNER" "$STAGE_OWNER_START" 2>/dev/null || :
-            return
-        fi
-    done
+# The launcher owns the SSH input for the entire session. After admission the
+# stage alone handles its sticky cancellation request, including in its waits.
+watch_cancel() {
+    until [[ -e $GATE_CONTROL/cancel ]]; do sleep .5; done
+    bounded 5 python3 -IB "$HERE/gate-process.py" term "$STAGE_OWNER" "$STAGE_OWNER_START" 2>/dev/null || :
 }
 
 # Capture the start time without forking between launch and inspection. The
@@ -1540,18 +1537,22 @@ scope_spawn() {
     shift 3
     ( exec setsid python3 -IB "$HERE/gate-process.py" run "$GATE_SCOPES/$name" \
         "$STAGE_OWNER" "$STAGE_OWNER_START" "$kind" "$limit" "$@" ) \
-        <&0 {CONTROL_IN}<&- {STAGE_STDOUT}>&- {STAGE_STDERR}>&- &
+        <&0 {STAGE_STDOUT}>&- {STAGE_STDERR}>&- &
     SCOPE_PID[$name]=$!
 }
 
 scope_reaped() {
-    local name=$1 pid=${SCOPE_PID[$1]-} owner proof
+    local name=$1 pid=${SCOPE_PID[$1]-} owner proof status=0
     [[ -n $pid ]] || return 0
-    [[ -f $GATE_SCOPES/$name.owner && -f $GATE_SCOPES/$name.reaped ]] || return 1
+    # Signal 0 only queries liveness. Wait only for a finished Bash job, even
+    # if a live supervisor already published its ECHILD witness.
+    if kill -0 "$pid" 2>/dev/null; then return 1; fi
+    [[ -f $GATE_SCOPES/$name.owner && -f $GATE_SCOPES/$name.reaped ]] || return 2
     owner=$(<"$GATE_SCOPES/$name.owner") proof=$(<"$GATE_SCOPES/$name.reaped")
-    [[ $owner == "$pid "* && $owner == "$proof" ]] || return 1
-    wait "$pid" 2>/dev/null || :
+    [[ $owner == "$pid "* && $owner == "$proof" ]] || return 2
+    wait "$pid" 2>/dev/null || status=$?
     unset 'SCOPE_PID[$name]'
+    if [[ $# == 2 ]]; then printf -v "$2" '%s' "$status"; fi
 }
 
 scope_stop() {
@@ -1559,22 +1560,26 @@ scope_stop() {
     [[ -n ${SCOPE_PID[$name]-} ]] || return 0
     : >"$GATE_SCOPES/$name.stop" || return 1
     until scope_reaped "$name"; do
-        (( SECONDS < deadline )) || return 1
+        (( $? == 1 && SECONDS < deadline )) || return 1
         sleep .1
     done
 }
 
-# wait on the supervisor, never on a numeric process group. If interrupted,
-# stage_finish requests shutdown and waits for its separate ECHILD witness.
+# The supervisor's command deadline starts shutdown, not a guarantee of exit.
+# Give its TERM/KILL cycle time to reap, but bound the stage's own wait even
+# inside signal-ignoring teardown. Leave unfinished scopes for scope_stop.
 stage_command() {
-    local name=$1 limit=$2 rc=0
+    local name=$1 limit=$2 rc=0 deadline=$((SECONDS + $2 + 8))
     shift 2
     stage_interrupted
     scope_spawn transient "$name" "$limit" "$@"
+    until scope_reaped "$name" rc; do
+        [[ $? == 1 ]] || return 2
+        stage_interrupted
+        (( SECONDS < deadline )) || return 124
+        sleep .1
+    done
     stage_interrupted
-    wait "${SCOPE_PID[$name]}" || rc=$?
-    stage_interrupted
-    scope_reaped "$name" || return 2
     return "$rc"
 }
 
@@ -1716,7 +1721,7 @@ stage_finish() {
     else
         ports=$(ports_state "$PORT_RANGES" "$STAGE_BASELINE" "$SSH_PORT_SELECTED" "$HTTP_PORT_SELECTED")
     fi
-    scope_stop heartbeat || work=present
+    scope_stop cancel-watch || work=present
     if [[ $STAGE_INTERRUPTED == yes ]]; then STAGE_OUTCOME='HARNESS_ERROR interrupted' rc=2
     elif [[ -z $STAGE_OUTCOME ]]; then
         if [[ $rc == 0 && $STEPS_DONE == yes ]]; then STAGE_OUTCOME=PASS
@@ -1748,10 +1753,27 @@ stage_finish() {
     exit "$rc"
 }
 
+# A cancelled realization never entered the stage. Its own ECHILD witness
+# makes this minimal export safe; the host still does its independent checks.
+launch_cancelled() {
+    local RUN_ID=$1 IMAGE=$2 SOURCE=$3 TREE=$4 DIRTY=clean OUT=$5/out APKS='' FIXTURE_ATTEMPT=no ports=open
+    printf '%s\n' 'HARNESS_ERROR interrupted'
+    mkdir -m 700 -- "$OUT" || return 2
+    scenario_gate
+    if [[ $(listeners_now "$PORT_RANGES") != LISTENERS=unknown ]]; then ports=closed; fi
+    local -a facts=(EMULATOR=absent ADB=absent SERVERS=absent AVD=absent "PORTS=$ports")
+    printf 'CLEANUP %s %s\n' "$RUN_ID" "${facts[*]}"
+    if ! record_provenance 'HARNESS_ERROR interrupted' "${facts[@]}" >/dev/null || ! export_run; then
+        _gate_harness export
+    fi
+    return 2
+}
+
 # Run from the verified archive. Set the private HOME before Nix evaluates
 # the flake. Only PATH and the explicit run environment cross this boundary.
 launch_stage() {
-    local root=$HOME/$REMOTE_DIR run_home
+    local root=$HOME/$REMOTE_DIR run_home rc=0 read_status interrupted=no
+    local deadline=$((SECONDS + 7200)) reap_deadline=0 cancel_deadline=0 pulse=$((SECONDS + 5))
     if [[ $# != 4 ]] || ! _gate_id "$1" || [[ $2 != min && $2 != newest ]] ||
         ! _gate_sha "$3" || ! _gate_sha "$4" || ! _gate_run_owned "$root" "$1" ||
         ! lock_owned "$root/.state" "$1" || [[ $CHECKOUT != "$root/runs/$1/src" || $(pwd -P) != "$CHECKOUT" ]]; then
@@ -1760,16 +1782,72 @@ launch_stage() {
     fi
     run_home=$root/runs/$1/home
     umask 077
-    if ! _gate_dir "$run_home" || ! mkdir -- "$run_home/xdg" ||
-        ! mkdir -- "$run_home/tmp" "$run_home/xdg/"{cache,config,data,state,runtime}; then
+    GATE_SCOPES=$run_home/.launch
+    STAGE_OWNER=$BASHPID
+    declare -Ag SCOPE_PID=()
+    if ! _gate_dir "$run_home" || ! command -v python3 >/dev/null || ! mkdir -- "$GATE_SCOPES" "$run_home/xdg" ||
+        ! mkdir -- "$run_home/tmp" "$run_home/xdg/"{cache,config,data,state,runtime} ||
+        ! child_start "$STAGE_OWNER" - STAGE_OWNER_START; then
         _gate_harness setup
         return
     fi
-    exec env -i PATH="$PATH" HOME="$run_home" LC_ALL=C WPISNIK_GATE_ROOT="$root" TMPDIR="$run_home/tmp" \
+    trap 'interrupted=yes' INT TERM HUP
+    trap '' PIPE
+    exec {STAGE_STDOUT}>&1 {STAGE_STDERR}>&2
+    # Keep SSH output descriptors out of the Nix/stage scope. If it cannot
+    # reap, orphaned supervisors can keep protecting their children without
+    # pinning the SSH connection open. Replay the stage protocol at exit.
+    scope_spawn launch nix 7200 env -i PATH="$PATH" HOME="$run_home" LC_ALL=C WPISNIK_GATE_ROOT="$root" TMPDIR="$run_home/tmp" \
         XDG_CONFIG_HOME="$run_home/xdg/config" XDG_CACHE_HOME="$run_home/xdg/cache" XDG_DATA_HOME="$run_home/xdg/data" \
         XDG_STATE_HOME="$run_home/xdg/state" XDG_RUNTIME_DIR="$run_home/xdg/runtime" \
         GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_NO_REPLACE_OBJECTS=1 GIT_TERMINAL_PROMPT=0 \
-        nix develop .#emulator --command bash tools/emulator/run-device-gate.sh --remote "$@"
+        nix develop .#emulator --command bash tools/emulator/run-device-gate.sh --remote "$@" \
+        </dev/null >"$GATE_SCOPES/stdout" 2>"$GATE_SCOPES/stderr"
+    while :; do
+        if (( SECONDS >= deadline )); then interrupted=yes; fi
+        if [[ $interrupted == yes && ! -e $GATE_SCOPES/cancel ]]; then
+            # Either cancellation closes startup admission, or the stage has
+            # already claimed it and will consume the same sticky request.
+            ln -sT -- stop "$GATE_SCOPES/handoff" 2>/dev/null || :
+            : >"$GATE_SCOPES/cancel" || :
+        fi
+        if scope_reaped nix rc; then break; fi
+        if (( reap_deadline == 0 )) && { [[ -f $GATE_SCOPES/nix.result ||
+                ( $interrupted == yes && $(readlink -- "$GATE_SCOPES/handoff") != stage ) ]] ||
+                ! kill -0 "${SCOPE_PID[nix]}" 2>/dev/null; }; then
+            reap_deadline=$((SECONDS + 12))
+        fi
+        # An admitted stage owns its teardown. Bound the launcher's wait as
+        # well, even if the stage itself is stopped and never returns to Bash.
+        if [[ $interrupted == yes ]] && (( cancel_deadline == 0 )); then
+            cancel_deadline=$((SECONDS + 600))
+        fi
+        if (( (reap_deadline && SECONDS >= reap_deadline) || (cancel_deadline && SECONDS >= cancel_deadline) )); then
+            # No completed export is authorized, even if the command has
+            # exited. Replaying a bounded snapshot can retain cleanup facts;
+            # the last line must invalidate any earlier export record.
+            bounded 5 head -c 65536 -- "$GATE_SCOPES/stdout" || :
+            printf '\n%s\n' 'HARNESS_ERROR workers'
+            return 2
+        fi
+        if (( SECONDS >= pulse )); then
+            printf 'HEARTBEAT %s\n' "$1" || interrupted=yes
+            pulse=$((SECONDS + 5))
+        fi
+        if [[ $interrupted == yes ]]; then sleep .1
+        else
+            read_status=0
+            IFS= read -r -t .1 _ || read_status=$?
+            # STOP or EOF, not a timed-out read, cancels the run.
+            if (( read_status <= 128 )); then interrupted=yes; fi
+        fi
+    done
+    if [[ -e $GATE_SCOPES/cancel && $(readlink -- "$GATE_SCOPES/handoff") == stop ]]; then
+        launch_cancelled "$@" "$root/runs/$1"
+        return
+    fi
+    bounded 5 cat -- "$GATE_SCOPES/stdout" || { printf '\n%s\n' 'HARNESS_ERROR workers'; return 2; }
+    return "$rc"
 }
 
 remote_stage() {
@@ -1783,6 +1861,7 @@ remote_stage() {
         ! _gate_sha "$3" || ! _gate_sha "$4" || ! _gate_run_owned "$root" "$1" ||
         ! lock_owned "$root/.state" "$1" || ! _gate_dir "$root/runs/$1/src" ||
         [[ $(pwd -P) != "$root/runs/$1/src" || $HERE != "$root/runs/$1/src/tools/emulator" ]] ||
+        ! _gate_dir "$HOME/.launch" || ! python3 -IB "$HERE/gate-process.py" handoff "$HOME/.launch" 2>/dev/null ||
         ! mkdir -m 700 -- "$root/runs/$1/out" 2>/dev/null; then
         _gate_harness remote-entry
         return
@@ -1795,15 +1874,15 @@ remote_stage() {
     declare -Ag SCOPE_PID=()
     STAGE_OWNER=$BASHPID
     child_start "$STAGE_OWNER" - STAGE_OWNER_START || { _gate_harness setup; return; }
-    export RUN_ID IMAGE OUT APKS S AVD STAGE_OWNER STAGE_OWNER_START GATE_SCOPES=$OUT/.scopes
+    export RUN_ID IMAGE OUT APKS S AVD STAGE_OWNER STAGE_OWNER_START GATE_SCOPES=$OUT/.scopes GATE_CONTROL=$HOME/.launch
     mkdir -m 700 -- "$GATE_SCOPES" || { _gate_harness setup; return; }
     scenario_gate
     exec {STAGE_STDOUT}>&1 {STAGE_STDERR}>&2
     trap 'stage_finish "$?"' EXIT
     trap 'STAGE_INTERRUPTED=yes' INT TERM HUP
-    exec {CONTROL_IN}<&0 </dev/null
+    exec </dev/null
     ulimit -c 0 || stage_die core
-    scope_spawn transient heartbeat 7200 bash -euo pipefail -c "$worker" bash "$driver" heartbeat <&"$CONTROL_IN"
+    scope_spawn transient cancel-watch 7200 bash -euo pipefail -c "$worker" bash "$driver" watch_cancel
     stage_interrupted
 
     if ! _gate_dir "$RUN_PATH/home" || ! _gate_dir "$RUN_PATH/avd"; then stage_die setup; fi
@@ -1942,7 +2021,7 @@ run_remote() {
     exec {CONTROL_OUT}<>"$LOCAL_TMP/control" || return 2
     STAGE_SENT=yes
     # shellcheck disable=SC2029 # All interpolated arguments have fixed grammars.
-    rsh 7200 "umask 077; cd ~/$REMOTE_DIR/runs/$RUN_ID/src && exec bash tools/emulator/run-device-gate.sh --launch $RUN_ID $IMAGE $SOURCE $TREE" \
+    rsh 7900 "umask 077; cd ~/$REMOTE_DIR/runs/$RUN_ID/src && exec bash tools/emulator/run-device-gate.sh --launch $RUN_ID $IMAGE $SOURCE $TREE" \
         <"$LOCAL_TMP/control" >"$LOCAL_TMP/remote.log" 2>/dev/null {CONTROL_OUT}>&- &
     local child=$! completed
     while :; do
