@@ -1,6 +1,7 @@
 package pl.rycerz.wpisnik.core.git
 
 import org.eclipse.jgit.lib.ObjectId
+import org.eclipse.jgit.storage.file.WindowCacheConfig
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -38,6 +39,88 @@ class JGitPublisherWriteTest(transport: String) : JGitPublisherTestBase(transpor
         }
     }
 
+    @Test fun fetchUsesTheSameFilterPolicyAsSync() {
+        server.git("site", "config", "uploadpackfilter.blob:none.allow", "false")
+        server.git("site", "config", "uploadpackfilter.blob:limit.allow", "true")
+        val dir = tmp.newFolder()
+        synced(dir).use { publisher ->
+            val img = site.images.first()
+            assertArrayEquals(img.content, publisher.fetch(listOf(img.path))[img.path])
+
+            server.close()
+            assertThrows(GitError.NoConnection::class.java) { publisher.fetch(listOf(site.images[1].path)) }
+            assertTrue(dir.listFiles()!!.none { it.name.startsWith("side-") })
+            assertArrayEquals(img.content, publisher.read(img.path))
+        }
+    }
+
+    @Test fun downloadedStreamingBlobCanBeReadOffline() {
+        val dir = tmp.newFolder()
+        val img = site.images.first()
+        val defaults = WindowCacheConfig()
+        WindowCacheConfig().apply { streamFileThreshold = 32 * 1024 }.install()
+        try {
+            synced(dir).use { publisher ->
+                assertArrayEquals(img.content, publisher.fetch(listOf(img.path))[img.path])
+            }
+            repo(dir).use { db -> assertTrue(db.open(ObjectId.fromString(img.blobId)).isLarge) }
+            server.close()
+            Publishers.open(dir, remote(), trustAll).use { publisher ->
+                assertArrayEquals(img.content, publisher.read(img.path))
+                assertArrayEquals(img.content, publisher.fetch(listOf(img.path))[img.path])
+            }
+        } finally {
+            defaults.install()
+        }
+    }
+
+    @Test fun invalidUnicodePathsAreRejectedBeforePublish() {
+        val valid = "notes/🌱.md"
+        val invalid = "notes/" + Char.MIN_HIGH_SURROGATE + ".md"
+        val question = "notes/?.md"
+        server.commitDirect("site", question, post(1))
+        synced().use { publisher ->
+            assertNull(publisher.read(invalid))
+            assertTrue(publisher.fetch(listOf(invalid)).isEmpty())
+            for (c in listOf(change("invalid write", mapOf(invalid to post(2))),
+                    change("invalid delete", emptyMap(), deletes = setOf(invalid)),
+                    change("invalid expectation", mapOf(valid to post(2)), expect = mapOf(invalid to null)))) {
+                assertThrows(IllegalArgumentException::class.java) { publisher.publish(listOf(c), author) }
+            }
+            assertEquals(0, server.pushSessions)
+            assertTrue(publisher.publish(listOf(change("valid name", mapOf(valid to post(2)))), author) is PublishResult.Done)
+            assertArrayEquals(post(1), publisher.read(question))
+            assertArrayEquals(post(2), publisher.read(valid))
+        }
+    }
+
+    @Test fun retryAfterAcceptedPushRepairsLockedLocalTrackingRef() {
+        val dir = tmp.newFolder()
+        val path = "notes/retry.md"
+        val batch = listOf(change("write", mapOf(path to post(1)), expect = mapOf(path to null)),
+            change("edit", mapOf(path to post(2)), expect = mapOf(path to Publishers.blobId(post(1)))))
+        synced(dir).use { publisher ->
+            val before = server.reflogCount("site")
+            val lock = File(dir, "refs/remotes/origin/main.lock")
+            assertTrue(lock.createNewFile())
+            try {
+                assertThrows(GitError.Unexpected::class.java) { publisher.publish(batch, author) }
+            } finally {
+                assertTrue(lock.delete())
+            }
+            val accepted = server.git("site", "rev-parse", "main")
+            assertEquals(before + 1, server.reflogCount("site"))
+            assertNull(publisher.read(path))
+            val recovered = publisher.publish(batch, author) as PublishResult.Done
+            assertEquals(accepted, recovered.tip)
+            assertEquals(listOf(server.git("site", "rev-parse", "main^"), accepted), recovered.commits)
+            assertEquals(1, recovered.pushes)
+            assertEquals(2, server.pushSessions)
+            assertEquals(before + 1, server.reflogCount("site"))
+            assertArrayEquals(post(2), publisher.read(path))
+        }
+    }
+
     @Test fun publishMakesOneCommitPerChangeAndOnePush() {
         val before = server.reflogCount("site")
         val img = image(1); val imgPath = "public/media/new/a.webp"
@@ -55,7 +138,10 @@ class JGitPublisherWriteTest(transport: String) : JGitPublisherTestBase(transpor
 
     @Test fun publishNeverNeedsTheAbsentBlobs() {
         val dir = tmp.newFolder()
-        synced(dir).use { it.publish(listOf(change("post: New 1", mapOf("src/content/post/new-1.md" to post(1)))), author) }
+        val newPath = "src/content/post/new-1.md"
+        val result = synced(dir).use { it.publish(listOf(change("post: New 1", mapOf(newPath to post(1)))), author) } as PublishResult.Done
+        assertEquals(result.tip, server.git("site", "rev-parse", "main"))
+        assertArrayEquals(post(1), serverBlob(newPath))
         repo(dir).use { db -> site.images.forEach { assertFalse(db.objectDatabase.has(ObjectId.fromString(it.blobId))) } }
         site.images.forEach { assertArrayEquals(it.content, serverBlob(it.path)) }
         server.git("site", "fsck", "--full")
@@ -77,6 +163,21 @@ class JGitPublisherWriteTest(transport: String) : JGitPublisherTestBase(transpor
         assertEquals(tip, server.git("site", "rev-parse", "main")); assertEquals(sessions, server.pushSessions)
     }
 
+    @Test fun replacingAnExecutableRetainsItsMode() {
+        val path = "README.md"
+        val entries = server.git("site", "ls-tree", "main").lines().map { entry ->
+            if (entry.endsWith("\t$path")) "100755" + entry.substringAfter("100644") else entry
+        }
+        val tree = GitProcess.run(site.dir, "mktree", stdin = entries.joinToString("\n", postfix = "\n").toByteArray())
+            .decodeToString().trim()
+        val base = server.git("site", "commit-tree", tree, "-p", "main", "-m", "executable fixture")
+        server.git("site", "update-ref", "refs/heads/main", base)
+        synced().use { publisher ->
+            val result = publisher.publish(listOf(change("edit executable", mapOf(path to post(2)))), author) as PublishResult.Done
+            assertEquals("100755 blob ${Publishers.blobId(post(2))}\t$path", server.git("site", "ls-tree", result.tip, path))
+        }
+    }
+
     @Test fun submoduleLinkSurvivesAPublish() {
         val sub = SiteRepoBuilder.build(server.root, "withsub", withSubmodule = true)
         val linkBefore = server.git("withsub", "ls-tree", "main", SiteRepoBuilder.GITLINK_PATH)
@@ -86,7 +187,10 @@ class JGitPublisherWriteTest(transport: String) : JGitPublisherTestBase(transpor
             val link = SiteRepoBuilder.GITLINK_PATH
             assertEquals(PublishResult.Stale(0, link, SiteRepoBuilder.GITLINK_ID), it.publish(listOf(change("x", mapOf("$link/x.md" to post(3)))), author))
             assertEquals(PublishResult.Stale(0, link, SiteRepoBuilder.GITLINK_ID), it.publish(listOf(change("x", emptyMap(), deletes = setOf(link))), author))
-            it.publish(listOf(change("post: New 1", mapOf("src/content/post/new-1.md" to post(1)))), author)
+            val path = "src/content/post/new-1.md"
+            val result = it.publish(listOf(change("post: New 1", mapOf(path to post(1)))), author) as PublishResult.Done
+            assertEquals(result.tip, server.git("withsub", "rev-parse", "main"))
+            assertArrayEquals(post(1), GitProcess.run(sub.dir, "cat-file", "blob", "main:$path"))
         }
         assertEquals(linkBefore, server.git("withsub", "ls-tree", "main", SiteRepoBuilder.GITLINK_PATH))
         assertEquals(modulesBefore, server.git("withsub", "rev-parse", "main:.gitmodules"))
