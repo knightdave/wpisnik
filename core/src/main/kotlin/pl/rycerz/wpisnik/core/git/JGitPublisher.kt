@@ -1,0 +1,482 @@
+package pl.rycerz.wpisnik.core.git
+
+import org.apache.sshd.common.NamedResource
+import org.apache.sshd.common.config.keys.loader.openssh.OpenSSHKeyPairResourceParser
+import org.eclipse.jgit.api.Git
+import org.eclipse.jgit.errors.MissingObjectException
+import org.eclipse.jgit.errors.NoRemoteRepositoryException
+import org.eclipse.jgit.lib.Config
+import org.eclipse.jgit.lib.Constants
+import org.eclipse.jgit.lib.Ref
+import org.eclipse.jgit.lib.Repository
+import org.eclipse.jgit.revwalk.RevWalk
+import org.eclipse.jgit.storage.file.FileBasedConfig
+import org.eclipse.jgit.storage.file.FileRepositoryBuilder
+import org.eclipse.jgit.transport.FilterSpec
+import org.eclipse.jgit.transport.PacketLineIn
+import org.eclipse.jgit.transport.RefSpec
+import org.eclipse.jgit.transport.SshTransport
+import org.eclipse.jgit.transport.TagOpt
+import org.eclipse.jgit.transport.Transport
+import org.eclipse.jgit.transport.TransportHttp
+import org.eclipse.jgit.transport.URIish
+import org.eclipse.jgit.transport.UsernamePasswordCredentialsProvider
+import org.eclipse.jgit.transport.http.HttpConnection
+import org.eclipse.jgit.transport.http.JDKHttpConnection
+import org.eclipse.jgit.transport.http.JDKHttpConnectionFactory
+import org.eclipse.jgit.transport.sshd.SshdSessionFactory
+import org.eclipse.jgit.treewalk.TreeWalk
+import org.eclipse.jgit.util.FS
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FilterInputStream
+import java.io.IOException
+import java.io.InputStream
+import java.io.SequenceInputStream
+import java.net.HttpURLConnection
+import java.net.MalformedURLException
+import java.net.Proxy
+import java.net.URI
+import java.net.URISyntaxException
+import java.net.URL
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+import java.util.zip.GZIPInputStream
+import kotlin.concurrent.thread
+
+private const val ORIGIN = "origin"
+private const val WPISNIK = "wpisnik"
+private const val TIMEOUT_SECONDS = 30
+private const val HEADS = "refs/heads/"
+private fun trackingRef(branch: String) = "refs/remotes/$ORIGIN/$branch"
+
+internal class JGitPublisher(dir: File, private val remote: RemoteSpec, trust: HostKeyTrust) : Publisher {
+    private val uri = checkedRemote(remote)
+    private val db = TrustingKeyDatabase(trust, uri)
+    private val home = File(dir, "home")
+    private val repo: Repository
+    private val ssh: SshdSessionFactory?
+
+    init {
+        val fs = FS.DETECTED.newInstance().setUserHome(home)
+        val existing = checkCacheIdentity(dir, fs, remote)
+        val keyPair = (remote.auth as? Auth.SshKey)?.privateKey?.inputStream()?.use {
+            OpenSSHKeyPairResourceParser.INSTANCE.loadKeyPairs(null, NamedResource.ofName("private key"), null, it).single()
+        }
+        repo = openCache(dir, home, fs, remote, existing)
+        ssh = try {
+            keyPair?.let { sshFactory(home, it, db) }
+        } catch (e: Throwable) {
+            repo.close()
+            throw e
+        }
+    }
+
+    private inner class TransportCall(received: AtomicLong) {
+        val http = if (remote.auth is Auth.Password) RemoteOnlyHttp(remote.url, received) else null
+        val sshSession = ssh?.let { CountingSshFactory(it, received) }
+
+        fun configure(transport: Transport) {
+            transport.timeout = TIMEOUT_SECONDS
+            when (val auth = remote.auth) {
+                is Auth.Password -> {
+                    (transport as TransportHttp).setHttpConnectionFactory(checkNotNull(http))
+                    transport.credentialsProvider = UsernamePasswordCredentialsProvider(auth.user, auth.secret)
+                }
+                is Auth.SshKey -> {
+                    (transport as SshTransport).sshSessionFactory = checkNotNull(sshSession)
+                    transport.credentialsProvider = null
+                }
+            }
+        }
+    }
+
+    private fun <T> transportCall(received: AtomicLong = AtomicLong(), block: (TransportCall) -> T): T {
+        db.rejected = null
+        var call: TransportCall? = null
+        try {
+            call = TransportCall(received)
+            val result = block(call)
+            call.http?.redirectTarget?.let { throw GitError.Redirected(it) }
+            return result
+        } catch (e: Throwable) {
+            if (e !is Exception && e !is LinkageError) throw e
+            throw e.toGitError(db.rejected, call?.http?.redirectTarget)
+        }
+    }
+
+    private fun advertise(received: AtomicLong = AtomicLong()): Map<String, Ref> = transportCall(received) { call ->
+        Transport.open(repo, ORIGIN).use { transport ->
+            call.configure(transport)
+            transport.openFetch().use { it.refsMap.toMap() }
+        }
+    }
+
+    private fun headBranch(refs: Map<String, Ref>): String {
+        val target = refs[Constants.HEAD]?.takeIf { it.isSymbolic }?.leaf?.name
+        if (target == null || !target.startsWith(HEADS) || !Repository.isValidRefName(target)) {
+            throw GitError.Unexpected(IOException("remote HEAD does not name a branch"))
+        }
+        return target.removePrefix(HEADS)
+    }
+
+    private fun fetchTip(branch: String, filtered: Boolean, received: AtomicLong) = transportCall(received) { call ->
+        Git(repo).fetch()
+            .setRemote(ORIGIN)
+            .setTagOpt(TagOpt.NO_TAGS)
+            .setDepth(1)
+            .setRefSpecs(RefSpec("+$HEADS$branch:${trackingRef(branch)}"))
+            .setTransportConfigCallback { transport ->
+                call.configure(transport)
+                if (filtered) transport.filterSpec = FilterSpec.fromFilterLine("blob:limit=102400")
+            }
+            .call()
+    }
+
+    override fun sync(allowFullTip: Boolean, progress: (SyncProgress) -> Unit): SyncResult =
+        sync(allowFullTip, progress, advertisedHead = null)
+
+    private fun sync(allowFullTip: Boolean, progress: (SyncProgress) -> Unit, advertisedHead: String?): SyncResult {
+        return SyncMeter(progress).use { meter ->
+            val branch = storedBranch() ?: remote.branch ?: advertisedHead ?: headBranch(advertise(meter.begin()))
+            val filtered = try {
+                fetchTip(branch, true, meter.begin())
+                true
+            } catch (e: GitError.NoFilter) {
+                if (!allowFullTip) throw e
+                fetchTip(branch, false, meter.begin())
+                false
+            }
+            val tip = repo.exactRef(trackingRef(branch))?.objectId
+                ?: throw GitError.Unexpected(IOException("fetch did not leave a tip"))
+            val config = repo.config
+            val branchChanged = config.storeString(WPISNIK, null, "branch", branch)
+            val consentChanged = config.storeString(WPISNIK, null, "allowFullTip", (!filtered).toString())
+            if (branchChanged || consentChanged) config.save()
+            SyncResult(tip.name(), filtered)
+        }
+    }
+
+    private fun storedBranch(): String? = repo.config.getString(WPISNIK, null, "branch")
+    private fun tip() = storedBranch()?.let { repo.exactRef(trackingRef(it))?.objectId }
+
+    override fun list(prefix: String): List<TreeEntry> {
+        val tip = tip() ?: return emptyList()
+        return RevWalk(repo).use { walk ->
+            TreeWalk(repo).use { tree ->
+                tree.addTree(walk.parseCommit(tip).tree)
+                tree.isRecursive = true
+                buildList {
+                    while (tree.next()) {
+                        val path = tree.pathString
+                        if (path.startsWith(prefix) && tree.rawPath.contentEquals(Constants.encode(path))) {
+                            add(TreeEntry(path, tree.getObjectId(0).name(), tree.getRawMode(0)))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    override fun read(path: String): ByteArray? {
+        // PathFilter trims trailing slashes; do not turn one spelling into another entry.
+        if (path.isEmpty() || path.endsWith('/')) return null
+        val tip = tip() ?: return null
+        return try {
+            RevWalk(repo).use { walk ->
+                TreeWalk.forPath(repo, path, walk.parseCommit(tip).tree)?.use { entry ->
+                    if (entry.getFileMode(0).objectType != Constants.OBJ_BLOB) null
+                    else repo.open(entry.getObjectId(0), Constants.OBJ_BLOB).bytes
+                }
+            }
+        } catch (_: MissingObjectException) {
+            throw GitError.NotLocal(path)
+        }
+    }
+
+    override fun check(): CheckResult {
+        val refs = advertise()
+        val head = headBranch(refs)
+        val branches = refs.keys.filter { it.startsWith(HEADS) }.map { it.removePrefix(HEADS) }.sorted()
+        val filterSupported = try {
+            sync(allowFullTip = false, progress = {}, advertisedHead = head)
+            true
+        } catch (_: GitError.NoFilter) {
+            false
+        }
+        return CheckResult(head, branches, canPush = canPush(), filterSupported = filterSupported)
+    }
+
+    private fun canPush(): Boolean = transportCall { call ->
+        try {
+            if (call.http != null) {
+                Transport.open(repo, ORIGIN).use { transport ->
+                    call.configure(transport)
+                    transport.openPush().close()
+                }
+                true
+            } else {
+                when (val probe = probeReceivePack(checkNotNull(call.sshSession), uri, repo.fs, TIMEOUT_SECONDS)) {
+                    ReceiveProbe.Advertised -> true
+                    is ReceiveProbe.Ended -> {
+                        if (probe.reason != "timeout" && probe.stdoutBytes == 0L && probe.exit != null && probe.exit != 0 &&
+                            WRITE_DENIALS.any { it.containsMatchIn(probe.stderr) }
+                        ) false
+                        else throw GitError.Unexpected(IOException(
+                            "receive-pack probe: ${probe.reason} exit=${probe.exit}", IOException(probe.stderr),
+                        ))
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            when {
+                call.http?.redirectTarget != null -> throw e
+                call.http?.receiveAdvertisementStatus == HttpURLConnection.HTTP_FORBIDDEN -> false
+                e.causeChain().any { it is NoRemoteRepositoryException } -> throw GitError.Unexpected(e)
+                else -> throw e
+            }
+        }
+    }
+
+    override fun fetch(paths: List<String>): Map<String, ByteArray> = throw NotImplementedError()
+    override fun publish(changes: List<Change>, author: Identity): PublishResult = throw NotImplementedError()
+
+    override fun close() {
+        try {
+            ssh?.close()
+        } finally {
+            repo.close()
+        }
+    }
+}
+
+private val WRITE_DENIALS = listOf(
+    Regex("(?m)^FATAL: W( \\S+)+ DENIED by "),
+    Regex("(?i)has been marked as read only"),
+    Regex("(?i)not allowed to push"),
+    Regex("(?i)permission denied for writing"),
+)
+
+private fun checkedRemote(remote: RemoteSpec): URIish {
+    IsolatedSystemReader.install()
+    require(remote.branch == null || Repository.isValidRefName(HEADS + remote.branch)) { "invalid explicit branch" }
+    val ssh = remote.url.startsWith("ssh://")
+    if (ssh) require(remote.auth is Auth.SshKey) { "SSH requires a key" }
+    else {
+        require((remote.url.startsWith("http://") || remote.url.startsWith("https://")) && remote.auth is Auth.Password) {
+            "HTTP(S) requires a password; other schemes are not supported"
+        }
+        val parsed = try { URI(remote.url) } catch (_: URISyntaxException) {
+            throw IllegalArgumentException("invalid HTTP(S) URL")
+        }
+        require(parsed.host != null && parsed.rawUserInfo == null && parsed.rawQuery == null && parsed.rawFragment == null) {
+            "HTTP(S) URL must identify a host without credentials, query or fragment"
+        }
+    }
+    val uri = try { URIish(remote.url) } catch (_: URISyntaxException) {
+        throw IllegalArgumentException("invalid remote URL")
+    }
+    require(uri.pass == null && (ssh || uri.user == null)) { "credentials are not allowed in the remote URL" }
+    require(uri.host != null) { "missing remote host" }
+    return uri
+}
+
+private fun checkCacheIdentity(dir: File, fs: FS, remote: RemoteSpec): Boolean {
+    val file = File(dir, "config")
+    if (file.exists()) {
+        val config = FileBasedConfig(file, fs).apply { load() }
+        val urls = config.getStringList("remote", ORIGIN, "url")
+        val branches = config.getStringList(WPISNIK, null, "requestedBranch")
+        // JGit reloads a present empty value as null. The list still has that entry.
+        if (!urls.contentEquals(arrayOf(remote.url)) || branches.size != 1 || branches[0].orEmpty() != remote.branch.orEmpty()) {
+            throw IllegalStateException("the directory holds the cache of another remote or branch")
+        }
+        return true
+    }
+    if (dir.exists()) {
+        check(dir.listFiles()?.all { it.name == "home" && it.isDirectory } == true) { "the directory holds an unfinished cache" }
+    }
+    return false
+}
+
+private fun openCache(dir: File, home: File, fs: FS, remote: RemoteSpec, exists: Boolean): Repository {
+    val dotSsh = File(home, ".ssh")
+    if (!dotSsh.mkdirs() && !dotSsh.isDirectory) throw IOException("could not create the cache's SSH directory")
+    val repo = FileRepositoryBuilder().setGitDir(dir).setBare().setFS(fs).build()
+    try {
+        if (!exists) repo.create(true)
+        val config = repo.config
+        var changed = false
+        fun set(section: String, subsection: String?, key: String, value: String) {
+            if (config.storeString(section, subsection, key, value)) changed = true
+        }
+        set("fetch", null, "autoGC", "false")
+        set("gc", null, "auto", "0")
+        set("gc", null, "autoPackLimit", "0")
+        set("gc", null, "autoDetach", "false")
+        set("http", null, "followRedirects", "false")
+        if (!exists) {
+            set("remote", ORIGIN, "url", remote.url)
+            set(WPISNIK, null, "requestedBranch", remote.branch.orEmpty())
+        }
+        if (changed) config.save()
+        return repo
+    } catch (e: Throwable) {
+        repo.close()
+        throw e
+    }
+}
+
+private fun Config.storeString(section: String, subsection: String?, key: String, value: String): Boolean {
+    if (getString(section, subsection, key) == value) return false
+    setString(section, subsection, key, value)
+    return true
+}
+
+/** A transport gets its own byte counter; sampling includes finished and current transports. */
+private class SyncMeter(private val progress: (SyncProgress) -> Unit) : AutoCloseable {
+    private var finished = 0L
+    private var current = AtomicLong()
+    private val stopped = CountDownLatch(1)
+    private var reportFailure: Throwable? = null // Only read after joining the reporter.
+    private val reporter: Thread
+
+    init {
+        progress(SyncProgress(0))
+        reporter = thread(isDaemon = true, name = "wpisnik-sync-progress") {
+            try {
+                var last = 0L
+                while (!stopped.await(250, TimeUnit.MILLISECONDS)) {
+                    val count = received()
+                    if (last != count) {
+                        progress(SyncProgress(count))
+                        last = count
+                    }
+                }
+            } catch (e: Throwable) {
+                reportFailure = e
+            }
+        }
+    }
+
+    @Synchronized fun begin(): AtomicLong {
+        finished += current.get()
+        current = AtomicLong()
+        return current
+    }
+
+    @Synchronized private fun received() = finished + current.get()
+
+    override fun close() {
+        stopped.countDown()
+        var interrupted = false
+        try {
+            while (reporter.isAlive) {
+                try { reporter.join() } catch (_: InterruptedException) { interrupted = true }
+            }
+            progress(SyncProgress(received()))
+            reportFailure?.let { throw it }
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt()
+        }
+    }
+}
+
+internal class NotSmartHttp : IOException("remote did not speak smart Git HTTP")
+internal class OtherOriginRefused : IOException("HTTP connection outside the configured remote origin")
+
+internal class RemoteOnlyHttp(remoteUrl: String, private val received: AtomicLong) : JDKHttpConnectionFactory() {
+    private val origin = URL(remoteUrl)
+    private val advertPath = origin.path.let { if (it.endsWith('/')) it else "$it/" } + "info/refs"
+    @Volatile var redirectTarget: String? = null
+        private set
+    @Volatile var receiveAdvertisementStatus: Int? = null
+        private set
+
+    override fun create(url: URL): HttpConnection = Watched(sameOrigin(url))
+    override fun create(url: URL, proxy: Proxy?): HttpConnection = Watched(sameOrigin(url), proxy)
+
+    private fun sameOrigin(url: URL): URL {
+        if (!origin.protocol.equals(url.protocol, ignoreCase = true) || !origin.host.equals(url.host, ignoreCase = true) ||
+            origin.effectivePort() != url.effectivePort()
+        ) throw OtherOriginRefused()
+        redirectTarget?.let { throw GitError.Redirected(it) }
+        return url
+    }
+
+    private inner class Watched : JDKHttpConnection {
+        constructor(url: URL) : super(url) { setInstanceFollowRedirects(false) }
+        constructor(url: URL, proxy: Proxy?) : super(url, proxy) { setInstanceFollowRedirects(false) }
+
+        private fun advertisementService(): String? {
+            if (requestMethod != "GET") return null
+            if (getURL().path != advertPath) throw NotSmartHttp()
+            return when (getURL().query) {
+                "service=git-upload-pack" -> "git-upload-pack"
+                "service=git-receive-pack" -> "git-receive-pack"
+                else -> throw NotSmartHttp()
+            }
+        }
+
+        override fun getResponseCode(): Int {
+            val service = advertisementService()
+            val code = super.getResponseCode()
+            if (code in 300..399 && redirectTarget == null) {
+                val location = getHeaderField("Location")
+                redirectTarget = try { URL(getURL(), location.orEmpty()).toExternalForm() }
+                catch (_: MalformedURLException) { location ?: getURL().toExternalForm() }
+            }
+            if (service == "git-receive-pack") receiveAdvertisementStatus = code
+            return code
+        }
+
+        override fun getInputStream(): InputStream {
+            val service = advertisementService()
+            val advertised = service != null && getResponseCode() == HttpURLConnection.HTTP_OK
+            if (advertised && contentType != "application/x-$service-advertisement") throw NotSmartHttp()
+            val input = super.getInputStream()
+            val body = if (advertised && service == "git-receive-pack") {
+                replayValidReceiveAdvertisement(input, getHeaderField("Content-Encoding"))
+            } else input
+            return CountingInput(body, received)
+        }
+
+        override fun getHeaderFields(): Map<String?, List<String>> = super.getHeaderFields().mapValues { (name, values) ->
+            if (name.equals("WWW-Authenticate", ignoreCase = true)) {
+                values.filterNot { it.substringBefore(' ').equals("Negotiate", ignoreCase = true) }
+            } else values
+        }
+    }
+}
+
+private fun URL.effectivePort() = if (port == -1) defaultPort else port
+
+private fun replayValidReceiveAdvertisement(raw: InputStream, encoding: String?): InputStream {
+    val copy = ByteArrayOutputStream()
+    // Bound the replay buffer as well as decoded packets (including the service header).
+    val copying = object : FilterInputStream(AdvertisementInput(raw, 3 * MAX_ADVERTISEMENT)) {
+        override fun read(): Int = super.read().also { if (it >= 0) copy.write(it) }
+        override fun read(b: ByteArray, off: Int, len: Int): Int =
+            super.read(b, off, len).also { if (it > 0) copy.write(b, off, it) }
+        override fun close() = Unit // GZIPInputStream owns its inflater, not the stream we will replay.
+    }
+    fun inspect(decoded: InputStream): String? {
+        val header = PacketLineIn(AdvertisementInput(decoded, MAX_ADVERTISEMENT))
+        if (header.readString() != "# service=git-receive-pack") return "malformed"
+        while (!PacketLineIn.isEnd(header.readString())) {
+            // Same service header handling as JGit: ignore the remaining header packets.
+        }
+        return validateReceiveAdvertisement(decoded)
+    }
+    try {
+        val reason = packetValidation {
+            if (encoding == "gzip" || encoding == "x-gzip") GZIPInputStream(copying).use(::inspect) else inspect(copying)
+        }
+        if (reason != null) throw IOException("receive-pack advertisement: $reason")
+        return SequenceInputStream(copy.toByteArray().inputStream(), raw)
+    } catch (e: Throwable) {
+        try { raw.close() } catch (closeError: IOException) { e.addSuppressed(closeError) }
+        throw e
+    }
+}

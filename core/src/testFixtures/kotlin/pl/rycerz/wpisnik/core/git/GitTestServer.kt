@@ -528,8 +528,15 @@ class GitTestServer @JvmOverloads constructor(
             val match = SSH_COMMAND.matchEntire(command) ?: return 127
             val (service, name) = match.destructured
             if (".." in name) return 127
-            val dir = repoDir(name) ?: return 127
             val access = channel.session.getAttribute(keys) ?: return 127
+            val dir = repoDir(name) ?: run {
+                // A valid upload-pack command against an absent repo has a distinct Git diagnostic.
+                if (service == UPLOAD && Files.notExists(realRoot.resolve("${name}.git"), NOFOLLOW_LINKS)) {
+                    error.write("fatal: '/${name}.git' does not appear to be a git repository\n".toByteArray())
+                    return 128
+                }
+                return 127
+            }
             if (service == RECEIVE) {
                 val attempt = sessions.incrementAndGet()
                 if (access == Access.READ) {
