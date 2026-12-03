@@ -34,7 +34,7 @@ class CheckLog(private val sink: (String) -> Unit) {
 
         // Render Java's stack trace format by throwable, so a long outer trace cannot hide a cause.
         fun render(error: Throwable, enclosing: Array<StackTraceElement>, indent: String, caption: String) {
-            val header = error.traceHeader()
+            val header = error.toString()
             if (!seen.add(error)) {
                 trace("$indent$caption[CIRCULAR REFERENCE: $header]")
                 return

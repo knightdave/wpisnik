@@ -110,7 +110,13 @@ object DeviceChecks {
                 val firstPost = "${POST_DIR}post-01.md"
                 title(frontMatter(pub, firstPost), "01", firstPost)
                 val paths = images(pub)
-                seen(paths.isNotEmpty()) { "no image in the synced tree" }
+                seen(paths.size == 3 && paths.toSet().size == 3) { "expected three distinct fixture images, saw $paths" }
+                for (path in paths) {
+                    val hash = path.substringAfterLast('/').removeSuffix(".webp")
+                    seen(hash.length == 64 && hash.all { it in HEX } && path == mediaPath(hash)) {
+                        "unexpected fixture image path $path"
+                    }
+                }
                 paths.forEach { path -> expect<GitError.NotLocal> { pub.read(path) } }
                 "$tls; writable filtered tip ${sync.tip}, ${paths.size} images not local"
             }
@@ -164,7 +170,7 @@ object DeviceChecks {
             val post = markdown("Gate SSH publish")
             val image = ByteArray(300_000).also(Random(10)::nextBytes)
             val sha = image.sha256Hex()
-            val imagePath = "$MEDIA_DIR${sha.take(2)}/${sha.substring(2, 4)}/${sha.substring(4, 6)}/$sha.webp"
+            val imagePath = mediaPath(sha)
             val written = ssh(dir(10)).use { pub ->
                 pub.sync()
                 done(pub.publish(listOf(add("Gate SSH publish", mapOf(postPath to post, imagePath to image))), AUTHOR))
@@ -318,6 +324,9 @@ object DeviceChecks {
         seen(lines == listOf(tip)) { "expected one shallow boundary at $tip, saw $lines" }
     }
 
+    private fun mediaPath(sha: String) =
+        "$MEDIA_DIR${sha.take(2)}/${sha.substring(2, 4)}/${sha.substring(4, 6)}/$sha.webp"
+
     private fun images(pub: Publisher): List<String> =
         pub.list(MEDIA_DIR).map { it.path }.filter { it.endsWith(".webp") }.sorted()
 
@@ -327,8 +336,9 @@ object DeviceChecks {
     private fun frontMatter(pub: Publisher, path: String): List<String> {
         val text = checkNotNull(pub.read(path)) { "$path is missing" }.decodeToString()
         seen(text.startsWith("---\n")) { "$path has no opening front matter delimiter" }
-        val end = text.indexOf("\n---\n", startIndex = 4)
+        val end = text.indexOf("\n---\n", startIndex = 3)
         seen(end >= 0) { "$path has no closing front matter delimiter" }
+        if (end == 3) return emptyList()
         return text.substring(4, end).split('\n')
     }
 
