@@ -115,29 +115,37 @@ private object GateProcess {
     }
 }
 
-private class GateVmListener(private val log: CheckLog) : AutoCloseable {
-    private val previousPolicy = StrictMode.getVmPolicy()
+internal class GateVmListener(
+    private val log: CheckLog,
+    private val restorePolicy: () -> Unit,
+) : AutoCloseable, Executor {
     private val executor = Executors.newSingleThreadExecutor()
     private val callbackFailure = AtomicReference<Throwable?>()
+    @Volatile private var drainAborted = false
     val nonSdk = AtomicInteger()
 
-    fun install() {
-        val ingress = Executor { callback ->
-            synchronized(executor) {
-                // A StrictMode call already in flight can hold the old executor after restore.
-                if (!executor.isShutdown) executor.execute {
-                    try {
-                        callback.run()
-                    } catch (failure: Throwable) {
-                        // Report via the phase worker so DONE cannot race a listener crash.
-                        callbackFailure.compareAndSet(null, failure)
-                    }
+    override fun execute(callback: Runnable) {
+        synchronized(executor) {
+            // A StrictMode call already in flight can hold the old executor after restore.
+            if (!executor.isShutdown) executor.execute {
+                try {
+                    callback.run()
+                } catch (failure: Throwable) {
+                    // Report via the phase worker so DONE cannot race a listener crash.
+                    callbackFailure.compareAndSet(null, failure)
+                } finally {
+                    // A callback that survives a timed-out or interrupted close can still
+                    // write the framework's saved policy when its runnable finally exits.
+                    if (drainAborted) restorePolicy()
                 }
             }
         }
+    }
+
+    fun install() {
         StrictMode.setVmPolicy(StrictMode.VmPolicy.Builder()
             .detectNonSdkApiUsage()
-            .penaltyListener(ingress) { violation ->
+            .penaltyListener(this) { violation ->
                 nonSdk.incrementAndGet()
                 log.line("WPISNIK-NONSDK ${violation.message.orEmpty()}")
             }
@@ -149,7 +157,7 @@ private class GateVmListener(private val log: CheckLog) : AutoCloseable {
         if (executor.isShutdown) return
         try {
             try {
-                StrictMode.setVmPolicy(previousPolicy)
+                restorePolicy()
             } finally {
                 synchronized(executor) { executor.shutdown() }
             }
@@ -158,7 +166,13 @@ private class GateVmListener(private val log: CheckLog) : AutoCloseable {
             check(executor.awaitTermination(10, SECONDS)) { "StrictMode listener did not drain" }
             callbackFailure.get()?.let { throw it }
         } finally {
-            if (!executor.isTerminated) executor.shutdownNow()
+            if (!executor.isTerminated) {
+                drainAborted = true
+                executor.shutdownNow()
+            }
+            // The framework's runnable restores the policy it captured on entry.
+            // Reinstall the baseline after the drain, including after a callback failure.
+            restorePolicy()
         }
     }
 }
@@ -170,7 +184,8 @@ private class GateWorker(private val filesDir: File) {
         val log = CheckLog(GateProcess.lifecycle::line)
         log.line("WPISNIK-START $phase pid=${Process.myPid()} nonce=$nonce")
         System.setProperty("user.home", File(filesDir, "home").apply { mkdirs() }.path)
-        val completed = GateVmListener(log).use { listener ->
+        val previousPolicy = StrictMode.getVmPolicy()
+        val completed = GateVmListener(log) { StrictMode.setVmPolicy(previousPolicy) }.use { listener ->
             listener.install()
             when (phase) {
                 "keygen" -> {
@@ -201,15 +216,7 @@ private class GateWorker(private val filesDir: File) {
     private fun runGate(launch: Intent, log: CheckLog, nonSdk: AtomicInteger, drainListener: () -> Unit): Boolean {
         val config = try {
             readConfig(Build.HARDWARE in setOf("ranchu", "goldfish"), launch.getIntExtra("posts", 0), launch::getStringExtra)
-                .also {
-                    try {
-                        Tls.useOnly(checkNotNull(it.caPem))
-                    } catch (_: GeneralSecurityException) {
-                        throw ConfigRefused("could not initialize TLS")
-                    } catch (_: IOException) {
-                        throw ConfigRefused("could not initialize TLS")
-                    }
-                }
+                .also { installRunCa(checkNotNull(it.caPem)) }
         } catch (failure: ConfigRefused) {
             log.line("WPISNIK-CHECK 0 FAIL config: ${failure.message}")
             return false
@@ -240,6 +247,16 @@ private class GateWorker(private val filesDir: File) {
 }
 
 internal class ConfigRefused(reason: String) : Exception(reason)
+
+internal fun installRunCa(caPem: String, install: (String) -> Unit = Tls::useOnly) {
+    try {
+        install(caPem)
+    } catch (_: GeneralSecurityException) {
+        throw ConfigRefused("could not initialize TLS with caPem")
+    } catch (_: IOException) {
+        throw ConfigRefused("could not initialize TLS with caPem")
+    }
+}
 
 internal fun readConfig(onEmulator: Boolean, posts: Int, extra: (String) -> String?): GateConfig {
     val base64 = Base64.getDecoder()
@@ -277,7 +294,9 @@ internal fun readConfig(onEmulator: Boolean, posts: Int, extra: (String) -> Stri
     } catch (_: CertificateException) {
         throw ConfigRefused("invalid certificate in $name")
     }
-    if (parse("caPem", ca) == parse("otherCaPem", otherCa)) throw ConfigRefused("expected distinct certificates")
+    if (parse("caPem", ca) == parse("otherCaPem", otherCa)) {
+        throw ConfigRefused("expected distinct certificates in caPem and otherCaPem")
+    }
     return GateConfig(
         sshUrl = urls.getValue("sshUrl"),
         httpUrl = urls.getValue("httpUrl"),
