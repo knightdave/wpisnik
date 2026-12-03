@@ -1404,7 +1404,7 @@ absent_path() { [[ ! -e $1 && ! -L $1 ]] || fail_case "unexpected path: ${1##*/}
 export_cases() {
     local OUT S password64 secret rc dst private
     # shellcheck disable=SC2034 # Consumed by evidence_files in the sourced library.
-    local -a EVIDENCE=('*-debug-*.txt' '.tag-*' '.owned' '.measured' 'subdir/*')
+    local -a EVIDENCE=('*-debug-*.txt' '.tag-*' '.owned' '.measured' '.step-fields' 'subdir/*')
     local HTTP_PASSWORD_FILE PP_KEY
     evidence_case redaction
     write_fixture_env "$S" 18700 18701
@@ -1428,10 +1428,12 @@ export_cases() {
     done
 
     evidence_case export-missing
+    write_fixture_env "$S" 18700 18701
     : >"$OUT/good.txt"
     expect_result export-missing 2 'HARNESS_ERROR export' export_evidence "$OUT/export" "$OUT/good.txt" "$OUT/missing"
     absent_path "$OUT/export"
     evidence_case export-link
+    write_fixture_env "$S" 18700 18701
     : >"$OUT/good.txt"
     ln -s good.txt "$OUT/link.txt"
     expect_result export-link 2 'HARNESS_ERROR export' export_evidence "$OUT/export" "$OUT/good.txt" "$OUT/link.txt"
@@ -1444,14 +1446,15 @@ export_cases() {
     expect_result export-collision-untouched 0 'other export' grep . "$OUT/export/owner"
 
     evidence_case evidence-list
-    touch -- "$OUT/"{provenance.txt,newest-debug-run1.txt,.owned,.measured,other.txt,.tag-keygen1.txt,.tag-keygen1.final.txt}
+    write_fixture_env "$S" 18700 18701
+    touch -- "$OUT/"{provenance.txt,newest-debug-run1.txt,.owned,.measured,.step-fields,other.txt,.tag-keygen1.txt,.tag-keygen1.final.txt}
     mkdir -- "$OUT/subdir"
     touch -- "$OUT/subdir/newest-debug-nested.txt"
     ln -s newest-debug-run1.txt "$OUT/newest-debug-x.txt"
     local listed
     listed=$(evidence_files) || fail_case evidence-list-status
     [[ $listed == "$OUT/provenance.txt"$'\n'"$OUT/newest-debug-run1.txt" ]] || fail_case evidence-list-contents
-    for private in .tag-keygen1.txt .tag-keygen1.final.txt .owned .measured; do
+    for private in .tag-keygen1.txt .tag-keygen1.final.txt .owned .measured .step-fields; do
         expect_result "export-private-$private" 2 'HARNESS_ERROR export' export_evidence "$OUT/export-$private" "$OUT/$private"
         absent_path "$OUT/export-$private"
     done
@@ -1473,8 +1476,38 @@ export_cases() {
     expect_result evidence-early 0 "$OUT/provenance.txt" evidence_files
     # This value is still in the calling shell, but there is no run env here.
     printf 'not a secret of this run: %s\n' "$PP_KEY" >"$OUT/provenance.txt"
-    expect_result export-no-env 0 '' export_evidence "$OUT/export" "$OUT/provenance.txt"
+    S='' expect_result export-no-env 0 '' export_evidence "$OUT/export" "$OUT/provenance.txt"
     cmp -s -- "$OUT/provenance.txt" "$OUT/export/provenance.txt" || fail_case export-no-env-content
+    printf 'synthetic log\n' >"$OUT/status.txt"
+    S='' expect_result manifest-only-before-fixture 2 'HARNESS_ERROR export' export_evidence "$OUT/extra" "$OUT/provenance.txt" "$OUT/status.txt"
+    absent_path "$OUT/extra"
+    unset S
+    expect_result missing-fixture-decision 2 'HARNESS_ERROR export' export_evidence "$OUT/undecided" "$OUT/provenance.txt"
+    absent_path "$OUT/undecided"
+    local fault
+    for fault in missing inaccessible not-directory incomplete; do
+        evidence_case "export-state-$fault"
+        write_fixture_env "$S" 18700 18701
+        printf 'fixture log\n' >"$OUT/status.txt"
+        case $fault in
+            missing) rm -- "$S/env" ;;
+            inaccessible)
+                chmod 000 "$S"
+                if [[ -x $S ]]; then chmod 700 "$S"; continue; fi
+                ;;
+            not-directory) S=$S/env ;;
+            incomplete) printf 'PP_KEY=\n' >"$S/env" ;;
+        esac
+        expect_result "unavailable-state-$fault" 2 'HARNESS_ERROR export' export_evidence "$OUT/export" "$OUT/status.txt"
+        if [[ $fault == inaccessible ]]; then chmod 700 "$S"; fi
+        absent_path "$OUT/export"
+    done
+    for fault in missing link; do
+        evidence_case "select-provenance-$fault"
+        touch "$OUT/summary.txt"
+        if [[ $fault == link ]]; then ln -s summary.txt "$OUT/provenance.txt"; fi
+        expect_result "select-provenance-$fault" 2 '' evidence_files
+    done
     evidence_case export-empty-secrets
     printf '%s\n' HTTP_PASSWORD_FILE= PP_KEY= >"$S/env"
     printf 'synthetic\n' >"$OUT/provenance.txt"
@@ -1488,7 +1521,7 @@ export_cases() {
     evidence_case export-survivor
     # The required replacement itself contains this synthetic secret.
     printf 'redacted\n' >"$S/password"
-    printf 'HTTP_PASSWORD_FILE=%q\n' "$S/password" >"$S/env"
+    printf 'HTTP_PASSWORD_FILE=%q\nPP_KEY=\n' "$S/password" >"$S/env"
     printf 'redacted\n' >"$OUT/status.txt"
     expect_result export-survivor 2 'HARNESS_ERROR export' export_evidence "$OUT/export" "$OUT/status.txt"
     absent_path "$OUT/export"
@@ -1520,7 +1553,7 @@ write_sums() (
 
 import_cases() {
     local OUT S WPISNIK_EVIDENCE run=20261203-141516-a124 fault src
-    for fault in missing changed collision final-collision; do
+    for fault in missing changed collision final-collision no-provenance private step-fields; do
         evidence_case "import-$fault"
         WPISNIK_EVIDENCE=$OUT/destination
         src=$OUT/source
@@ -1530,6 +1563,10 @@ import_cases() {
         case $fault in
             missing) rm -f -- "$src/provenance.txt" ;;
             changed) printf 'changed\n' >>"$src/provenance.txt" ;;
+            no-provenance) mv -- "$src/provenance.txt" "$src/summary.txt"; write_sums "$src" ;;
+            private) touch "$src/.tag-private.txt"; write_sums "$src" ;;
+            step-fields) touch "$src/.step-fields"; write_sums "$src" ;;
+
             collision)
                 mkdir -- "$WPISNIK_EVIDENCE/.incoming-$run"
                 printf 'other import\n' >"$WPISNIK_EVIDENCE/.incoming-$run/owner"
@@ -1551,6 +1588,28 @@ import_cases() {
             absent_path "$WPISNIK_EVIDENCE/.incoming-$run"
         fi
     done
+    evidence_case import-interrupt
+    WPISNIK_EVIDENCE=$OUT/destination
+    src=$OUT/source
+    mkdir "$src" "$WPISNIK_EVIDENCE"
+    printf 'synthetic\n' >"$src/provenance.txt"
+    write_sums "$src"
+    local rc=0
+    (
+        # Pause at publication: a second caller must still find the reservation.
+        # shellcheck disable=SC2329 # import_evidence calls mv indirectly.
+        mv() {
+            command mv "$@" || return
+            if ! mkdir "$WPISNIK_EVIDENCE/.incoming-$run" 2>/dev/null; then
+                : >"$OUT/reserved-at-publication"
+            fi
+            kill -TERM "$BASHPID"
+        }
+        import_evidence "$src" "$run"
+    ) >/dev/null 2>&1 || rc=$?
+    [[ $rc == 143 && -f $OUT/reserved-at-publication ]] || fail_case import-interrupt-reservation
+    cmp -s -- "$src/provenance.txt" "$WPISNIK_EVIDENCE/$run/provenance.txt" || fail_case import-interrupt-result
+    absent_path "$WPISNIK_EVIDENCE/.incoming-$run"
 }
 
 bundle_cases() {

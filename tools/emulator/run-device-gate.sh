@@ -891,7 +891,7 @@ with open(sys.argv[1], "rb") as source:
 
 _gate_private_evidence() {
     case $1 in
-        .tag-*|.owned|.measured) return 0 ;;
+        .tag-*|.owned|.measured|.step-fields) return 0 ;;
         *) return 1 ;;
     esac
 }
@@ -909,12 +909,20 @@ export_evidence() (
     if [[ $# == 0 ]] || ! mkdir -- "$dst" 2>/dev/null; then _gate_harness export; return; fi
     trap 'find -P "$dst" -depth -delete 2>/dev/null || :' EXIT
     unset HTTP_PASSWORD_FILE PP_KEY
-    if [[ -n ${S-} && ( -e $S/env || -L $S/env ) ]]; then
+    if [[ ! -v S ]]; then _gate_harness export; return; fi
+    if [[ -z $S ]]; then
+        # The driver clears S only for a known pre-fixture or build-host manifest.
+        if [[ $# != 1 || -z ${OUT-} || $1 != "$OUT/provenance.txt" ]]; then _gate_harness export; return; fi
+    else
+        if [[ ! -d $S || -L $S || ! -x $S || ! -f $S/env || -L $S/env ]]; then _gate_harness export; return; fi
         # Task 8 generates this file with printf %q; it is not device input.
         # shellcheck source=/dev/null
-        if ! { source "$S/env"; } >/dev/null 2>&1; then _gate_harness export; return; fi
+        if ! { source "$S/env"; } >/dev/null 2>&1 || [[ ! -v HTTP_PASSWORD_FILE || ! -v PP_KEY ]]; then
+            _gate_harness export
+            return
+        fi
         if [[ -n ${HTTP_PASSWORD_FILE-} ]]; then
-            if ! { [[ -f $HTTP_PASSWORD_FILE ]] && password=$(<"$HTTP_PASSWORD_FILE"); } 2>/dev/null; then
+            if ! { [[ -f $HTTP_PASSWORD_FILE && ! -L $HTTP_PASSWORD_FILE ]] && password=$(<"$HTTP_PASSWORD_FILE"); } 2>/dev/null; then
                 _gate_harness export
                 return
             fi
@@ -961,6 +969,7 @@ evidence_files() (
     local -a files=("$OUT/provenance.txt" "$OUT/summary.txt" "$OUT/status.txt")
     local -a selected=()
     local -A emitted=()
+    [[ -f $OUT/provenance.txt && ! -L $OUT/provenance.txt ]] || return 2
     if [[ -n ${S-} ]]; then files+=("$S/sshd/sshd.log" "$S/http.log"); fi
     unset GLOBIGNORE
     set +f
@@ -1051,26 +1060,28 @@ import_evidence() (
         _gate_harness export
         return
     fi
-    trap 'find -P "$incoming" -depth -delete 2>/dev/null || :' EXIT
+    # Keep the fixed incoming name reserved until the EXIT cleanup. Renaming
+    # only its child prevents another importer from acquiring our cleanup path.
+    trap 'if ! find -P "$incoming" -depth -delete 2>/dev/null; then _gate_harness export; exit 2; fi' EXIT
+    local bundle=$incoming/bundle
+    mkdir -- "$bundle" 2>/dev/null || { _gate_harness export; return; }
     unset GLOBIGNORE
     set +f
     shopt -s nullglob dotglob
     shopt -u failglob
     for entry in "$src"/*; do
-        if [[ ! -f $entry || -L $entry ]] || ! cp -P -- "$entry" "$incoming/" 2>/dev/null; then
+        if _gate_private_evidence "${entry##*/}" || [[ ! -f $entry || -L $entry ]] ||
+            ! cp -P -- "$entry" "$bundle/" 2>/dev/null; then
             _gate_harness export
             return
         fi
     done
-    # Never nest under, or replace, another import's destination. Require mv
-    # to report a collision as failure, without inspecting the staging path
-    # after a successful rename (another caller could already have made it).
-    if ! _gate_evidence_integrity "$incoming" >/dev/null ||
-        ! mv -T --update=none-fail -- "$incoming" "$dest/$run" 2>/dev/null; then
+    if [[ ! -f $bundle/provenance.txt || -L $bundle/provenance.txt ]] ||
+        ! _gate_evidence_integrity "$bundle" >/dev/null ||
+        ! mv -T --update=none-fail -- "$bundle" "$dest/$run" 2>/dev/null; then
         _gate_harness export
         return
     fi
-    trap - EXIT
 )
 
 _gate_bundle_bad() { printf 'BUNDLE BAD %s: %s\n' "$1" "$2"; return 1; }
