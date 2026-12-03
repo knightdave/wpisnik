@@ -377,6 +377,22 @@ class JGitPublisherReadTest(transport: String) : JGitPublisherTestBase(transport
         }
     }
 
+    @Test fun caseVariantAuthFieldsExposeOneChallengeListToJGit() {
+        assumeTrue(transport == "http")
+        val basic = "Basic realm=\"git\", charset=UTF-8"
+        val headers = linkedMapOf<String?, List<String>>(
+            null to listOf("HTTP/1.1 401 Unauthorized"),
+            "WWW-AUTHENTICATE" to listOf("Negotiate"),
+            "X-Request" to listOf("one", "two"),
+            "www-authenticate" to listOf("Negotiate, , ,, $basic"),
+        )
+        val response = mockHttpAdvertisement("git-upload-pack", "text/plain", byteArrayOf().inputStream(), headers = headers)
+        val actual = response.headerFields
+        assertEquals(listOf(listOf(basic)), actual.filterKeys { it.equals("WWW-Authenticate", true) }.values.toList())
+        assertEquals(headers[null], actual[null])
+        assertEquals(headers["X-Request"], actual["X-Request"])
+    }
+
     @Test fun nonSmartHttpClosesTheBodyWithoutCountingItAndKeepsThePrimaryError() {
         assumeTrue(transport == "http")
         val bytes = AtomicLong()
@@ -428,6 +444,7 @@ class JGitPublisherReadTest(transport: String) : JGitPublisherTestBase(transport
 
     private fun mockHttpAdvertisement(
         service: String, contentType: String, body: InputStream, encoding: String? = null, bytes: AtomicLong = AtomicLong(),
+        headers: Map<String?, List<String>> = emptyMap(),
     ): HttpConnection {
         val origin = "http://127.0.0.1/site.git"
         val handler = object : URLStreamHandler() {
@@ -437,6 +454,7 @@ class JGitPublisherReadTest(transport: String) : JGitPublisherTestBase(transport
                 override fun disconnect() = Unit
                 override fun usingProxy() = false
                 override fun getResponseCode() = HTTP_OK
+                override fun getHeaderFields() = headers
                 override fun getContentType() = contentType
                 override fun getHeaderField(name: String) = if (name.equals("Content-Encoding", true)) encoding else null
                 override fun getInputStream() = body
@@ -464,6 +482,29 @@ class JGitPublisherReadTest(transport: String) : JGitPublisherTestBase(transport
             assertArrayEquals(nf.images[0].content, p.read(nf.images[0].path))
             assertTrue(seen.zipWithNext().all { (a, b) -> a <= b }); assertTrue("${seen.last()}", seen.last() >= packBytes(dir) && seen.last() > 800_000)
             repo(dir).use { assertTrue(it.config.getBoolean("wpisnik", "allowFullTip", false)) }
+        }
+    }
+
+    @Test fun retryAfterConfigLockPersistsBranchAndFullTipConsent() {
+        server.git("site", "config", "uploadpack.allowFilter", "false")
+        val dir = tmp.newFolder()
+        Publishers.open(dir, remote(), trustAll).use { publisher ->
+            val lock = File(dir, "config.lock")
+            assertTrue(lock.createNewFile())
+            try {
+                assertThrows(org.eclipse.jgit.errors.LockFailedException::class.java) { publisher.sync(allowFullTip = true) }
+            } finally {
+                assertTrue(lock.delete())
+            }
+            assertEquals(SyncResult(site.tip, filtered = false), publisher.sync(allowFullTip = true))
+        }
+        server.close()
+        repo(dir).use { db ->
+            assertEquals("main", db.config.getString("wpisnik", null, "branch"))
+            assertTrue(db.config.getBoolean("wpisnik", "allowFullTip", false))
+        }
+        Publishers.open(dir, remote(), trustAll).use { publisher ->
+            assertArrayEquals(site.images.first().content, publisher.read(site.images.first().path))
         }
     }
 

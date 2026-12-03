@@ -164,11 +164,21 @@ internal class JGitPublisher(dir: File, private val remote: RemoteSpec, private 
                 if (!allowFullTip) throw e
                 fetchTip(branch, false, meter.begin()) to false
             }
-            val config = repo.config
-            val branchChanged = config.storeString(WPISNIK, null, "branch", branch)
-            val consentChanged = config.storeString(WPISNIK, null, "allowFullTip", (!filtered).toString())
-            if (branchChanged || consentChanged) config.save()
+            saveSyncState(branch, filtered)
             SyncResult(tip.name(), filtered)
+        }
+    }
+
+    @Synchronized
+    private fun saveSyncState(branch: String, filtered: Boolean) {
+        // Stage the two values together. A failed disk write must leave live readers on the last saved state.
+        val next = FileBasedConfig(File(repo.directory, "config"), repo.fs)
+        next.load()
+        val branchChanged = next.storeString(WPISNIK, null, "branch", branch)
+        val consentChanged = next.storeString(WPISNIK, null, "allowFullTip", (!filtered).toString())
+        if (branchChanged || consentChanged) {
+            next.save()
+            repo.config.load()
         }
     }
 
@@ -456,10 +466,19 @@ internal class RemoteOnlyHttp(remoteUrl: String, private val received: AtomicLon
             return CountingInput(body, received)
         }
 
-        override fun getHeaderFields(): Map<String?, List<String>> = super.getHeaderFields().mapValues { (name, values) ->
-            if (name.equals("WWW-Authenticate", ignoreCase = true)) {
-                values.flatMap { it.withoutNegotiateChallenges() }
-            } else values
+        override fun getHeaderFields(): Map<String?, List<String>> {
+            val headers = super.getHeaderFields()
+            return buildMap {
+                val challenges = mutableListOf<String>()
+                for ((name, values) in headers) {
+                    if (name.equals("WWW-Authenticate", ignoreCase = true)) {
+                        values.flatMapTo(challenges) { it.withoutNegotiateChallenges() }
+                    } else {
+                        put(name, values)
+                    }
+                }
+                if (challenges.isNotEmpty()) put("WWW-Authenticate", challenges)
+            }
         }
     }
 }
@@ -480,24 +499,29 @@ private fun String.withoutNegotiateChallenges(): List<String> = buildList {
         if (rest.isEmpty()) add(scheme)
         else if (rest[0] == ' ' || rest[0] == '\t') add("$scheme ${rest.trimStart(' ', '\t')}")
     }
-    for ((i, c) in this@withoutNegotiateChallenges.withIndex()) {
+    val field = this@withoutNegotiateChallenges
+    var i = 0
+    while (i < field.length) {
+        val c = field[i++]
         when {
             escaped -> escaped = false
             quoted && c == '\\' -> escaped = true
             c == '"' -> quoted = !quoted
-            !quoted && c == ',' && !startsAuthParam(i + 1) -> {
-                addChallenge(i)
-                start = i + 1
+            !quoted && c == ',' -> {
+                val end = i - 1
+                while (i < field.length && (field[i] == ',' || field[i] == ' ' || field[i] == '\t')) i++
+                if (!startsAuthParam(i)) {
+                    addChallenge(end)
+                    start = i
+                }
             }
         }
     }
     addChallenge(length)
 }
 
-private fun String.startsAuthParam(afterComma: Int): Boolean {
-    var i = afterComma
-    while (i < length && (this[i] == ' ' || this[i] == '\t' || this[i] == ',')) i++
-    val start = i
+private fun String.startsAuthParam(start: Int): Boolean {
+    var i = start
     while (i < length && this[i].isHttpTokenChar()) i++
     if (i == start) return false
     while (i < length && (this[i] == ' ' || this[i] == '\t')) i++
