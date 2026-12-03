@@ -17,7 +17,11 @@ outcome_exit() {
 # file onto stdin so even a path that looks like an awk option or assignment is data.
 _scan_threadtime() {
     local log=$1 mode=$2 phase=${3-} nonce=${4-} names=${5-}
-    [[ -f $log ]] || return 1
+    if [[ ! -f $log || ! -r $log ]]; then
+        [[ $mode == scan ]] || return 1
+        printf '%s\n' 'HARNESS_ERROR no-log'
+        return
+    fi
     LC_ALL=C WPISNIK_SCAN_NONCE=$nonce awk -v mode="$mode" -v phase="$phase" -v names="$names" '
         function parse_record(line,   fields, body, sep, i) {
             if (!match(line, /^[0-9]{2}-[0-9]{2} [0-9:.]+ +[0-9]+ +[0-9]+ [VDIWEF] /)) return
@@ -159,7 +163,7 @@ _scan_threadtime() {
 pubkey_from_log() {
     local key
     [[ $# == 1 ]] || return 1
-    key=$(_scan_threadtime "$1" pubkey 2>/dev/null) || return 1
+    key=$(_scan_threadtime "$1" pubkey) || return 1
     printf '%s\n' "$key"
 }
 
@@ -174,12 +178,15 @@ scan_log() {
     if [[ -z $names ]]; then
         result='HARNESS_ERROR usage'
     else
-        result=$(_scan_threadtime "$1" scan "$2" "$3" "$names" 2>/dev/null) || result='HARNESS_ERROR no-log'
+        result=$(_scan_threadtime "$1" scan "$2" "$3" "$names") || result='HARNESS_ERROR parser'
     fi
     printf '%s\n' "$result" || return 2
     outcome_exit "$result"
 }
 
-if [[ ${WPISNIK_SCAN_LIB:-0} != 1 ]]; then
-    scan_log "$@"
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    set -euo pipefail
+elif [[ ${WPISNIK_SCAN_LIB:-0} == 1 ]]; then
+    return 0
 fi
+scan_log "$@"
