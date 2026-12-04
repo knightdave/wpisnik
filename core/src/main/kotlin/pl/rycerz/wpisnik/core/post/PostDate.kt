@@ -4,6 +4,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.OffsetDateTime
+import java.time.ZoneOffset
 import java.time.ZoneOffset.UTC
 import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeFormatterBuilder
@@ -74,7 +75,15 @@ object PostDate {
 
     fun format(time: OffsetDateTime, format: String): String {
         val formatter = requireNotNull(formatters[format]) { "Unknown post date format: $format" }
-        val value = if (format == ISO_MILLIS || format == ISO_UTC) time.withOffsetSameInstant(UTC) else time
+        val value = when (format) {
+            ISO_MILLIS, ISO_UTC -> time.withOffsetSameInstant(UTC)
+            ISO_OFFSET, JEKYLL -> {
+                // Both formats can write only whole offset minutes. Keep the instant when rounding the offset.
+                val wholeMinuteOffset = ZoneOffset.ofTotalSeconds(time.offset.totalSeconds / 60 * 60)
+                time.withOffsetSameInstant(wholeMinuteOffset)
+            }
+            else -> time
+        }
         return formatter.format(value)
     }
 }

@@ -66,4 +66,14 @@ class PostDateTest {
             "2024-02-29 12:00:00 Z", "2024-02-29T12:00:00", " 2 Apr 2026",
         )) assertNull(text, p(text))
     }
+
+    @Test fun minuteOffsetFormatsPreserveTheInstantForHistoricalOffsets() {
+        for (offset in listOf("+00:19:32", "-00:19:32", "-00:00:30")) {
+            val time = OffsetDateTime.parse("1900-01-01T00:00:01$offset")
+            for (format in listOf("iso-offset", "ymd-hms-offset")) {
+                assertEquals("$offset $format", PostDate.Parsed(time.toInstant(), format), p(PostDate.format(time, format)))
+            }
+            assertEquals("1900-01-01", PostDate.format(time, "date"))
+        }
+    }
 }
