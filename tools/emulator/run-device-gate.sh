@@ -754,11 +754,12 @@ _gate_passed_pid() {
 
 build_sequence() {
     local build=$1 step result rc=0 worst=0 last_key='' first_key='' last_pid='' key pid after package
-    local last_step label
+    local last_step label between_runs=reset
     local -a steps=(install) fields
     package=$(_gate_app)
     if [[ $build == debug && $HOSTADDR == 10.0.2.2 ]]; then steps+=(protected); fi
-    steps+=(keygen1 run1 compile keygen2 run2)
+    if [[ $build == release ]]; then between_runs=compile; fi
+    steps+=(keygen1 run1 "$between_runs" keygen2 run2)
     for step in "${steps[@]}"; do
         label=$IMAGE-$build-$step
         if ! : >"$OUT/.step-fields"; then
@@ -789,13 +790,13 @@ build_sequence() {
                     fi
                 fi
                 if [[ $step == run2 && $result != 'HARNESS_ERROR '* ]]; then
-                    if ! after=$(compile_speed "$build" 2); then result=$after
+                    if [[ $build == release ]] && ! after=$(compile_speed "$build" 2); then result=$after
                     elif ! _gate_reset; then result='HARNESS_ERROR reset'
                     fi
                 fi
                 ;;
-            compile)
-                if ! result=$(compile_speed "$build" 1); then :
+            compile|reset)
+                if [[ $step == compile ]] && ! result=$(compile_speed "$build" 1); then :
                 elif ! _gate_reset; then result='HARNESS_ERROR reset'
                 else result=PASS
                 fi

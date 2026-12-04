@@ -1302,12 +1302,13 @@ make_build() {
 
 check=13
 fresh_device
+printf 'verify\n' >"$dev/dexopt"
 make_build
 rc=0
 PATH=$t/timeout-bin:$PATH build_sequence debug || rc=$?
 [[ $rc == 0 ]] || fail_case "good-emulator-status-$rc"
 {
-    printf 'newest-debug-%s PASS\n' install protected keygen1 run1 compile keygen2 run2
+    printf 'newest-debug-%s PASS\n' install protected keygen1 run1 reset keygen2 run2
 } | cmp -s -- - "$OUT/summary.txt" || fail_case emulator-summary
 python3 - "$t" "$app" "$probe" <<'PY_SEQUENCE' || fail_case emulator-sequence
 from collections import Counter
@@ -1360,9 +1361,9 @@ expected = [shell('getprop ro.build.version.sdk'), qa, ['absent', app], installs
             shell(f'am start -W -n {probe}/.ProbeActivity --es nonce r1-debug-probe'), qp,
             adb('uninstall', probe), qp, ['absent', probe],
             *phase(0, 'keygen1'), server('authorize', 'ssh-ed25519 YWJjZA=='), *phase(1, 'run1'),
-            shell(f'cmd package compile -m speed -f {app}'), shell(f'dumpsys package {app}'), server('reset'),
+            server('reset'),
             *phase(2, 'keygen2'), server('authorize', 'ssh-ed25519 ZWZnaA=='), *phase(3, 'run2'),
-            shell(f'dumpsys package {app}'), server('reset'), qa, adb('uninstall', app), qa, ['absent', app]]
+            server('reset'), qa, adb('uninstall', app), qa, ['absent', app]]
 sequence = reads('sequence.calls')
 for want in expected:
     index = sequence.index(want)
@@ -1372,11 +1373,10 @@ assert (out / '.measured').read_text().splitlines() == [
     f'INSTALLED_{label}=' + hashlib.sha256(Path(call[-1]).read_bytes()).hexdigest()
     for label, call in zip(('debug', 'probe'), installs)
 ]
-for n in (1, 2):
-    dexopt = (out / f'newest-debug-dexopt-{n}.txt').read_text()
-    assert 'org.example.foreign' not in dexopt
-    assert '[status=speed]' in dexopt
+assert not list(out.glob('newest-debug-dexopt-*.txt'))
 calls = reads('adb.calls')
+assert not any(call[-1].startswith('cmd package compile ') for call in calls)
+assert shell(f'dumpsys package {app}') not in calls
 assert all(len(a) == 4 for a in calls if a[2] == 'shell')
 assert not any('-c' in a or '-r' in a or any('run-as' in x for x in a) for a in calls)
 expected_bounds = []
@@ -1385,8 +1385,6 @@ for call in calls:
     bound = 60
     if call[2] == 'install':
         bound = 180
-    elif call == shell(f'cmd package compile -m speed -f {app}'):
-        bound = 300
     elif call[2:4] == ['logcat', '-v'] and call[-1] == 'WpisnikCheck:I' and 'WpisnikProbe:I' not in call:
         bound = next(phase_bounds)
     expected_bounds.append(('-k', '5', str(bound), 'env', '-u', 'ANDROID_LOG_TAGS', 'adb', *call))
@@ -1410,7 +1408,7 @@ make_build
 rc=0
 HOSTADDR=127.0.0.1 WANT_SDK='' build_sequence debug || rc=$?
 [[ $rc == 0 ]] || fail_case "good-pixel-status-$rc"
-printf 'newest-debug-%s PASS\n' install keygen1 run1 compile keygen2 run2 | cmp -s -- - "$OUT/summary.txt" || fail_case pixel-summary
+printf 'newest-debug-%s PASS\n' install keygen1 run1 reset keygen2 run2 | cmp -s -- - "$OUT/summary.txt" || fail_case pixel-summary
 rc=0
 grep -Eq 'gateprobe|pm grant|ro.build.version.sdk' "$t/adb.calls" || rc=$?
 [[ $rc == 1 ]] || fail_case pixel-probe-grant-or-sdk
@@ -1503,19 +1501,19 @@ count_uninstall wrong-sha 1
 HOSTADDR=127.0.0.1
 for fault in verify wrong-path wrong-isa; do
     fresh_device
-    make_build
+    make_build good release
     printf '%s\n' "$fault" >"$dev/dexopt"
-    build_result "$fault" 'compile HARNESS_ERROR compile-status ' 2
+    build_result "$fault" 'compile HARNESS_ERROR compile-status ' 2 release
 done
 fresh_device
 seed_app
 printf '0\n' >"$dev/$probe"
 printf 'probe-only\n' >"$dev/dexopt"
-expect_result package-compile 0 '' compile_speed debug 1 "$probe"
+expect_result package-compile 0 '' compile_speed release 1 "$probe"
 {
     printf '%s\n' "cmd package compile -m speed -f $probe" "pm path $probe" "dumpsys package $probe"
 } | cmp -s -- - <(grep -E '^(cmd package compile|pm path|dumpsys package)' "$t/adb.calls") || fail_case package-compile-target
-expect_result default-compile 2 'HARNESS_ERROR compile-status *' compile_speed debug 2
+expect_result default-compile 2 'HARNESS_ERROR compile-status *' compile_speed release 2
 
 new_phase good
 : >"$dev/survive-stop"
@@ -1863,7 +1861,7 @@ bundle_cases() {
     local OUT S WPISNIK_EVIDENCE run=20261203-141516-a125 source_sha tree other_tree replacement isolated_tree
     local good source_dir bad build step n label entry hash fault rule img expected
     local -a replacing_git=("${fixture_git[@]:0:${#fixture_git[@]}-4}" git -C "$repo")
-    local -a steps=(debug-install debug-protected debug-keygen1 debug-run1 debug-compile debug-keygen2 debug-run2
+    local -a steps=(debug-install debug-protected debug-keygen1 debug-run1 debug-reset debug-keygen2 debug-run2
         release-install release-keygen1 release-run1 release-compile release-keygen2 release-run2)
     local steps_text="${steps[*]}" labels='debug release probe'
     evidence_case passing-bundle
@@ -1895,6 +1893,7 @@ bundle_cases() {
         for n in 1 2; do
             record 'WPISNIK-DONE 1/1' >"$source_dir/newest-$build-keygen$n.txt"
             record 'WPISNIK-DONE 17/17' >"$source_dir/newest-$build-run$n.txt"
+            [[ $build == release ]] || continue
             printf '%s\n' '  Dexopt state:' '    synthetic:' '      path: /data/app/synthetic/base.apk' \
                 '        x86_64: [status=speed] [reason=cmdline]' '      path: /data/app/synthetic/split.apk' \
                 '        x86_64: [status=verify]' >"$source_dir/newest-$build-dexopt-$n.txt"
@@ -2153,7 +2152,7 @@ other_git=("${fixture_git[@]:0:${#fixture_git[@]}-1}" "$other")
 mkdir -- "$other"
 "${other_git[@]}" init -q --template=
 "${other_git[@]}" -c user.name=Gate -c user.email=gate@example.invalid commit -qm 'Other synthetic checkout' --allow-empty
-driver_steps=(debug-install debug-protected debug-keygen1 debug-run1 debug-compile debug-keygen2 debug-run2
+driver_steps=(debug-install debug-protected debug-keygen1 debug-run1 debug-reset debug-keygen2 debug-run2
     release-install release-keygen1 release-run1 release-compile release-keygen2 release-run2)
 
 driver_case() {
@@ -2345,6 +2344,13 @@ quiet = adb.index([*selected, 'shell', 'setprop log.tag.adbd S'])
 identity = adb.index([*selected, 'shell', 'getprop ro.boot.qemu.avd_name'])
 assert console < identity < quiet < min(i for i, c in enumerate(adb) if c[6:7] == ['install'])
 assert all(c[:6] == selected for c in adb[quiet:]), adb
+compile_call = [*selected, 'shell', 'cmd package compile -m speed -f pl.rycerz.wpisnik.devicetest']
+release_install = next(i for i, c in enumerate(adb) if c[6:7] == ['install'] and c[-1].endswith('/devicetest-release.apk'))
+assert adb.count(compile_call) == 1 and adb.index(compile_call) > release_install
+assert not list(evidence.glob('newest-debug-dexopt-*.txt'))
+for n in (1, 2):
+    dexopt = (evidence / f'newest-release-dexopt-{n}.txt').read_text()
+    assert 'org.example.foreign' not in dexopt and '[status=speed]' in dexopt
 fixed = {'SHA256SUMS', 'provenance.txt', 'summary.txt', 'status.txt', 'release-mapping.txt', 'sshd.log', 'http.log', 'servers-stop.txt', 'servers-stop.err'}
 assert fixed <= {p.name for p in evidence.iterdir()}
 for p in evidence.iterdir():

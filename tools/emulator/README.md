@@ -45,8 +45,10 @@ refs do not affect either mode. The gate never edits the checkout to select a so
    verified transport ID and hold the original listener open through each command. Loss of the server or transport fails
    the run; clients do not start a replacement. It quiets adbd before the first install. The run measures
    the APK bytes that were installed. A separate, unprivileged probe confirms that
-   the check activity rejects unauthorized starts. For both builds it checks key generation and the Git flows,
-   then repeats the checks with a fresh key after ahead-of-time compilation. The log scanner attributes START,
+   the check activity rejects unauthorized starts. Each build runs key generation and the Git checks twice,
+   with a fresh key and a reset repository for the second run. The ordinary debug APK runs both times with
+   debugging enabled. The gate requests full ahead-of-time compilation of the minified release APK between
+   runs and verifies the installed APK's `speed` status before and after the second run. The log scanner attributes START,
    CHECK and DONE records, crashes and linkage and non-SDK diagnostics to the intended phase. No global logcat
    clear or shared device is used.
 5. On exit, including a handled interrupt, stops the emulator, adb and fixture processes it owns, deletes its
@@ -95,7 +97,7 @@ A clean run reports `absent` for the processes, AVD and run directory, `PORTS=cl
 `EVIDENCE <dir>` identifies the imported bundle under `$WPISNIK_EVIDENCE/<run-id>/` (default:
 `<checkout>/build/device-gate/<run-id>/`). It contains `SHA256SUMS`, `provenance.txt` (source, tree, device,
 artifact and installed hashes, outcome and cleanup facts), and, when available, `summary.txt`, `status.txt`,
-`sshd.log`, `http.log`, `release-mapping.txt` and per-build phase and dexopt logs.
+`sshd.log`, `http.log`, `release-mapping.txt`, phase logs for each build and both release dexopt reports.
 The bundle also includes `servers-stop.txt` and `servers-stop.err` when the fixture was stopped.
 A final `STOPPED fixture` line means the fixture processes and listeners were checked with limited
 visibility into unrelated processes. The accompanying diagnostic records that scope. A failed run can have only
