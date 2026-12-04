@@ -15,11 +15,21 @@ export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t
 unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GH_DEBUG GH_HOST GH_REPO GIT_NO_REPLACE_OBJECTS
 export GH_CONFIG_DIR="$t/gh-config" TMPDIR="$t/tmp"
 mkdir "$HOME" "$GH_CONFIG_DIR" "$TMPDIR" "$t/bin"
+ln -s -- "$REAL_GIT" "$t/real-git"
 export PATH="$t/bin:$PATH"
 
 cat >"$t/bin/git" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ $* == 'ls-remote https://github.com/knightdave/wpisnik.git' ]]; then
+    root=$(cd "$(dirname "$0")/.." && pwd)
+    printf 'isolated HTTPS\n' >>"$root/git.calls"
+    [[ -z ${GIT_CONFIG_COUNT+x} && -z ${GIT_SSL_NO_VERIFY+x} && -z ${HTTPS_PROXY+x} &&
+       -z ${GIT_DIR+x} && ${GIT_CONFIG_NOSYSTEM-} == 1 && ${GIT_ALLOW_PROTOCOL-} == https ]]
+    [[ -n ${GIT_CEILING_DIRECTORIES-} && $HOME == "$PWD" ]]
+    [[ $("$root/real-git" config --get-urlmatch http.followRedirects https://github.com/knightdave/wpisnik.git) == false ]]
+    exec cat "$root/refs"
+fi
 if [[ ${1-} == ls-remote ]]; then
     [[ $# == 2 && $2 == origin ]]
     printf '%s\n' 'ls-remote origin' >>"$T/git.calls"
@@ -209,6 +219,31 @@ GIT_CONFIG=/dev/null secrets 'a caller-selected config cannot hide a local trans
 check '  remote refs were not requested with the inherited selector' "$(wc -l <"$t/git.calls")" 0
 check '  refusal identifies the transport configuration' "$(cat "$t/err")" \
     'first-publish: custom or unreadable origin transport configuration; nothing changed'
+existing_case() {
+    new_case
+    repo_replace '4242' '1482242671'
+    main_refs
+}
+existing_secrets() { run "$1" "$2" "$3" secrets "$S" 1482242671 "$t/sign" "$t/ledger"; }
+
+existing_case
+parent=$S
+git commit -qm reviewed --allow-empty
+S=$(git rev-parse HEAD); printf '%s\n' "$S" >"$t/commit"
+sed -i "s/$parent/$S/" "$t/ledger"
+main_refs; printf '%s\trefs/heads/m1/reviewed\n%s\trefs/pull/17/head\n' "$parent" "$S" >>"$t/refs"
+GIT_SSL_NO_VERIFY=true HTTPS_PROXY=https://example.invalid existing_secrets 'reviewed branch and PR ancestors admitted with isolated HTTPS' 0 4
+check '  isolated ref advertisement used' "$(cat "$t/git.calls")" 'isolated HTTPS'
+existing_case; : >"$t/refs"; existing_secrets 'existing repository must advertise its main commit' 1 0
+existing_case; git commit --allow-empty -qm unpublished
+printf '%s\trefs/heads/topic\n' "$(git rev-parse HEAD)" >>"$t/refs"
+existing_secrets 'branch outside the audited history is refused' 1 0
+existing_case; printf '%s\trefs/pull/17/merge\n' "$S" >>"$t/refs"
+existing_secrets 'unaccounted pull refs refused on adoption' 1 0
+existing_case; printf '%s\trefs/heads/tree\n' "$(git rev-parse 'HEAD^{tree}')" >>"$t/refs"
+existing_secrets 'non-commit branch targets refused on adoption' 1 0
+existing_case; tag_ref 99; existing_secrets 'unexpected release tag still refused on adoption' 1 0
+
 new_case; repo_replace 'https://github.com/' 'https://ghe.example.invalid/'
 secrets 'wrong repository host in the response is refused' 1 0
 new_case; repo_replace '4242' '4343'; secrets 'wrong repository id is refused' 1 0
