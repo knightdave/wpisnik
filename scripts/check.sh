@@ -26,6 +26,8 @@ bash scripts/check-apk-permissions-test.sh
 scripts/release-lock-test.sh
 scripts/publish-release-test.sh
 bash scripts/release-key-test.sh
+bash scripts/public-audit-test.sh
+bash scripts/first-publish-test.sh
 scripts/prerelease-name-test.sh
 if [[ ${2-all} == all ]]; then
     case ${WPISNIK_TEST_NETWORK:-namespace} in
