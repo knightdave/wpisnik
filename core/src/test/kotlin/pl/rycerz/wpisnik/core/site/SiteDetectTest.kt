@@ -58,6 +58,23 @@ class SiteDetectTest {
         }
     }
 
+    @Test fun rootGlobsMatchDecodedGitNames() {
+        assertEquals("hugo", gen("caf\u00e9.md", "hugo.toml"))
+        assertEquals("custom", detectWithRule(DetectRule(listOf("caf\u00e9-*.js")), "caf\u00e9-\u65e5.js"))
+    }
+
+    @Test fun adjacentStarsMatchLineBreaksInRootNames() {
+        val marker = "site-**.js"
+        val root = "site-a\nb.js"
+        assertEquals("custom", detectWithRule(DetectRule(listOf(marker)), root))
+        val exclusion = DetectRule(listOf("engine"), none = listOf(marker))
+        assertEquals("plain", detectWithRule(exclusion, "engine", root))
+        assertEquals("custom", detectWithRule(exclusion, "engine", "nested/$root"))
+        assertEquals("custom", detectWithRule(DetectRule(listOf("path-\\**.[!a-c]")), "path-*\n.z"))
+        assertEquals("plain", detectWithRule(DetectRule(listOf("path-\\**.[!a-c]")), "path-x.z"))
+        assertEquals("plain", detectWithRule(DetectRule(listOf("path-\\**.[!a-c]")), "path-*.b"))
+    }
+
     @Test fun recordsCarryTheSpecTable() {
         val p = Presets.all.associateBy { it.generator }
         assertEquals(listOf("astro", "hugo", "zola", "jekyll", "plain"), Presets.all.map { it.generator })
