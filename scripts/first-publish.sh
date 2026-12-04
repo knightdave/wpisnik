@@ -6,6 +6,8 @@ set -euo pipefail
 umask 077
 export LC_ALL=C GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1 GIT_TERMINAL_PROMPT=0 GH_PROMPT_DISABLED=1
 unset GH_DEBUG
+# GIT_CONFIG redirects only "git config". Inspect the same configuration as ls-remote.
+unset GIT_CONFIG
 
 host=github.com
 repo=knightdave/wpisnik
