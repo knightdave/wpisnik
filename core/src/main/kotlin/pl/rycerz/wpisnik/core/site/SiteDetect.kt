@@ -1,5 +1,7 @@
 package pl.rycerz.wpisnik.core.site
 
+import java.nio.file.FileSystems
+
 object SiteDetect {
     fun detect(paths: Set<String>, presets: List<Preset> = Presets.all): Preset =
         presets.firstOrNull { preset ->
@@ -12,8 +14,9 @@ object SiteDetect {
         marker.endsWith('/') -> paths.any { it.startsWith(marker) }
         '/' in marker -> false
         '*' in marker -> {
-            val glob = Regex(marker.split('*').joinToString(".*", transform = Regex::escape), RegexOption.DOT_MATCHES_ALL)
-            paths.any { '/' !in it && glob.matches(it) }
+            val fileSystem = FileSystems.getDefault()
+            val glob = fileSystem.getPathMatcher("glob:$marker")
+            paths.any { '/' !in it && glob.matches(fileSystem.getPath(it)) }
         }
         else -> marker in paths
     }
