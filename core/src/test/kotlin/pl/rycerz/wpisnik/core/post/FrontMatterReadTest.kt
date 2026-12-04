@@ -281,6 +281,52 @@ class FrontMatterReadTest {
         }
     }
 
+    @Test fun opaqueFlowMapsKeepPlainQuotesAndOriginalBytes() {
+        val line = "meta: {author: O'Neil, more: [one, {name: 'two, three'}]} # keep\n"
+        val fm = parsed("---\n" + line + "title: Hello\n---\nbody").frontMatter
+        assertEquals(line, fm.spanText("meta"))
+        assertNull(fm.scalar("meta"))
+        assertEquals("Hello", fm.scalar("title"))
+    }
+
+    @Test fun opaqueFlowMapsRejectInvalidEntriesAndDuplicateKeys() {
+        for (map in listOf("{a: b,,}", "{a: b, 'a': c}", "{child: {a: b, a: c}}",
+            "{a: [one,,two]}", "{a: 'one' 'two'}", "{a: one: two}")) {
+            assertNull(map, FrontMatter.parse("---\nmeta: $map\n---\n"))
+        }
+    }
+
+    @Test fun indentedCommentsBelongToTheirBlockList() {
+        val span = "tags:\n  # inherited labels\n  - notes\n  # second item\n  - books\n"
+        val fm = parsed("---\n" + span + "# unrelated\ntitle: Hello\n---\n").frontMatter
+        assertEquals(listOf("notes", "books"), fm.list("tags"))
+        assertEquals(span, fm.spanText("tags"))
+    }
+
+    @Test fun yamlFlowCommentsStartAtTokenBoundaries() {
+        val fm = parsed("---\ntags: [real,# note\n  a#b, '#tag']\n---\n").frontMatter
+        assertEquals(listOf("real", "a#b", "#tag"), fm.list("tags"))
+        assertNull(FrontMatter.parse("---\ntags: [#private]\n---\n"))
+    }
+
+    @Test fun yamlVerbatimTagsMustClose() {
+        assertNull(FrontMatter.parse("---\na: !<foo value\n---\n"))
+        val fm = parsed("---\na: !<tag:example.org,2026:name> value\n---\n").frontMatter
+        assertNull(fm.scalar("a"))
+        assertNull(fm.style("a"))
+    }
+
+    @Test fun tomlEscapesEachRepresentOneUnicodeScalar() {
+        assertNull(FrontMatter.parse("+++\na = \"\\uD83D\\uDE00\"\n+++\n"))
+        assertEquals("😀", parsed("+++\na = \"😀\"\n+++\n").frontMatter.scalar("a"))
+    }
+
+    @Test fun tomlTimeRangeAndTableCommentsAreCheckedOnPhysicalLines() {
+        assertNull(FrontMatter.parse("+++\na = 2026-04-04T06:07:60Z\n+++\n"))
+        val fm = parsed("+++\n[a] # one\u2028two\nk = 06:07:59\n+++\n").frontMatter
+        assertEquals("06:07:59", fm.scalar("a.k"))
+    }
+
     @Test fun tomlBareValuesAsWritten() {
         val t = parsed("+++\na = 1979-05-27 07:32:00Z\nb = -1_000\nc = 3.5e2\nd = true\ne = 07:32:00\nf = 0xff#c\n+++\n").frontMatter
         assertEquals(listOf("1979-05-27 07:32:00Z", "-1_000", "3.5e2", "true", "07:32:00", "0xff"), t.keys.map { t.scalar(it) })
