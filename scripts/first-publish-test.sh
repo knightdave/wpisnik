@@ -204,6 +204,11 @@ secrets 'rewritten fetch URL is refused' 1 0; check '  no remote transport' "$(w
 new_case; git config remote.origin.vcs fixture-helper
 secrets 'an inert remote helper is refused before transport' 1 0
 check '  remote refs were not requested' "$(wc -l <"$t/git.calls")" 0
+new_case; git config remote.origin.vcs fixture-helper
+GIT_CONFIG=/dev/null secrets 'a caller-selected config cannot hide a local transport helper' 1 0
+check '  remote refs were not requested with the inherited selector' "$(wc -l <"$t/git.calls")" 0
+check '  refusal identifies the transport configuration' "$(cat "$t/err")" \
+    'first-publish: custom or unreadable origin transport configuration; nothing changed'
 new_case; repo_replace 'https://github.com/' 'https://ghe.example.invalid/'
 secrets 'wrong repository host in the response is refused' 1 0
 new_case; repo_replace '4242' '4343'; secrets 'wrong repository id is refused' 1 0
