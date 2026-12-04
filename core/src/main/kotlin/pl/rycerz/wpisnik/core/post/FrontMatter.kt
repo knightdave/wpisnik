@@ -534,8 +534,13 @@ private class Cursor(
 }
 
 private val yamlMappingColon = Regex(""":(?:[ \t]|$)""")
-private val yamlTypedWords = setOf("true", "false", "null", "y", "n", "yes", "no", "on", "off")
-private fun isYamlStringKey(key: String) = yamlKey.matches(key) && key.lowercase() !in yamlTypedWords
+private val yamlTypedWords = setOf(
+    "null", "Null", "NULL",
+    "true", "True", "TRUE", "false", "False", "FALSE",
+    "yes", "Yes", "YES", "no", "No", "NO", "y", "Y", "n", "N",
+    "on", "On", "ON", "off", "Off", "OFF",
+)
+private fun isYamlStringKey(key: String) = yamlKey.matches(key) && key !in yamlTypedWords
 
 private val validTagUri = Regex("""(?:[A-Za-z0-9_~!$&'()*+,;=:/?#@.\[\]-]|%[A-Fa-f0-9]{2})++""")
 private val encodedOctets = Regex("""(?:%[0-9A-Fa-f]{2})++""")

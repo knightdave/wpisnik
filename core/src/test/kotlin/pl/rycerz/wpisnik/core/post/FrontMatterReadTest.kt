@@ -371,6 +371,18 @@ class FrontMatterReadTest {
         assertEquals("a", parsed("---\non_call: a\n---\n").frontMatter.scalar("on_call"))
     }
 
+    @Test fun mixedCaseStringKeysRemainReadableAcrossMappingForms() {
+        val line = "meta: {nUlL: ordinary, tRuE: ordinary, oFf: ordinary}\n"
+        val header = "---\nnUlL: ordinary\nnested:\n  yEs: ordinary\n" + line + "title: Hello\n---\n"
+        val fm = parsed(header).frontMatter
+        assertEquals("ordinary", fm.scalar("nUlL"))
+        assertEquals("Hello", fm.scalar("title"))
+        assertEquals(line, fm.spanText("meta"))
+        for (typed in listOf("null", "Null", "NULL", "true", "True", "TRUE", "off", "Off", "OFF", "Y")) {
+            assertNull(typed, FrontMatter.parse("---\n$typed: a\n---\n"))
+        }
+    }
+
     @Test fun yamlUnicodeEscapesDenoteIndividualScalarValues() {
         assertNull(FrontMatter.parse("---\na: \"\\ud83d\\ude00\"\n---\n"))
         assertEquals("😀", parsed("---\na: \"😀\"\n---\n").frontMatter.scalar("a"))
