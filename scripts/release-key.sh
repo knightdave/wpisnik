@@ -8,15 +8,20 @@ die() { printf 'release-key: %s\n' "$*" >&2; exit 1; }
 [[ $# == 2 ]] || die 'usage: release-key.sh <signing dir> <pin file>'
 dir=$1
 pin=$2
-parent=$(dirname -- "$dir")
+parent=$(realpath -e -- "$(dirname -- "$dir")") || die 'invalid signing directory parent'
 name=$(basename -- "$dir")
 [[ -d $parent && -n $name && $name != . && $name != .. && $name != / && $dir != */ ]] || die 'invalid signing directory path'
-# Keep the public pin outside the four-file key set, even through parent links.
-dir_abs=$(realpath -m -- "$dir")
-pin_abs=$(realpath -m -- "$pin")
-[[ $pin_abs != "$dir_abs" && $pin_abs != "$dir_abs/"* ]] || die 'certificate pin must be outside the signing directory'
-lock=$parent/.$name.lock
-[[ $pin_abs != "$(realpath -m -- "$lock")" ]] || die 'certificate pin must be separate from the signing lock'
+dir=${parent%/}/$name
+lock=${parent%/}/.$name.lock
+
+# Resolve the parent once for validation, creation, publication and sync.
+# Leave the final component unresolved so a symlink can never supply the pin.
+pin_name=$(basename -- "$pin")
+[[ -n $pin_name && $pin != */ && $pin_name != . && $pin_name != .. ]] || die 'invalid certificate pin filename'
+pin_dir=$(realpath -m -- "$(dirname -- "$pin")") || die 'invalid certificate pin directory'
+pin=${pin_dir%/}/$pin_name
+[[ $pin != "$dir" && $pin != "$dir/"* ]] || die 'certificate pin must be outside the signing directory'
+[[ $pin != "$lock" && $pin != "${parent%/}/.$name.staging."* ]] || die 'certificate pin overlaps reserved signing paths'
 [[ ! -L $lock && ( ! -e $lock || ( -f $lock && -O $lock ) ) ]] || die 'invalid signing lock'
 exec {lock_fd}>>"$lock"
 flock -x "$lock_fd"
@@ -54,10 +59,38 @@ validate() {
     keytool -certreq "${store[@]}" -keypass:file "$folder/key-password.txt" -file "$work/request" </dev/null >/dev/null 2>&1 || invalid 'private key proof failed'
 }
 
+fresh=yes
 if [[ -e $dir || -L $dir ]]; then
     validate "$dir"
-else
-    [[ ! -e $pin && ! -L $pin ]] || die "$pin exists but there is no key; nothing changed"
+    fresh=no
+fi
+
+mkdir -p -- "$pin_dir" || die 'could not prepare certificate pin directory'
+# lstat distinguishes ENOENT from an inaccessible or otherwise invalid path.
+pin_state=$(python3 -I - "$pin" <<'PY'
+import os
+import stat
+import sys
+
+try:
+    mode = os.lstat(sys.argv[1]).st_mode
+except FileNotFoundError:
+    print("absent")
+except OSError:
+    sys.exit("release-key: cannot inspect certificate pin")
+else:
+    print("regular" if stat.S_ISREG(mode) else "invalid")
+PY
+)
+if [[ $pin_state == absent ]]; then
+    pin_tmp=$(mktemp -- "$pin_dir/.signing-cert.XXXXXX") || die 'could not stage certificate pin'
+elif [[ $fresh == yes ]]; then
+    die "$pin exists but there is no key; nothing changed"
+elif [[ $pin_state != regular ]]; then
+    die "$pin is not a regular certificate pin; nothing changed"
+fi
+
+if [[ $fresh == yes ]]; then
     for old in "$parent/.$name.staging."*; do
         [[ -d $old && ! -L $old && -O $old ]] || die 'unexpected staging entry'
         rm -rf --one-file-system -- "$old"
@@ -70,6 +103,16 @@ else
         -keyalg RSA -keysize 4096 -validity 10000 -dname 'CN=Wpisnik' \
         -storepass:file "$stage/keystore-password.txt" -keypass:file "$stage/key-password.txt" </dev/null >/dev/null 2>&1 || die 'key generation failed'
     validate "$stage"
+fi
+
+hash=$(sha256sum <"$work/cert.der")
+digest=${hash%% *}
+if [[ -n $pin_tmp ]]; then
+    printf '%s\n' "$digest" >"$pin_tmp" || die 'could not write staged certificate pin'
+fi
+
+promoted=no
+if [[ -n $stage ]]; then
     python3 -I - "$stage" "$dir" <<'PY'
 import ctypes
 import os
@@ -82,22 +125,32 @@ if libc.renameat2(at_fdcwd, os.fsencode(sys.argv[1]), at_fdcwd, os.fsencode(sys.
     sys.exit("release-key: cannot promote signing directory: " + os.strerror(ctypes.get_errno()))
 PY
     stage=''
+    promoted=yes
 fi
 
-hash=$(sha256sum <"$work/cert.der")
-digest=${hash%% *}
-pin_dir=$(dirname -- "$pin")
-mkdir -p -- "$pin_dir"
-if [[ ! -e $pin && ! -L $pin ]]; then
-    pin_tmp=$(mktemp -- "$pin_dir/.signing-cert.XXXXXX")
-    printf '%s\n' "$digest" >"$pin_tmp"
-    # If a concurrent caller supplied a pin, validate its bytes below.
-    ln -T -- "$pin_tmp" "$pin" 2>/dev/null || [[ -e $pin || -L $pin ]] || die 'could not publish certificate pin'
-    rm -f -- "$pin_tmp"
-    pin_tmp=''
+pin_error() {
+    if [[ $promoted == yes ]]; then
+        die "$1; validated key retained at $dir; correct the pin destination and rerun"
+    fi
+    die "$1"
+}
+
+if [[ -n $pin_tmp ]]; then
+    # Another process can publish the same fingerprint first. Validate it below.
+    ln -T -- "$pin_tmp" "$pin" 2>/dev/null || [[ -e $pin || -L $pin ]] || pin_error 'could not publish certificate pin'
 fi
 if [[ ! -f $pin || -L $pin ]] || ! printf '%s\n' "$digest" | cmp -s -- - "$pin"; then
-    die "$pin differs from the keystore; never overwritten"
+    pin_error "$pin differs from the keystore; never overwritten"
 fi
-sync -- "${files[@]/#/"$dir/"}" "$dir" "$parent" "$pin" "$pin_dir" || die 'sync failed; the set is not known to be durable'
+if [[ -n $pin_tmp ]]; then rm -- "$pin_tmp"; pin_tmp=''; fi
+
+# The signing parent already existed before provisioning. Sync toward its
+# common ancestor with the pin, including on retry after an interrupted mkdir.
+pin_dirs=("$pin_dir")
+ancestor=$pin_dir
+while [[ $ancestor != / && $parent != "$ancestor" && $parent != "$ancestor/"* ]]; do
+    ancestor=$(dirname -- "$ancestor")
+    pin_dirs+=("$ancestor")
+done
+sync -- "${files[@]/#/"$dir/"}" "$dir" "$parent" "$pin" "${pin_dirs[@]}" || die 'sync failed; the set is not known to be durable'
 printf 'release-key: digest %s\n' "$digest"
