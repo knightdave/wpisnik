@@ -3,23 +3,13 @@ package pl.rycerz.wpisnik.core.git
 import org.apache.sshd.common.NamedResource
 import org.apache.sshd.common.config.keys.loader.openssh.OpenSSHKeyPairResourceParser
 import org.eclipse.jgit.api.Git
-import org.eclipse.jgit.dircache.DirCache
-import org.eclipse.jgit.dircache.DirCacheEditor
-import org.eclipse.jgit.dircache.DirCacheEntry
-import org.eclipse.jgit.dircache.InvalidPathException
-import org.eclipse.jgit.errors.LargeObjectException
 import org.eclipse.jgit.errors.MissingObjectException
 import org.eclipse.jgit.errors.NoRemoteRepositoryException
 import org.eclipse.jgit.internal.storage.file.LockFile
-import org.eclipse.jgit.lib.CommitBuilder
 import org.eclipse.jgit.lib.Config
 import org.eclipse.jgit.lib.Constants
-import org.eclipse.jgit.lib.FileMode
 import org.eclipse.jgit.lib.NullProgressMonitor
 import org.eclipse.jgit.lib.ObjectId
-import org.eclipse.jgit.lib.ObjectInserter
-import org.eclipse.jgit.lib.ObjectReader
-import org.eclipse.jgit.lib.PersonIdent
 import org.eclipse.jgit.lib.Ref
 import org.eclipse.jgit.lib.RefUpdate
 import org.eclipse.jgit.lib.Repository
@@ -27,7 +17,6 @@ import org.eclipse.jgit.revwalk.RevWalk
 import org.eclipse.jgit.storage.file.FileBasedConfig
 import org.eclipse.jgit.storage.file.FileRepositoryBuilder
 import org.eclipse.jgit.transport.FilterSpec
-import org.eclipse.jgit.transport.PacketLineIn
 import org.eclipse.jgit.transport.RefSpec
 import org.eclipse.jgit.transport.RemoteRefUpdate
 import org.eclipse.jgit.transport.RemoteRefUpdate.Status
@@ -37,24 +26,13 @@ import org.eclipse.jgit.transport.Transport
 import org.eclipse.jgit.transport.TransportHttp
 import org.eclipse.jgit.transport.URIish
 import org.eclipse.jgit.transport.UsernamePasswordCredentialsProvider
-import org.eclipse.jgit.transport.http.HttpConnection
-import org.eclipse.jgit.transport.http.JDKHttpConnection
-import org.eclipse.jgit.transport.http.JDKHttpConnectionFactory
 import org.eclipse.jgit.treewalk.TreeWalk
 import org.eclipse.jgit.util.FS
-import org.eclipse.jgit.util.IO
-import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.FilterInputStream
 import java.io.IOException
-import java.io.InputStream
-import java.io.SequenceInputStream
 import java.net.HttpURLConnection
-import java.net.MalformedURLException
-import java.net.Proxy
 import java.net.URI
 import java.net.URISyntaxException
-import java.net.URL
 import java.nio.file.FileVisitResult
 import java.nio.file.Files
 import java.nio.file.Path
@@ -66,7 +44,6 @@ import java.security.KeyPair
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
-import java.util.zip.GZIPInputStream
 import kotlin.concurrent.thread
 
 private const val ORIGIN = "origin"
@@ -441,9 +418,9 @@ internal class JGitPublisher(
         val destination = trackingRef(branch)
         for (round in 1..MAX_PUSH_ATTEMPTS) {
             val base = checkNotNull(tip()) { "publish requires a successful sync" }
-            when (val batch = gitIo { buildBatch(base, changes, author) }) {
-                is Batch.Stale -> return batch.result
-                is Batch.Built -> if (push(branch, base, batch.tip)) {
+            when (val batch = gitIo { buildCommitBatch(repo, base, changes, author) }) {
+                is CommitBatch.Stale -> return batch.result
+                is CommitBatch.Built -> if (push(branch, base, batch.tip)) {
                     gitIo {
                         val update = repo.updateRef(destination, true).apply {
                             setExpectedOldObjectId(base)
@@ -458,38 +435,6 @@ internal class JGitPublisher(
         }
         throw GitError.PushRefused("the branch moved during each of $MAX_PUSH_ATTEMPTS attempts")
     }
-
-    private sealed interface Batch {
-        data class Stale(val result: PublishResult.Stale) : Batch
-        data class Built(val tip: ObjectId, val commits: List<String>) : Batch
-    }
-
-    private fun buildBatch(base: ObjectId, changes: List<Change>, author: Identity): Batch =
-        repo.newObjectInserter().use { ins ->
-            ins.newReader().use { reader ->
-                var tree = RevWalk(reader).use { it.parseCommit(base).tree.copy() }
-                var parent = base
-                val commits = ArrayList<String>(changes.size)
-                val seed = checkedSeed(reader, tree)
-                for ((i, change) in changes.withIndex()) {
-                    staleChange(reader, tree, i, change)?.let { return Batch.Stale(it) }
-                    val index = if (i == 0) seed else seedIndex(reader, tree)
-                    applyChange(index, ins, change)
-                    tree = index.writeTree(ins)
-                    val who = PersonIdent(author.name, author.email, change.time.toInstant(), change.time.offset)
-                    parent = ins.insert(CommitBuilder().apply {
-                        setTreeId(tree)
-                        setParentId(parent)
-                        setAuthor(who)
-                        setCommitter(who)
-                        setMessage(change.message)
-                    })
-                    commits += parent.name()
-                }
-                ins.flush()
-                Batch.Built(parent, commits)
-            }
-        }
 
     // True means the push succeeded, false means there is old-id evidence for a retry.
     private fun push(branch: String, base: ObjectId, next: ObjectId): Boolean {
@@ -547,122 +492,6 @@ private fun deletePrivateMetadata(path: Path) {
             return FileVisitResult.CONTINUE
         }
     })
-}
-
-private data class TreeValue(val id: ObjectId, val mode: FileMode)
-
-private fun entryAt(reader: ObjectReader, tree: ObjectId, path: String): TreeValue? {
-    // JGit trims trailing slashes and substitutes '?' for unpaired surrogates.
-    if (path.isEmpty() || path.endsWith('/') || !Charsets.UTF_8.newEncoder().canEncode(path)) return null
-    return TreeWalk.forPath(reader, path, tree)?.use { TreeValue(it.getObjectId(0), it.getFileMode(0)) }
-}
-
-private fun blobAt(reader: ObjectReader, tree: ObjectId, path: String): ObjectId? =
-    entryAt(reader, tree, path)?.takeIf { it.mode.objectType == Constants.OBJ_BLOB }?.id
-
-private fun readBlob(reader: ObjectReader, path: String, id: ObjectId): ByteArray = try {
-    val loader = reader.open(id, Constants.OBJ_BLOB)
-    if (!loader.isLarge) loader.getBytes(Int.MAX_VALUE) else loader.openStream().use { input ->
-        val size = input.size
-        if (size !in 0..Int.MAX_VALUE.toLong()) throw LargeObjectException.ExceedsByteArrayLimit()
-        val bytes = try {
-            ByteArray(size.toInt())
-        } catch (e: OutOfMemoryError) {
-            throw LargeObjectException.OutOfMemory(e)
-        }
-        IO.readFully(input, bytes, 0, bytes.size)
-        bytes
-    }
-} catch (_: MissingObjectException) {
-    throw GitError.NotLocal(path)
-} catch (e: LargeObjectException) {
-    throw GitError.Unexpected(e)
-}
-
-private fun Change.touchedPaths(): Set<String> = writes.keys + deletes
-
-private fun parentPaths(path: String): Sequence<String> = sequence {
-    var slash = path.indexOf('/')
-    while (slash >= 0) {
-        yield(path.substring(0, slash))
-        slash = path.indexOf('/', slash + 1)
-    }
-}
-
-private fun validateWritePaths(change: Change) {
-    val paths = change.touchedPaths()
-    val encoder = Charsets.UTF_8.newEncoder()
-    for (path in paths + change.expect.keys) {
-        require(encoder.canEncode(path)) { "invalid Unicode in Git path" }
-    }
-    for (path in paths) {
-        DirCacheEntry(path) // Check the Git path, even for a delete of an absent file.
-        require(parentPaths(path).none { it in paths }) { "a change touches a file and a path inside it" }
-    }
-}
-
-private fun staleChange(reader: ObjectReader, tree: ObjectId, index: Int, change: Change): PublishResult.Stale? {
-    for ((path, expected) in change.expect) {
-        val actual = entryAt(reader, tree, path)?.id?.name()
-        if (actual != expected) return PublishResult.Stale(index, path, actual)
-    }
-    for (path in change.touchedPaths()) {
-        for (parent in parentPaths(path)) {
-            val entry = entryAt(reader, tree, parent) ?: break
-            if (entry.mode != FileMode.TREE) return PublishResult.Stale(index, parent, entry.id.name())
-        }
-        val entry = entryAt(reader, tree, path) ?: continue
-        if (entry.mode == FileMode.TREE || entry.mode == FileMode.GITLINK) {
-            return PublishResult.Stale(index, path, entry.id.name())
-        }
-    }
-    return null
-}
-
-private fun seedIndex(reader: ObjectReader, tree: ObjectId): DirCache = DirCache.newInCore().apply {
-    builder().apply {
-        addTree(ByteArray(0), 0, reader, tree)
-        finish()
-    }
-}
-
-private fun checkedSeed(reader: ObjectReader, tree: ObjectId): DirCache {
-    val index = try {
-        seedIndex(reader, tree)
-    } catch (e: InvalidPathException) {
-        throw IOException("the base tree cannot be rebuilt from the index", e)
-    } catch (e: IllegalStateException) {
-        // DirCacheBuilder rejects duplicate and conflicting entries while finishing the seed.
-        throw IOException("the base tree cannot be rebuilt from the index", e)
-    }
-    // DirCache.writeTree calls insert(), which the stock Formatter does not implement.
-    val rebuilt = object : ObjectInserter.Formatter() {
-        override fun insert(type: Int, data: ByteArray, offset: Int, length: Int): ObjectId =
-            idFor(type, data, offset, length)
-
-        override fun insert(type: Int, length: Long, input: InputStream): ObjectId = idFor(type, length, input)
-    }.use { index.writeTree(it) }
-    if (rebuilt != tree) throw IOException("the base tree cannot be rebuilt from the index")
-    return index
-}
-
-private fun applyChange(index: DirCache, ins: ObjectInserter, change: Change) {
-    val editor = index.editor()
-    for (path in change.deletes) {
-        if (path !in change.writes) editor.add(DirCacheEditor.DeletePath(path))
-    }
-    for ((path, bytes) in change.writes) {
-        val id = ins.insert(Constants.OBJ_BLOB, bytes)
-        editor.add(object : DirCacheEditor.PathEdit(path) {
-            override fun apply(entry: DirCacheEntry) {
-                if (entry.fileMode != FileMode.REGULAR_FILE && entry.fileMode != FileMode.EXECUTABLE_FILE) {
-                    entry.fileMode = FileMode.REGULAR_FILE
-                }
-                entry.setObjectId(id)
-            }
-        }.apply { setReplace(false) })
-    }
-    editor.finish()
 }
 
 private val WRITE_DENIALS = listOf(
@@ -799,164 +628,5 @@ private class SyncMeter(private val progress: (SyncProgress) -> Unit) : AutoClos
         } finally {
             if (interrupted) Thread.currentThread().interrupt()
         }
-    }
-}
-
-internal class NotSmartHttp : IOException("remote did not speak smart Git HTTP")
-internal class OtherOriginRefused : IOException("HTTP connection outside the configured remote origin")
-
-internal class RemoteOnlyHttp(remoteUrl: String, private val received: AtomicLong) : JDKHttpConnectionFactory() {
-    private val origin = URI(remoteUrl).toURL()
-    private val advertPath = origin.path.let { if (it.endsWith('/')) it else "$it/" } + "info/refs"
-    @Volatile var redirectTarget: String? = null
-        private set
-    @Volatile var receiveAdvertisementStatus: Int? = null
-        private set
-
-    override fun create(url: URL): HttpConnection = Watched(sameOrigin(url))
-    override fun create(url: URL, proxy: Proxy?): HttpConnection = Watched(sameOrigin(url), proxy)
-
-    private fun sameOrigin(url: URL): URL {
-        if (!origin.protocol.equals(url.protocol, ignoreCase = true) || !origin.host.equals(url.host, ignoreCase = true) ||
-            origin.effectivePort() != url.effectivePort()
-        ) throw OtherOriginRefused()
-        redirectTarget?.let { throw GitError.Redirected(it) }
-        return url
-    }
-
-    private inner class Watched : JDKHttpConnection {
-        constructor(url: URL) : super(url) { setInstanceFollowRedirects(false) }
-        constructor(url: URL, proxy: Proxy?) : super(url, proxy) { setInstanceFollowRedirects(false) }
-
-        private fun advertisementService(): String? {
-            if (requestMethod != "GET") return null
-            if (getURL().path != advertPath) throw NotSmartHttp()
-            return when (getURL().query) {
-                "service=git-upload-pack" -> "git-upload-pack"
-                "service=git-receive-pack" -> "git-receive-pack"
-                else -> throw NotSmartHttp()
-            }
-        }
-
-        override fun getResponseCode(): Int {
-            val service = advertisementService()
-            val code = super.getResponseCode()
-            if (code in 300..399 && redirectTarget == null) {
-                val location = getHeaderField("Location")
-                // URI.resolve changes the existing behavior for empty and same-scheme Locations.
-                redirectTarget = try { URL(getURL(), location.orEmpty()).toExternalForm() }
-                catch (_: MalformedURLException) { location ?: getURL().toExternalForm() }
-            }
-            if (service == "git-receive-pack") receiveAdvertisementStatus = code
-            return code
-        }
-
-        override fun getInputStream(): InputStream {
-            val service = advertisementService()
-            val advertised = service != null && getResponseCode() == HttpURLConnection.HTTP_OK
-            if (advertised && contentType != "application/x-$service-advertisement") {
-                val failure = NotSmartHttp()
-                try { super.getInputStream().close() } catch (e: Exception) { failure.addSuppressed(e) }
-                throw failure
-            }
-            val input = super.getInputStream()
-            val body = if (advertised && service == "git-receive-pack") {
-                replayValidReceiveAdvertisement(input, getHeaderField("Content-Encoding"))
-            } else input
-            return CountingInput(body, received)
-        }
-
-        override fun getHeaderFields(): Map<String?, List<String>> {
-            val headers = super.getHeaderFields()
-            return buildMap {
-                val challenges = mutableListOf<String>()
-                for ((name, values) in headers) {
-                    if (name.equals("WWW-Authenticate", ignoreCase = true)) {
-                        values.flatMapTo(challenges) { it.withoutNegotiateChallenges() }
-                    } else {
-                        put(name, values)
-                    }
-                }
-                if (challenges.isNotEmpty()) put("WWW-Authenticate", challenges)
-            }
-        }
-    }
-}
-
-private fun URL.effectivePort() = if (port == -1) defaultPort else port
-
-// A comma outside a quoted-string starts another challenge unless followed by an auth-param (token OWS '=').
-// JGit expects one challenge per value and splits the scheme at a literal space.
-private fun String.withoutNegotiateChallenges(): List<String> = buildList {
-    var start = 0
-    var quoted = false
-    var escaped = false
-    fun addChallenge(end: Int) {
-        val challenge = substring(start, end).trim(' ', '\t')
-        val scheme = challenge.takeWhile { it.isHttpTokenChar() }
-        if (scheme.isEmpty() || scheme.equals("Negotiate", ignoreCase = true)) return
-        val rest = challenge.substring(scheme.length)
-        if (rest.isEmpty()) add(scheme)
-        else if (rest[0] == ' ' || rest[0] == '\t') add("$scheme ${rest.trimStart(' ', '\t')}")
-    }
-    val field = this@withoutNegotiateChallenges
-    var i = 0
-    while (i < field.length) {
-        val c = field[i++]
-        when {
-            escaped -> escaped = false
-            quoted && c == '\\' -> escaped = true
-            c == '"' -> quoted = !quoted
-            !quoted && c == ',' -> {
-                val end = i - 1
-                while (i < field.length && (field[i] == ',' || field[i] == ' ' || field[i] == '\t')) i++
-                if (!startsAuthParam(i)) {
-                    addChallenge(end)
-                    start = i
-                }
-            }
-        }
-    }
-    addChallenge(length)
-}
-
-private fun String.startsAuthParam(start: Int): Boolean {
-    var i = start
-    while (i < length && this[i].isHttpTokenChar()) i++
-    if (i == start) return false
-    while (i < length && (this[i] == ' ' || this[i] == '\t')) i++
-    return i < length && this[i] == '='
-}
-
-private fun Char.isHttpTokenChar(): Boolean =
-    this in 'A'..'Z' || this in 'a'..'z' || this in '0'..'9' || this in "!#$%&'*+-.^_`|~"
-
-private fun replayValidReceiveAdvertisement(raw: InputStream, encoding: String?): InputStream {
-    val copy = ByteArrayOutputStream()
-    fun inspect(decoded: InputStream) {
-        val header = PacketLineIn(AdvertisementInput(decoded, MAX_ADVERTISEMENT))
-        if (header.readString() != "# service=git-receive-pack") throw InvalidReceiveAdvertisement("malformed")
-        while (!PacketLineIn.isEnd(header.readString())) {
-            // Same service header handling as JGit: ignore the remaining header packets.
-        }
-        validateReceiveAdvertisement(decoded)
-    }
-    try {
-        packetValidation(raw) { input ->
-            // Bound the replay buffer as well as decoded packets (including the service header).
-            val copying = object : FilterInputStream(AdvertisementInput(input, 3 * MAX_ADVERTISEMENT)) {
-                override fun read(): Int = super.read().also { if (it >= 0) copy.write(it) }
-                override fun read(b: ByteArray, off: Int, len: Int): Int =
-                    super.read(b, off, len).also { if (it > 0) copy.write(b, off, it) }
-                override fun close() = Unit // The inflater does not own the stream we will replay.
-            }
-            if (encoding == "gzip" || encoding == "x-gzip") GZIPInputStream(copying).use(::inspect) else inspect(copying)
-        }
-        return SequenceInputStream(copy.toByteArray().inputStream(), raw)
-    } catch (e: Throwable) {
-        try { raw.close() } catch (closeError: Exception) {
-            if (closeError !== e) e.addSuppressed(closeError)
-        }
-        throw e
     }
 }
