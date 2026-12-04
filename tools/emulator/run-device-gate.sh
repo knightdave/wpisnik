@@ -125,15 +125,17 @@ path_state() {
 # listing, its parsing (every local address must end in :<port>), sorting or joining. Each step's own status counts.
 listeners_now() {
     local l p
-    l=$(bounded 10 ss -Hltn) || { echo LISTENERS=unknown; return; }
-    if [[ -z $l ]]; then echo LISTENERS=none; return; fi
+    # A bare return in an EXIT trap can inherit the failed stage's status.
+    # All three outcomes are reported in the value read by ports_state.
+    l=$(bounded 10 ss -Hltn) || { echo LISTENERS=unknown; return 0; }
+    if [[ -z $l ]]; then echo LISTENERS=none; return 0; fi
     p=$(awk -v r="$1" 'BEGIN { n = split(r, a, " ") }
       NF < 5 || $4 !~ /:[0-9]+$/ { bad = 1; exit }
       { p = $4; sub(/.*:/, "", p); for (i = 1; i < n; i += 2) if (p + 0 >= a[i] && p + 0 <= a[i + 1]) print p + 0 }
-      END { exit bad }' <<<"$l") || { echo LISTENERS=unknown; return; }
-    p=$(sort -un <<<"$p") || { echo LISTENERS=unknown; return; }
-    p=$(paste -sd, - <<<"$p") || { echo LISTENERS=unknown; return; }
-    [[ $p =~ ^([0-9]+(,[0-9]+)*)?$ ]] || { echo LISTENERS=unknown; return; }
+      END { exit bad }' <<<"$l") || { echo LISTENERS=unknown; return 0; }
+    p=$(sort -un <<<"$p") || { echo LISTENERS=unknown; return 0; }
+    p=$(paste -sd, - <<<"$p") || { echo LISTENERS=unknown; return 0; }
+    [[ $p =~ ^([0-9]+(,[0-9]+)*)?$ ]] || { echo LISTENERS=unknown; return 0; }
     echo "LISTENERS=${p:-none}"
 }
 
@@ -145,7 +147,7 @@ ports_state() {
     l=${l#LISTENERS=}
     if [[ ! $l =~ ^(none|[0-9]+(,[0-9]+)*)$ || ! $2 =~ ^(none|[0-9]+(,[0-9]+)*)$ ]]; then
         echo open
-        return
+        return 0
     fi
     local -a ports
     IFS=, read -r -a ports <<<"$l"

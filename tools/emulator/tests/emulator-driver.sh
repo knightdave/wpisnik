@@ -347,6 +347,20 @@ done
 finish_check
 
 check=20
+# A failed stage runs its port check from an EXIT trap.
+ports_after_failure() (
+    local listing=$1
+    bounded() {
+        [[ $* == '10 ss -Hltn' && $listing != unreadable ]] || return 1
+        if [[ $listing == occupied ]]; then echo 'LISTEN 0 1 127.0.0.1:18700 0.0.0.0:*'; fi
+    }
+    trap 'ports_state "18700 18739" none 18700 18701' EXIT
+    exit 2
+)
+expect_result empty-ports-after-failure 2 closed ports_after_failure empty
+expect_result occupied-port-after-failure 2 open ports_after_failure occupied
+expect_result unreadable-ports-after-failure 2 open ports_after_failure unreadable
+
 driver_case truncated-export
 driver_run 3 --image newest
 [[ -f $t/linger.ready && ! -e $t/linger.done ]] || fail_case missing-live-nix-descendant
