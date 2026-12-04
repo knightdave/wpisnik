@@ -15,6 +15,7 @@ class FrontMatter private constructor(
     private val closingStart: Int,
     private val fields: Map<String, Field>,
     private val tomlTrivia: List<Span>,
+    private val aliasedFields: Set<String>,
 ) {
     enum class Format { YAML, TOML }
     data class Parsed(val frontMatter: FrontMatter, val body: String)
@@ -56,12 +57,17 @@ class FrontMatter private constructor(
     }
 
     fun without(key: String): FrontMatter {
-        val field = fields[key] ?: return this
+        val field = editableField(key) ?: return this
         return splice(field.start, field.end, retainedTomlTrivia(field))
     }
 
+    private fun editableField(key: String): Field? {
+        require(key !in aliasedFields) { "Editing this field would change a YAML alias in another field" }
+        return fields[key]
+    }
+
     private fun write(key: String, render: (String, Value?) -> String): FrontMatter {
-        val field = fields[key]
+        val field = editableField(key)
         require(field?.value !== Table) { "Cannot set the value of a TOML table" }
         val name = if (format == Format.YAML) key else key.substringAfter('.')
         if (field != null) {
@@ -106,7 +112,6 @@ class FrontMatter private constructor(
     private fun splice(start: Int, end: Int, replacement: String): FrontMatter {
         val edited = text.replaceRange(start, end, replacement)
         if (edited == text) return this
-        // For example, removing an anchor must not leave a dangling alias in another field.
         return requireNotNull(parse(edited)) { "Edit would leave unreadable front matter" }.frontMatter
     }
 
@@ -149,7 +154,8 @@ class FrontMatter private constructor(
                     } catch (_: InvalidHeader) {
                         return null
                     }
-                    return Parsed(FrontMatter(format, file.substring(0, end), start, fields, reader.tomlTrivia), file.substring(end))
+                    val header = FrontMatter(format, file.substring(0, end), start, fields, reader.tomlTrivia, reader.aliasedFields)
+                    return Parsed(header, file.substring(end))
                 }
                 if (!validLine(line, format)) return null
                 lines += Line(start, end, line)
@@ -207,6 +213,23 @@ private val yamlKey = Regex("[A-Za-z_][A-Za-z0-9_-]*")
 private val tomlKey = Regex("[A-Za-z0-9_-]+")
 private val tableHeader = Regex("""\[([A-Za-z0-9_-]+)][ \t]*(?:#[^\r\n]*)?""")
 
+// Each alias refers to the latest declaration of its name at that point in the document.
+private class YamlAnchors {
+    lateinit var currentField: String
+    private val owners = mutableMapOf<String, String>()
+    private val usedElsewhere = mutableSetOf<String>()
+    val aliasedFields: Set<String> get() = usedElsewhere
+
+    fun declare(name: String) {
+        owners[name] = currentField
+    }
+
+    fun reference(name: String) {
+        val owner = owners[name] ?: invalid()
+        if (owner != currentField) usedElsewhere.add(owner)
+    }
+}
+
 private class HeaderReader(
     private val lines: List<Line>,
     private val closingStart: Int,
@@ -215,7 +238,8 @@ private class HeaderReader(
     private val fields = linkedMapOf<String, Field>()
     private val trivia = mutableListOf<Span>()
     val tomlTrivia: List<Span> get() = trivia
-    private val anchors = mutableSetOf<String>()
+    private val anchors = YamlAnchors()
+    val aliasedFields: Set<String> get() = anchors.aliasedFields
     private var next = 0
 
     private fun cursorFor(text: String) = Cursor(text, format, anchors)
@@ -260,6 +284,7 @@ private class HeaderReader(
             if (colon < 0) invalid()
             val key = line.text.substring(line.indent, colon)
             if (!isYamlStringKey(key) || !level.keys.add(key)) invalid()
+            if (level.indent == 0) anchors.currentField = key
             val rest = line.text.substring(colon + 1)
             if (rest.isNotEmpty() && !rest.first().horizontal()) invalid()
             val cursor = cursorFor(rest)
@@ -431,7 +456,7 @@ private fun Char.horizontal() = this == ' ' || this == '\t'
 private class Cursor(
     private val source: String,
     private val format: Format,
-    private val anchors: MutableSet<String>,
+    private val anchors: YamlAnchors,
 ) {
     private var pos = 0
     val current: Char? get() = source.getOrNull(pos)
@@ -518,10 +543,13 @@ private class Cursor(
                 }
                 '&' -> {
                     if (anchor) invalid()
-                    anchors.add(readPropertyName().ifEmpty { invalid() })
+                    anchors.declare(readPropertyName().ifEmpty { invalid() })
                     anchor = true
                 }
-                '*' -> if (anchor || tag || readPropertyName() !in anchors) invalid()
+                '*' -> {
+                    if (anchor || tag) invalid()
+                    anchors.reference(readPropertyName())
+                }
             }
             val endsAtSeparator = marker != '!' && inFlow && atFlowSeparator()
             if (current != null && !source[pos].horizontal() && !endsAtSeparator) invalid()
@@ -807,10 +835,18 @@ private fun validTomlDate(text: String): Boolean {
 // The reader also accepts radix integers, inf/nan, local times and lower-case date-time separators.
 private fun tomlWritableType(value: String): TomlType? = when {
     value == "true" || value == "false" -> TomlType.BOOLEAN
-    tomlInteger.matches(value) -> TomlType.INTEGER
-    tomlFloat.matches(value) -> TomlType.FLOAT
+    tomlInteger.matches(value) && value.replace("_", "").toLongOrNull() != null -> TomlType.INTEGER
+    tomlFloat.matches(value) && tomlFloatFits(value) -> TomlType.FLOAT
     't' !in value && 'z' !in value && validTomlDate(value) -> TomlType.DATE_TIME
     else -> null
+}
+
+private fun tomlFloatFits(value: String): Boolean {
+    val normalized = value.replace("_", "")
+    val number = normalized.toDoubleOrNull() ?: return false
+    if (!number.isFinite()) return false
+    // A nonzero significand can underflow to zero when converted to a Double.
+    return number != 0.0 || normalized.takeWhile { it != 'e' && it != 'E' }.none { it in '1'..'9' }
 }
 
 private fun tomlQuote(value: String, old: Scalar?): Char? {
