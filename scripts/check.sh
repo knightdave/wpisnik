@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Usage: scripts/check.sh <build-tools dir>
+# The same secret-free checks run in CI and before the first public push.
+set -euo pipefail
+[ "$#" -eq 1 ] || { echo "usage: $0 <build-tools dir>" >&2; exit 2; }
+bt=$1
+case $bt in /*) ;; *) bt=$PWD/$bt ;; esac
+cd "$(dirname "$0")/.."
+
+./gradlew :core:test :devicetest:testDebugUnitTest :app:lintDebug :app:testDebugUnitTest :app:verifyRoborazziDebug :app:assembleDebug :devicetest:assembleDebug :app:assembleRelease
+bash scripts/check-apk-permissions-test.sh
+scripts/release-lock-test.sh
+scripts/publish-release-test.sh
+scripts/prerelease-name-test.sh
+bash tools/emulator/run-device-gate-selftest.sh
+bash scripts/check-apk-permissions.sh "$bt/aapt2" app/build/outputs/apk/debug/app-debug.apk
+bash scripts/check-apk-permissions.sh "$bt/aapt2" app/build/outputs/apk/release/app-release-unsigned.apk
+scripts/release-guards-test.sh "$bt/apksigner" app/build/outputs/apk/debug/app-debug.apk
