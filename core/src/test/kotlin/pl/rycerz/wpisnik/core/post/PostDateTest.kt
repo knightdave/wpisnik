@@ -76,4 +76,13 @@ class PostDateTest {
             assertEquals("1900-01-01", PostDate.format(time, "date"))
         }
     }
+
+    @Test fun englishDatesReadTheSameYearTheirFormatterWrites() {
+        for (year in listOf(-1, 0, 9999, 10000)) {
+            val time = OffsetDateTime.parse("2024-02-20T00:00:00Z").withYear(year)
+            for (format in listOf("d-mmm-yyyy", "d-mmmm-yyyy")) {
+                assertEquals(PostDate.Parsed(time.toInstant(), format), p(PostDate.format(time, format)))
+            }
+        }
+    }
 }

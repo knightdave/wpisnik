@@ -41,7 +41,7 @@ object PostDate {
     )
     val FORMATS: List<String> get() = formatters.keys.toList()
 
-    private val englishDate = Regex("""[0-9]{1,2} ([a-zA-Z]+) [0-9]{4}""")
+    private val englishDate = Regex("""[0-9]{1,2} ([a-zA-Z]+) [+-]?[0-9]+""")
 
     fun parse(text: String): Parsed? {
         try {
