@@ -20,6 +20,14 @@ dependencies {
 }
 
 tasks.test {
+    // Complementary filters, so newly discovered tests run without updating a class list.
+    val readSuite = "pl.rycerz.wpisnik.core.git.JGitPublisherReadTest"
+    when (val shard = providers.gradleProperty("wpisnikCoreShard").getOrElse("all")) {
+        "all" -> Unit
+        "core-read" -> filter { includeTestsMatching(readSuite) }
+        "core-rest" -> filter { excludeTestsMatching(readSuite) }
+        else -> error("Unknown core test shard: $shard")
+    }
     testLogging {
         events("failed")
         exceptionFormat = TestExceptionFormat.FULL

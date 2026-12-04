@@ -10,9 +10,13 @@ permissions:
   contents: read
 
 jobs:
-  check:
+  gradle:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [android, core-read, core-rest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -27,9 +31,38 @@ jobs:
         with:
           packages: ${{ steps.sdk.outputs.packages }}
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
-      - run: bash scripts/check.sh "$ANDROID_HOME/build-tools/${{ steps.sdk.outputs.build_tools }}"
+      - run: bash scripts/check.sh "$ANDROID_HOME/build-tools/${{ steps.sdk.outputs.build_tools }}" "$SHARD"
         env:
-          WPISNIK_TEST_NETWORK: docker
+          SHARD: ${{ matrix.shard }}
+
+  device:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [phases, driver, interruptions, revisions-pixel]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash tools/emulator/run-device-gate-selftest.sh --docker --shard "$SHARD"
+        env:
+          SHARD: ${{ matrix.shard }}
+
+  check:
+    if: always()
+    needs: [gradle, device]
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Require every shard to succeed
+        env:
+          GRADLE: ${{ needs.gradle.result }}
+          DEVICE: ${{ needs.device.result }}
+        run: |
+          echo "gradle=$GRADLE device=$DEVICE"
+          [[ "$GRADLE" == success && "$DEVICE" == success ]]
 
   release:
     # Require an explicit false: loose equality would also accept a missing private field.
