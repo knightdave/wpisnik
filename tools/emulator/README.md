@@ -161,6 +161,8 @@ marked `RETAINED` private because it can contain fixture credentials.
 
 If admission fails, send the result line and the printed reason. A build or APK validation failure keeps
 private diagnostics in the directory marked `RETAINED`. Inspect `build.log` or `prepare.log` there.
+If the Git fixture refuses to start, its reason is in `servers-start.log`. Share the small `EVIDENCE`
+receipt when one is printed and keep those diagnostic logs private.
 
 For a completed run, send back the result line, printed summary and folder named by `EVIDENCE`. Its default location is
 `build/device-gate/pixel-<run-id>/` under the checkout. Set `WPISNIK_EVIDENCE` to change the parent

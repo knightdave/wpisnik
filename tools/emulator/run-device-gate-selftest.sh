@@ -328,6 +328,10 @@ write_fake_helpers git-servers "$@"
 case ${1-} in
     start)
         [[ $# == 4 && $3 =~ ^187[0-3][0-9]$ && $4 =~ ^187[0-3][0-9]$ && $3 != "$4" ]] || exit 1
+        if [[ ${GATE_FAULT-} == pixel-start-refused ]]; then
+            printf '%s\n' 'START refused-before-state'
+            exit 1
+        fi
         write_fixture_env "$2" "$3" "$4"
         mkdir -p "$2/sshd"
         printf 'synthetic sshd log\n' >"$2/sshd/sshd.log"
@@ -3235,6 +3239,23 @@ cmp -s -- /dev/null "$t/git-servers.calls" || fail_case wrong-apk-started-fixtur
 pixel_trace_absent '^(install|--no-rebind)$' || fail_case wrong-apk-device-change
 retained=$(sed -n 's/^RETAINED //p' "$t/pixel.out")
 grep -Fxq 'release APK has an unexpected application ID' "$retained/prepare.log" || fail_case wrong-apk-reason
+# Exercise the real fixture's refusal protocol using invalid ports before any service can start.
+rc=0
+"$here/git-servers.sh" start "$t/refused-state" 0 18701 >"$t/refused.out" 2>"$t/refused.err" || rc=$?
+[[ $rc == 1 && ! -e $t/refused-state && ! -L $t/refused-state ]] || fail_case fixture-refusal-state
+printf 'START refused-before-state\n' | cmp -s -- - "$t/refused.out" || fail_case fixture-refusal-record
+pixel_reset
+GATE_FAULT=pixel-start-refused pixel_run 2 refused-before-state
+grep -Fxq 'PACKAGE=absent REVERSES=removed SERVERS=absent' "$t/pixel.out" || fail_case refused-before-state-cleanup
+cmp -s -- <(printf 'start\n') <(grep -Ex 'start|stop' "$t/git-servers.calls") || fail_case refused-before-state-stop
+if [[ -z $pixel_evidence || ! -f $pixel_evidence/SHA256SUMS || ! -s $pixel_evidence/provenance.txt ]] ||
+    ! grep -Fxq 'OUTCOME=HARNESS_ERROR servers-start' "$pixel_evidence/provenance.txt" ||
+    ! grep -Fxq 'SERVERS=absent' "$pixel_evidence/provenance.txt"; then
+    fail_case refused-before-state-receipt
+fi
+if [[ -d $pixel_evidence ]]; then
+    [[ $(find "$pixel_evidence" -type f | wc -l) == 2 ]] || fail_case refused-before-state-private-logs
+fi
 pixel_reset
 GATE_FAULT=pixel-partial-state pixel_run 2 partial-fixture
 [[ -s $pixel_evidence/provenance.txt && -f $pixel_evidence/SHA256SUMS ]] || fail_case partial-fixture-receipt
@@ -3277,7 +3298,7 @@ for fault in pixel-term-prepare pixel-term-ports; do
     pixel_reset
     GATE_FAULT=$fault pixel_run 2 "$fault" --only debug
     grep -Fxq 'HARNESS_ERROR interrupted' "$t/pixel.out" || fail_case "$fault signal"
-    pixel_trace_absent '^(install|--no-rebind|--remove)$' || fail_case "$fault device-mutation"
+    pixel_trace_absent '^(install|uninstall|--no-rebind|--remove|--remove-all)$' || fail_case "$fault device-mutation"
     if [[ $fault == pixel-term-prepare ]]; then
         cmp -s -- /dev/null "$t/git-servers.calls" || fail_case "$fault started-fixture"
     else
