@@ -342,7 +342,7 @@ private class Cursor(private val source: String, private val format: Format) {
     }
 
     fun atom(inArray: Boolean, mapKey: Boolean = false): Value {
-        if (atCommentOrEnd()) invalid()
+        if (atCommentOrEnd(tokenStart = true)) invalid()
         when (current) {
             '\'', '"' -> return quoted()
             '[' -> invalid()
@@ -376,32 +376,52 @@ private class Cursor(private val source: String, private val format: Format) {
     }
 
     // Anchors, aliases and tagged values are preserved but never exposed as scalars.
-    fun consumeYamlProperties(): Boolean {
+    fun consumeYamlProperties(inFlow: Boolean = false): Boolean {
         var anchor = false
         var tag = false
         while (current == '&' || current == '*' || current == '!') {
             val marker = take()
-            val name = pos
-            if (marker == '!' && accept('<')) {
-                val uriStart = pos
-                while (current != null && current != '>' && !source[pos].horizontal()) pos++
-                if (!validTagUri.matches(source.substring(uriStart, pos)) || !accept('>')) invalid()
+            if (marker == '!') {
+                readTag()
             } else {
-                while (pos < source.length && !source[pos].horizontal() && source[pos] !in ",[]{}") pos++
+                if (readPropertyName().isEmpty()) invalid()
             }
-            if (name == pos && marker != '!') invalid()
-            if (current != null && !source[pos].horizontal()) invalid()
+            if (current != null && !source[pos].horizontal() && !(inFlow && atFlowSeparator())) invalid()
+            val noValue = atCommentOrEnd() || inFlow && atFlowSeparator()
             when (marker) {
                 '*' -> {
-                    if (anchor || tag || !atCommentOrEnd()) invalid()
+                    if (anchor || tag || !noValue) invalid()
                     return true
                 }
                 '&' -> { if (anchor) invalid(); anchor = true }
                 '!' -> { if (tag) invalid(); tag = true }
             }
-            if (atCommentOrEnd()) break
+            if (noValue) break
         }
         return anchor || tag
+    }
+
+    private fun atFlowSeparator() = current == ',' || current == '}' || current == ']'
+
+    private fun readPropertyName(): String {
+        val start = pos
+        while (pos < source.length && !source[pos].horizontal() && source[pos] !in ",[]{}") pos++
+        return source.substring(start, pos)
+    }
+
+    private fun readTag() {
+        if (accept('<')) {
+            val start = pos
+            while (current != null && current != '>' && !source[pos].horizontal()) pos++
+            validateTagUri(source.substring(start, pos))
+            if (!accept('>')) invalid()
+        } else {
+            val standard = accept('!')
+            val suffix = readPropertyName()
+            // Named handles need a %TAG directive, outside this header grammar.
+            if ('!' in suffix) invalid()
+            if (standard || suffix.isNotEmpty()) validateTagUri(suffix)
+        }
     }
 
     private class FlowCollection(val closer: Char) {
@@ -430,12 +450,16 @@ private class Cursor(private val source: String, private val format: Format) {
             level.needsComma = true
             if (level.keys != null) {
                 val key = atom(inArray = true, mapKey = true) as? Scalar ?: invalid()
+                // Plain numeric, boolean and null keys can have several equivalent spellings.
+                // Limit plain map keys to string identifiers; quoted keys stay literal.
+                if (key.style == "plain" && (!yamlKey.matches(key.text) || key.text.lowercase() in yamlTypedWords)) invalid()
                 if (!level.keys.add(key.text)) invalid()
                 skipSpaces()
                 if (!accept(':')) continue  // A scalar key without a value denotes null.
                 skipSpaces()
                 if (current == ',' || current == '}') continue
             }
+            if (consumeYamlProperties(inFlow = true) && atFlowSeparator()) continue
             when {
                 accept('{') -> levels.addLast(FlowCollection('}'))
                 accept('[') -> levels.addLast(FlowCollection(']'))
@@ -499,7 +523,22 @@ private fun wellFormedUtf16(text: String): Boolean {
 }
 
 private val yamlMappingColon = Regex(""":(?:[ \t]|$)""")
+private val yamlTypedWords = setOf("true", "false", "null", "y", "n", "yes", "no", "on", "off")
 private val validTagUri = Regex("""(?:[A-Za-z0-9_~!$&'()*+,;=:/?#@.\[\]-]|%[A-Fa-f0-9]{2})++""")
+private val encodedOctets = Regex("""(?:%[0-9A-Fa-f]{2})++""")
+
+private fun validateTagUri(uri: String) {
+    if (!validTagUri.matches(uri)) invalid()
+    for (run in encodedOctets.findAll(uri)) {
+        val text = run.value
+        val bytes = ByteArray(text.length / 3) { i ->
+            val pos = 3 * i + 1
+            ((text[pos].digitToInt(16) shl 4) + text[pos + 1].digitToInt(16)).toByte()
+        }
+        if (FrontMatter.decode(bytes) == null) invalid()
+    }
+}
+
 private val decimal = """(?:0|[1-9](?:_?[0-9])*+)"""
 private val digits = """[0-9](?:_?[0-9])*+"""
 private val number = Regex("""[+-]?(?:$decimal(?:\.$digits)?(?:[eE][+-]?$digits)?|inf|nan)""")

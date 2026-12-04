@@ -316,6 +316,44 @@ class FrontMatterReadTest {
         assertNull(fm.style("a"))
     }
 
+    @Test fun flowMapCommentsCannotSupplyAValueOrClosingBrace() {
+        assertNull(FrontMatter.parse("---\nmeta: {\"key\":# note}\ntitle: Hello\n---\n"))
+        val line = "meta: {\"key\": \"# note\", link: path#fragment}\n"
+        assertEquals(line, parsed("---\n" + line + "---\n").frontMatter.spanText("meta"))
+    }
+
+    @Test fun tagEscapesMustBeCompleteUtf8InEitherSpelling() {
+        for (tag in listOf("!bad%QZ", "!bad%", "!<tag:example.org,test%FF>",
+            "!bad%C3", "!bad%C3x%A9", "!missing!handle", "!!")) {
+            assertNull(tag, FrontMatter.parse("---\nmeta: $tag data\ntitle: Hello\n---\n"))
+        }
+        for (tag in listOf("!", "!!str", "!caf%C3%A9", "!<tag:example.org,2026:caf%C3%A9>")) {
+            val line = "meta: $tag data\n"
+            val fm = parsed("---\n" + line + "---\n").frontMatter
+            assertEquals(line, fm.spanText("meta"))
+            assertNull(fm.scalar("meta"))
+        }
+    }
+
+    @Test fun opaqueMapsRefuseAmbiguousKeyTypesAndKeepQuotedStringKeys() {
+        for (map in listOf("{0: a, -0: b}", "{true: a, TRUE: b}", "{1: a}", "{~: a}")) {
+            assertNull(map, FrontMatter.parse("---\nmeta: $map\ntitle: Hello\n---\n"))
+        }
+        val line = "meta: {'0': a, '-0': b, 'true': c}\n"
+        assertEquals(line, parsed("---\n" + line + "---\n").frontMatter.spanText("meta"))
+    }
+
+    @Test fun opaqueCollectionsRetainDecoratedValues() {
+        val line = "meta: {author: &name Ola, editor: *name, more: [!!str A, !<tag:x> {label: z}]}\n"
+        val fm = parsed("---\n" + line + "title: Hello\n---\n").frontMatter
+        assertEquals(line, fm.spanText("meta"))
+        assertNull(fm.scalar("meta"))
+        assertEquals("Hello", fm.scalar("title"))
+        for (map in listOf("{k: *name extra}", "{k: &a &b value}", "{k: !bad%QZ data}")) {
+            assertNull(map, FrontMatter.parse("---\nmeta: $map\n---\n"))
+        }
+    }
+
     @Test fun tomlEscapesEachRepresentOneUnicodeScalar() {
         assertNull(FrontMatter.parse("+++\na = \"\\uD83D\\uDE00\"\n+++\n"))
         assertEquals("😀", parsed("+++\na = \"😀\"\n+++\n").frontMatter.scalar("a"))
