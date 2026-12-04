@@ -709,7 +709,7 @@ private fun validateTagUri(uri: String) {
 // This includes invalid or ambiguous spellings, not just constructible literals.
 private val yamlSpecialFloat = Regex("""[+-]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN)""")
 private val yamlNumberHazard = Regex(
-    """[+-]?(?:(?:\.[0-9_]*+|[0-9][0-9_]*+(?:\.[0-9_]*+)?)(?:[eE][+-]?[0-9]++)?|[eE][+-]?[0-9]++|0x[0-9a-fA-F_]++|0o[0-7_]++|0b[01_]++)""",
+    """[+-]?(?:(?:\.[0-9_]*+|[0-9][0-9_]*+(?:\.[0-9_]*+)?)(?:[eE][+-]?[0-9][0-9_]*+)?|[eE][+-]?[0-9]++|0[xX][0-9a-fA-F_]++|0[oO][0-7_]++|0[bB][01_]++)""",
 )
 private val yamlSexagesimal = Regex("""[+-]?[0-9][0-9_]*+(?::[0-5]?[0-9])++(?:\.[0-9_]*+)?""")
 private val yamlTimestampHazard = Regex("""[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}(?:[Tt ][\s\S]*)?""")
@@ -725,21 +725,33 @@ private fun yamlImplicitTypeHazard(value: String): Boolean = when (value.lowerca
 // type profile in YAML 1.1 and YAML 1.2 Core and JSON. CORE_* are strings in JSON;
 // LEGACY_BOOLEAN, DATE and TIMESTAMP are typed only in 1.1.
 private enum class YamlLiteral {
-    BOOLEAN, CORE_BOOLEAN, LEGACY_BOOLEAN, NULL, CORE_NULL, INTEGER, CORE_INTEGER, FLOAT, CORE_FLOAT, DATE, TIMESTAMP,
+    BOOLEAN, CORE_BOOLEAN, LEGACY_BOOLEAN, NULL, CORE_NULL,
+    INTEGER, CORE_INTEGER, GROUPED_INTEGER, FLOAT, CORE_FLOAT, EXPONENT, CORE_EXPONENT,
+    DATE, TIMESTAMP, SPACED_OFFSET_TIMESTAMP, COMPACT_OFFSET_TIMESTAMP,
 }
 
 private val yamlCoreBoolean = Regex("True|TRUE|False|FALSE")
 private val yamlLegacyBoolean = Regex("yes|Yes|YES|no|No|NO|on|On|ON|off|Off|OFF")
 private const val yamlDecimal = "(?:0|[1-9][0-9]*+)"
 private val yamlIntegerLiteral = Regex("[+-]?$yamlDecimal")
+private val yamlGroupedInteger = Regex("""[+-]?[1-9](?:_?[0-9])*+""")
+// PyYAML needs both a decimal point and an explicit exponent sign to resolve a float.
+private val yamlExponent = Regex("""(?:[+-]?$yamlDecimal[eE][+-]?|[+-]?$yamlDecimal\.[0-9]*+[eE]|\.[0-9]++[eE])[0-9]++""")
 private val yamlHexLiteral = Regex("0x[0-9a-fA-F]++")
 private val yamlFloatLiteral = Regex("""(?:[+-]?$yamlDecimal\.[0-9]*+|\.[0-9]++)(?:[eE][+-][0-9]++)?""")
 private const val yamlDateDigits = "[0-9]{4}-[0-9]{2}-[0-9]{2}"
 private val yamlDateLiteral = Regex(yamlDateDigits)
-private val yamlDateTimeLiteral = Regex(
-    """$yamlDateDigits[Tt ](?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]++)?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])?""",
-)
+private const val yamlDateClock = """$yamlDateDigits[Tt ](?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]++)?"""
+private const val yamlOffsetHour = """[+-](?:[01][0-9]|2[0-3])"""
+private val yamlDateTimeLiteral = Regex("""$yamlDateClock(?:Z|${yamlOffsetHour}:[0-5][0-9])?""")
+private val yamlSpacedOffset = Regex("""$yamlDateClock +${yamlOffsetHour}:[0-5][0-9]""")
+private val yamlCompactOffset = Regex("""$yamlDateClock +${yamlOffsetHour}[0-5][0-9]""")
 private val yamlExactIntegerRange = -9_007_199_254_740_991L..9_007_199_254_740_991L // Also exact in JS loaders.
+
+private fun fitsYamlInteger(digits: String, radix: Int = 10): Boolean {
+    val number = digits.toLongOrNull(radix) ?: return false
+    return number in yamlExactIntegerRange
+}
 
 private fun yamlLiteralType(value: String): YamlLiteral? = when {
     value == "true" || value == "false" -> YamlLiteral.BOOLEAN
@@ -747,12 +759,14 @@ private fun yamlLiteralType(value: String): YamlLiteral? = when {
     yamlLegacyBoolean.matches(value) -> YamlLiteral.LEGACY_BOOLEAN
     value == "null" -> YamlLiteral.NULL
     value == "Null" || value == "NULL" || value == "~" -> YamlLiteral.CORE_NULL
-    yamlIntegerLiteral.matches(value) -> value.toLongOrNull()?.takeIf { it in yamlExactIntegerRange }?.let {
+    yamlIntegerLiteral.matches(value) && fitsYamlInteger(value) ->
         if (value.startsWith('+')) YamlLiteral.CORE_INTEGER else YamlLiteral.INTEGER
-    }
-    yamlHexLiteral.matches(value) -> value.substring(2).toLongOrNull(16)?.takeIf { it in yamlExactIntegerRange }
-        ?.let { YamlLiteral.CORE_INTEGER }
-    yamlFloatLiteral.matches(value) && value.toDoubleOrNull()?.isFinite() == true ->
+    yamlHexLiteral.matches(value) && fitsYamlInteger(value.substring(2), 16) -> YamlLiteral.CORE_INTEGER
+    '_' in value && yamlGroupedInteger.matches(value) && fitsYamlInteger(value.replace("_", "")) ->
+        YamlLiteral.GROUPED_INTEGER
+    yamlExponent.matches(value) && finiteFloatFits(value) ->
+        if (value.startsWith('+') || value.startsWith('.')) YamlLiteral.CORE_EXPONENT else YamlLiteral.EXPONENT
+    yamlFloatLiteral.matches(value) && finiteFloatFits(value) ->
         if (value.startsWith('+') || value.startsWith('.')) YamlLiteral.CORE_FLOAT else YamlLiteral.FLOAT
     yamlSpecialFloat.matches(value) -> when (value) {
         ".inf", "-.inf", ".nan" -> YamlLiteral.FLOAT
@@ -760,11 +774,13 @@ private fun yamlLiteralType(value: String): YamlLiteral? = when {
     }
     yamlDateLiteral.matches(value) && validYamlCalendarDate(value) -> YamlLiteral.DATE
     yamlDateTimeLiteral.matches(value) && validYamlCalendarDate(value.take(10)) -> YamlLiteral.TIMESTAMP
+    yamlSpacedOffset.matches(value) && validYamlCalendarDate(value.take(10)) -> YamlLiteral.SPACED_OFFSET_TIMESTAMP
+    yamlCompactOffset.matches(value) && validYamlCalendarDate(value.take(10)) -> YamlLiteral.COMPACT_OFFSET_TIMESTAMP
     else -> null
 }
 
 private fun validYamlCalendarDate(value: String): Boolean = try {
-    LocalDate.parse(value).year > 0 // YAML 1.1 loaders using Python dates cannot construct year zero.
+    LocalDate.parse(value).year >= 100 // JS YAML 1.1 loaders map years 0000..0099 into the 1900s.
 } catch (_: DateTimeException) {
     false
 }
@@ -886,12 +902,12 @@ private fun validTomlDate(text: String): Boolean {
 private fun tomlWritableType(value: String): TomlType? = when {
     value == "true" || value == "false" -> TomlType.BOOLEAN
     tomlInteger.matches(value) && value.replace("_", "").toLongOrNull() != null -> TomlType.INTEGER
-    tomlFloat.matches(value) && tomlFloatFits(value) -> TomlType.FLOAT
+    tomlFloat.matches(value) && finiteFloatFits(value) -> TomlType.FLOAT
     't' !in value && 'z' !in value && validTomlDate(value) -> TomlType.DATE_TIME
     else -> null
 }
 
-private fun tomlFloatFits(value: String): Boolean {
+private fun finiteFloatFits(value: String): Boolean {
     val normalized = value.replace("_", "")
     val number = normalized.toDoubleOrNull() ?: return false
     if (!number.isFinite()) return false
