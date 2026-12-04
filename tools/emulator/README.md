@@ -1,0 +1,119 @@
+# Wpisnik emulator device gate
+
+Configure the SSH alias `wpisnik-emulator` for your emulator host, then run:
+
+```sh
+tools/emulator/run-device-gate.sh --image min
+tools/emulator/run-device-gate.sh --image newest
+tools/emulator/run-device-gate.sh --image newest --commit "$sha"
+```
+
+`min` uses the catalog's `minSdk` (Android 13, API 33); `newest` uses `gateImageNewest`. Without `--commit`, the
+checkout must be clean, including untracked files, and the gate builds `HEAD`. With `--commit`, specify the full
+40-character lowercase commit ID, not a branch, tag or abbreviated ID. The gate builds that commit's tree using
+that commit's own scripts, regardless of the current `HEAD` or any modified or untracked files. Git replacement
+refs do not affect either mode. The gate never edits the checkout to select a source.
+
+## What a run does
+
+1. Takes the build-host lock at `~/.local/state/wpisnik-gate/lock` and prints `RUN <run-id>` once the source is
+   accepted. Takes the lock on `wpisnik-emulator` at `~/tmp/wpisnik-gate/.state/lock.d`, which holds the run ID in `owner`.
+   Other run IDs are never taken over. Reports `STALE-RUN <id>` for other run directories and leaves them alone.
+2. Streams a `git archive` of the selected commit to the new `runs/<run-id>/src/`. Nothing uncommitted is sent.
+   On `wpisnik-emulator`, initializes an isolated Git index and compares `git write-tree` with the selected commit's tree
+   before any script from `src/` runs. `HARNESS_ERROR source-tree` means those trees did not match or could not be
+   checked. For example, fix a commit whose own `export-ignore` or `.gitignore` rules leave out tracked files;
+   don't force-add them to bypass the gate's check.
+3. Enters the verified source's `.#emulator` Nix shell. Gradle builds the debug and minified release `devicetest`
+   APKs, the debug `gateprobe` APK and the unsigned release `app` APK. The gate copies those exact outputs and
+   the `devicetest` release mapping. It refuses to share adb or emulator ports, records the listeners, and starts
+   its own SSH and HTTPS Git fixtures on two free ports in 18700-18739. Fixtures only listen on loopback; the
+   emulator reaches them through `10.0.2.2`.
+4. Starts a foreground adb server on an exclusive loopback listener at 5037 and a fresh, headless
+   `wpisnik-gate-<run-id>` AVD. Before changing the device, it verifies the AVD name, the emulator's console
+   and adb sockets, and the sole `emulator-5554` transport. It reads `ro.boot.qemu.avd_name` through that
+   transport and requires the guest to report this run's AVD name before the first write. Clients use the
+   verified transport ID and hold the original listener open through each command. Loss of the server or transport fails
+   the run; clients do not start a replacement. It quiets adbd before the first install. The run measures
+   the APK bytes that were installed. A separate, unprivileged probe confirms that
+   the check activity rejects unauthorized starts. Each build runs key generation and the Git checks twice,
+   with a fresh key and a reset repository for the second run. The ordinary debug APK runs both times with
+   debugging enabled. The gate requests full ahead-of-time compilation of the minified release APK between
+   runs and verifies the installed APK's `speed` status before and after the second run. The log scanner attributes START,
+   CHECK and DONE records, crashes and linkage and non-SDK diagnostics to the intended phase. No global logcat
+   clear or shared device is used.
+5. On exit, including a handled interrupt, stops the emulator, adb and fixture processes it owns, deletes its
+   AVD and checks listeners. The remote launcher sends a heartbeat every five seconds and requests cancellation
+   if the controlling connection goes away. Linux subreapers contain the Nix client, build, fixture starter,
+   scenario and other workers even when a child changes process group. Fixture services remain available until
+   their normal stop. Signals use pidfds with verified identities. The stage also bounds its own waits, including
+   during teardown. When a supervisor cannot prove its scope was reaped, it can remain alive to supervise its
+   workers, but the gate withholds full export and keeps the run and its lock.
+   Once the writers are gone it stages only the evidence files, redacts the known fixture
+   secret values and creates a checksum manifest. The build host verifies the copy and independently checks the
+   processes, AVD and listeners. It removes only the directory with this run's marker, and releases only this
+   run's lock, after the evidence and cleanup checks pass. If a copy is lost, the build host imports a short
+   failure manifest and keeps the remote directory rather than deleting the only complete evidence.
+
+Run state, Android and Gradle homes, logs and throwaway fixture credentials stay under the corresponding
+`~/tmp/wpisnik-gate/runs/<run-id>/` on `wpisnik-emulator`; Nix uses its own store and cache. No sudo, system services
+or power operations are part of the gate. Use only a commit whose scripts you trust to execute on `wpisnik-emulator`.
+
+The remote account, temporary directory and gate directory must have an ownership and permission
+chain that prevents other accounts from replacing a run path. The launcher creates private Nix,
+Git and XDG settings inside the run before evaluating the flake. Gradle and the JVM use the same
+run-specific home.
+
+An interrupt during remote work requests cancellation, even while Nix is evaluating or realizing the shell.
+If the stage has not taken ownership, the launcher closes stage admission and stops only the run's Nix client
+and its descendants, never the shared Nix daemon. A verified early stop imports a minimal interrupted bundle.
+After admission the stage handles cancellation. The launcher allows up to ten minutes for its cleanup.
+If the stage cannot finish, the host keeps the lock and run directory and withholds the full evidence bundle. Once final teardown starts, the stage has frozen
+its result and finishes exporting that result. The host reports the verified outcome even if cancellation
+arrives during teardown.
+
+## Result and evidence
+
+| Exit | Meaning |
+| --- | --- |
+| `0` | `PASS`, with verified evidence and cleanup |
+| `1` | `CHECK_FAILED`: a device check or log assertion failed, with verified cleanup |
+| `2` | `HARNESS_ERROR` or refusal, such as invalid source, lock already held, build, boot or adb failure |
+| `3` | Cleanup could not be verified; inspect the retained state and lock |
+
+An accepted run ends with `EMULATOR=`, `ADB=`, `SERVERS=`, `AVD=`, `PORTS=` and `RUNDIR=`, followed by `LOCK=`.
+A clean run reports `absent` for the processes, AVD and run directory, `PORTS=closed` and `LOCK=released`.
+`PORTS=closed` permits unrelated listeners that were already present, but not a listener on either fixture port.
+
+`EVIDENCE <dir>` identifies the imported bundle under `$WPISNIK_EVIDENCE/<run-id>/` (default:
+`<checkout>/build/device-gate/<run-id>/`). It contains `SHA256SUMS`, `provenance.txt` (source, tree, device,
+artifact and installed hashes, outcome and cleanup facts), and, when available, `summary.txt`, `status.txt`,
+`sshd.log`, `http.log`, `release-mapping.txt`, phase logs for each build and both release dexopt reports.
+The bundle also includes `servers-stop.txt` and `servers-stop.err` when the fixture was stopped.
+A final `STOPPED fixture` line means the fixture processes and listeners were checked with limited
+visibility into unrelated processes. The accompanying diagnostic records that scope. A failed run can have only
+`provenance.txt` and its checksum. Private fixture state, raw files outside the allowlist and APKs are not copied
+back as evidence. Run the offline script tests with `bash tools/emulator/run-device-gate-selftest.sh` inside the
+project's dev shell. They require Linux user and network namespaces for isolated loopback sockets and use a
+synthetic checkout, remote and device.
+
+## Cleaning up by hand
+
+A lock left by a dead run is never stolen. On `wpisnik-emulator`, read `~/tmp/wpisnik-gate/.state/lock.d/owner` and match it
+against `runs/<run-id>/.wpisnik-run`. Check for processes before doing anything to the directory or lock:
+
+```sh
+ssh wpisnik-emulator "pgrep -u \$(id -u) -af -- '[-]avd wpisnik-gate-|run-device-gate[.]sh --(launch|remote|in-shell)|gate-process[.]py run|adb (-P 503[7]|-L acceptfd:[0-9]+) nodaemon'"
+```
+
+For a kept fixture, use the retained source in that run to run `tools/emulator/git-servers.sh stop "$S"`, with `S`
+set to the absolute `~/tmp/wpisnik-gate/runs/<run-id>/servers` path. Use the run's `.#emulator` shell and private
+`ANDROID_AVD_HOME` (`runs/<run-id>/avd`) for `avdmanager delete avd -n wpisnik-gate-<run-id>` if needed. Verify the
+fixture process trees and both fixture listeners are gone, and inspect any remaining processes or ports rather
+than terminating another user's adb server or AVD. The private `home/.launch/` and `out/.scopes/` records
+identify the original supervisors and their leaders by PID and start time; do not treat recorded PID numbers
+as current identities.
+Preserve needed evidence before removing the directory.
+Remove a `STALE-RUN` or kept directory by hand only after checking no process of that run is alive. Only when
+there is no live run and you have verified that the lock still belongs to the dead run, remove its `owner` file
+and then the empty `~/tmp/wpisnik-gate/.state/lock.d` directory. Do not remove the lock of a live run.
