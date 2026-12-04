@@ -11,6 +11,8 @@ unset GIT_CONFIG
 
 host=github.com
 repo=knightdave/wpisnik
+# Numeric identity recorded when the development upstream was created.
+development_repo_id=1482242671
 url=https://github.com/knightdave/wpisnik.git
 owner=${repo%/*}
 full_repo=$host/$repo
@@ -79,6 +81,7 @@ import datetime as dt
 import json
 import re
 import sys
+import subprocess
 from pathlib import Path
 
 owner, repo, html, url, mode, filename, *args = sys.argv[1:]
@@ -152,7 +155,7 @@ elif mode == 'repo200':
     value = json_value(http_body(b'200'))
     identity(value)
     require(str(value['id']) == args[0] and value['visibility'] == 'public'
-            and value['fork'] is False and value['default_branch'] == 'main')
+            and value['owner']['login'] == owner and value['fork'] is False and value['default_branch'] == 'main')
 elif mode == 'created':
     value = json_value(raw)
     identity(value)
@@ -163,7 +166,7 @@ elif mode == 'urls':
 elif mode == 'refs':
     print(len(refs(raw, args[0])))
 elif mode == 'run_refs':
-    listing, sha = args
+    listing, sha, repository_kind = args
     advertised = refs(Path(listing).read_bytes(), sha)
     allowed = {b'HEAD', b'refs/heads/main'}
     runs = json_value(raw)
@@ -174,7 +177,19 @@ elif mode == 'run_refs':
         tag = f'refs/tags/pre-{number}'.encode('ascii')
         allowed.update((b'refs/locks/publish', tag))
         require(tag not in advertised or advertised[tag] == sha.encode('ascii'))
-    require(advertised.keys() <= allowed)
+    if repository_kind == 'development':
+        # These branch and PR tips are covered by the same full-history audit as main.
+        checked = set()
+        for ref in advertised.keys() - allowed:
+            require(ref.startswith(b'refs/heads/') or re.fullmatch(rb'refs/pull/[1-9][0-9]*/head', ref))
+            subprocess.run(['git', 'check-ref-format', ref], check=True)
+            oid = advertised[ref]
+            if oid not in checked:
+                require(subprocess.check_output(['git', 'cat-file', '-t', oid]) == b'commit\n')
+                subprocess.run(['git', 'merge-base', '--is-ancestor', oid, sha], check=True)
+                checked.add(oid)
+    else:
+        require(advertised.keys() <= allowed)
 elif mode == 'secrets':
     secret_entries(raw, args)
 elif mode == 'updated':
@@ -218,7 +233,7 @@ require_login() {
 }
 
 check_repo() {
-    local count helper_status=0
+    local count helper_status=0 repository_kind=fresh
     require_login
     repo_lookup 200 || refuse 'could not confirm the intended public repository'
     {
@@ -230,13 +245,24 @@ check_repo() {
     git config --get-all remote.origin.vcs >/dev/null 2>&1 || helper_status=$?
     [[ $helper_status == 1 ]] || refuse 'custom or unreadable origin transport configuration'
     # Evidence must come from the checked URL, not a redirected Git endpoint.
-    GIT_CONFIG_PARAMETERS="${GIT_CONFIG_PARAMETERS:+$GIT_CONFIG_PARAMETERS }'http.$url.followRedirects'='false'" \
-        capture refs git ls-remote origin || refuse 'could not read remote refs'
+    if [[ $id == "$development_repo_id" ]]; then
+        repository_kind=development
+        # The public upstream needs no credentials. Exclude local URL rewrites,
+        # proxy settings, custom certificate stores and TLS verification overrides.
+        (cd "$work" && env -i HOME="$PWD" PATH="$PATH" GIT_CONFIG_NOSYSTEM=1 \
+            GIT_CEILING_DIRECTORIES="$(dirname "$PWD")" GIT_ALLOW_PROTOCOL=https GIT_TERMINAL_PROMPT=0 \
+            GIT_CONFIG_PARAMETERS="'http.followRedirects'='false'" git ls-remote "$url") >"$work/refs" 2>/dev/null ||
+            refuse 'could not read public remote refs'
+    else
+        GIT_CONFIG_PARAMETERS="${GIT_CONFIG_PARAMETERS:+$GIT_CONFIG_PARAMETERS }'http.$url.followRedirects'='false'" \
+            capture refs git ls-remote origin || refuse 'could not read remote refs'
+    fi
     count=$(parse refs "$work/refs" "$s") || refuse 'could not verify remote refs'
+    [[ $repository_kind == fresh || $count != 0 ]] || refuse 'development main is missing'
     if (( count )); then
         {
             capture runs gh run list --repo "$full_repo" --workflow ci.yml --event push --branch main --commit "$s" --json number &&
-            parse run_refs "$work/runs" "$work/refs" "$s"
+            parse run_refs "$work/runs" "$work/refs" "$s" "$repository_kind"
         } || refuse 'refs are not explained by the commit and its push run'
     fi
     {
