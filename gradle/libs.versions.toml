@@ -11,6 +11,7 @@ kotlin = "2.4.21"
 composeBom = "2026.11.01"
 activityCompose = "1.13.0"
 junit = "4.13.2"
+snakeyamlEngine = "2.10"
 robolectric = "4.18.1"
 androidxTestCore = "1.7.0"
 roborazzi = "1.79.0"
@@ -22,6 +23,7 @@ sshd = "2.19.0"
 eddsa = "0.3.0"
 
 [libraries]
+snakeyaml-engine = { module = "org.snakeyaml:snakeyaml-engine", version.ref = "snakeyamlEngine" }
 jgit = { module = "org.eclipse.jgit:org.eclipse.jgit", version.ref = "jgit" }
 jgit-ssh-apache = { module = "org.eclipse.jgit:org.eclipse.jgit.ssh.apache", version.ref = "jgit" }
 sshd-osgi = { module = "org.apache.sshd:sshd-osgi", version.ref = "sshd" }
