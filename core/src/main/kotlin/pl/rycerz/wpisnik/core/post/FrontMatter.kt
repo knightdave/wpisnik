@@ -110,7 +110,7 @@ private fun validLine(text: String, format: Format): Boolean {
 
 private val yamlKey = Regex("[A-Za-z_][A-Za-z0-9_-]*")
 private val tomlKey = Regex("[A-Za-z0-9_-]+")
-private val tableHeader = Regex("""\[([A-Za-z0-9_-]+)](?:[ \t]*(?:#.*)?)""")
+private val tableHeader = Regex("""\[([A-Za-z0-9_-]+)][ \t]*(?:#[^\r\n]*)?""")
 
 private class HeaderReader(
     private val lines: List<Line>,
@@ -166,21 +166,29 @@ private class HeaderReader(
             val value = when {
                 cursor.atCommentOrEnd() -> {
                     var child = next
-                    while (child < lines.size && lines[child].text.isEmpty()) child++
+                    var endOfComments = next
+                    while (child < lines.size) {
+                        val continuation = lines[child]
+                        if (continuation.isCommentInside(line.indent)) endOfComments = child + 1
+                        else if (continuation.text.isNotEmpty()) break
+                        child++
+                    }
                     val first = lines.getOrNull(child)
                     when {
-                        first == null -> Opaque
-                        first.indent >= line.indent && first.isListItem() &&
+                        first != null && first.indent >= line.indent && first.isListItem() &&
                             (first.indent > line.indent || child == next) -> {
                             next = child
-                            blockList(first.indent)
+                            blockList(first.indent, line.indent)
                         }
-                        first.indent > line.indent -> {
+                        first != null && first.indent > line.indent -> {
                             next = child
                             levels.addLast(Mapping(first.indent, if (level.indent == 0) key else null))
                             Opaque
                         }
-                        else -> Opaque
+                        else -> {
+                            next = endOfComments
+                            Opaque
+                        }
                     }
                 }
                 cursor.current == '>' || cursor.current == '|' -> blockScalar(cursor, line.indent)
@@ -195,13 +203,20 @@ private class HeaderReader(
     private fun Line.isListItem(): Boolean =
         text.startsWith("- ", indent) || text.substring(indent) == "-"
 
-    private fun blockList(indent: Int): Value {
+    private fun Line.isCommentInside(parentIndent: Int): Boolean =
+        indent > parentIndent && text.getOrNull(indent) == '#'
+
+    private fun blockList(indent: Int, parentIndent: Int): Value {
         val items = mutableListOf<Scalar>()
         var opaque = false
         while (next < lines.size) {
             var first = next
             if (indent > 0) while (first < lines.size && lines[first].text.isEmpty()) first++
             val line = lines.getOrNull(first) ?: break
+            if (indent > parentIndent && line.isCommentInside(parentIndent)) {
+                next = first + 1
+                continue
+            }
             if (line.indent != indent || !line.isListItem()) break
             next = first + 1
             val cursor = Cursor(line.text.substring(indent + 1), format)
@@ -275,7 +290,7 @@ private class HeaderReader(
         var row = cursor
         var needsComma = false
         while (true) {
-            if (row.atCommentOrEnd()) {
+            if (row.atCommentOrEnd(tokenStart = !needsComma)) {
                 val more = lines.getOrNull(next++) ?: invalid()
                 if (format == Format.YAML && more.text.isNotEmpty() && more.indent <= indent) invalid()
                 row = Cursor(more.text, format)
@@ -317,16 +332,16 @@ private class Cursor(private val source: String, private val format: Format) {
     private fun comment(): Boolean = current == '#' &&
         (format == Format.TOML || pos == 0 || source[pos - 1].horizontal())
 
-    fun atCommentOrEnd(): Boolean {
+    fun atCommentOrEnd(tokenStart: Boolean = false): Boolean {
         skipSpaces()
-        return current == null || comment()
+        return current == null || comment() || tokenStart && current == '#'
     }
 
     fun requireEnd() {
         if (!atCommentOrEnd()) invalid()
     }
 
-    fun atom(inArray: Boolean): Value {
+    fun atom(inArray: Boolean, mapKey: Boolean = false): Value {
         if (atCommentOrEnd()) invalid()
         when (current) {
             '\'', '"' -> return quoted()
@@ -341,8 +356,12 @@ private class Cursor(private val source: String, private val format: Format) {
         }
         val start = pos
         while (current != null && !comment()) {
-            if (inArray && (current == ',' || current == ']')) break
-            if (inArray && source[pos] in "[{}") invalid()
+            if (inArray && source[pos] in ",]}") break
+            if (inArray && source[pos] in "[{") invalid()
+            if (mapKey && current == ':') {
+                val following = source.getOrNull(pos + 1)
+                if (following == null || following.horizontal() || following in ",[]{}") break
+            }
             pos++
         }
         val text = source.substring(start, pos).trimEnd(' ', '\t')
@@ -363,7 +382,13 @@ private class Cursor(private val source: String, private val format: Format) {
         while (current == '&' || current == '*' || current == '!') {
             val marker = take()
             val name = pos
-            while (pos < source.length && !source[pos].horizontal() && source[pos] !in ",[]{}") pos++
+            if (marker == '!' && accept('<')) {
+                val uriStart = pos
+                while (current != null && current != '>' && !source[pos].horizontal()) pos++
+                if (!validTagUri.matches(source.substring(uriStart, pos)) || !accept('>')) invalid()
+            } else {
+                while (pos < source.length && !source[pos].horizontal() && source[pos] !in ",[]{}") pos++
+            }
             if (name == pos && marker != '!') invalid()
             if (current != null && !source[pos].horizontal()) invalid()
             when (marker) {
@@ -379,18 +404,42 @@ private class Cursor(private val source: String, private val format: Format) {
         return anchor || tag
     }
 
+    private class FlowCollection(val closer: Char) {
+        val keys = if (closer == '}') mutableSetOf<String>() else null
+        var needsComma = false
+    }
+
+    // Validate opaque collections before exposing any other root field for editing.
+    // Each level owns its separators and duplicate-key check, including nested maps.
     private fun skipFlowMap() {
-        val closers = ArrayDeque<Char>()
-        closers.addLast('}')
-        pos++
-        while (closers.isNotEmpty()) {
-            if (atCommentOrEnd()) invalid()
-            when (current) {
-                '\'', '"' -> quoted()
-                '{' -> { pos++; closers.addLast('}') }
-                '[' -> { pos++; closers.addLast(']') }
-                '}', ']' -> if (take() != closers.removeLast()) invalid()
-                else -> pos++
+        val levels = ArrayDeque<FlowCollection>()
+        take()
+        levels.addLast(FlowCollection('}'))
+        while (levels.isNotEmpty()) {
+            val level = levels.last()
+            if (atCommentOrEnd(tokenStart = !level.needsComma)) invalid()
+            if (accept(level.closer)) {
+                levels.removeLast()
+                continue
+            }
+            if (level.needsComma) {
+                if (!accept(',')) invalid()
+                level.needsComma = false
+                continue
+            }
+            level.needsComma = true
+            if (level.keys != null) {
+                val key = atom(inArray = true, mapKey = true) as? Scalar ?: invalid()
+                if (!level.keys.add(key.text)) invalid()
+                skipSpaces()
+                if (!accept(':')) continue  // A scalar key without a value denotes null.
+                skipSpaces()
+                if (current == ',' || current == '}') continue
+            }
+            when {
+                accept('{') -> levels.addLast(FlowCollection('}'))
+                accept('[') -> levels.addLast(FlowCollection(']'))
+                else -> atom(inArray = true)
             }
         }
     }
@@ -430,7 +479,9 @@ private class Cursor(private val source: String, private val format: Format) {
                 if (digit !in '0'..'9' && digit !in 'a'..'f' && digit !in 'A'..'F') invalid()
                 code = code * 16 + digit.digitToInt(16)
             }
-            code.toChar()
+            val char = code.toChar()
+            if (format == Format.TOML && char.isSurrogate()) invalid()
+            char
         }
         else -> invalid()
     }
@@ -448,11 +499,12 @@ private fun wellFormedUtf16(text: String): Boolean {
 }
 
 private val yamlMappingColon = Regex(""":(?:[ \t]|$)""")
+private val validTagUri = Regex("""(?:[A-Za-z0-9_~!$&'()*+,;=:/?#@.\[\]-]|%[A-Fa-f0-9]{2})++""")
 private val decimal = """(?:0|[1-9](?:_?[0-9])*+)"""
 private val digits = """[0-9](?:_?[0-9])*+"""
 private val number = Regex("""[+-]?(?:$decimal(?:\.$digits)?(?:[eE][+-]?$digits)?|inf|nan)""")
 private val radixInteger = Regex("""(?:0x[0-9a-fA-F](?:_?[0-9a-fA-F])*+|0o[0-7](?:_?[0-7])*+|0b[01](?:_?[01])*+)""")
-private val clock = """(?:[01][0-9]|2[0-3]):[0-5][0-9]:(?:[0-5][0-9]|60)(?:\.[0-9]++)?"""
+private val clock = """(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]++)?"""
 private val localTime = Regex(clock)
 private val dateTime = Regex("""([0-9]{4})-([0-9]{2})-([0-9]{2})(?:[Tt ]$clock(?:[Zz]|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])?)?""")
 
