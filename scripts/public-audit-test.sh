@@ -37,6 +37,17 @@ dirty() { # dirty <path> <content file>
     mkdir -p "$(dirname "$1")"; cp "$2" "$1"; git add -A; git commit -qm add
     git rm -q "$1"; git commit -qm remove; git rev-parse HEAD
 }
+git commit -q --allow-empty -m '-----BEGIN OPENSSH PRIVATE KEY-----'
+check "key header alone in a message is clean" "$(st HEAD)" 0
+git commit -q --allow-empty -F "$tmp/k"
+key_message=$(git rev-parse HEAD)
+git commit -q --allow-empty -m later
+check "key only in a historical message is found" "$(st HEAD)" 1
+check "  identified by commit id" "$(said "^private-key $key_message commit$")" 1
+rc=0
+grep -Fq -- "$(sed -n 2p "$tmp/k")" "$tmp/out" || rc=$?
+check "  key payload is never reported" "$rc" 1
+git reset -q --hard "$clean"
 c=$(dirty keys/id "$tmp/k")
 check "private key removed later is found" "$(st "$c")" 1
 check "  by rule and path" "$(said '^private-key [0-9a-f]\{40\} keys/id$')" 1

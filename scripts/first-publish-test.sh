@@ -60,6 +60,8 @@ def log(value):
 api = ['api', '--hostname', 'github.com']
 repo_arg = ['--repo', 'github.com/knightdave/wpisnik']
 repo = 'repos/knightdave/wpisnik'
+with (root / 'attempts').open('a') as calls:
+    print('write' if args[:2] == ['secret', 'set'] else 'other', file=calls)
 if args[:2] != ['secret', 'set']:
     log(' '.join(args))
 if args[:3] != api and not any(args[i:i+2] == repo_arg for i in range(len(args))):
@@ -114,8 +116,8 @@ elif args[:2] == ['secret', 'set'] and len(args) == 5 and args[3:] == repo_arg:
     if not value or value != expect:
         sys.exit(1)
     now = dt.datetime.now(dt.timezone.utc)
-    if (root / 'stale').exists():
-        now -= dt.timedelta(minutes=5)
+    if (root / 'time-offset').exists():
+        now += dt.timedelta(minutes=int((root / 'time-offset').read_text()))
     updated = now.strftime('%Y-%m-%dT%H:%M:%SZ')
     secrets = [entry for entry in load('secrets.json') if entry['name'] != name]
     secrets.append({'name': name, 'updatedAt': updated})
@@ -136,13 +138,14 @@ new_case() {
     r=$(mktemp -d "$t/repo.XXXXXX")
     git init -q "$r"; cd "$r"
     mkdir release
+    cp "$scripts/../release/allowed-signers" release/allowed-signers
     cp "$t/pin" release/signing-cert.sha256
     git add release; git commit -qm init
     git remote add origin https://github.com/knightdave/wpisnik.git
     S=$(git rev-parse HEAD); printf '%s\n' "$S" >"$t/commit"
     printf '%s\n' 'OWNER GO key test' 'OWNER GO public-repo test' "Task 5 publishing $S" >"$t/ledger"
-    : >"$t/refs"; : >"$t/gh.calls"; : >"$t/git.calls"
-    rm -f -- "$t/id-after" "$t/stale" "$t/lost-reply"
+    : >"$t/attempts"; : >"$t/refs"; : >"$t/gh.calls"; : >"$t/git.calls"
+    rm -f -- "$t/id-after" "$t/time-offset" "$t/lost-reply"
     printf '0\n' >"$t/lookup.count"
     printf 'knightdave\n' >"$t/login"
     printf 'HTTP/2.0 200 OK\n' >"$t/repo.status"
@@ -155,12 +158,14 @@ run() {
     local -a options=()
     shift 3
     [[ ${TRACE-} != -x ]] || options=(-x)
+    : >"$t/attempts"
     bash "${options[@]}" "$scripts/first-publish.sh" "$@" >"$t/out" 2>"$t/err" || rc=$?
     check "$label" "$rc" "$expected"
+    check "  attempted writes" "$(awk '$0 == "write" { n++ } END { print n+0 }' "$t/attempts")" "$writes"
     check "  secret set count" "$(grep -c '^secret set ' "$t/gh.calls" || true)" "$writes"
 }
 post_count() { check "  POST count" "$(grep -c ' -X POST user/repos ' "$t/gh.calls" || true)" "$1"; }
-no_gh() { check "  no gh calls" "$(wc -l <"$t/gh.calls")" 0; }
+no_gh() { check "  no gh calls" "$(wc -l <"$t/attempts")" 0; }
 stdout_is() { check "  exact stdout" "$(grep -cxF "$1" "$t/out" || true):$(wc -l <"$t/out")" '1:1'; }
 error_is() { check "  exact refusal suffix" "$(grep -c "^first-publish: .\+; $1$" "$t/err" || true)" 1; }
 no_password() {
@@ -196,6 +201,9 @@ new_case; GH_HOST=ghe.example.invalid GH_REPO=other/repo TRACE=-x secrets 'host 
 all_hosted; no_password
 new_case; git config url.https://ghe.example.invalid/.insteadOf https://github.com/
 secrets 'rewritten fetch URL is refused' 1 0; check '  no remote transport' "$(wc -l <"$t/git.calls")" 0
+new_case; git config remote.origin.vcs fixture-helper
+secrets 'an inert remote helper is refused before transport' 1 0
+check '  remote refs were not requested' "$(wc -l <"$t/git.calls")" 0
 new_case; repo_replace 'https://github.com/' 'https://ghe.example.invalid/'
 secrets 'wrong repository host in the response is refused' 1 0
 new_case; repo_replace '4242' '4343'; secrets 'wrong repository id is refused' 1 0
@@ -235,13 +243,34 @@ for line in key public-repo preflight; do
 done
 new_case; cp -pR "$t/sign" "$t/broken-sign"; printf 'different\n' >"$t/broken-sign/key-password.txt"
 secrets 'a changed key password refuses all writes' 1 0 "$t/broken-sign"; error_is 'nothing changed'
+# Re-export the same disposable key with new protection. Its certificate still passes.
+new_case
+mkdir -m 700 "$t/rewrapped"
+cp "$t/sign/key-alias.txt" "$t/rewrapped/"
+python3 -I -c 'import secrets, sys; sys.stdout.write(secrets.token_hex(20))' >"$t/rewrapped/keystore-password.txt"
+cp "$t/rewrapped/keystore-password.txt" "$t/rewrapped/key-password.txt"
+keytool -importkeystore -noprompt -srcstoretype PKCS12 -deststoretype PKCS12 \
+    -srckeystore "$t/sign/wpisnik-release.jks" -srcstorepass:file "$t/sign/keystore-password.txt" \
+    -destkeystore "$t/rewrapped/wpisnik-release.jks" -deststorepass:file "$t/rewrapped/keystore-password.txt" >"$t/rewrap.log" 2>&1
+bash "$scripts/release-key.sh" "$t/rewrapped" "$t/pin" >"$t/proof" 2>&1
+cp "$t/rewrapped/keystore-password.txt" note.txt
+git add note.txt; git commit -qm note
+S=$(git rev-parse HEAD); printf '%s\n' "$S" >"$t/commit"
+printf '%s\n' 'OWNER GO key test' 'OWNER GO public-repo test' "Task 5 publishing $S" >"$t/ledger"
+python3 -I "$scripts/public-audit.py" "$S" --signing-dir "$t/sign" > "$t/original-audit"
+secrets 'the original snapshot passed, but the rewrapped password is in history' 1 0 "$t/rewrapped"
+check '  refused by the snapshot audit' "$(grep -cxF 'first-publish: signing snapshot failed the history audit; nothing changed' "$t/err" || true)" 1
+rc=0
+grep -qFf "$t/rewrapped/keystore-password.txt" "$t/out" "$t/err" "$t/gh.calls" || rc=$?
+check '  replacement password is never reported' "$rc" 1
 new_case; good=$S; printf '%064d\n' 0 >release/signing-cert.sha256; git commit -qam pin
 S=$(git rev-parse HEAD); printf '%s\n' "$S" >"$t/commit"
 printf '%s\n' 'OWNER GO key test' 'OWNER GO public-repo test' "Task 5 publishing $S" >"$t/ledger"
 secrets 'a changed commit pin refuses all writes' 1 0
 git replace "$S" "$good"; : >"$t/gh.calls"; printf '0\n' >"$t/lookup.count"
 secrets 'a replaced commit cannot hide a changed pin' 1 0
-new_case; : >"$t/stale"; secrets 'stale updatedAt fails verification after the writes' 1 4; error_is 'stopped after 4 secrets'
+new_case; echo -5 >"$t/time-offset"; secrets 'stale updatedAt fails verification after the writes' 1 4; error_is 'stopped after 4 secrets'
+new_case; echo 10 >"$t/time-offset"; secrets 'future updatedAt cannot prove a fresh update' 1 4; error_is 'stopped after 4 secrets'
 new_case; printf 'HTTP/2.0 404 Not Found\n' >"$t/repo.status"
 printf '{"id":4242,"id":4343}\n' >"$t/creation.json"
 run 'a malformed creation response never supplies an id' 1 0 create "$S" "$t/ledger"; post_count 1

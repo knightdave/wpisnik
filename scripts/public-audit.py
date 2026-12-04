@@ -196,6 +196,8 @@ def audit(commit, signing_dir, approved):
         for c in commits:
             _, separator, message = read(c, b'commit').partition(b'\n\n')
             require(separator)
+            if PRIVATE_KEY.search(message):
+                findings.add(('private-key', c, 'commit'))
             if NAME.search(message):
                 findings.add(('name', c, 'commit'))
             if signing.matches(message):
