@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run the two-build device gate on one owner-authorized physical Android device.
-# The helpers share run paths with pixel_main's subshell and its EXIT trap.
+# The invoked shell owns the per-run state and its EXIT trap.
+# The sourced emulator helpers also assign these path names in their own subshells.
 # shellcheck disable=SC2031
 set +x
 pixel_here=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd) || exit 2
@@ -323,8 +324,17 @@ pixel_main() {
 
     pixel_interrupted
     S=$T/servers
+    rc=0
     (exec {lock_fd}>&-; exec timeout -k 5 180 "$HERE/git-servers.sh" start "$S" "${ports[@]}") \
-        >"$T/servers-start.log" 2>&1 || { keep_private=yes; pixel_die servers-start; }
+        >"$T/servers-start.out" 2>"$T/servers-start.log" || rc=$?
+    if (( rc != 0 )); then
+        keep_private=yes
+        if [[ $rc == 1 && ! -e $S && ! -L $S ]] &&
+            cmp -s -- "$T/servers-start.out" <(printf 'START refused-before-state\n'); then
+            S=''
+        fi
+        pixel_die servers-start
+    fi
     fixture_ready=yes
     pixel_interrupted
     listing=$(pixel_server_ports "${ports[@]}" 2>"$T/servers-env.log") && mapfile -t reversed_ports <<<"$listing" &&
