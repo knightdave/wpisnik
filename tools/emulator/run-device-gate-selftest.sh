@@ -2,6 +2,16 @@
 # Synthetic device and fixture processes; their fixed ports exist only in this test netns.
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+if [[ ${1-} == --docker ]]; then
+    # Hosted runners provide Docker but can restrict unprivileged user namespaces.
+    image=$(docker build --quiet - < "$here/tests/Dockerfile")
+    root=$(cd "$here/../.." && pwd)
+    exec docker run --rm --init --network none --cap-drop ALL --security-opt no-new-privileges \
+        --env GATE_TEST_PARENT_NET="$(readlink /proc/self/ns/net)" --env GATE_TEST_ROOT_DIRS='' \
+        --volume "$here:/src/tools/emulator:ro" --volume "$root/gradle:/src/gradle:ro" \
+        --volume "$root/devicetest/src:/src/devicetest/src:ro" \
+        "$image" bash tools/emulator/run-device-gate-selftest.sh --in-test-net
+fi
 if [[ ${1-} != --in-test-net ]]; then
     # Single-UID user namespaces display host root as the overflow UID.
     # Preserve the identity of root-owned ancestors for the synthetic remote.
@@ -24,6 +34,8 @@ if [[ ${1-} != --in-test-net ]]; then
     ' bash "$here/run-device-gate-selftest.sh" "$(readlink /proc/self/ns/net)"
 fi
 [[ -n ${GATE_TEST_PARENT_NET-} && $(readlink /proc/self/ns/net) != "$GATE_TEST_PARENT_NET" ]] || exit 99
+# Both backends must provide a private, loopback-only network.
+[[ $(ip -o link show | cut -d: -f2 | tr -d " ") == lo ]] || { echo 'Expected only a loopback interface' >&2; exit 99; }
 export LC_ALL=C
 scanner=$here/scan-log.sh
 mkdir -p "$HOME/tmp"

@@ -15,7 +15,11 @@ bash scripts/check-apk-permissions-test.sh
 scripts/release-lock-test.sh
 scripts/publish-release-test.sh
 scripts/prerelease-name-test.sh
-bash tools/emulator/run-device-gate-selftest.sh
+case ${WPISNIK_TEST_NETWORK:-namespace} in
+    namespace) bash tools/emulator/run-device-gate-selftest.sh ;;
+    docker) bash tools/emulator/run-device-gate-selftest.sh --docker ;;
+    *) echo 'Unknown WPISNIK_TEST_NETWORK setting' >&2; exit 2 ;;
+esac
 bash scripts/check-apk-permissions.sh "$bt/aapt2" app/build/outputs/apk/debug/app-debug.apk
 bash scripts/check-apk-permissions.sh "$bt/aapt2" app/build/outputs/apk/release/app-release-unsigned.apk
 scripts/release-guards-test.sh "$bt/apksigner" app/build/outputs/apk/debug/app-debug.apk
