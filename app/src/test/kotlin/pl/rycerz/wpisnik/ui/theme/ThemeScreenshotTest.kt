@@ -28,6 +28,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
@@ -113,6 +114,22 @@ class ThemeScreenshotTest {
             assertThrows(AssertionError::class.java) { control.assertTarget48() }
         }
         rule.target("Action").assertTarget48()
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h760dp-392dpi")
+    fun touchTargetAtFractionalDensity() {
+        rule.setContent {
+            Row {
+                IconButton(onClick = {}) { Text("Action") }
+                Box(Modifier.graphicsLayer { scaleX = 0.5f }) {
+                    IconButton(onClick = {}) { Text("Scaled") }
+                }
+            }
+        }
+        rule.target("Action").assertTarget48()
+        val scaled = rule.target("Scaled").assertExists()
+        assertThrows(AssertionError::class.java) { scaled.assertTarget48() }
     }
 
     private fun lines(dark: Boolean) {
