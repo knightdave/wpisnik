@@ -247,6 +247,9 @@ check_repo() {
     # Evidence must come from the checked URL, not a redirected Git endpoint.
     if [[ $id == "$development_repo_id" ]]; then
         repository_kind=development
+        # Ancestry evidence is valid only in the complete, ungrafted history.
+        python3 -I "$(dirname -- "$0")/public-audit.py" "$s" >/dev/null 2>&1 ||
+            refuse 'development history failed the public audit'
         # The public upstream needs no credentials. Exclude local URL rewrites,
         # proxy settings, custom certificate stores and TLS verification overrides.
         (cd "$work" && env -i HOME="$PWD" PATH="$PATH" GIT_CONFIG_NOSYSTEM=1 \

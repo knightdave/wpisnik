@@ -234,6 +234,16 @@ sed -i "s/$parent/$S/" "$t/ledger"
 main_refs; printf '%s\trefs/heads/m1/reviewed\n%s\trefs/pull/17/head\n' "$parent" "$S" >>"$t/refs"
 GIT_SSL_NO_VERIFY=true HTTPS_PROXY=https://example.invalid existing_secrets 'reviewed branch and PR ancestors admitted with isolated HTTPS' 0 4
 check '  isolated ref advertisement used' "$(cat "$t/git.calls")" 'isolated HTTPS'
+existing_check() { run "$1" "$2" 0 check "$S" 1482242671; }
+existing_case; existing_check 'standalone check admits complete development history' 0
+stdout_is "first-publish: ok $S 1482242671"
+existing_case; : >.git/info/grafts
+existing_check 'standalone check refuses local graft metadata' 1
+check '  no success output' "$(wc -c <"$t/out")" 0
+existing_case; GIT_GRAFT_FILE=/dev/null existing_check 'standalone check refuses a graft file override' 1
+existing_case; printf '%s\n' "$S" >.git/shallow
+existing_check 'standalone check refuses shallow development history' 1
+existing_case; GIT_SHALLOW_FILE=/dev/null existing_check 'standalone check refuses a shallow file override' 1
 existing_case; : >"$t/refs"; existing_secrets 'existing repository must advertise its main commit' 1 0
 existing_case; git commit --allow-empty -qm unpublished
 printf '%s\trefs/heads/topic\n' "$(git rev-parse HEAD)" >>"$t/refs"
