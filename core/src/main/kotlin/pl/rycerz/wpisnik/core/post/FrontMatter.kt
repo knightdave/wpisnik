@@ -705,22 +705,68 @@ private fun validateTagUri(uri: String) {
     }
 }
 
-private enum class YamlType { BOOLEAN, NULL, NUMBER, TIMESTAMP, SPECIAL_KEY }
-
-private val yamlNumber = Regex(
-    """[+-]?(?:(?:\.[0-9_]++|[0-9][0-9_]*+(?:\.[0-9_]*+)?)(?:[eE][+-]?[0-9]++)?|0x[0-9a-fA-F_]++|0o[0-7_]++|0b[01_]++|[0-9]++(?::[0-5]?[0-9])++(?:\.[0-9]*+)?|\.(?:inf|Inf|INF))|\.(?:nan|NaN|NAN)""",
+// Reject anything a supported schema might interpret as something other than a string.
+// This includes invalid or ambiguous spellings, not just constructible literals.
+private val yamlSpecialFloat = Regex("""[+-]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN)""")
+private val yamlNumberHazard = Regex(
+    """[+-]?(?:(?:\.[0-9_]*+|[0-9][0-9_]*+(?:\.[0-9_]*+)?)(?:[eE][+-]?[0-9]++)?|[eE][+-]?[0-9]++|0x[0-9a-fA-F_]++|0o[0-7_]++|0b[01_]++)""",
 )
-private val yamlTimestamp = Regex("""[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}(?:[Tt ][\s\S]*)?""")
+private val yamlSexagesimal = Regex("""[+-]?[0-9][0-9_]*+(?::[0-5]?[0-9])++(?:\.[0-9_]*+)?""")
+private val yamlTimestampHazard = Regex("""[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}(?:[Tt ][\s\S]*)?""")
 
-private fun yamlType(value: String): YamlType? = when (value.lowercase()) {
-    "true", "false", "yes", "no", "on", "off", "y", "n" -> YamlType.BOOLEAN
-    else -> when {
-        value == "null" || value == "Null" || value == "NULL" || value == "~" -> YamlType.NULL
-        value == "<<" || value == "=" -> YamlType.SPECIAL_KEY
-        yamlNumber.matches(value) -> YamlType.NUMBER
-        yamlTimestamp.matches(value) -> YamlType.TIMESTAMP
-        else -> null
+private fun yamlImplicitTypeHazard(value: String): Boolean = when (value.lowercase()) {
+    "true", "false", "yes", "no", "on", "off", "y", "n" -> true
+    else -> value == "null" || value == "Null" || value == "NULL" || value == "~" || value == "<<" || value == "=" ||
+        yamlNumberHazard.matches(value) || yamlSpecialFloat.matches(value) || yamlSexagesimal.matches(value) ||
+        yamlTimestampHazard.matches(value)
+}
+
+// Positive evidence for retaining a plain typed scalar. Each case has a consistent
+// type profile in YAML 1.1 and YAML 1.2 Core and JSON. CORE_* are strings in JSON;
+// LEGACY_BOOLEAN, DATE and TIMESTAMP are typed only in 1.1.
+private enum class YamlLiteral {
+    BOOLEAN, CORE_BOOLEAN, LEGACY_BOOLEAN, NULL, CORE_NULL, INTEGER, CORE_INTEGER, FLOAT, CORE_FLOAT, DATE, TIMESTAMP,
+}
+
+private val yamlCoreBoolean = Regex("True|TRUE|False|FALSE")
+private val yamlLegacyBoolean = Regex("yes|Yes|YES|no|No|NO|on|On|ON|off|Off|OFF")
+private const val yamlDecimal = "(?:0|[1-9][0-9]*+)"
+private val yamlIntegerLiteral = Regex("[+-]?$yamlDecimal")
+private val yamlHexLiteral = Regex("0x[0-9a-fA-F]++")
+private val yamlFloatLiteral = Regex("""(?:[+-]?$yamlDecimal\.[0-9]*+|\.[0-9]++)(?:[eE][+-][0-9]++)?""")
+private const val yamlDateDigits = "[0-9]{4}-[0-9]{2}-[0-9]{2}"
+private val yamlDateLiteral = Regex(yamlDateDigits)
+private val yamlDateTimeLiteral = Regex(
+    """$yamlDateDigits[Tt ](?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]++)?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])?""",
+)
+private val yamlExactIntegerRange = -9_007_199_254_740_991L..9_007_199_254_740_991L // Also exact in JS loaders.
+
+private fun yamlLiteralType(value: String): YamlLiteral? = when {
+    value == "true" || value == "false" -> YamlLiteral.BOOLEAN
+    yamlCoreBoolean.matches(value) -> YamlLiteral.CORE_BOOLEAN
+    yamlLegacyBoolean.matches(value) -> YamlLiteral.LEGACY_BOOLEAN
+    value == "null" -> YamlLiteral.NULL
+    value == "Null" || value == "NULL" || value == "~" -> YamlLiteral.CORE_NULL
+    yamlIntegerLiteral.matches(value) -> value.toLongOrNull()?.takeIf { it in yamlExactIntegerRange }?.let {
+        if (value.startsWith('+')) YamlLiteral.CORE_INTEGER else YamlLiteral.INTEGER
     }
+    yamlHexLiteral.matches(value) -> value.substring(2).toLongOrNull(16)?.takeIf { it in yamlExactIntegerRange }
+        ?.let { YamlLiteral.CORE_INTEGER }
+    yamlFloatLiteral.matches(value) && value.toDoubleOrNull()?.isFinite() == true ->
+        if (value.startsWith('+') || value.startsWith('.')) YamlLiteral.CORE_FLOAT else YamlLiteral.FLOAT
+    yamlSpecialFloat.matches(value) -> when (value) {
+        ".inf", "-.inf", ".nan" -> YamlLiteral.FLOAT
+        else -> YamlLiteral.CORE_FLOAT
+    }
+    yamlDateLiteral.matches(value) && validYamlCalendarDate(value) -> YamlLiteral.DATE
+    yamlDateTimeLiteral.matches(value) && validYamlCalendarDate(value.take(10)) -> YamlLiteral.TIMESTAMP
+    else -> null
+}
+
+private fun validYamlCalendarDate(value: String): Boolean = try {
+    LocalDate.parse(value).year > 0 // YAML 1.1 loaders using Python dates cannot construct year zero.
+} catch (_: DateTimeException) {
+    false
 }
 
 private fun Char.frontMatterControl() = this < ' ' || this in '\u007f'..'\u009f' ||
@@ -739,14 +785,18 @@ private fun yamlStructureSafe(value: String) = value.isNotEmpty() &&
     value.none { it.frontMatterControl() || it == '\'' || it == '"' } &&
     !yamlMappingColon.containsMatchIn(value) && " #" !in value && value.hasPairedSurrogates()
 
-internal fun yamlPlainSafe(value: String): Boolean = yamlStructureSafe(value) && yamlType(value) == null
+internal fun yamlPlainSafe(value: String): Boolean = yamlStructureSafe(value) && !yamlImplicitTypeHazard(value)
+
+private fun yamlCanRetainPlain(old: String, value: String): Boolean {
+    if (!yamlStructureSafe(value)) return false
+    if (!yamlImplicitTypeHazard(value) && !yamlImplicitTypeHazard(old)) return true
+    val type = yamlLiteralType(value)
+    return type != null && type == yamlLiteralType(old)
+}
 
 private fun yamlScalarQuote(value: String, old: Scalar?): Char? = when (old?.style) {
     "single", "double" -> old.quote
-    "plain" -> {
-        val type = yamlType(value)
-        if (yamlStructureSafe(value) && type != YamlType.SPECIAL_KEY && type == yamlType(old.text)) null else '\''
-    }
+    "plain" -> if (yamlCanRetainPlain(old.text, value)) null else '\''
     else -> if (yamlPlainSafe(value)) null else '"'
 }
 
