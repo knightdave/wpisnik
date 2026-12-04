@@ -13,15 +13,20 @@ trap 'find "$tmp" -delete' EXIT
 mkdir "$tmp/bin"
 # Nothing of the host's git or ssh setup takes part: no inherited repository or config
 # variables, own repository config, own home, no agent.
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GIT_NAMESPACE SSH_AUTH_SOCK
+unset SSH_AUTH_SOCK GITHUB_ENV GIT_NO_REPLACE_OBJECTS
 REAL_GIT=$(command -v git); export REAL_GIT
 cat > "$tmp/bin/git" <<'END'
 #!/bin/sh
 # Only the trusted URL resolves to the throwaway bare repo, and only for transport.
+fixture_git() {
+    exec env -i PATH="$PATH" HOME="$FAKE" TMPDIR="$FAKE" LC_ALL=C \
+        GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ALLOW_PROTOCOL=file \
+        GIT_TERMINAL_PROMPT=0 GIT_NO_REPLACE_OBJECTS="${GIT_NO_REPLACE_OBJECTS:-0}" "$REAL_GIT" "$@"
+}
 for a in "$@"; do case $a in fetch|ls-remote|push)
     echo "$a" >> "$FAKE/transport"
-    exec "$REAL_GIT" -c "url.$(cat "$FAKE/origin-path").insteadOf=https://github.com/knightdave/wpisnik.git" "$@" ;; esac; done
-exec "$REAL_GIT" "$@"
+    fixture_git -c "url.$(cat "$FAKE/origin-path").insteadOf=https://github.com/knightdave/wpisnik.git" "$@" ;; esac; done
+fixture_git "$@"
 END
 chmod +x "$tmp/bin/git"
 export FAKE="$tmp" HOME="$tmp" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 PATH="$tmp/bin:$PATH"
@@ -119,6 +124,14 @@ check "guard refuses a tag on another commit than the run's" "$(st guard v0.4.0 
 check "guard refuses v0.1.1 pointing at the signed object of v0.5.0" "$(st guard v0.1.1 "$main_sha")" 1
 check "guard accepts a signed vX.Y.Z on a main commit" "$(st guard v0.5.0 "$main_sha")" 0
 check "guard accepts a signed vX.Y.Z on an older ancestor of origin/main" "$(st guard v0.6.0 "$c1")" 0
+git -C "$w" tag origin/main "$side"
+check "a short tag named origin/main cannot admit a side commit" "$(st guard v0.1.0 "$side")" 1
+git -C "$w" tag -f origin/main "$c1" >/dev/null
+check "a short tag cannot hide the real main tip" "$(st guard v0.5.0 "$main_sha")" 0
+git -C "$w" -c advice.nestedTag=false tag -s v0.7.0 v0.5.0 -m nested
+check "guard requires a direct commit target" "$(st guard v0.7.0 "$main_sha")" 1
+check "CI records the signed tag object it verified" "$(GITHUB_ENV="$tmp/guard-env" st guard v0.5.0 "$main_sha")" 0
+check "  signed object ID is available to publication" "$(cat "$tmp/guard-env")" "WPISNIK_VERIFIED_TAG=$(local_tag v0.5.0)"
 signer wrong >> "$w/release/allowed-signers" # uncommitted: only the working tree trusts it
 check "guard refuses a key only in the working tree's allowed-signers" "$(st guard v0.3.0 "$main_sha")" 1
 
@@ -173,6 +186,11 @@ refused() {
     check "  pushes nothing and creates no local tag" "$(origin_tag) $(local_tag)" "none none"
 }
 
+fresh
+git -C "$w" tag -s inner "$main_sha" -m inner
+git -C "$w" -c advice.nestedTag=false tag -s v0.1.0 inner -m nested
+check "tag-release refuses a nested release tag" "$(st tagrel 0.1.0 "$main_sha" "$good_fpr" "$tmp/ledger")" 1
+check "nested tag never pushed" "$(origin_tag)" none
 fresh; echo "no candidate yet" > "$tmp/ledger"
 refused "tag-release refuses a ledger without a Candidate passed line"
 fresh; printf 'Candidate passed: %s\nCandidate passed: %s\n' "$main_sha" "$side" > "$tmp/ledger"

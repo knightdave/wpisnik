@@ -7,25 +7,30 @@ trap 'rm -rf -- "$tmp"' EXIT
 mkdir "$tmp/bin"
 cat > "$tmp/bin/gh" <<'END'
 #!/bin/sh
+if [ "$1" = api ]; then
+    [ "$2 $3" = "--hostname github.com" ] || exit 91
+    shift 3; set -- api "$@"
+fi
 echo "$*" >> "$FAKE/calls"
 case "$*" in
-"api --paginate repos/o/r/releases --jq "*) # The previous reader: exercise its real decisions on the same fixtures.
+"api --paginate repos/knightdave/wpisnik/releases --jq "*) # The previous reader: exercise its real decisions on the same fixtures.
     [ ! -f "$FAKE/api-fails" ] || exit 1
     jq -r ".[] | $5" "$FAKE/before.json" ;;
-"api --paginate --slurp repos/o/r/releases")
+"api --paginate --slurp repos/knightdave/wpisnik/releases")
     [ ! -f "$FAKE/api-fails" ] || exit 1
     if [ -f "$FAKE/created" ]; then cat "$FAKE/after.json"; else cat "$FAKE/before.json"; fi ;;
-"api repos/o/r/git/matching-refs/tags/"*) # $FAKE/tag: "<commit|tag> <sha>"; absent: no tag
+"api repos/knightdave/wpisnik/git/matching-refs/tags/"*) # $FAKE/tag: "<commit|tag> <sha>"; absent: no tag
     [ ! -f "$FAKE/ref-fails" ] || exit 1
     if [ -f "$FAKE/created" ] && [ -f "$FAKE/after-refs" ]; then cat "$FAKE/after-refs"
     elif [ -f "$FAKE/refs" ]; then cat "$FAKE/refs"
     elif [ -f "$FAKE/tag" ]; then read -r ty sha < "$FAKE/tag"
         printf '[{"ref":"refs/tags/%s","object":{"type":"%s","sha":"%s"}}]' "${2##*/}" "$ty" "$sha"
     else echo '[]'; fi ;;
-"api repos/o/r/git/tags/t0001")
+"api repos/knightdave/wpisnik/git/tags/t0001")
     read -r sha ty < "$FAKE/peeled" || exit 1
     printf '{"object":{"type":"%s","sha":"%s"}}' "${ty:-commit}" "$sha" ;;
-"release create"*) touch "$FAKE/created"; [ -f "$FAKE/tag" ] || echo "commit abc123" > "$FAKE/tag"
+"release create"*) [ "$5 $6" = "--repo github.com/knightdave/wpisnik" ] || exit 92
+    touch "$FAKE/created"; [ -f "$FAKE/tag" ] || echo "commit abc123" > "$FAKE/tag"
     [ ! -f "$FAKE/create-fails" ] || exit 1 ;;
 *) echo "stub gh: unhandled $*" >&2; exit 1 ;;
 esac
@@ -33,7 +38,8 @@ END
 chmod +x "$tmp/bin/gh"
 printf 'apk' > "$tmp/app.apk"
 dig=$(printf apk | sha256sum | cut -c1-64)
-export FAKE="$tmp" PATH="$tmp/bin:$PATH" GITHUB_REPOSITORY=o/r GITHUB_SHA=abc123
+export GH_HOST=elsewhere.invalid GH_REPO=elsewhere.invalid/other/default WPISNIK_VERIFIED_TAG=t0001
+export FAKE="$tmp" PATH="$tmp/bin:$PATH" GITHUB_REPOSITORY=knightdave/wpisnik GITHUB_SHA=abc123
 cd "$tmp"
 fail=0
 check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1 (got '$2', want '$3')"; fail=1; fi; }
@@ -106,8 +112,9 @@ check "a tag at another commit without a release fails" "$(run branch 7 0.1.0-pr
 check "  and creates nothing" "$(created)" 0
 tag; pages "$old" > after.json
 check "create without a complete release afterwards fails" "$(run branch 7 0.1.0-pre.7 pre-7)" 1
-tag; touch create-fails
+tag; pages "$good" > after.json; touch create-fails
 check "failed create fails" "$(run branch 7 0.1.0-pre.7 pre-7)" 1
+check "failed create stops before read-back" "$(grep -c '^api --paginate' calls)" 1
 rm -f create-fails
 tag commit abc123
 for change in '.prerelease=false' '.assets[0].name="other.apk"' '.assets[0].state="new"' \
@@ -137,5 +144,16 @@ tag tag t0001; echo abc123 > peeled
 pages "$(r v0.1.1 false false 8 abc123 wpisnik-0.1.1.apk)" > after.json
 check "a new normal release publishes" "$(run tag 8 0.1.1 v0.1.1)" 0
 check "  as a verified tag, not a prerelease" "$(grep -cx 'commit: abc123 --generate-notes --verify-tag' calls)" 1
-check "  with the renamed APK, title and two note lines" "$(grep -cx 'release create v0.1.1 wpisnik-0.1.1.apk --title Wpisnik 0.1.1 --notes versionCode: 8' calls)" 1
+check "  with the renamed APK, title and two note lines" "$(grep -cx 'release create v0.1.1 wpisnik-0.1.1.apk --repo github.com/knightdave/wpisnik --title Wpisnik 0.1.1 --notes versionCode: 8' calls)" 1
+tag commit abc123
+check "lightweight replacement on the same commit is refused" "$(run tag 8 0.1.1 v0.1.1)" 1
+tag tag other
+check "another signed object on the same commit is refused before create" "$(run tag 8 0.1.1 v0.1.1)" 1
+check "  and makes no write" "$(created)" 0
+tag tag t0001
+printf '[{"ref":"refs/tags/v0.1.1","object":{"type":"commit","sha":"abc123"}}]' > after-refs
+check "replacement after creation fails read-back" "$(run tag 8 0.1.1 v0.1.1)" 1
+check "the original object passed preflight" "$(created)" 1
+check "foreign workflow repository refused" "$(GITHUB_REPOSITORY=someone/else run tag 8 0.1.1 v0.1.1)" 1
+check "no API call from foreign workflow" "$([ ! -e calls ] && echo clean)" clean
 exit "$fail"

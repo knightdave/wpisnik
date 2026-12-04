@@ -56,7 +56,7 @@ main() {
     check() {
         [ "$(git cat-file -t "$1")" = tag ] || die "$tag is not an annotated tag"
         [ "$(git cat-file tag "$1" | sed -n '/^$/q; s/^tag //p')" = "$tag" ] || die "the object at $tag is a tag of another name"
-        [ "$(git rev-parse -q --verify "$1^{commit}")" = "$sha" ] || die "$tag points at another commit; never retag"
+        [ "$(git cat-file tag "$1" | sed -n '1s/^object //p')" = "$sha" ] || die "$tag points at another commit; never retag"
         # Only stderr: the tag message on stdout cannot fake the verdict.
         out=$(git -c gpg.ssh.allowedSignersFile="$signers" verify-tag "$1" 2>&1 > /dev/null) || die "$tag does not verify against release/allowed-signers at $sha"
         got=$(printf '%s\n' "$out" | sed -n 's/^Good "git" signature for .* key \(SHA256:[A-Za-z0-9+/]*\)$/\1/p')

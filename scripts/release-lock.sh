@@ -12,20 +12,22 @@
 # it by the same non-forced update to a released marker whose parent is LOCK_SHA.
 # A released marker can be taken over immediately, without waiting for a lease.
 set -eu
+[ "${GITHUB_REPOSITORY:-}" = knightdave/wpisnik ] || { echo "::error::Unexpected release repository" >&2; exit 1; }
 repo="repos/$GITHUB_REPOSITORY"
 stale="${LOCK_STALE_SECONDS:-1200}"
 wait="${LOCK_WAIT_SECONDS:-2400}"
 poll="${LOCK_POLL_SECONDS:-15}"
 
-held() { gh api "$repo/git/ref/locks/publish" --jq .object.sha 2>/dev/null; }
+api() { gh api --hostname github.com "$@"; }
+held() { api "$repo/git/ref/locks/publish" --jq .object.sha 2>/dev/null; }
 
 # Make a direct child; never force the ref over a competing child.
 child() {
-    gh api "$repo/git/commits" -f message="$2" \
+    api "$repo/git/commits" -f message="$2" \
         -f tree="$tree" -f "parents[]=$1" -f "author[name]=wpisnik-ci" \
         -f "author[email]=ci@invalid.example" -f "author[date]=$(date -u +%Y-%m-%dT%H:%M:%SZ)" --jq .sha
 }
-advance() { gh api -X PATCH "$repo/git/refs/locks/publish" -f sha="$1" -F force=false > /dev/null; }
+advance() { api -X PATCH "$repo/git/refs/locks/publish" -f sha="$1" -F force=false > /dev/null; }
 
 # new_lock <parent>: sets mine to a lock commit dated now. Recorded before use, so
 # release can clean up even if this step is cancelled right after taking the ref;
@@ -36,9 +38,9 @@ new_lock() {
 }
 
 available() {
-    msg=$(gh api "$repo/git/commits/$1" --jq .message) || return 1
+    msg=$(api "$repo/git/commits/$1" --jq .message) || return 1
     case $msg in 'publish lock released'*) return 0 ;; esac
-    taken=$(gh api "$repo/git/commits/$1" --jq .author.date) &&
+    taken=$(api "$repo/git/commits/$1" --jq .author.date) &&
         [ -n "$taken" ] && taken_s=$(date -d "$taken" +%s) || return 1
     age=$(( $(date +%s) - taken_s ))
     if [ "$age" -gt "$stale" ]; then
@@ -51,11 +53,11 @@ available() {
 
 case "$1" in
 acquire)
-    tree=$(gh api "$repo/git/commits/$GITHUB_SHA" --jq .tree.sha)
+    tree=$(api "$repo/git/commits/$GITHUB_SHA" --jq .tree.sha)
     deadline=$(( $(date +%s) + wait ))
     while [ "$(date +%s)" -lt "$deadline" ]; do
         new_lock "$GITHUB_SHA"
-        if gh api "$repo/git/refs" -f ref=refs/locks/publish -f sha="$mine" > /dev/null 2>&1; then
+        if api "$repo/git/refs" -f ref=refs/locks/publish -f sha="$mine" > /dev/null 2>&1; then
             echo "Publish lock acquired ($mine)"
             exit 0
         fi
@@ -77,7 +79,7 @@ release)
     # LOCK_SHA was recorded before acquisition: do not release an attempt that never won.
     current=$(held)
     if [ "$current" = "$LOCK_SHA" ]; then
-        tree=$(gh api "$repo/git/commits/$LOCK_SHA" --jq .tree.sha)
+        tree=$(api "$repo/git/commits/$LOCK_SHA" --jq .tree.sha)
         marker=$(child "$LOCK_SHA" "publish lock released by run $GITHUB_RUN_ID")
         if advance "$marker"; then
             echo "Publish lock released"

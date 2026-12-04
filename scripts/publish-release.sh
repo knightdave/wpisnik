@@ -7,6 +7,7 @@
 # release and tag again after creation. A failed lookup fails the step.
 set -eu
 [ "$#" -eq 1 ] || { echo "usage: $0 <apk>" >&2; exit 2; }
+[ "${GITHUB_REPOSITORY:-}" = knightdave/wpisnik ] || { echo "::error::Unexpected release repository" >&2; exit 1; }
 case $GITHUB_REF_TYPE in branch|tag) ;; *) echo "::error::Expected a branch or tag" >&2; exit 1 ;; esac
 
 decide() {
@@ -20,7 +21,7 @@ code, version = env["WPISNIK_VERSION_CODE"], env["WPISNIK_VERSION_NAME"]
 branch = env["GITHUB_REF_TYPE"] == "branch"
 
 def api(*args):
-    return json.loads(subprocess.run(["gh", "api", *args], stdout=subprocess.PIPE, check=True).stdout)
+    return json.loads(subprocess.run(["gh", "api", "--hostname", "github.com", *args], stdout=subprocess.PIPE, check=True).stdout)
 
 def listing(value):
     if not isinstance(value, list):
@@ -37,6 +38,10 @@ def decide():
     releases = [r for page in pages for r in listing(page)]
     refs = listing(api(repo + "/git/matching-refs/tags/" + tag))
     exact = [r["object"] for r in refs if r["ref"] == "refs/tags/" + tag]
+    if not branch:
+        verified = env.get("WPISNIK_VERIFIED_TAG")
+        if not verified or len(exact) != 1 or exact[0]["type"] != "tag" or exact[0]["sha"] != verified:
+            return f"fail {tag} differs from the verified signed tag"
     if exact:
         obj, = exact
         if obj["type"] == "tag":
@@ -119,9 +124,9 @@ title="Wpisnik $WPISNIK_VERSION_NAME"
 notes="versionCode: $WPISNIK_VERSION_CODE
 commit: $GITHUB_SHA"
 if [ "$GITHUB_REF_TYPE" = tag ]; then
-    gh release create "$RELEASE_TAG" "$apk" --title "$title" --notes "$notes" --generate-notes --verify-tag
+    gh release create "$RELEASE_TAG" "$apk" --repo github.com/knightdave/wpisnik --title "$title" --notes "$notes" --generate-notes --verify-tag
 else
-    gh release create "$RELEASE_TAG" "$apk" --title "$title" --notes "$notes" --generate-notes --prerelease --target "$GITHUB_SHA"
+    gh release create "$RELEASE_TAG" "$apk" --repo github.com/knightdave/wpisnik --title "$title" --notes "$notes" --generate-notes --prerelease --target "$GITHUB_SHA"
 fi
 decision=$(decide "$1" after)
 [ "$decision" = 'done' ] || die "${decision#fail }"

@@ -5,20 +5,25 @@
 # signed by the key in that commit's release/allowed-signers. Guards against mistakes;
 # needs the full history and the tag object (checkout with fetch-depth: 0).
 set -eu
+export GIT_NO_REPLACE_OBJECTS=1
 die() { echo "::error::Release tag refused: $*" >&2; exit 1; }
 [ $# -eq 2 ] || die "usage: check-release-tag.sh <ref name> <commit>"
 name=$1 commit=$2
 case $name in *[!v0-9.]*) die "$name is not vX.Y.Z" ;; esac # no newline can reach grep
 printf '%s\n' "$name" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+' || die "$name is not vX.Y.Z"
-git merge-base --is-ancestor "$commit" origin/main || die "$commit is not on origin/main"
-[ "$(git cat-file -t "refs/tags/$name")" = tag ] || die "$name is not an annotated tag"
-[ "$(git cat-file tag "refs/tags/$name" | sed -n '/^$/q; s/^tag //p')" = "$name" ] || die "the object at $name is a tag of another name"
-tagged=$(git rev-parse -q --verify "refs/tags/$name^{commit}") || die "$name has no commit"
+main=$(git show-ref --verify --hash refs/remotes/origin/main) || die "origin/main is missing"
+tag=$(git show-ref --verify --hash "refs/tags/$name") || die "$name is missing"
+git merge-base --is-ancestor "$commit" "$main" || die "$commit is not on origin/main"
+[ "$(git cat-file -t "$tag")" = tag ] || die "$name is not an annotated tag"
+[ "$(git cat-file tag "$tag" | sed -n '/^$/q; s/^tag //p')" = "$name" ] || die "the object at $name is a tag of another name"
+tagged=$(git cat-file tag "$tag" | sed -n '1s/^object //p') || die "$name has no target"
+[ "$(git cat-file -t "$tagged")" = commit ] || die "$name does not directly tag a commit"
 [ "$tagged" = "$(git rev-parse -q --verify "$commit^{commit}")" ] || die "$name does not point at $commit"
 signers=$(mktemp)
 trap 'rm -f "$signers"' EXIT
 git show "$commit:release/allowed-signers" > "$signers" || die "no release/allowed-signers at $commit"
 # The SSH verdict itself: a zero status alone could come from another signature format.
-out=$(git -c gpg.ssh.allowedSignersFile="$signers" tag -v "$name" 2>&1 > /dev/null) || die "$name is not signed by the key in release/allowed-signers"
+out=$(git -c gpg.ssh.allowedSignersFile="$signers" verify-tag "$tag" 2>&1 > /dev/null) || die "$name is not signed by the key in release/allowed-signers"
 printf '%s\n' "$out" | grep -q '^Good "git" signature for .* key SHA256:' || die "$name has no good SSH signature from release/allowed-signers"
+if [ -n "${GITHUB_ENV:-}" ]; then printf 'WPISNIK_VERIFIED_TAG=%s\n' "$tag" >> "$GITHUB_ENV"; fi
 echo "Release tag $name on $commit accepted."

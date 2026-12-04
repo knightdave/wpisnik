@@ -25,6 +25,10 @@ permission: pl.rycerz.wpisnik.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION
 uses-permission: name='pl.rycerz.wpisnik.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'"
 expect 0 full-allowed-list "$ok_all"
 expect 0 internet-only "uses-permission: name='android.permission.INTERNET'"
+expect 1 capped-internet "uses-permission: name='android.permission.INTERNET' maxSdkVersion='32'"
+expect 0 unrestricted-internet-after-capped "uses-permission: name='android.permission.INTERNET' maxSdkVersion='32'
+uses-permission: name='android.permission.INTERNET'"
+expect 0 unrestricted-sdk23-internet "uses-permission-sdk-23: name='android.permission.INTERNET'"
 for p in ACCESS_LOCAL_NETWORK CAMERA READ_MEDIA_IMAGES READ_MEDIA_VISUAL_USER_SELECTED READ_EXTERNAL_STORAGE WRITE_EXTERNAL_STORAGE \
          ACCESS_FINE_LOCATION ACCESS_COARSE_LOCATION ACCESS_MEDIA_LOCATION FOREGROUND_SERVICE_DATA_SYNC VIBRATE; do
     expect 1 "refuses-$p" "uses-permission: name='android.permission.INTERNET'
