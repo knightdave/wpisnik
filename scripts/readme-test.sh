@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Check the public install link, release identities and documentation.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+exec python3 -I - <<'PY'
+import json
+import re
+import sys
+import urllib.parse
+from pathlib import Path
+
+def read(path):
+    try:
+        return Path(path).read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return None
+
+repo = "https://github.com/knightdave/wpisnik"
+settings = {"includePrereleases": True, "verifyLatestTag": False}
+def compact(value):
+    return json.dumps(value, separators=(",", ":"))
+
+want = {"id": "pl.rycerz.wpisnik", "url": repo, "author": "knightdave", "name": "Wpisnik",
+        "preferredApkIndex": 0, "additionalSettings": compact(settings)}
+prefix = "https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/"
+readme, releasing, notices = (read(p) for p in ("README.md", "RELEASING.md", "licenses/NOTICES.md"))
+text = readme or ""
+links = re.findall(re.escape(prefix) + r'[^)"\s]*', text)
+link = links[0] if len(links) == 1 else ""
+try:
+    config = json.loads(urllib.parse.unquote(link.removeprefix(prefix)))
+except ValueError:
+    config = None
+
+image = Path("docs/badge_obtainium.png")
+fingerprint = "SHA256:PtPAxwgKEbi47CtvfmAp8yRCRrzf+3lyQBtfrIWH7NM"
+pin = read("release/signing-cert.sha256") or ""
+manual = f"obtainium://add/{repo}\n{repo}"
+private = re.compile(r"internal-example|private\.test|fixture-host", re.IGNORECASE)
+checks = [
+    ("badge-canonical", link == prefix + urllib.parse.quote(compact(want), safe="")),
+    ("badge-config", config == want),
+    ("badge-image", f"[![Get it on Obtainium](docs/badge_obtainium.png)]({link})" in text
+        and image.is_file() and image.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")),
+    ("add-link", "obtainium://add/" + repo in text.splitlines()),
+    ("repo-address", f"```text\n{manual}\n```" in text),
+    ("digest", bool(re.fullmatch(r"[a-f0-9]{64}\n", pin)) and pin.rstrip() in text.splitlines()),
+    ("tag-key", fingerprint in text and fingerprint in (releasing or "")),
+    ("no-dashes", all(doc is not None and not re.search(r"[\u2013\u2014]", doc)
+                      for doc in (readme, releasing, notices))),
+    ("no-private-names", all(doc is not None and not private.search(doc) for doc in (readme, releasing))),
+]
+for number, (label, passed) in enumerate(checks, 1):
+    print(f"{'ok' if passed else 'FAIL'} {number} {label}")
+sys.exit(int(not all(passed for _, passed in checks)))
+PY
