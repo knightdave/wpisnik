@@ -721,6 +721,8 @@ _gate_install_step() {
         elif [[ $sdk != "$WANT_SDK" ]]; then result='HARNESS_ERROR sdk'
         fi
     fi
+    # An early debug failure can leave published posts and an authorized key.
+    if [[ -z $result && $build == release ]] && ! _gate_reset; then result='HARNESS_ERROR reset'; fi
     if [[ -z $result ]]; then
         install_status=ok
         result=$(install_measured "$build") || install_status=failed

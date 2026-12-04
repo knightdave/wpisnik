@@ -365,7 +365,7 @@ case ${1-} in
         fi
         ;;
     authorize) [[ ! -e $GATE_TEST_ROOT/device/refuse-authorization ]] || exit 1 ;;
-    reset) ;;
+    reset) [[ ! -e $GATE_TEST_ROOT/device/refuse-reset ]] || exit 1 ;;
     stop)
         if [[ ${GATE_FAULT-} == stalled-stop ]]; then
             : >"$GATE_TEST_ROOT/teardown.ready"
@@ -983,6 +983,15 @@ started=$SECONDS
 rc=0
 PATH=$t/timeout-bin:$PATH dadb --timeout 1 shell 'pidof %s' a >/dev/null || rc=$?
 [[ $rc != 0 && $((SECONDS - started)) -lt 10 ]] || fail_case bounded-hang
+fresh_device
+expect_result release-fixture-baseline 0 PASS _gate_install_step release
+awk '$0 == "reset" { resets++ } $0 == "install" { installs++; if (resets != 1) exit 1 }
+     END { if (installs != 1 || resets != 1) exit 1 }' "$t/sequence.calls" || fail_case release-reset-before-install
+fresh_device
+: >"$dev/refuse-reset"
+expect_result release-refuses-dirty-fixture 2 'HARNESS_ERROR reset' _gate_install_step release
+awk '$0 == "install" { exit 1 }' "$t/adb.calls" || fail_case release-install-after-refused-reset
+fresh_device
 finish_check
 
 # Write records separately for the live tag stream, the final dump and DONE.
