@@ -79,4 +79,33 @@ check "a pin inside the key set is refused" "$(st "$D" "$D/pin")" 1
 check "  four files remain" "$(names "$D" | wc -l)" 4
 ln -s "$P" "$tmp/linked-pin"
 check "a symlinked pin is refused" "$(st "$D" "$tmp/linked-pin")" 1
+
+# Preparing an invalid pin destination must never leave a new permanent key.
+touch "$tmp/not-a-directory"
+check "a non-directory pin parent is refused" "$(st "$tmp/keys/new-key" "$tmp/not-a-directory/pin")" 1
+check "no new key on destination refusal" "$(names "$tmp/keys" | grep -cFx new-key || [[ $? == 1 ]])" 0
+
+nested=$tmp/independent/new/child/pin
+for attempt in fresh retry; do
+    : >"$tmp/synced"
+    check "$attempt nested pin sync succeeds" "$(PATH="$tmp/bin:$PATH" st "$D" "$nested")" 0
+    check "$attempt sync covers pin ancestry in order" \
+        "$(grep -Fx -e "$nested" -e "${nested%/*}" -e "$tmp/independent/new" -e "$tmp/independent" -e "$tmp" "$tmp/synced")" \
+        "$(printf '%s\n' "$nested" "${nested%/*}" "$tmp/independent/new" "$tmp/independent" "$tmp")"
+done
+# Resolve the pin parent before mkdir, including a spelling that crosses the key set.
+check "normalize the pin parent" "$(st "$D" "$D/unwanted/../../normalized.sha256")" 0
+check "normalized pin matches the production-format pin" "$(cmp -s "$P" "$tmp/keys/normalized.sha256" && echo equal)" equal
+check "normalized path leaves the key reusable" "$(st "$D" "$P")" 0
+
+# An error at the final publish cannot safely undo a promoted key.
+mkdir "$tmp/no-link"
+printf '#!/bin/sh\nexit 1\n' >"$tmp/no-link/ln"
+chmod +x "$tmp/no-link/ln"
+retained=$tmp/keys/retained
+check "late pin publication failure returns 1" "$(PATH="$tmp/no-link:$PATH" st "$retained" "$tmp/late-pin")" 1
+check "publication failure reports recovery" "$(grep -Fc "validated key retained at $retained" "$tmp/out")" 1
+retained_sums=$(sums "$retained")
+check "retry publishes the pin for the retained key" "$(st "$retained" "$tmp/late-pin")" 0
+check "retry preserves the retained key" "$(sums "$retained")" "$retained_sums"
 exit "$fail"
