@@ -16,6 +16,39 @@ class FrontMatterPatchTest {
     private fun edit(name: String, op: (FrontMatter) -> FrontMatter): String =
         FrontMatter.parse(all.getValue(name))!!.let { op(it.frontMatter).text + it.body }
 
+    @Test fun editsCannotRebindASurvivingAliasToAnOlderDeclaration() {
+        val yaml = "---\nfallback: &id OLD\ntitle: &id NEW\nrefs: {editor: *id}\n---\n"
+        val header = FrontMatter.parse(yaml)!!.frontMatter
+        fun target(f: FrontMatter) = (independentYaml(f.text)["refs"] as Map<*, *>)["editor"]
+        assertEquals("NEW", target(header))
+        assertThrows(IllegalArgumentException::class.java) { header.with("title", "updated") }
+        assertThrows(IllegalArgumentException::class.java) { header.withList("title", listOf("updated")) }
+        assertThrows(IllegalArgumentException::class.java) { header.without("title") }
+        assertEquals("NEW", target(header.without("fallback")))
+        assertEquals("updated", header.without("refs").with("title", "updated").scalar("title"))
+        val local = FrontMatter.parse("---\nmeta: {source: &id x, copy: *id}\n---")!!.frontMatter
+        assertEquals("---\n---", local.without("meta").text)
+    }
+
+    @Test fun tomlNumericEditsQuoteValuesOutsidePortableRanges() {
+        val header = FrontMatter.parse("+++\ni = 1\nf = 1.0\nints = [1]\nfloats = [1.0]\n+++")!!.frontMatter
+        for (v in listOf("9223372036854775808", "-9_223_372_036_854_775_809")) {
+            assertEquals("i = \"$v\"\n", header.with("i", v).spanText("i"))
+            assertEquals("ints = [\"$v\"]\n", header.withList("ints", listOf(v)).spanText("ints"))
+            assertEquals("[\"$v\"]", renderTomlArray(listOf(v), null))
+        }
+        for (v in listOf("1e999", "-1e999", "1.0e-999")) {
+            assertEquals("f = \"$v\"\n", header.with("f", v).spanText("f"))
+            assertEquals("floats = [\"$v\"]\n", header.withList("floats", listOf(v)).spanText("floats"))
+        }
+        for (v in listOf("-9223372036854775808", "+9_223_372_036_854_775_807")) {
+            assertEquals("i = $v\n", header.with("i", v).spanText("i"))
+        }
+        for (v in listOf("1.7976931348623157e308", "5e-324", "-0.0e-999")) {
+            assertEquals("f = $v\n", header.with("f", v).spanText("f"))
+        }
+    }
+
     @Test fun standaloneTomlCommentsSurviveValueAndTableEdits() {
         val arrayComment = "# keep the maintainer's tag note"
         val tableComment = "# keep the deployment note"
