@@ -296,17 +296,23 @@ write_env() {
         OTHER_CA_PEM "$s/tls/other-ca.pem" PP_KEY "$pp_blob" PP_PUB "${pp_line% }" >"$s/env"
 }
 
+# Only the preflight before mkdir may issue this receipt. Later failures need teardown evidence.
+refuse_start() {
+    printf '%s\n' 'START refused-before-state'
+    die "$1"
+}
+
 start_servers() {
     local input=$1 ssh_port=$2 http_port=$3 login sshd git inode pp_line deadline
     local interrupted=0 ack_fd='' gate_pid='' gate_start=''
     input=${input%/}
-    [[ -n $input && ! -e $input && ! -L $input ]] || die 'state directory already exists'
-    s=$(bounded 5 realpath -m -- "$input")
-    path_ok "$s" && [[ -d ${s%/*}/ && ! -e $s && ! -L $s ]] || die 'invalid state path'
-    port_ok "$ssh_port" && port_ok "$http_port" && [[ $ssh_port != "$http_port" ]] || die 'invalid ports'
-    if ! free_port "$ssh_port" || ! free_port "$http_port"; then die 'port not verified free'; fi
-    login=$(login_name) || die 'invalid host login'
-    sshd=$(type -P sshd) && git=$(type -P git) && [[ $sshd == /* && $git == /* ]] || die 'sshd or git unavailable'
+    [[ -n $input && ! -e $input && ! -L $input ]] || refuse_start 'state directory already exists'
+    s=$(bounded 5 realpath -m -- "$input") || refuse_start 'could not resolve state path'
+    path_ok "$s" && [[ -d ${s%/*}/ && ! -e $s && ! -L $s ]] || refuse_start 'invalid state path'
+    port_ok "$ssh_port" && port_ok "$http_port" && [[ $ssh_port != "$http_port" ]] || refuse_start 'invalid ports'
+    if ! free_port "$ssh_port" || ! free_port "$http_port"; then refuse_start 'port not verified free'; fi
+    login=$(login_name) || refuse_start 'invalid host login'
+    sshd=$(type -P sshd) && git=$(type -P git) && [[ $sshd == /* && $git == /* ]] || refuse_start 'sshd or git unavailable'
     bounded 5 mkdir -m 700 -- "$s"
     inode=$(bounded 4 stat -c '%d:%i' -- "$s")
     exec {lock_fd}>"$s/lock"
@@ -398,7 +404,10 @@ main() {
     ulimit -c 0
     here=$(bounded 4 dirname -- "${BASH_SOURCE[0]}")
     here=$(cd -- "$here" && pwd -P)
-    [[ $stop_wait =~ ^[1-9][0-9]?$ ]] || die 'invalid stop wait'
+    if [[ ! $stop_wait =~ ^[1-9][0-9]?$ ]]; then
+        if [[ ${1-} == start && $# == 4 ]]; then refuse_start 'invalid stop wait'; fi
+        die 'invalid stop wait'
+    fi
     case ${1:-} in
         start) [[ $# == 4 ]] || die 'usage: start <state> <ssh-port> <http-port>'; start_servers "$2" "$3" "$4" ;;
         authorize) [[ $# == 3 ]] || die 'usage: authorize <state> <public-line>'; open_state "$2"; authorize_device "$3" ;;
