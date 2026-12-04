@@ -10,7 +10,7 @@ if [[ ${1-} == --docker ]]; then
         --env GATE_TEST_PARENT_NET="$(readlink /proc/self/ns/net)" --env GATE_TEST_ROOT_DIRS='' \
         --volume "$here:/src/tools/emulator:ro" --volume "$root/gradle:/src/gradle:ro" \
         --volume "$root/devicetest/src:/src/devicetest/src:ro" \
-        "$image" bash tools/emulator/run-device-gate-selftest.sh --in-test-net
+        "$image" bash /src/tools/emulator/run-device-gate-selftest.sh --in-test-net
 fi
 if [[ ${1-} != --in-test-net ]]; then
     # Single-UID user namespaces display host root as the overflow UID.
