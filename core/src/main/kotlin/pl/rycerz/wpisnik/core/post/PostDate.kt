@@ -1,5 +1,6 @@
 package pl.rycerz.wpisnik.core.post
 
+import java.time.DateTimeException
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -41,7 +42,8 @@ object PostDate {
     )
     val FORMATS: List<String> get() = formatters.keys.toList()
 
-    private val englishDate = Regex("""[0-9]{1,2} ([a-zA-Z]+) [+-]?[0-9]+""")
+    // uuuu writes a four-digit magnitude or a signed, unpadded magnitude of five to nine digits.
+    private val englishDate = Regex("""[0-9]{1,2} ([a-zA-Z]+) (?:-?[0-9]{4}|[+-][1-9][0-9]{4,8})""")
 
     fun parse(text: String): Parsed? {
         try {
@@ -77,13 +79,21 @@ object PostDate {
         val formatter = requireNotNull(formatters[format]) { "Unknown post date format: $format" }
         val value = when (format) {
             ISO_MILLIS, ISO_UTC -> time.withOffsetSameInstant(UTC)
-            ISO_OFFSET, JEKYLL -> {
-                // Both formats can write only whole offset minutes. Keep the instant when rounding the offset.
-                val wholeMinuteOffset = ZoneOffset.ofTotalSeconds(time.offset.totalSeconds / 60 * 60)
-                time.withOffsetSameInstant(wholeMinuteOffset)
-            }
+            ISO_OFFSET, JEKYLL -> atWholeMinuteOffset(time)
             else -> time
         }
         return formatter.format(value)
+    }
+
+    private fun atWholeMinuteOffset(time: OffsetDateTime): OffsetDateTime {
+        val seconds = time.offset.totalSeconds
+        val wholeMinutes = seconds / 60
+        fun atMinute(minutes: Int) = time.withOffsetSameInstant(ZoneOffset.ofTotalSeconds(minutes * 60))
+        return try {
+            atMinute(wholeMinutes)
+        } catch (_: DateTimeException) {
+            // At a date limit, truncating can cross into an unrepresentable day. The other minute stays in range.
+            atMinute(wholeMinutes + if (seconds > 0) 1 else -1)
+        }
     }
 }
