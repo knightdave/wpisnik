@@ -129,45 +129,48 @@ and then the empty `~/tmp/wpisnik-gate/.state/lock.d` directory. Do not remove t
 
 ## Dawid's Pixel run
 
-Run this before the first release, not before starting milestone 1. On the Pixel, enable Developer options
-and USB debugging, connect it to the Linux machine with the checkout and Nix, and approve that machine's
-ADB prompt. Alternatively, enable Wireless debugging and use `adb pair` and `adb connect` from the dev shell
-with the addresses and ports the phone shows. Do not share the pairing code. Disconnect all other devices
-and stop any emulators. From the clean checkout root run:
+Run this check on your Pixel before the first release. Enable Developer options and USB debugging, connect
+the phone to the Linux machine with the checkout and Nix, and approve its ADB prompt. For Wireless
+debugging, use `adb pair` and `adb connect` in the Nix dev shell with the addresses and ports shown on the
+phone. Disconnect other devices and stop any emulators, then run this from a clean checkout.
 
 ```sh
 nix develop --command bash tools/emulator/pixel-gate.sh
 ```
 
-The script refuses to run if `pl.rycerz.wpisnik.devicetest` is already installed for any Android user or
-profile, if it cannot verify the phone's state, or if a port it needs is already reversed. It locks the
-phone's serial on this machine; don't run the gate against the same phone from two machines at once.
-It builds both APKs on every run. Each APK goes through two key and Git check cycles with throwaway Git
-fixtures on the computer's loopback interface. The normal debug APK runs without a compilation request;
-only the minified release APK is compiled to `speed` between cycles and checked again after the second cycle.
+The script verifies that exactly one physical device is connected, that `pl.rycerz.wpisnik.devicetest` is
+absent for all Android users and profiles, and that both required reverse ports are available. It locks the
+serial on this machine. Use one machine for the run and leave its two reverse mappings in place until the
+script finishes.
 
-The gate installs and removes only `pl.rycerz.wpisnik.devicetest`, and removes it only if this run attempted
-its installation after verifying it was absent. It adds and removes only its own two ADB reverses. It reads
-phase-scoped logs and the test APK's compilation entry; it does not clear or export the phone's global log.
-For diagnosis, append `--only debug` or `--only release` to the command. A result beginning
-`PIXEL GATE PARTIAL` does not count as a full pass.
+Each invocation builds both APKs. Each selected build runs two key and Git check cycles against temporary
+Git repositories on the computer. Debug runs both cycles normally. The minified release APK must show
+`speed` compilation before and after the second cycle. For diagnosis, append `--only debug` or
+`--only release` to the command. The script labels that result `PIXEL GATE PARTIAL`.
 
-`PIXEL GATE FAILED cleanup` means at least one cleanup check could not be verified. Reconnect the phone if
-necessary. In the Nix dev shell (`nix develop`), use `serial` set to the value from `PIXEL <serial>` and
-`port` set to the affected port from `PORTS`. Check the current state first and run only the command
-matching the failed token, and only for something left by this run:
+Cleanup removes the test package only after this run verified its absence and attempted its install. It
+removes the two reverse mappings it created after checking their destinations. The script reads logs
+scoped to the test and its APK's compilation entry. The phone's global log stays intact.
+
+If you see `PIXEL GATE FAILED cleanup`, reconnect the phone and check which tokens failed. In the Nix
+dev shell, set `serial` to the printed `PIXEL` value and `port` to the affected port from `PORTS`. For
+`PACKAGE=present`, confirm that this run left the test package. For `REVERSES=left`, inspect
+`adb -s "$serial" reverse --list` and confirm the mapping is this run's. Use the matching command only
+after confirming ownership.
 
 ```sh
-adb -s "$serial" uninstall pl.rycerz.wpisnik.devicetest  # PACKAGE=present
-adb -s "$serial" reverse --remove "tcp:$port"            # REVERSES=left; repeat for each leftover run-owned port
+adb -s "$serial" uninstall pl.rycerz.wpisnik.devicetest
+adb -s "$serial" reverse --remove "tcp:$port"
 ```
 
-Use `adb -s "$serial" reverse --list` to inspect the mappings. Never use `reverse --remove-all`, and don't
-uninstall an app or remove a mapping if you cannot confirm that this run left it. For `SERVERS=present`,
-set `fixture` to the path printed after `FIXTURE` and run `tools/emulator/git-servers.sh stop "$fixture"` on
-the computer in the dev shell. Keep `RETAINED` state private: it may contain throwaway credentials.
+For `SERVERS=present`, use the printed `FIXTURE` path as `fixture` and run
+`tools/emulator/git-servers.sh stop "$fixture"` on the computer in the dev shell. Keep the directory
+marked `RETAINED` private because it can contain fixture credentials.
 
-Send back the result line, printed summary and the folder named by `EVIDENCE`. By default that folder is
-`build/device-gate/pixel-<run-id>/` under the checkout; `WPISNIK_EVIDENCE` can change its parent. The bundle
-contains redacted evidence, device metadata and the ADB serial (which can be an address for Wireless
-debugging), but not the private fixture state. A full `PIXEL GATE PASSED` is the result to record for release.
+If admission fails, send the result line and the printed reason. A build or APK validation failure keeps
+private diagnostics in the directory marked `RETAINED`. Inspect `build.log` or `prepare.log` there.
+
+For a completed run, send back the result line, printed summary and folder named by `EVIDENCE`. Its default location is
+`build/device-gate/pixel-<run-id>/` under the checkout. Set `WPISNIK_EVIDENCE` to change the parent
+directory. The bundle contains redacted logs, device metadata and the ADB serial, which can be a network
+address for Wireless debugging. A full `PIXEL GATE PASSED` is the result to record for release.

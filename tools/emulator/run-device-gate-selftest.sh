@@ -333,6 +333,14 @@ case ${1-} in
         printf 'synthetic sshd log\n' >"$2/sshd/sshd.log"
         printf 'synthetic http log\n' >"$2/http.log"
         if [[ -n ${GATE_TEST_PIXEL-} ]]; then
+            if [[ ${GATE_FAULT-} == pixel-partial-state ]]; then
+                rm -f -- "$2/env"
+                exit 1
+            fi
+            if [[ ${GATE_FAULT-} == pixel-lost-state ]]; then
+                mv -- "$2" "$2.moved"
+                exit 1
+            fi
             {
                 printf '%s\n' 'synthetic password !' 'c3ludGhldGljCg=='
                 printf '%s' 'synthetic password !' | base64
@@ -396,6 +404,9 @@ case ${1-} in
             pixel-scope)
                 printf 'fixture teardown diagnostic\n' >&2
                 printf 'STOPPED fixture\n' ;;
+            pixel-wrong-steps) sed -i '1s/debug-install/debug-reset/' "$2/../out/summary.txt"; printf 'STOPPED fixture\n' ;;
+            pixel-missing-digest) printf 'INSTALLED_debug=-\n' >>"$2/../out/.measured"; printf 'STOPPED fixture\n' ;;
+            pixel-missing-log) rm -f -- "$2/http.log"; printf 'STOPPED fixture\n' ;;
             pixel-servers-left) printf 'LEFT sshd\n' ;; # Even with a zero exit, not a proof.
             interrupted-fixture)
                 python3 "$GATE_TEST_ROOT/worker.py" stop-service
@@ -431,6 +442,11 @@ for path in devicetest/build/outputs/apk/debug/devicetest-debug.apk \
     name=${path##*/}
     if [[ ${GATE_FAULT-} == duplicate && $name == devicetest-release.apk ]]; then name=devicetest-debug.apk; fi
     printf 'synthetic %s\n' "$name" >"$path"
+    if [[ -n ${GATE_TEST_PIXEL-} && $name == devicetest-*.apk ]]; then
+        package=pl.rycerz.wpisnik.devicetest
+        if [[ ${GATE_FAULT-} == pixel-wrong-id && $name == devicetest-release.apk ]]; then package=example.unexpected; fi
+        printf 'package=%s\n' "$package" >>"$path"
+    fi
 done
 FAKE_GRADLE
 export GATE_TEST_SS
@@ -668,6 +684,10 @@ if args[0] == 'reverse' and serial == 'PX1':
     elif len(args) == 4 and args[1] == '--no-rebind':
         source, target = args[2:]
         assert re.fullmatch(r'tcp:187[0-3][0-9]', source) and source == target, args
+        if exists('reverse-handoff'):
+            for first in dev.glob('reverse-tcp:*'):
+                first.write_text('tcp:19991')
+                sys.exit('synthetic second reverse refused after first mapping was replaced')
         if exists('reverse-' + source) or (exists('reverse-second-fail') and any(dev.glob('reverse-tcp:*'))):
             sys.exit('synthetic reverse refused')
         put('reverse-' + source, target)
@@ -686,6 +706,14 @@ elif args[0] == 'install':
     if exists('install-fail'):
         sys.exit('Failure [synthetic]')
     put(package, '0\n')
+    if exists('hold-pixel-install'):
+        put('install-in-flight')
+        for _ in range(500):
+            if exists('release-pixel-install'):
+                break
+            time.sleep(.02)
+        else:
+            sys.exit('test did not release install')
     put(f'hash-{package}', hashlib.sha256(apk.read_bytes()).hexdigest())
     put('installed-build', apk.name.removeprefix('devicetest-').removesuffix('.apk'))
     if exists('install-partial'):
@@ -3002,6 +3030,15 @@ if [[ ! -x $here/pixel-gate.sh ]]; then
 fi
 unset GATE_TEST_REMOTE GATE_FAULT
 export GATE_TEST_PIXEL=1
+export ANDROID_HOME="$t/pixel-sdk"
+build_tools=$(sed -n 's/^buildTools = "\([0-9.]*\)"$/\1/p' "$here/../../gradle/libs.versions.toml")
+mkdir -p "$ANDROID_HOME/build-tools/$build_tools"
+cat >"$ANDROID_HOME/build-tools/$build_tools/aapt2" <<'FAKE_AAPT'
+#!/usr/bin/env bash
+[[ $# == 3 && $1 == dump && $2 == packagename ]] || exit 99
+sed -n 's/^package=//p' "$3"
+FAKE_AAPT
+chmod +x "$ANDROID_HOME/build-tools/$build_tools/aapt2"
 pixel=$repo/tools/emulator/pixel-gate.sh
 cp -- "$here/pixel-gate.sh" "$pixel"
 printf 'build/\n' >"$repo/.gitignore"
@@ -3175,6 +3212,28 @@ PY_PIXEL_PARTIAL
         ' _ "$pixel" "$app"
     fi
 done
+pixel_reset
+GATE_FAULT=pixel-wrong-id pixel_run 2 wrong-release-id --only debug
+[[ ! -s $t/git-servers.calls ]] || fail_case wrong-apk-started-fixture
+if grep -Exq 'install|--no-rebind' "$t/adb.calls"; then fail_case wrong-apk-device-change; fi
+pixel_reset
+GATE_FAULT=pixel-partial-state pixel_run 2 partial-fixture
+[[ -s $pixel_evidence/provenance.txt && -f $pixel_evidence/SHA256SUMS ]] || fail_case partial-fixture-receipt
+if [[ -d $pixel_evidence ]]; then
+    [[ $(find "$pixel_evidence" -type f | wc -l) == 2 ]] || fail_case partial-fixture-private-log
+fi
+retained=$(sed -n 's/^RETAINED //p' "$t/pixel.out")
+[[ -n $retained && -d $retained/servers ]] || fail_case partial-fixture-diagnostics
+pixel_reset
+touch "$dev/reverse-handoff"
+pixel_run 3 reverse-handoff
+[[ $(cat "$dev/reverse-tcp:18700" 2>/dev/null) == tcp:19991 ]] || fail_case replaced-mapping-removed
+grep -Fq 'REVERSES=left' "$t/pixel.out" || fail_case replaced-mapping-cleanup
+pixel_reset
+GATE_FAULT=pixel-lost-state pixel_run 3 lost-fixture-state
+grep -Fq 'SERVERS=present' "$t/pixel.out" || fail_case unproved-fixture-stop
+retained=$(sed -n 's/^RETAINED //p' "$t/pixel.out")
+[[ -n $retained && -d $retained/servers.moved && -z $pixel_evidence ]] || fail_case lost-state-retention
 finish_check
 
 check=25
@@ -3195,6 +3254,32 @@ PY_PIXEL_LOGS
 finish_check
 
 check=26
+pixel_reset
+touch "$dev/hold-pixel-install"
+"$pixel" --only debug >"$t/pixel-term.log" 2>&1 &
+pixel_pid=$!
+for ((i=0; i<500; i++)); do
+    [[ ! -e $dev/install-in-flight ]] || break
+    sleep .02
+done
+[[ -f $dev/install-in-flight ]] || fail_case install-barrier
+kill -TERM "$pixel_pid" || fail_case driver-term
+touch "$dev/release-pixel-install"
+rc=0; wait "$pixel_pid" || rc=$?
+# Let any wrongly orphaned driver finish before resetting the fake device.
+flock -w 40 "$HOME/.local/state/wpisnik-gate/pixel-PX1.lock" true || fail_case term-lock
+[[ $rc == 2 && ! -e $dev/$app ]] || fail_case term-cleanup
+grep -Fxq 'HARNESS_ERROR interrupted' "$t/pixel-term.log" || fail_case term-verdict
+if grep -q '^am start ' "$t/adb.calls"; then fail_case post-interrupt-launch; fi
+for fault in pixel-missing-log pixel-wrong-steps pixel-missing-digest; do
+    pixel_reset
+    GATE_FAULT=$fault pixel_run 2 "$fault" --only debug
+    grep -Fxq 'PIXEL GATE PARTIAL debug: FAILED' "$t/pixel.out" || fail_case "$fault verdict"
+    [[ -z $pixel_evidence ]] || fail_case "$fault published incomplete evidence"
+done
+pixel_reset
+GATE_FAULT=duplicate pixel_run 2 duplicate-apk --only release
+[[ ! -s $t/git-servers.calls ]] || fail_case duplicate-apk-started-fixture
 pixel_reset
 pixel_run 0 only-debug --only debug
 grep -Fxq 'PIXEL GATE PARTIAL debug: PASSED' "$t/pixel.out" || fail_case debug-partial-line
