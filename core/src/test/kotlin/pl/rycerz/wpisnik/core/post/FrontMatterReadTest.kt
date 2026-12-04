@@ -208,7 +208,7 @@ class FrontMatterReadTest {
 
     @Test fun listsInTheirFormsAndOpaqueValues() {
         val fm = parsed("---\na: [ ]\nb: [x, y,]\nc:\n  - 'q'\n  - plain\nd: [one,\n  \"two\",\n  three]\n" +
-            "e: *ref\nf: !tag v\ng:\n  - [x]\n---\n").frontMatter
+            "original: &ref value\ne: *ref\nf: !tag v\ng:\n  - [x]\n---\n").frontMatter
         assertEquals(emptyList<String>(), fm.list("a")); assertEquals(listOf("x", "y"), fm.list("b"))
         assertEquals(listOf("q", "plain"), fm.list("c")); assertEquals("block single", fm.style("c"))
         assertEquals(listOf("one", "two", "three"), fm.list("d")); assertEquals("inline plain", fm.style("d"))
@@ -351,6 +351,41 @@ class FrontMatterReadTest {
         assertEquals("Hello", fm.scalar("title"))
         for (map in listOf("{k: *name extra}", "{k: &a &b value}", "{k: !bad%QZ data}")) {
             assertNull(map, FrontMatter.parse("---\nmeta: $map\n---\n"))
+        }
+    }
+
+    @Test fun aliasesRequireAnEarlierAnchorInTheSameDocument() {
+        val fm = parsed("---\nmeta: {owner: &name Ola}\nref: *name\n---\n").frontMatter
+        assertNull(fm.scalar("ref"))
+        assertEquals("ref: *name\n", fm.spanText("ref"))
+        for (fields in listOf("ref: *name", "ref: *later\nowner: &later Ola",
+            "meta: {owner: *later, editor: &later Ola}")) {
+            assertNull(fields, FrontMatter.parse("---\n$fields\ntitle: Hello\n---\n"))
+        }
+    }
+
+    @Test fun blockMappingsUseTheSameStringKeyRuleAsFlowMappings() {
+        for (fields in listOf("true: a\nTrue: b", "meta:\n  null: a\n  Null: b", "yes: a\non: b")) {
+            assertNull(fields, FrontMatter.parse("---\n$fields\n---\n"))
+        }
+        assertEquals("a", parsed("---\non_call: a\n---\n").frontMatter.scalar("on_call"))
+    }
+
+    @Test fun yamlUnicodeEscapesDenoteIndividualScalarValues() {
+        assertNull(FrontMatter.parse("---\na: \"\\ud83d\\ude00\"\n---\n"))
+        assertEquals("😀", parsed("---\na: \"😀\"\n---\n").frontMatter.scalar("a"))
+        assertEquals("ą", parsed("---\na: \"\\u0105\"\n---\n").frontMatter.scalar("a"))
+    }
+
+    @Test fun verbatimTagsMustBeSpecificLocalNamesOrAbsoluteUris() {
+        for (tag in listOf("!<!>", "!<$:?>", "!<relative>")) {
+            assertNull(tag, FrontMatter.parse("---\na: $tag data\n---\n"))
+        }
+        for (tag in listOf("!", "!<!local>", "!<tag:example.org,2026:name>")) {
+            val line = "a: $tag data\n"
+            val fm = parsed("---\n" + line + "---\n").frontMatter
+            assertEquals(line, fm.spanText("a"))
+            assertNull(fm.scalar("a"))
         }
     }
 
