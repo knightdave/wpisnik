@@ -403,7 +403,8 @@ private class Cursor(
                 }
                 '*' -> if (anchor || tag || readPropertyName() !in anchors) invalid()
             }
-            if (current != null && !source[pos].horizontal() && !(inFlow && atFlowSeparator())) invalid()
+            val endsAtSeparator = marker != '!' && inFlow && atFlowSeparator()
+            if (current != null && !source[pos].horizontal() && !endsAtSeparator) invalid()
             val noValue = atCommentOrEnd() || inFlow && atFlowSeparator()
             if (marker == '*') {
                 if (!noValue) invalid()

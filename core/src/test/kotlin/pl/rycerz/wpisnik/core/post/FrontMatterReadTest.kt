@@ -389,6 +389,20 @@ class FrontMatterReadTest {
         }
     }
 
+    @Test fun flowTagsNeedSeparationFromCommasAndClosingDelimiters() {
+        for (tag in listOf("!!str", "!<tag:x>")) {
+            for (ending in listOf(", b: Jim}", "}", "]}")) {
+                val prefix = if (ending == "]}") "meta: {nested: [" else "meta: {author: "
+                val joined = prefix + tag + ending + "\n"
+                assertNull(joined, FrontMatter.parse("---\n" + joined + "title: Hello\n---\n"))
+                val separated = prefix + tag + " " + ending + "\n"
+                assertEquals(separated, parsed("---\n" + separated + "---\n").frontMatter.spanText("meta"))
+            }
+        }
+        val aliases = "meta: {author: &name Ola, aliases: [*name,*name]}\n"
+        assertEquals(aliases, parsed("---\n" + aliases + "---\n").frontMatter.spanText("meta"))
+    }
+
     @Test fun tomlEscapesEachRepresentOneUnicodeScalar() {
         assertNull(FrontMatter.parse("+++\na = \"\\uD83D\\uDE00\"\n+++\n"))
         assertEquals("😀", parsed("+++\na = \"😀\"\n+++\n").frontMatter.scalar("a"))
