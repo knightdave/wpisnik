@@ -45,6 +45,7 @@ android {
         sourceCompatibility = JavaVersion.VERSION_21
         targetCompatibility = JavaVersion.VERSION_21
     }
+    androidResources { generateLocaleConfig = true }
     buildFeatures { compose = true }
     buildTypes {
         release {
@@ -93,6 +94,8 @@ dependencies {
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.lifecycle.viewmodel.compose)
+    implementation(libs.kotlinx.coroutines.core)
 
     // Robolectric 4.18.1 DefaultSdkProvider: SDK 37 (17, build 16653203, instrumentation i7).
     robolectricRuntime("org.robolectric:android-all-instrumented:17-robolectric-16653203-i7")
