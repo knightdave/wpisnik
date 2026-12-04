@@ -4,6 +4,7 @@ on:
   pull_request:
   push:
     branches: [main]
+    tags: ['v*']
 
 permissions:
   contents: read
@@ -13,26 +14,152 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '21'
-      - name: Install Android SDK packages from the version catalog
-        shell: python
-        run: |
-          import os
-          import subprocess
-          import tomllib
-          from pathlib import Path
+      - id: sdk
+        run: scripts/sdk-versions.sh >> "$GITHUB_OUTPUT"
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: ${{ steps.sdk.outputs.packages }}
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - run: bash scripts/check.sh "$ANDROID_HOME/build-tools/${{ steps.sdk.outputs.build_tools }}"
+        env:
+          WPISNIK_TEST_NETWORK: docker
 
-          with open("gradle/libs.versions.toml", "rb") as catalog:
-              versions = tomllib.load(catalog)["versions"]
-          sdk = Path(os.environ["ANDROID_HOME"])
-          platform = f'platforms;android-{versions["compileSdk"]}.{versions["compileSdkMinor"]}'
-          build_tools = f'build-tools;{versions["buildTools"]}'
-          subprocess.run([sdk / "cmdline-tools/latest/bin/sdkmanager", platform, build_tools], check=True)
-      - name: Run JVM tests and build debug APKs
-        run: ./gradlew --no-daemon :core:test :devicetest:testDebugUnitTest :app:assembleDebug :devicetest:assembleDebug
+  release:
+    # Require an explicit false: loose equality would also accept a missing private field.
+    if: github.event_name == 'push' && github.repository == 'knightdave/wpisnik' && toJSON(github.event.repository.private) == 'false' && toJSON(github.event.deleted) == 'false'
+    needs: check
+    runs-on: ubuntu-latest
+    # Includes the lock wait (40 min), publication (15 min), build and cleanup.
+    timeout-minutes: 115
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    concurrency:
+      group: publish-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the tag guard needs origin/main and the tag object
+          persist-credentials: false
+
+      # Before any secret: build the checked commit and record the exact verified tag object for publication.
+      - name: Check release ref
+        id: release_ref
+        run: |
+          set -euo pipefail
+          export GIT_NO_REPLACE_OBJECTS=1
+          commit=$(git rev-parse --verify "$GITHUB_SHA^{commit}")
+          if [ "$(git rev-parse --verify HEAD)" != "$commit" ]; then
+            echo "::error::Release checkout is not the event commit"
+            exit 1
+          fi
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            # Establish ancestry before running the tag checkout's verifier.
+            main=$(git show-ref --verify --hash refs/remotes/origin/main)
+            git merge-base --is-ancestor "$commit" "$main" || { echo "::error::Release commit is outside main"; exit 1; }
+            git fetch --no-tags origin "+$GITHUB_REF:$GITHUB_REF"
+            event_type=$(git cat-file -t "$GITHUB_SHA")
+            tag_oid=$(git show-ref --verify --hash "$GITHUB_REF")
+            if [ "$event_type" = tag ] && [ "$tag_oid" != "$GITHUB_SHA" ]; then
+              echo "::error::Release tag object no longer matches the event"
+              exit 1
+            fi
+            scripts/check-release-tag.sh "$GITHUB_REF_NAME" "$commit"
+          elif [ "$GITHUB_REF_TYPE" != branch ] || [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::Releases are built only for main and v tags, not $GITHUB_REF"
+            exit 1
+          fi
+          printf 'WPISNIK_RELEASE_COMMIT=%s\n' "$commit" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - id: sdk
+        run: scripts/sdk-versions.sh >> "$GITHUB_OUTPUT"
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: ${{ steps.sdk.outputs.packages }}
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: true
+
+      - name: Set version
+        run: |
+          set -euo pipefail
+          echo "WPISNIK_VERSION_CODE=$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            echo "WPISNIK_VERSION_NAME=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+            echo "RELEASE_TAG=$GITHUB_REF_NAME" >> "$GITHUB_ENV"
+          else
+            name=$(scripts/prerelease-name.sh "$GITHUB_RUN_NUMBER")
+            echo "WPISNIK_VERSION_NAME=$name" >> "$GITHUB_ENV"
+            echo "RELEASE_TAG=pre-$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build signed APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.WPISNIK_KEYSTORE_BASE64 }}
+          WPISNIK_KEYSTORE_PASSWORD: ${{ secrets.WPISNIK_KEYSTORE_PASSWORD }}
+          WPISNIK_KEY_ALIAS: ${{ secrets.WPISNIK_KEY_ALIAS }}
+          WPISNIK_KEY_PASSWORD: ${{ secrets.WPISNIK_KEY_PASSWORD }}
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          missing=""
+          for v in KEYSTORE_BASE64 WPISNIK_KEYSTORE_PASSWORD WPISNIK_KEY_ALIAS WPISNIK_KEY_PASSWORD; do
+            [ -n "${!v:-}" ] || missing="$missing WPISNIK_${v#WPISNIK_}"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Missing or empty signing secrets:$missing"
+            exit 1
+          fi
+          dir=$(mktemp -d "$RUNNER_TEMP/signing.XXXXXXXX")
+          trap 'rm -f -- "$dir/wpisnik.jks"; rmdir -- "$dir"' EXIT
+          # Record the path before decoding so the fallback can clean up after an interrupted build.
+          echo "SIGNING_DIR=$dir" >> "$GITHUB_ENV"
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$dir/wpisnik.jks"
+          unset KEYSTORE_BASE64
+          WPISNIK_KEYSTORE_FILE="$dir/wpisnik.jks" ./gradlew --no-daemon --no-configuration-cache :app:assembleRelease
+
+      - name: Remove keystore
+        if: always()
+        run: |
+          if [ -n "${SIGNING_DIR:-}" ] && [ -d "$SIGNING_DIR" ]; then
+            rm -f -- "$SIGNING_DIR/wpisnik.jks"
+            rmdir -- "$SIGNING_DIR"
+          fi
+
+      - name: Check permissions
+        run: bash scripts/check-apk-permissions.sh "$ANDROID_HOME/build-tools/${{ steps.sdk.outputs.build_tools }}/aapt2" app/build/outputs/apk/release/app-release.apk
+
+      - name: Check signing certificate
+        run: scripts/check-signing-cert.sh "$ANDROID_HOME/build-tools/${{ steps.sdk.outputs.build_tools }}/apksigner" app/build/outputs/apk/release/app-release.apk release/signing-cert.sha256
+
+      - name: Acquire publish lock
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: GITHUB_SHA="${WPISNIK_RELEASE_COMMIT:?}" scripts/release-lock.sh acquire
+
+      - name: Publish release
+        timeout-minutes: 15
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: GITHUB_SHA="${WPISNIK_RELEASE_COMMIT:?}" scripts/publish-release.sh app/build/outputs/apk/release/app-release.apk
+
+      - name: Release publish lock
+        if: always() && steps.release_ref.outcome == 'success' && env.LOCK_SHA != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/release-lock.sh release
