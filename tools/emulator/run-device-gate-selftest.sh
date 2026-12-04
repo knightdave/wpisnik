@@ -291,7 +291,7 @@ FAKE_STAT
 chmod +x "$fakes/stat"
 export PATH=$fakes:$PATH
 # The fake adb and evidence readers use Python assertions.
-unset PYTHONOPTIMIZE WPISNIK_PHASE_TIMEOUT GATE_TEST_REMOTE GATE_FAULT
+unset PYTHONOPTIMIZE WPISNIK_PHASE_TIMEOUT GATE_TEST_REMOTE GATE_FAULT GATE_TEST_PIXEL
 cp "$here/run-device-gate.sh" "$scanner" "$here/supervise.py" "$repo/tools/emulator/"
 if [[ -f $here/gate-process.py ]]; then cp "$here/gate-process.py" "$repo/tools/emulator/"; fi
 cp "$here/../../gradle/libs.versions.toml" "$repo/gradle/"
@@ -332,6 +332,12 @@ case ${1-} in
         mkdir -p "$2/sshd"
         printf 'synthetic sshd log\n' >"$2/sshd/sshd.log"
         printf 'synthetic http log\n' >"$2/http.log"
+        if [[ -n ${GATE_TEST_PIXEL-} ]]; then
+            {
+                printf '%s\n' 'synthetic password !' 'c3ludGhldGljCg=='
+                printf '%s' 'synthetic password !' | base64
+            } >>"$2/http.log"
+        fi
         if [[ -n ${GATE_TEST_REMOTE-} ]]; then
             : >"$2/.wpisnik-servers"
             printf '%s\n' "$3" >"$2/ssh-port"
@@ -387,6 +393,10 @@ case ${1-} in
                 printf 'STOPPED fixture\n'
                 ;;
             bad-stop-record) printf 'STOPPED\n\n' ;;
+            pixel-scope)
+                printf 'fixture teardown diagnostic\n' >&2
+                printf 'STOPPED fixture\n' ;;
+            pixel-servers-left) printf 'LEFT sshd\n' ;; # Even with a zero exit, not a proof.
             interrupted-fixture)
                 python3 "$GATE_TEST_ROOT/worker.py" stop-service
                 printf 'STOPPED\n' ;;
@@ -554,6 +564,11 @@ if os.environ.get('GATE_TEST_REMOTE'):
     if protected:
         assert args[:2] == ['-t', '73'], args
         args[:2] = ['-s', serial]
+if os.environ.get('GATE_TEST_PIXEL'):
+    serial = 'PX1'
+    if args == ['devices']:
+        print((dev / 'devices').read_text(), end='')
+        sys.exit(0)
 assert len(args) >= 3 and args[:2] == ['-s', serial], args
 args = args[2:]
 app = 'pl.rycerz.wpisnik.devicetest'
@@ -644,7 +659,26 @@ def logcat_write(text, pid=None):
             if (pid is None or pid == record_pid) and priorities.index(priority) >= priorities.index(filters.get(tag.strip(), filters['*'])):
                 print(line)
 
-if args[0] == 'install':
+if args[0] == 'reverse' and serial == 'PX1':
+    if args == ['reverse', '--list']:
+        if exists('reverse-list-fail'):
+            offline()
+        for path in sorted(dev.glob('reverse-tcp:*')):
+            print(f'UsbFfs {path.name.removeprefix("reverse-")} {path.read_text()}')
+    elif len(args) == 4 and args[1] == '--no-rebind':
+        source, target = args[2:]
+        assert re.fullmatch(r'tcp:187[0-3][0-9]', source) and source == target, args
+        if exists('reverse-' + source) or (exists('reverse-second-fail') and any(dev.glob('reverse-tcp:*'))):
+            sys.exit('synthetic reverse refused')
+        put('reverse-' + source, target)
+    elif len(args) == 3 and args[1] == '--remove':
+        if exists('reverse-remove-fail'):
+            sys.exit('synthetic remove refused')
+        assert exists('reverse-' + args[2]), args
+        remove('reverse-' + args[2])
+    else:
+        sys.exit('unrecognised fake reverse operation')
+elif args[0] == 'install':
     assert len(args) == 3 and args[1] == '-t', args
     apk = Path(args[2])
     package = {'devicetest-debug.apk': app, 'devicetest-release.apk': app,
@@ -746,7 +780,7 @@ elif args[0] == 'shell':
         print('1')
     elif cmd == 'setprop log.tag.adbd S' and serial == 'emulator-5554':
         pass
-    elif cmd in ('getprop ro.build.fingerprint', 'getprop ro.product.model') and serial == 'emulator-5554':
+    elif cmd in ('getprop ro.build.fingerprint', 'getprop ro.product.model') and serial in ('emulator-5554', 'PX1'):
         print('synthetic device')
     elif cmd == 'getprop ro.build.version.sdk':
         print(read('sdk', '37').strip())
@@ -781,7 +815,8 @@ elif args[0] == 'shell':
                     elif mode == 'wrong-isa':
                         print('      arm64: [status=speed] [reason=cmdline]')
                     else:
-                        print('      x86_64: [status=speed] [reason=cmdline]')
+                        isa = 'arm64' if serial == 'PX1' else 'x86_64'
+                        print(f'      {isa}: [status=speed] [reason=cmdline]')
                     if mode == 'wrong-path':
                         print(f'    path: {base(package)}/different.apk')
                         print('      x86_64: [status=speed] [reason=cmdline]')
@@ -845,6 +880,11 @@ elif args[0] == 'shell':
     elif tokens[:4] == ['am', 'start', '-W', '-n']:
         assert tokens[4] in (f'{app}/.CheckActivity', f'{probe}/.ProbeActivity'), tokens[:5]
         nonce = tokens[tokens.index('nonce') + 1]
+        if serial == 'PX1':
+            run_id, build, label = nonce.rsplit('-', 2)
+            pid = {'keygen1': '4001', 'run1': '4002', 'keygen2': '4003', 'run2': '4004'}[label]
+            subprocess.run(['bash', str(root / 'pixel-phase.sh'), run_id, label, tokens[tokens.index('phase') + 1],
+                            pid, build], check=True)
         assert (dev / 'fixtures' / nonce).is_dir(), nonce
         put('active.pending', json.dumps({'nonce': nonce, 'launched': time.monotonic()}))
         (dev / 'active.pending').rename(dev / 'active')
@@ -2953,6 +2993,242 @@ source_is_c
 driver_case selector
 GIT_DIR=$other/.git GIT_WORK_TREE=$other driver_run 0 --image newest
 source_is_c
+finish_check
+
+check=23
+if [[ ! -x $here/pixel-gate.sh ]]; then
+    fail_case 'Pixel driver missing or not executable'
+    exit "$failed"
+fi
+unset GATE_TEST_REMOTE GATE_FAULT
+export GATE_TEST_PIXEL=1
+pixel=$repo/tools/emulator/pixel-gate.sh
+cp -- "$here/pixel-gate.sh" "$pixel"
+printf 'build/\n' >"$repo/.gitignore"
+"${fixture_git[@]}" add -- .gitignore tools/emulator/pixel-gate.sh
+fixture_commit 'Synthetic Pixel gate checkout'
+{
+    declare -p run_names key app dev
+    declare -f record make_phase
+    # shellcheck disable=SC2016 # Expanded when the fake adb starts a phase.
+    printf '%s\n' 'RUN_ID=$1; make_phase "$2" "$3" "$4" good "$5"'
+} >"$t/pixel-phase.sh"
+
+pixel_reset() {
+    fresh_device
+    : >"$t/gradlew.calls"
+    printf 'List of devices attached\nPX1\tdevice\n\n' >"$dev/devices"
+    printf 'arm64-v8a\n' >"$dev/abi"
+    WPISNIK_EVIDENCE=$(mktemp -d -- "$t/pixel-evidence.XXXXXX")
+    pixel_evidence=''
+}
+
+pixel_run() {
+    local expected=$1 message=$2 rc=0
+    shift 2
+    (cd -- "$t" && "$pixel" "$@") >"$t/pixel.out" 2>&1 || rc=$?
+    [[ $rc == "$expected" ]] || fail_case "$message (exit $rc, expected $expected)"
+    pixel_evidence=$(awk '/^EVIDENCE / { print substr($0, 10) }' "$t/pixel.out")
+}
+
+pixel_no_writes() {
+    local rc=0
+    grep -Eq '^(install|uninstall|tcp:187[0-3][0-9]|--no-rebind|--remove|--remove-all)$' "$t/adb.calls" || rc=$?
+    [[ $rc == 1 && ! -s $t/git-servers.calls && ! -s $t/gradlew.calls ]] || fail_case "$1 changed state"
+}
+
+for fault in none two emulator offline unsafe-serial present query-offline query-empty reverse-present reverse-list-fail dirty; do
+    pixel_reset
+    case $fault in
+        none) printf 'List of devices attached\n\n' >"$dev/devices" ;;
+        two) printf 'PX2\toffline\n' >>"$dev/devices" ;;
+        emulator) printf 'List of devices attached\nemulator-5554\tdevice\n' >"$dev/devices" ;;
+        offline) printf 'List of devices attached\nPX1\toffline\n' >"$dev/devices" ;;
+        unsafe-serial) printf 'List of devices attached\nPX/1\tdevice\n' >"$dev/devices" ;;
+        present) printf '10\n' >"$dev/$app" ;;
+        reverse-present) printf 'tcp:29999' >"$dev/reverse-tcp:18700" ;;
+        dirty) touch "$repo/dirty-file" ;;
+        *) touch "$dev/$fault" ;;
+    esac
+    pixel_run 2 "$fault"
+    pixel_no_writes "$fault"
+    if [[ $fault == dirty ]]; then
+        GIT_DIR=$other/.git GIT_WORK_TREE=$other pixel_run 2 dirty-with-foreign-git
+        pixel_no_writes dirty-with-foreign-git
+        rm -f -- "$repo/dirty-file"
+    fi
+done
+pixel_reset
+mkdir -p "$HOME/.local/state/wpisnik-gate"
+(
+    flock -n 9 || exit 99
+    touch "$t/pixel-lock-ready"
+    lock_deadline=$((SECONDS + 30))
+    while [[ ! -e $t/pixel-lock-release ]]; do
+        (( SECONDS < lock_deadline )) || exit 99
+        sleep .05
+    done
+) 9>>"$HOME/.local/state/wpisnik-gate/pixel-PX1.lock" &
+pixel_lock_pid=$!
+for ((i=0; i<100; i++)); do
+    [[ ! -e $t/pixel-lock-ready ]] || break
+    sleep .05
+done
+[[ -e $t/pixel-lock-ready ]] || fail_case lock-fixture
+pixel_run 2 locked
+pixel_no_writes locked
+rc=0; grep -q '^dumpsys package ' "$t/adb.calls" || rc=$?
+[[ $rc == 1 ]] || fail_case locked-package-query
+touch "$t/pixel-lock-release"
+wait "$pixel_lock_pid" || fail_case lock-fixture-exit
+finish_check
+
+check=24
+pixel_reset
+# An unrelated existing reverse must survive both setup and teardown.
+printf 'tcp:19991' >"$dev/reverse-tcp:19990"
+GATE_FAULT=pixel-scope pixel_run 0 full-pixel
+full_pixel_evidence=$pixel_evidence
+cp -- "$t/adb.calls" "$t/full-pixel-adb.calls"
+cp -- "$t/pixel.out" "$t/full-pixel.out"
+python3 - "$t" "$pixel_evidence" "$app" <<'PY_PIXEL_FULL' || fail_case full-pixel-sequence
+from base64 import b64decode
+from pathlib import Path
+import shlex
+import sys
+
+root, evidence = map(Path, sys.argv[1:3])
+app = sys.argv[3]
+def calls(file):
+    return [c.splitlines() for c in (root / file).read_text().split('---\n') if c]
+
+adb = calls('adb.calls')
+assert adb[0] == ['devices'] and all(c[:2] == ['-s', 'PX1'] for c in adb[1:])
+adb = [c[2:] for c in adb[1:]]
+start, *fixture, stop = calls('git-servers.calls')
+assert len(start) == 4 and start[0] == 'start' and stop == ['stop', start[1]]
+ssh, http = start[2:]
+assert ssh != http and all(18700 <= int(p) <= 18739 for p in (ssh, http))
+assert [c[0] for c in fixture] == ['authorize', 'reset', 'authorize', 'reset', 'reset',
+                                    'authorize', 'reset', 'authorize', 'reset']
+assert [c for c in adb if c[0] == 'reverse' and c[1] != '--list'] == [
+    *[['reverse', '--no-rebind', f'tcp:{p}', f'tcp:{p}'] for p in (ssh, http)],
+    *[['reverse', '--remove', f'tcp:{p}'] for p in (ssh, http)],
+]
+assert (root / 'device/reverse-tcp:19990').read_text() == 'tcp:19991'
+installs = [c for c in adb if c[0] in ('install', 'uninstall')]
+assert [c[0] for c in installs] == ['install', 'uninstall'] * 2
+assert [Path(c[-1]).name for c in installs[::2]] == ['devicetest-debug.apk', 'devicetest-release.apk']
+assert all(c == ['uninstall', app] for c in installs[1::2])
+sequence = calls('sequence.calls')
+compile_call, = [c for c in adb if c[0] == 'shell' and c[1].startswith('cmd package compile ')]
+assert sequence.index(['-s', 'PX1', *compile_call]) > sequence.index(['-s', 'PX1', *installs[2]])
+run_count = 0
+for c in adb:
+    if c[0] != 'shell' or ' --es sshUrl ' not in c[1]:
+        continue
+    tokens = shlex.split(c[1])
+    urls = [b64decode(tokens[tokens.index(k) + 1]).decode() for k in ('sshUrl', 'httpUrl', 'noFilterUrl')]
+    assert urls[0].startswith(f'ssh://fixture@127.0.0.1:{ssh}/') and urls[0].endswith('/site.git')
+    assert urls[1:] == [f'https://127.0.0.1:{http}/{p}.git' for p in ('site', 'nofilter')]
+    run_count += 1
+assert run_count == 4
+labels = ['install', 'keygen1', 'run1', '{between}', 'keygen2', 'run2']
+assert (evidence / 'summary.txt').read_text().splitlines() == [
+    f'pixel-{build}-{label.format(between=between)} PASS'
+    for build, between in (('debug', 'reset'), ('release', 'compile')) for label in labels
+]
+assert (evidence / 'servers-stop.txt').read_text() == 'STOPPED fixture\n'
+assert (evidence / 'servers-stop.err').read_text() == 'fixture teardown diagnostic\n'
+http_log = (evidence / 'http.log').read_text()
+assert http_log.splitlines() == ['synthetic http log', '<redacted>', '<redacted>', '<redacted>']
+PY_PIXEL_FULL
+
+for fault in reverse-second-fail install-partial install-fail handoff; do
+    pixel_reset
+    touch "$dev/$fault"
+    expected=2
+    if [[ $fault == handoff ]]; then expected=3; fi
+    pixel_run "$expected" "$fault"
+    python3 - "$t" "$fault" "$app" <<'PY_PIXEL_PARTIAL' || fail_case "partial-setup $fault"
+from pathlib import Path
+import sys
+root = Path(sys.argv[1])
+fault, app = sys.argv[2:]
+calls = [c.splitlines()[2:] for c in (root / 'adb.calls').read_text().split('---\n') if c]
+reverse = [c for c in calls if c[:1] == ['reverse'] and c[1] != '--list']
+created = [c[2] for c in reverse if c[1] == '--no-rebind']
+assert len(created) == 2 and created[0] != created[1]
+removed = [c[2] for c in reverse if c[1] == '--remove']
+assert removed == (created[:1] if fault == 'reverse-second-fail' else created)
+assert not list((root / 'device').glob('reverse-tcp:*'))
+installs = [c for c in calls if c and c[0] in ('install', 'uninstall')]
+assert [c[0] for c in installs] == {'reverse-second-fail': [], 'install-fail': ['install'],
+                                    'install-partial': ['install', 'uninstall'], 'handoff': ['install', 'uninstall']}[fault]
+assert (root / 'device' / app).exists() == (fault == 'handoff')
+PY_PIXEL_PARTIAL
+    if [[ $fault == install-partial ]]; then
+        # Query through the sourced Pixel library, not the fake state file.
+        # shellcheck disable=SC2016 # The child Bash takes the script and package as parameters.
+        expect_result partial-install-verified-absent 0 '' env WPISNIK_PIXEL_LIB=1 bash -c '
+            source "$1" && SERIAL=PX1 package_absent "$2"
+        ' _ "$pixel" "$app"
+    fi
+done
+finish_check
+
+check=25
+python3 - "$t/full-pixel-adb.calls" "$full_pixel_evidence" <<'PY_PIXEL_LOGS' || fail_case phone-log-scope
+from pathlib import Path
+import sys
+trace, evidence = map(Path, sys.argv[1:])
+logs = [args[3:] for call in trace.read_text().split('---\n')
+        if (args := call.splitlines())[2:3] == ['logcat']]
+assert logs and any('-d' in args for args in logs)
+for args in logs:
+    assert '-c' not in args and '-G' not in args
+    if '-d' in args:
+        assert '-T' in args and (any(a.startswith(('--pid=', '--uid=')) for a in args)
+                                 or args[-2:] == ['-s', 'WpisnikCheck:I'])
+assert evidence.is_dir() and not list(evidence.glob('*.full.txt'))
+PY_PIXEL_LOGS
+finish_check
+
+check=26
+pixel_reset
+pixel_run 0 only-debug --only debug
+grep -Fxq 'PIXEL GATE PARTIAL debug: PASSED' "$t/pixel.out" || fail_case debug-partial-line
+rc=0; grep -q '^PIXEL GATE PASSED' "$t/pixel.out" || rc=$?
+[[ $rc == 1 ]] || fail_case partial-is-not-full-pass
+for key in INSTALLED_release INSTALLED_probe SHA256_probe BYTES_probe SHA256_app BYTES_app; do
+    grep -Fxq "$key=-" "$pixel_evidence/provenance.txt" || fail_case "partial provenance $key"
+done
+pixel_build_tasks() {
+    printf '%s\n' :devicetest:assembleDebug :devicetest:assembleRelease '---' | cmp -s -- - "$t/gradlew.calls"
+}
+pixel_build_tasks || fail_case debug-both-build-tasks
+pixel_reset
+[[ -f $repo/devicetest/build/outputs/apk/release/devicetest-release.apk ]] || fail_case no-existing-apks
+pixel_run 0 only-release --only release
+grep -Fxq 'PIXEL GATE PARTIAL release: PASSED' "$t/pixel.out" || fail_case release-partial-line
+pixel_build_tasks || fail_case rebuild-existing-apks
+awk '/PACKAGE=absent REVERSES=removed SERVERS=absent/ { clean=NR }
+     /^PIXEL GATE PASSED$/ { pass=NR } END { exit !(clean && pass > clean) }' "$t/full-pixel.out" || fail_case full-pass-after-cleanup
+printf '%s\n' PACKAGE=absent REVERSES=removed SERVERS=absent | cmp -s -- - <(tail -n 3 -- "$full_pixel_evidence/provenance.txt") || fail_case full-cleanup-provenance
+for fault in uninstall-stays reverse-remove-fail pixel-servers-left; do
+    pixel_reset
+    token=SERVERS=present
+    case $fault in
+        uninstall-stays) touch "$dev/$fault"; token=PACKAGE=present ;;
+        reverse-remove-fail) touch "$dev/$fault"; token=REVERSES=left ;;
+    esac
+    GATE_FAULT=$fault pixel_run 3 "$fault"
+    grep -Fq "$token" "$t/pixel.out" || fail_case "$fault cleanup token"
+    grep -Fxq 'PIXEL GATE FAILED cleanup' "$t/pixel.out" || fail_case "$fault failure line"
+    rc=0; grep -q '^PIXEL GATE PASSED' "$t/pixel.out" || rc=$?
+    [[ $rc == 1 ]] || fail_case "$fault falsely passed"
+    grep -Fxq "$token" "$pixel_evidence/provenance.txt" || fail_case "$fault provenance"
+done
 finish_check
 
 exit "$failed"
