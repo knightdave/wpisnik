@@ -30,6 +30,34 @@ class SiteDetectTest {
         assertEquals("plain", gen("docs/hugo.toml"))
     }
 
+    private fun detectWithRule(rule: DetectRule, vararg paths: String): String {
+        val plain = Presets.all.last()
+        val custom = plain.copy(generator = "custom", detect = listOf(rule))
+        return SiteDetect.detect(paths.toSet(), listOf(custom, plain)).generator
+    }
+
+    @Test fun rootGlobInclusionsMatchFilenamePatterns() {
+        for (marker in listOf("site-*.[jt]s", "site-*.?s", "site-*.{js,ts}")) {
+            val rule = DetectRule(listOf(marker))
+            assertEquals(marker, "custom", detectWithRule(rule, "site-main.ts"))
+            assertEquals(marker, "plain", detectWithRule(rule, "docs/site-main.ts"))
+        }
+        assertEquals("plain", detectWithRule(DetectRule(listOf("site-*.[jt]s")), "site-main.rs"))
+        assertEquals("custom", detectWithRule(DetectRule(listOf("site-*.[jt]s")), "site-a\nb.js"))
+        val exact = DetectRule(listOf("site-?.js"))
+        assertEquals("custom", detectWithRule(exact, "site-?.js"))
+        assertEquals("plain", detectWithRule(exact, "site-a.js"))
+    }
+
+    @Test fun rootGlobExclusionsRejectOnlyMatchingRootNames() {
+        for (marker in listOf("site-*.[jt]s", "site-*.?s")) {
+            val rule = DetectRule(listOf("engine.toml"), none = listOf(marker))
+            assertEquals(marker, "plain", detectWithRule(rule, "engine.toml", "site-main.js"))
+            assertEquals(marker, "custom", detectWithRule(rule, "engine.toml", "nested/site-main.js"))
+            assertEquals(marker, "custom", detectWithRule(rule, "engine.toml", "site-main.css"))
+        }
+    }
+
     @Test fun recordsCarryTheSpecTable() {
         val p = Presets.all.associateBy { it.generator }
         assertEquals(listOf("astro", "hugo", "zola", "jekyll", "plain"), Presets.all.map { it.generator })
