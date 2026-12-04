@@ -20,6 +20,8 @@ case ${2-all} in
     all) ./gradlew -PwpisnikCoreShard=all :core:test "${android[@]}" ;;
     *) echo "Unknown check shard: $2" >&2; exit 2 ;;
 esac
+bash scripts/readme-test.sh
+bash scripts/notices-test.sh --apk app/build/outputs/apk/release/app-release-unsigned.apk
 bash scripts/check-apk-permissions-test.sh
 scripts/release-lock-test.sh
 scripts/publish-release-test.sh
