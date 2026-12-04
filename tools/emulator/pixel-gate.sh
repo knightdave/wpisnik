@@ -122,6 +122,28 @@ pixel_server_ports() (
     [[ ${SSH_PORT-} == "$1" && ${HTTP_PORT-} == "$2" ]] && printf '%s\n' "$SSH_PORT" "$HTTP_PORT"
 )
 
+# Only a missing entry under an opened parent proves absence. A lookup error
+# or an existing entry, including a dangling symlink, requires inspection.
+pixel_fixture_absent() {
+    bounded 5 python3 -I - "$1" <<'PY_FIXTURE_ENTRY'
+import os
+import sys
+
+parent, entry = os.path.split(sys.argv[1])
+try:
+    directory = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.lstat(entry, dir_fd=directory)
+    except FileNotFoundError:
+        sys.exit(0)
+    finally:
+        os.close(directory)
+except OSError:
+    pass
+sys.exit(1)
+PY_FIXTURE_ENTRY
+}
+
 pixel_stop_servers() {
     bounded 240 "$HERE/git-servers.sh" stop "$S" >"$OUT/servers-stop.txt" 2>"$OUT/servers-stop.err" || return 2
     # The fixture can report stale identities before the final success line.
@@ -329,8 +351,8 @@ pixel_main() {
         >"$T/servers-start.out" 2>"$T/servers-start.log" || rc=$?
     if (( rc != 0 )); then
         keep_private=yes
-        if [[ $rc == 1 && ! -e $S && ! -L $S ]] &&
-            cmp -s -- "$T/servers-start.out" <(printf 'START refused-before-state\n'); then
+        if [[ $rc == 1 ]] && cmp -s -- "$T/servers-start.out" <(printf 'START refused-before-state\n') &&
+            pixel_fixture_absent "$S"; then
             S=''
         fi
         pixel_die servers-start
