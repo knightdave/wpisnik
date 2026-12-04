@@ -1,7 +1,10 @@
 package pl.rycerz.wpisnik.core.post
 
 import java.time.Instant
+import java.time.LocalDateTime
 import java.time.OffsetDateTime
+import java.time.ZoneOffset
+import java.time.temporal.ChronoUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
@@ -82,6 +85,28 @@ class PostDateTest {
             val time = OffsetDateTime.parse("2024-02-20T00:00:00Z").withYear(year)
             for (format in listOf("d-mmm-yyyy", "d-mmmm-yyyy")) {
                 assertEquals(PostDate.Parsed(time.toInstant(), format), p(PostDate.format(time, format)))
+            }
+        }
+    }
+
+    @Test fun englishDatesRefusePaddedAliasesOfSignedYears() {
+        for (year in listOf("+0000002026", "-00001", "+010000", "-09999", "+2026", "10000")) {
+            for (month in listOf("Feb", "February")) {
+                val text = "20 $month $year"
+                assertNull(text, p(text))
+            }
+        }
+    }
+
+    @Test fun numericOffsetsKeepRepresentableInstantsAtBothDateLimits() {
+        for (seconds in listOf(1, 59, 1172, 64799)) {
+            val positive = ZoneOffset.ofTotalSeconds(seconds)
+            val negative = ZoneOffset.ofTotalSeconds(-seconds)
+            for (time in listOf(LocalDateTime.MIN.atOffset(positive), LocalDateTime.MAX.atOffset(negative))) {
+                val instant = time.toInstant().truncatedTo(ChronoUnit.SECONDS)
+                for (format in listOf("iso-offset", "ymd-hms-offset")) {
+                    assertEquals("$time $format", PostDate.Parsed(instant, format), p(PostDate.format(time, format)))
+                }
             }
         }
     }
