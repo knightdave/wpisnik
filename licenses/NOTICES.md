@@ -45,6 +45,8 @@ Each record gives a module or asset, its license, the accompanying files and the
 - org.jetbrains.kotlinx:kotlinx-serialization-bom Apache-2.0 APACHE-LICENSE-2.0 https://github.com/Kotlin/kotlinx.serialization
 - org.jetbrains.kotlinx:kotlinx-serialization-core Apache-2.0 APACHE-LICENSE-2.0 https://github.com/Kotlin/kotlinx.serialization
 - org.jetbrains.kotlinx:kotlinx-serialization-core-jvm Apache-2.0 APACHE-LICENSE-2.0 https://github.com/Kotlin/kotlinx.serialization
+- org.jetbrains.kotlinx:kotlinx-serialization-json Apache-2.0 APACHE-LICENSE-2.0 https://github.com/Kotlin/kotlinx.serialization
+- org.jetbrains.kotlinx:kotlinx-serialization-json-jvm Apache-2.0 APACHE-LICENSE-2.0 https://github.com/Kotlin/kotlinx.serialization
 - org.jetbrains:annotations Apache-2.0 APACHE-LICENSE-2.0 https://github.com/JetBrains/java-annotations
 - org.jspecify:jspecify Apache-2.0 APACHE-LICENSE-2.0 https://github.com/jspecify/jspecify
 - org.slf4j:jcl-over-slf4j Apache-2.0 APACHE-LICENSE-2.0 https://github.com/qos-ch/slf4j
