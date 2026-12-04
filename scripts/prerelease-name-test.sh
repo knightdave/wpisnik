@@ -300,8 +300,8 @@ if [ "$mode" != nested ]; then
     # sets a repository up, which GIT_TRACE_SETUP records.
     silent=
     for setting; do
-        # HOME alone cannot override the explicit global config file.
-        case "$setting" in HOME=*) continue ;; esac
+        # The suite always supplies its own HOME and global config.
+        case "$setting" in HOME=*|GIT_CONFIG_GLOBAL=*) continue ;; esac
         clean env "$setting" git init -q "$tmp/probe" || :
         clean env "$setting" git -C "$tmp/probe" for-each-ref || :
         [ -n "$(ls -A "$tmp/outside")" ] || silent="$silent ${setting%%=*}"

@@ -42,5 +42,22 @@ if [ -n "$bad" ]; then
     echo "Permission check failed for $2:$bad" >&2
     exit 1
 fi
+# aapt2 omits some SDK and feature conditions from its permission summary.
+# Read the compiled manifest to confirm that at least one request is unconditional.
+analyzer=$(command -v apkanalyzer) || analyzer="${ANDROID_HOME:?}/cmdline-tools/latest/bin/apkanalyzer"
+"$analyzer" manifest print "$2" | python3 -I -c '
+import sys
+import xml.etree.ElementTree as ET
+
+manifest = ET.parse(sys.stdin.buffer).getroot()
+name = "{http://schemas.android.com/apk/res/android}name"
+request_tags = {"uses-permission", "uses-permission-sdk-23"}
+if manifest.tag != "manifest" or not any(
+    request.tag in request_tags and len(request) == 0
+    and request.attrib == {name: "android.permission.INTERNET"}
+    for request in manifest
+):
+    sys.exit("Packaged manifest lacks an unconditional INTERNET request")
+'
 echo "Permissions OK:"
 printf '%s\n' "$dump"

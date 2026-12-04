@@ -1,16 +1,35 @@
 #!/usr/bin/env bash
-# Self-test for check-apk-permissions.sh using fake aapt2 outputs.
+# Self-test for check-apk-permissions.sh using compiled manifests and canned permission summaries.
 set -euo pipefail
 check="$(cd "$(dirname "$0")" && pwd)/check-apk-permissions.sh"
 tmp="$(mktemp -d)"
-trap 'rm -f "$tmp"/fake && rmdir "$tmp"' EXIT
+trap 'find "$tmp" -depth -delete' EXIT
 fail=0
 
+# Build small APKs using the same platform and build tools as the app.
+sdk=$("$(dirname "$check")/sdk-versions.sh")
+platform=$(sed -n 's/^packages=.*platforms;\([^ ]*\) .*/\1/p' <<< "$sdk")
+bt=$(sed -n 's/^build_tools=//p' <<< "$sdk")
+aapt2="$ANDROID_HOME/build-tools/$bt/aapt2"
+compile_fixture() {
+    cat > "$tmp/AndroidManifest.xml" <<XML
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="test.permissions">
+    <uses-sdk android:minSdkVersion="33"/>
+    <$2 android:name="android.permission.INTERNET" $3/>
+    <application/>
+</manifest>
+XML
+    "$aapt2" link -I "$ANDROID_HOME/platforms/$platform/android.jar" \
+        --manifest "$tmp/AndroidManifest.xml" -o "$tmp/$1.apk"
+}
+compile_fixture unrestricted uses-permission ""
+compile_fixture minimum uses-permission 'android:minSdkVersion="35"'
+compile_fixture feature uses-permission-sdk-23 'android:requiredFeature="android.hardware.camera"'
 # expect <want-exit> <name> <aapt2 output>
 expect() {
     printf '#!/bin/sh\ncat <<"END"\n%s\nEND\n' "$3" > "$tmp/fake"
     chmod +x "$tmp/fake"
-    if "$check" "$tmp/fake" test.apk > /dev/null 2>&1; then got=0; else got=1; fi
+    if "$check" "$tmp/fake" "$tmp/unrestricted.apk" > /dev/null 2>&1; then got=0; else got=1; fi
     if [ "$got" -eq "$1" ]; then echo "ok   $2"; else echo "FAIL $2 (exit $got, want $1)"; fail=1; fi
 }
 
@@ -45,4 +64,18 @@ uses-permission-something CAMERA"
 expect 1 unknown-line "uses-permission: name='android.permission.INTERNET'
 uses-library: name='foo'"
 
+"$check" "$aapt2" "$tmp/unrestricted.apk" > /dev/null
+echo 'ok   compiled unrestricted INTERNET'
+for fixture in minimum feature; do
+    # Both summaries look unconditional. Only the compiled XML distinguishes these.
+    "$aapt2" dump permissions "$tmp/$fixture.apk" > "$tmp/summary"
+    grep -Eq "^uses-permission(-sdk-23)?: name='android.permission.INTERNET'$" "$tmp/summary"
+    if "$check" "$aapt2" "$tmp/$fixture.apk" > "$tmp/result" 2>&1; then
+        echo "FAIL compiled $fixture request accepted"; fail=1
+    elif grep -Fxq 'Packaged manifest lacks an unconditional INTERNET request' "$tmp/result"; then
+        echo "ok   compiled $fixture condition refused"
+    else
+        cat "$tmp/result" >&2; exit 1
+    fi
+done
 exit "$fail"

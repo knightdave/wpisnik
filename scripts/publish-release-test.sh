@@ -26,7 +26,7 @@ case "$*" in
     elif [ -f "$FAKE/tag" ]; then read -r ty sha < "$FAKE/tag"
         printf '[{"ref":"refs/tags/%s","object":{"type":"%s","sha":"%s"}}]' "${2##*/}" "$ty" "$sha"
     else echo '[]'; fi ;;
-"api repos/knightdave/wpisnik/git/tags/t0001")
+"api repos/knightdave/wpisnik/git/tags/t0001"|"api repos/knightdave/wpisnik/git/tags/other")
     read -r sha ty < "$FAKE/peeled" || exit 1
     printf '{"object":{"type":"%s","sha":"%s"}}' "${ty:-commit}" "$sha" ;;
 "release create"*) [ "$5 $6" = "--repo github.com/knightdave/wpisnik" ] || exit 92
@@ -148,12 +148,18 @@ check "  with the renamed APK, title and two note lines" "$(grep -cx 'release cr
 tag commit abc123
 check "lightweight replacement on the same commit is refused" "$(run tag 8 0.1.1 v0.1.1)" 1
 tag tag other
+check "alternate annotated object peels to the same commit" "$(gh api --hostname github.com repos/knightdave/wpisnik/git/tags/other | jq -r .object.sha)" abc123
 check "another signed object on the same commit is refused before create" "$(run tag 8 0.1.1 v0.1.1)" 1
+check "object mismatch reported before creation" "$(grep -c 'differs from the verified signed tag' out)" 1
 check "  and makes no write" "$(created)" 0
 tag tag t0001
-printf '[{"ref":"refs/tags/v0.1.1","object":{"type":"commit","sha":"abc123"}}]' > after-refs
+printf '[{"ref":"refs/tags/v0.1.1","object":{"type":"tag","sha":"other"}}]' > after-refs
 check "replacement after creation fails read-back" "$(run tag 8 0.1.1 v0.1.1)" 1
 check "the original object passed preflight" "$(created)" 1
+check "object mismatch reported on read-back" "$(grep -c 'differs from the verified signed tag' out)" 1
+rm -f after-refs
+check "missing guard identity refuses a normal release" "$(WPISNIK_VERIFIED_TAG= run tag 8 0.1.1 v0.1.1)" 1
+check "missing guard identity makes no write" "$(created)" 0
 check "foreign workflow repository refused" "$(GITHUB_REPOSITORY=someone/else run tag 8 0.1.1 v0.1.1)" 1
 check "no API call from foreign workflow" "$([ ! -e calls ] && echo clean)" clean
 exit "$fail"

@@ -30,6 +30,7 @@ END
 # Objects: obj/<sha> holds the author date, parent and message. ref holds the lock sha.
 cat > "$tmp/bin/gh" <<'END'
 #!/bin/sh
+echo call >> "$FAKE/api-calls"
 [ "$1 $2 $3" = "api --hostname github.com" ] || exit 91
 shift 3; m=GET; path=; jq=; fields=
 while [ $# -gt 0 ]; do case $1 in
@@ -145,6 +146,8 @@ check "a failed release while still the holder fails" "$(run s4 release)" 1
 check "  and leaves the lease to go stale" "$(ref)" "$(sha s4)"
 
 fresh
+: > "$tmp/api-calls"
 check "lock refuses another workflow repository" "$(run f acquire GITHUB_REPOSITORY=other/project)" 1
+check "foreign workflow never calls gh" "$(wc -l < "$tmp/api-calls" | tr -d ' ')" 0
 check "no ref created" "$(ref)" none
 exit "$fail"
