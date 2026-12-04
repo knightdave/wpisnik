@@ -1,4 +1,10 @@
 # shellcheck shell=bash
+if ! declare -F gate_selftest_ready >/dev/null || ! gate_selftest_ready; then
+    printf '%s\n' 'Use run-device-gate-selftest.sh to run the gate tests.' >&2
+    if (return 0 2>/dev/null); then return 2; fi
+    exit 2
+fi
+
 # Device checks: put all executable fakes and the fixed-path repository under $t.
 export GATE_TEST_ROOT=$t
 fakes=$t/fakes

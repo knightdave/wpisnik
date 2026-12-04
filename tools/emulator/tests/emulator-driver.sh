@@ -1,4 +1,10 @@
 # shellcheck shell=bash
+if ! declare -F gate_selftest_ready >/dev/null || ! gate_selftest_ready; then
+    printf '%s\n' 'Use run-device-gate-selftest.sh to run the gate tests.' >&2
+    if (return 0 2>/dev/null); then return 2; fi
+    exit 2
+fi
+
 # Driver checks use a separate fake remote home per case. SSH executes only
 # locally, and every Android/fixture executable is synthetic. Emulator fakes
 # get no test variables through env -i: their paths supply the fixture root.

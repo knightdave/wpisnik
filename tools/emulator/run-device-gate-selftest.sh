@@ -101,6 +101,15 @@ expect_scan() {
     expect_result "$1" "$2" "$3" "$scanner" "$4" "${5:-run}" "$nonce"
 }
 
+# Groups execute in this shell and share its private checkout. Only this runner sources them.
+gate_selftest_ready() {
+    local current_net
+    current_net=$(readlink /proc/self/ns/net) || return 1
+    [[ ${BASH_SOURCE[2]-} == "$here/run-device-gate-selftest.sh" &&
+       $HOME == "$t/home" && -d $HOME &&
+       -n $current_net && -n ${GATE_TEST_PARENT_NET-} && $current_net != "$GATE_TEST_PARENT_NET" ]]
+}
+
 # Load each group in order. Later groups reuse the same isolated checkout and device fixtures.
 # shellcheck source=tools/emulator/tests/scanner.sh
 source "$here/tests/scanner.sh"

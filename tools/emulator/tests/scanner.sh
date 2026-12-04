@@ -1,4 +1,10 @@
 # shellcheck shell=bash
+if ! declare -F gate_selftest_ready >/dev/null || ! gate_selftest_ready; then
+    printf '%s\n' 'Use run-device-gate-selftest.sh to run the gate tests.' >&2
+    if (return 0 2>/dev/null); then return 2; fi
+    exit 2
+fi
+
 check=1
 { run_body; record 'WPISNIK-DONE 17/17'; record 'normal shutdown' Runtime
   printf '%s\n' 'FATAL EXCEPTION: not a threadtime record'; } >"$t/run"
@@ -167,4 +173,14 @@ source_test='
 '
 expect_result source-only 0 sourced bash -c "$source_test" bash "$scanner"
 expect_result source-as-zero 0 sourced bash -c "$source_test" "$scanner"
+
+# Each group must refuse a fresh shell before it can touch a fixture path.
+for group in "$here"/tests/*.sh; do
+    expect_result "uninitialized CLI ${group##*/}" 2 '' bash -eu "$group" 2>"$t/group.err"
+    expect_result "uninitialized source ${group##*/}" 0 returned bash -eu -c '
+        rc=0
+        source "$1" || rc=$?
+        [[ $rc == 2 ]] && printf "returned\n"
+    ' _ "$group" 2>"$t/group.err"
+done
 finish_check

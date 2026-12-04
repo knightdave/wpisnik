@@ -1,4 +1,10 @@
 # shellcheck shell=bash
+if ! declare -F gate_selftest_ready >/dev/null || ! gate_selftest_ready; then
+    printf '%s\n' 'Use run-device-gate-selftest.sh to run the gate tests.' >&2
+    if (return 0 2>/dev/null); then return 2; fi
+    exit 2
+fi
+
 check=15
 # Each case owns a separate output directory. The fixture Git commands above
 # are isolated from the caller's repository, config and replace objects.
