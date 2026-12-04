@@ -67,14 +67,16 @@ fun ComposeContentTestRule.target(label: String): SemanticsNodeInteraction =
 fun SemanticsNodeInteraction.assertTarget48(): SemanticsNodeInteraction {
     val node = fetchSemanticsNode("the target is not in the tree")
     val layout = node.layoutInfo
-    val minimumPx = with(layout.density) { 48.dp.roundToPx() }
+    val minimumLayoutPx = with(layout.density) { 48.dp.roundToPx() }
+    // Layout snaps to whole pixels. Root-space touch bounds can remain fractional.
+    val minimumTouchPx = with(layout.density) { 48.dp.toPx() } - 0.5f
     // Compose can expand a small control's hit area into neighbouring space.
     val touch = node.touchBoundsInRoot
-    if (layout.width < minimumPx || layout.height < minimumPx ||
-        touch.width < minimumPx || touch.height < minimumPx
+    if (layout.width < minimumLayoutPx || layout.height < minimumLayoutPx ||
+        touch.width < minimumTouchPx || touch.height < minimumTouchPx
     ) {
         throw AssertionError(
-            "Expected at least 48 dp (${minimumPx}px) per side. " +
+            "Expected at least 48 dp per side. " +
                 "Layout is ${layout.width}x${layout.height}px, touch area is ${touch.width}x${touch.height}px.",
         )
     }
