@@ -3239,6 +3239,31 @@ cmp -s -- /dev/null "$t/git-servers.calls" || fail_case wrong-apk-started-fixtur
 pixel_trace_absent '^(install|--no-rebind)$' || fail_case wrong-apk-device-change
 retained=$(sed -n 's/^RETAINED //p' "$t/pixel.out")
 grep -Fxq 'release APK has an unexpected application ID' "$retained/prepare.log" || fail_case wrong-apk-reason
+# The shared option is checked before any start or stop action.
+rc=0
+WPISNIK_GS_STOP_WAIT=0 "$here/git-servers.sh" start "$t/refused-state" 18700 18701 >"$t/option.out" 2>"$t/option.err" || rc=$?
+[[ $rc == 1 ]] || fail_case invalid-start-option-status
+printf 'START refused-before-state\n' | cmp -s -- - "$t/option.out" || fail_case invalid-start-option-receipt
+rc=0
+WPISNIK_GS_STOP_WAIT=0 "$here/git-servers.sh" stop "$t/refused-state" >"$t/option.out" 2>"$t/option.err" || rc=$?
+if [[ $rc != 1 ]] || ! cmp -s -- /dev/null "$t/option.out"; then fail_case invalid-stop-option-protocol; fi
+
+# Ask the same absence check that authorizes a receipt in the Pixel driver.
+# shellcheck disable=SC2016 # Expanded by the child Bash.
+pixel_lookup=(env WPISNIK_PIXEL_LIB=1 bash -c 'source "$1" && pixel_fixture_absent "$2"' _ "$pixel")
+mkdir -- "$t/lookup"
+expect_result missing-fixture-entry 0 '' "${pixel_lookup[@]}" "$t/lookup/servers"
+expect_result missing-fixture-parent 1 '' "${pixel_lookup[@]}" "$t/uncreated/servers"
+touch "$t/lookup/file"
+expect_result invalid-fixture-parent 1 '' "${pixel_lookup[@]}" "$t/lookup/file/servers"
+ln -s -- "$t/uncreated" "$t/lookup/servers"
+expect_result dangling-fixture-entry 1 '' "${pixel_lookup[@]}" "$t/lookup/servers"
+
+pixel_receipt_only() (
+    cd -- "$1" && _gate_evidence_integrity "$PWD" &&
+        sha256sum -- provenance.txt | cmp -s -- - SHA256SUMS
+)
+
 # Exercise the real fixture's refusal protocol using invalid ports before any service can start.
 rc=0
 "$here/git-servers.sh" start "$t/refused-state" 0 18701 >"$t/refused.out" 2>"$t/refused.err" || rc=$?
@@ -3254,13 +3279,13 @@ if [[ -z $pixel_evidence || ! -f $pixel_evidence/SHA256SUMS || ! -s $pixel_evide
     fail_case refused-before-state-receipt
 fi
 if [[ -d $pixel_evidence ]]; then
-    [[ $(find "$pixel_evidence" -type f | wc -l) == 2 ]] || fail_case refused-before-state-private-logs
+    pixel_receipt_only "$pixel_evidence" || fail_case refused-before-state-private-logs
 fi
 pixel_reset
 GATE_FAULT=pixel-partial-state pixel_run 2 partial-fixture
 [[ -s $pixel_evidence/provenance.txt && -f $pixel_evidence/SHA256SUMS ]] || fail_case partial-fixture-receipt
 if [[ -d $pixel_evidence ]]; then
-    [[ $(find "$pixel_evidence" -type f | wc -l) == 2 ]] || fail_case partial-fixture-private-log
+    pixel_receipt_only "$pixel_evidence" || fail_case partial-fixture-private-log
 fi
 retained=$(sed -n 's/^RETAINED //p' "$t/pixel.out")
 [[ -n $retained && -d $retained/servers ]] || fail_case partial-fixture-diagnostics

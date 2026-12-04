@@ -404,7 +404,10 @@ main() {
     ulimit -c 0
     here=$(bounded 4 dirname -- "${BASH_SOURCE[0]}")
     here=$(cd -- "$here" && pwd -P)
-    [[ $stop_wait =~ ^[1-9][0-9]?$ ]] || die 'invalid stop wait'
+    if [[ ! $stop_wait =~ ^[1-9][0-9]?$ ]]; then
+        if [[ ${1-} == start && $# == 4 ]]; then refuse_start 'invalid stop wait'; fi
+        die 'invalid stop wait'
+    fi
     case ${1:-} in
         start) [[ $# == 4 ]] || die 'usage: start <state> <ssh-port> <http-port>'; start_servers "$2" "$3" "$4" ;;
         authorize) [[ $# == 3 ]] || die 'usage: authorize <state> <public-line>'; open_state "$2"; authorize_device "$3" ;;
