@@ -10,21 +10,34 @@ The versionCode is the CI run number `N`. The owner chooses each normal version.
 
 Start with a clean checkout of the exact candidate commit. The newest push run of `ci.yml` on `main` for that SHA must succeed. The Milestone 1 release gate requires the minified setup-and-read scenario, which is scheduled for the end of the milestone. Once that scenario is available, run both emulator images in order. Set `sha` to the full candidate commit ID.
 
-```bash
-tools/emulator/run-device-gate.sh --image min --scenario setup-read --commit "$sha"
-tools/emulator/run-device-gate.sh --image newest --scenario setup-read --commit "$sha"
-```
-
-Record each driver exit separately. Both must exit 0, including cleanup. Set `min_evidence` and `newest_evidence` to the respective directories printed by the drivers. In Bash, verify both imported bundles:
+Run this block in Bash. It keeps a transcript for each image, stops at the first failed driver or bundle check, and prints the directory containing the records.
 
 ```bash
-source tools/emulator/run-device-gate.sh
-steps='scenario-install scenario-compile scenario-key scenario-read scenario-offline'
-bundle_ok "$min_evidence" min "$sha" "$steps" "app devicetest instr"
-bundle_ok "$newest_evidence" newest "$sha" "$steps" "app devicetest instr"
+(
+    set -eu
+    : "${sha:?Set sha to the full tested commit ID}"
+    records=$(mktemp -d)
+    printf 'Candidate records: %s\n' "$records"
+    source tools/emulator/run-device-gate.sh
+    steps='scenario-install scenario-compile scenario-key scenario-read scenario-offline'
+    for image in min newest; do
+        log="$records/$image.driver"
+        rc=0
+        tools/emulator/run-device-gate.sh --image "$image" --scenario setup-read --commit "$sha" >"$log" || rc=$?
+        printf '%s\n' "$rc" > "$records/$image.exit"
+        cat "$log"
+        if (( rc != 0 )); then exit "$rc"; fi
+
+        mapfile -t paths < <(sed -n 's/^EVIDENCE //p' "$log")
+        [[ ${#paths[@]} == 1 && -d ${paths[0]} ]] || exit 1
+        evidence=${paths[0]}
+        bundle_ok "$evidence" "$image" "$sha" "$steps" "app devicetest instr" > "$records/$image.bundle" || exit $?
+        grep -Fx "BUNDLE OK ${evidence##*/}" "$records/$image.bundle" || exit 1
+    done
+)
 ```
 
-Require exit 0 and `BUNDLE OK` from each verification. Copy each bundle's `SOURCE`, `TREE` and APK digests from `provenance.txt` into the candidate ledger. Keep the driver exits alongside them.
+Record a candidate only if the block exits 0. Keep both driver exit records and the corresponding `EVIDENCE` paths in the candidate ledger. From each verified bundle's `provenance.txt`, copy `SOURCE`, `TREE` and the APK digests. A driver can import a bundle before reporting a cleanup failure, so an imported bundle alone cannot establish that the gate passed.
 
 Before the first normal release, the ledger must also contain the controller's by-hand real-forge check from the public-release milestone and Dawid's **full** physical Pixel result. After Dawid runs `tools/emulator/pixel-gate.sh`, record its success as `PIXEL GATE PASSED <date>: <model> API <sdk>, evidence <folder>` in the Milestone 0 ledger. A run with `--only` produces `PIXEL GATE PARTIAL` and leaves the first release blocked. For later releases the Pixel run is a trial. An installation fix ships as a new patch.
 
@@ -100,7 +113,21 @@ Under the lock, the publisher reads all pages of releases and checks the exact t
 
 A transient failure can be retried with `gh run rerun "$run_id" --repo github.com/knightdave/wpisnik --failed`. If the release already exists, the rerun verifies it. A rebuilt APK with different bytes fails that check. Download the existing asset, verify its signer and badging as above, and record the result. Leave the published asset intact.
 
-If this run's own release was left as a draft, confirm the tag name and `isDraft` using `gh release view "$tag" --repo github.com/knightdave/wpisnik --json tagName,isDraft`. Remove only the confirmed draft with `gh release delete "$tag" --repo github.com/knightdave/wpisnik --yes`, leaving any existing Git tag intact, then rerun the failed jobs. A draft is unpublished and can exist before a tag is created.
+A draft can reserve a tag before GitHub creates the Git ref. The publisher's draft error identifies a tag collision. Before removing a draft, establish who created it:
+
+1. Inspect the failed workflow run and its publish log. Record its repository, triggering ref, commit, run number (`N`), release channel and expected tag. Confirm that this attempt reached release creation and associate its creation response or an independent audit record with the **numeric release ID**. An attempt that stopped at the initial draft check did not create that draft.
+2. Pause publication and coordinate with anyone who can edit releases. Keep that pause through removal. Look up the draft by its numeric ID. Require that it is still an unpublished draft of the expected tag and channel, with exactly one identifying line for each of `versionCode: N` and `commit: <SHA>` matching the failed run. Inspect the creator and assets for conflicting evidence. If the association, current state or exclusive access is uncertain, preserve the draft and investigate.
+3. Immediately before removal, repeat the read by ID and confirm all the same fields. Delete only that reviewed release ID, leaving the Git tag in place, then rerun the failed jobs. These are separate manual operations. A queued retry or a maintainer publishing the draft must be ruled out before deletion.
+
+Read the run and release with:
+
+```sh
+gh run view "$run_id" --repo github.com/knightdave/wpisnik --json event,headBranch,headSha,number,status,conclusion,url
+gh run view "$run_id" --repo github.com/knightdave/wpisnik --log
+gh api --hostname github.com "repos/knightdave/wpisnik/releases/$release_id" --jq '{id,tag_name,draft,prerelease,published_at,author:.author.login,body,assets:[.assets[].name]}'
+```
+
+After the ownership and state checks above, the removal command for that ID is `gh api --hostname github.com --method DELETE "repos/knightdave/wpisnik/releases/$release_id"`.
 
 Preserve a published incomplete release and its tag. For a pre-release use the next push. For a normal release, publish the next patch tag with a higher versionCode. If code or version edits are required, repeat the full candidate checks on the replacement commit. After a corrected normal release is available, mark the faulty release as a pre-release if needed and verify the latest endpoint again.
 
