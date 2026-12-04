@@ -1,0 +1,84 @@
+package pl.rycerz.wpisnik.ui
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isRoot
+import androidx.compose.ui.test.junit4.ComposeContentTestRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.unit.dp
+import com.github.takahirom.roborazzi.RoborazziOptions
+import com.github.takahirom.roborazzi.captureRoboImage
+import com.github.takahirom.roborazzi.captureScreenRoboImage
+import pl.rycerz.wpisnik.ui.theme.WpisnikTheme
+
+// Goldens are recorded on one fixed SDK and device (the test class's @Config) so they are byte-stable; change both
+// only together with a re-record. The small threshold absorbs antialiasing noise between machines, not layout changes.
+private val options = RoborazziOptions(compareOptions = RoborazziOptions.CompareOptions(changeThreshold = 0.01f))
+
+/** The static palette, never the wallpaper: goldens do not depend on the machine that records them. */
+@Composable
+private fun GoldenTheme(dark: Boolean, content: @Composable () -> Unit) = WpisnikTheme(dark = dark, dynamicColor = false, content = content)
+
+/**
+ * Captures [content] alone. The rule owns the activity, the composition and the clock: frames run until idle and a frame
+ * is drawn before the capture, so a golden never shows content that has not been composed or drawn yet.
+ */
+fun ComposeContentTestRule.shot(name: String, dark: Boolean = false, content: @Composable () -> Unit) {
+    setContent { GoldenTheme(dark) { Box(Modifier.testTag(GOLDEN)) { content() } } }
+    waitForIdle()
+    // Roborazzi's own view capture sometimes read nothing Compose had drawn (a page-colored golden, in long runs);
+    // Compose's capture waits for a drawn frame, so the golden is that bitmap.
+    onNodeWithTag(GOLDEN).captureToImage().asAndroidBitmap().captureRoboImage("src/test/screenshots/$name.png", options)
+}
+
+private const val GOLDEN = "golden"
+
+/**
+ * Captures every window, so dialogs and bottom sheets are in the image. The rule owns the activity, the composition and
+ * the clock: frames run until idle (enter animations end), then [shown], a node only the modal has, must be displayed
+ * before the capture, so a modal that is missing or still hidden fails the test instead of becoming a baseline.
+ */
+fun ComposeContentTestRule.windowShot(name: String, shown: SemanticsMatcher, dark: Boolean = false, content: @Composable () -> Unit) {
+    setContent { GoldenTheme(dark, content = content) }
+    waitForIdle()
+    onNode(shown).assertIsDisplayed()
+    val roots = onAllNodes(isRoot())
+    roots.fetchSemanticsNodes().forEachIndexed { i, root ->
+        if (root.size.width > 0 && root.size.height > 0) roots[i].captureToImage() // every window drawn before the capture
+    }
+    captureScreenRoboImage("src/test/screenshots/$name.png", options)
+}
+
+/** The one node with a click action whose text or content description is [label]. */
+fun ComposeContentTestRule.target(label: String): SemanticsNodeInteraction =
+    onNode(hasClickAction() and (hasText(label) or hasContentDescription(label)))
+
+/** Require the clickable node to reserve 48 dp in each direction and have that much touchable area. */
+fun SemanticsNodeInteraction.assertTarget48(): SemanticsNodeInteraction {
+    val node = fetchSemanticsNode("the target is not in the tree")
+    val layout = node.layoutInfo
+    val minimumLayoutPx = with(layout.density) { 48.dp.roundToPx() }
+    // Layout snaps to whole pixels. Root-space touch bounds can remain fractional.
+    val minimumTouchPx = with(layout.density) { 48.dp.toPx() } - 0.5f
+    // Compose can expand a small control's hit area into neighbouring space.
+    val touch = node.touchBoundsInRoot
+    if (layout.width < minimumLayoutPx || layout.height < minimumLayoutPx ||
+        touch.width < minimumTouchPx || touch.height < minimumTouchPx
+    ) {
+        throw AssertionError(
+            "Expected at least 48 dp per side. " +
+                "Layout is ${layout.width}x${layout.height}px, touch area is ${touch.width}x${touch.height}px.",
+        )
+    }
+    return this
+}

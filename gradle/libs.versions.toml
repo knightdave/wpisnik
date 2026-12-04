@@ -16,6 +16,7 @@ androidxTestCore = "1.7.0"
 roborazzi = "1.79.0"
 espresso = "3.7.0"
 coroutines = "1.11.0"
+lifecycle = "2.11.1"
 jgit = "7.8.1.202611041320-r"
 sshd = "2.19.0"
 eddsa = "0.3.0"
@@ -38,6 +39,8 @@ roborazzi-compose = { module = "io.github.takahirom.roborazzi:roborazzi-compose"
 # Roborazzi's transitive Espresso 3.5.1 cannot inject input on SDK 37.
 androidx-test-espresso-core = { module = "androidx.test.espresso:espresso-core", version.ref = "espresso" }
 kotlinx-coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "coroutines" }
+kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
+androidx-lifecycle-viewmodel-compose = { module = "androidx.lifecycle:lifecycle-viewmodel-compose", version.ref = "lifecycle" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
