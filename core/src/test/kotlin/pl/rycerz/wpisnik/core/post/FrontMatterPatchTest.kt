@@ -1,6 +1,7 @@
 package pl.rycerz.wpisnik.core.post
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -323,6 +324,37 @@ class FrontMatterPatchTest {
             val result = patch("---\nvalue: $old\n---\n") { it.with("value", value) }
             assertEquals("$old -> $value", "---\nvalue: '$value'\n---\n", result)
             assertEquals("$old -> $value", value, independentYaml(result)["value"])
+        }
+    }
+
+    @Test fun likeForLikeYamlEditsKeepTheOriginalLiteralForm() {
+        val pairs = listOf(
+            "1e3" to "2e3", "1.5e2" to "2.5e3", "1_000" to "2_000",
+            "2026-01-30 10:00:00 +01:00" to "2026-02-01 10:00:00 +02:00",
+            "2026-01-30 10:00:00 +0100" to "2026-02-01 10:00:00 +0200",
+        )
+        for ((old, changed) in pairs) {
+            val input = "---\nv: $old # keep\n---\n"
+            for (value in listOf(old, changed)) {
+                val expected = "---\nv: $value # keep\n---\n"
+                val actual = patch(input) { it.with("v", value) }
+                assertEquals(expected, actual)
+                assertEquals(independentYaml(expected), independentYaml(actual))
+            }
+        }
+    }
+
+    @Test fun yamlNumericAndCalendarEditsKeepUnrepresentableValuesAsText() {
+        for ((old, value) in listOf("1.0" to "1.0e-324", "1e3" to "1e-999",
+            "1_000" to "9_007_199_254_740_993", "2026-01-30" to "0099-01-01",
+            "2026-01-30 10:00:00 +0100" to "2026-02-31 10:00:00 +0100")) {
+            val actual = patch("---\nv: $old\n---\n") { it.with("v", value) }
+            assertEquals("---\nv: '$value'\n---\n", actual)
+            assertEquals(value, independentYaml(actual)["v"])
+        }
+        for (value in listOf("0XDEAD", "0O755", "0B101", "1e1_0")) {
+            assertFalse(value, yamlPlainSafe(value))
+            assertEquals("tags: ['$value']\n", renderYamlList("tags", listOf(value), null, true, "", "\n"))
         }
     }
 
