@@ -14,6 +14,8 @@ checkout must be clean, including untracked files, and the gate builds `HEAD`. W
 that commit's own scripts, regardless of the current `HEAD` or any modified or untracked files. Git replacement
 refs do not affect either mode. The gate never edits the checkout to select a source.
 
+The driver coordinates the host, fixture services and emulator. The Android checks shared with the Pixel driver live in `lib/device.sh`; evidence export, import and bundle verification live in `lib/evidence.sh`.
+
 ## The two hosts
 
 - The build host has the checkout, Git, SSH, rsync and `flock`. It does not need Android or KVM.
@@ -104,7 +106,7 @@ visibility into unrelated processes. The accompanying diagnostic records that sc
 `provenance.txt` and its checksum. Private fixture state, raw files outside the allowlist and APKs are not copied
 back as evidence. Run the offline script tests with `bash tools/emulator/run-device-gate-selftest.sh` inside the
 project's dev shell. They require Linux user and network namespaces for isolated loopback sockets and use a
-synthetic checkout, remote and device.
+synthetic checkout, remote and device. The selftest loads its groups from `tests/` in order. The fake adb, Git server driver and worker process live in `tests/fixtures/` and are copied into the temporary test environment.
 
 ## Cleaning up by hand
 
