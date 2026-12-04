@@ -1,0 +1,469 @@
+package pl.rycerz.wpisnik.core.post
+
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CodingErrorAction
+import java.time.DateTimeException
+import java.time.LocalDate
+
+/** A read-only view over the original Markdown header, including both delimiter lines. */
+class FrontMatter private constructor(
+    val format: Format,
+    val text: String,
+    private val fields: Map<String, Field>,
+) {
+    enum class Format { YAML, TOML }
+    data class Parsed(val frontMatter: FrontMatter, val body: String)
+
+    val keys: List<String> get() = fields.keys.toList()
+    fun scalar(key: String): String? = (fields[key]?.value as? Scalar)?.text
+    fun list(key: String): List<String>? = (fields[key]?.value as? Items)?.elements?.map { it.text }
+    fun style(key: String): String? = fields[key]?.value?.style
+    internal fun spanText(key: String): String? = fields[key]?.let { text.substring(it.start, it.end) }
+
+    fun with(key: String, value: String): FrontMatter = TODO("Task 8")
+    fun withList(key: String, values: List<String>): FrontMatter = TODO("Task 8")
+    fun without(key: String): FrontMatter = TODO("Task 8")
+
+    companion object {
+        fun decode(bytes: ByteArray): String? = try {
+            Charsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(bytes)).toString()
+        } catch (_: CharacterCodingException) {
+            null
+        }
+
+        fun parse(file: String): Parsed? {
+            val opening = if (file.startsWith('\uFEFF')) 1 else 0
+            val format = when {
+                file.startsWith("---", opening) -> Format.YAML
+                file.startsWith("+++", opening) -> Format.TOML
+                else -> return null
+            }
+            val delimiter = file.substring(opening, opening + 3)
+            val eol = when {
+                file.startsWith("\r\n", opening + 3) -> "\r\n"
+                file.startsWith("\n", opening + 3) -> "\n"
+                else -> return null
+            }
+            var start = opening + 3 + eol.length
+            val lines = mutableListOf<Line>()
+            while (start < file.length) {
+                val lf = file.indexOf('\n', start)
+                val end = if (lf < 0) file.length else lf + 1
+                val hasCR = lf > start && file[lf - 1] == '\r'
+                if (lf >= 0 && hasCR != (eol == "\r\n")) return null
+                val contentEnd = if (lf < 0) end else if (hasCR) lf - 1 else lf
+                val line = file.substring(start, contentEnd)
+                if (line == delimiter) {
+                    val fields = try {
+                        HeaderReader(lines, start, format).read()
+                    } catch (_: InvalidHeader) {
+                        return null
+                    }
+                    return Parsed(FrontMatter(format, file.substring(0, end), fields), file.substring(end))
+                }
+                if (!validLine(line, format)) return null
+                lines += Line(start, end, line)
+                start = end
+            }
+            return null
+        }
+    }
+}
+
+private typealias Format = FrontMatter.Format
+
+// An invalid declaration anywhere invalidates the block as a whole.
+private object InvalidHeader : RuntimeException(null, null, false, false)
+private fun invalid(): Nothing = throw InvalidHeader
+
+private sealed interface Value { val style: String? }
+private data class Scalar(val text: String, override val style: String) : Value
+private data class Items(val elements: List<Scalar>, val form: String) : Value {
+    override val style: String get() = "$form " + (elements.firstOrNull()?.style ?: "plain")
+}
+private object Opaque : Value { override val style: String? = null }
+private data class Field(val start: Int, val end: Int, val value: Value)
+private data class Line(val start: Int, val end: Int, val text: String) {
+    val indent: Int = text.indexOfFirst { it != ' ' }.let { if (it < 0) text.length else it }
+}
+
+private fun validLine(text: String, format: Format): Boolean {
+    var i = 0
+    while (i < text.length) {
+        val c = text[i++]
+        if (c.isHighSurrogate()) {
+            if (i == text.length || !text[i++].isLowSurrogate()) return false
+        } else if (c.isLowSurrogate() || c < ' ' && c != '\t' || c == '\u007f') {
+            return false
+        } else if (format == Format.YAML &&
+            (c in '\u0080'..'\u009f' || c == '\u2028' || c == '\u2029' || c == '\ufffe' || c == '\uffff')
+        ) {
+            return false
+        }
+    }
+    return format != Format.YAML || text.trimStart(' ').firstOrNull() != '\t'
+}
+
+private val yamlKey = Regex("[A-Za-z_][A-Za-z0-9_-]*")
+private val tomlKey = Regex("[A-Za-z0-9_-]+")
+private val tableHeader = Regex("""\[([A-Za-z0-9_-]+)](?:[ \t]*(?:#.*)?)""")
+
+private class HeaderReader(
+    private val lines: List<Line>,
+    private val closingStart: Int,
+    private val format: Format,
+) {
+    private val fields = linkedMapOf<String, Field>()
+    private var next = 0
+
+    fun read(): Map<String, Field> {
+        if (format == Format.YAML) readYaml() else readToml()
+        return fields
+    }
+
+    private fun add(key: String, field: Field) {
+        if (fields.put(key, field) != null) invalid()
+    }
+
+    private fun finishField(key: String, end: Int) {
+        fields[key] = fields.getValue(key).copy(end = end)
+    }
+
+    // Nested YAML mappings are checked structurally but only root fields are exposed.
+    private class Mapping(val indent: Int, val rootKey: String?) {
+        val keys = mutableSetOf<String>()
+    }
+
+    private fun readYaml() {
+        val levels = ArrayDeque<Mapping>()
+        levels.addLast(Mapping(0, null))
+        var fieldEnd = 0
+        fun closeMapping() {
+            levels.removeLast().rootKey?.let { finishField(it, fieldEnd) }
+        }
+        while (next < lines.size) {
+            val line = lines[next++]
+            if (line.text.isEmpty()) continue
+            while (line.indent < levels.last().indent) closeMapping()
+            if (line.text.startsWith('#')) continue
+            val level = levels.last()
+            if (line.indent != level.indent) invalid()
+            if (line.text.getOrNull(line.indent) == '#') {
+                fieldEnd = line.end
+                continue
+            }
+            val colon = line.text.indexOf(':', line.indent)
+            if (colon < 0) invalid()
+            val key = line.text.substring(line.indent, colon)
+            if (!yamlKey.matches(key) || !level.keys.add(key)) invalid()
+            val rest = line.text.substring(colon + 1)
+            if (rest.isNotEmpty() && !rest.first().horizontal()) invalid()
+            val cursor = Cursor(rest, format)
+            val value = when {
+                cursor.atCommentOrEnd() -> {
+                    var child = next
+                    while (child < lines.size && lines[child].text.isEmpty()) child++
+                    val first = lines.getOrNull(child)
+                    when {
+                        first == null -> Opaque
+                        first.indent >= line.indent && first.isListItem() &&
+                            (first.indent > line.indent || child == next) -> {
+                            next = child
+                            blockList(first.indent)
+                        }
+                        first.indent > line.indent -> {
+                            next = child
+                            levels.addLast(Mapping(first.indent, if (level.indent == 0) key else null))
+                            Opaque
+                        }
+                        else -> Opaque
+                    }
+                }
+                cursor.current == '>' || cursor.current == '|' -> blockScalar(cursor, line.indent)
+                else -> value(cursor, line.indent)
+            }
+            fieldEnd = lines[next - 1].end
+            if (level.indent == 0) add(key, Field(line.start, fieldEnd, value))
+        }
+        while (levels.size > 1) closeMapping()
+    }
+
+    private fun Line.isListItem(): Boolean =
+        text.startsWith("- ", indent) || text.substring(indent) == "-"
+
+    private fun blockList(indent: Int): Value {
+        val items = mutableListOf<Scalar>()
+        var opaque = false
+        while (next < lines.size) {
+            var first = next
+            if (indent > 0) while (first < lines.size && lines[first].text.isEmpty()) first++
+            val line = lines.getOrNull(first) ?: break
+            if (line.indent != indent || !line.isListItem()) break
+            next = first + 1
+            val cursor = Cursor(line.text.substring(indent + 1), format)
+            val item = if (cursor.atCommentOrEnd()) Opaque else value(cursor, indent)
+            if (item is Scalar) items += item else opaque = true
+        }
+        return if (opaque) Opaque else Items(items, "block")
+    }
+
+    private fun blockScalar(cursor: Cursor, keyIndent: Int): Scalar {
+        val folded = cursor.take() == '>'
+        val strip = cursor.accept('-')
+        cursor.requireEnd()
+        var after = next
+        while (after < lines.size && (lines[after].text.isEmpty() || lines[after].indent > keyIndent)) after++
+        while (after > next && lines[after - 1].text.isEmpty()) after--
+        val body = lines.subList(next, after)
+        next = after
+        val indent = body.firstOrNull { it.indent < it.text.length }?.indent
+        val result = StringBuilder()
+        var previousHasText = false
+        for ((i, line) in body.withIndex()) {
+            val part = when {
+                line.indent == line.text.length && (indent == null || line.indent <= indent) -> ""
+                line.indent == indent -> line.text.substring(line.indent)
+                else -> invalid()
+            }
+            if (!folded && i > 0) result.append('\n')
+            if (folded && part.isEmpty()) result.append('\n')
+            if (folded && part.isNotEmpty() && previousHasText) result.append(' ')
+            result.append(part)
+            previousHasText = part.isNotEmpty()
+        }
+        val text = result.trimEnd('\n').toString()
+        return Scalar(if (strip || text.isEmpty()) text else "$text\n", "block")
+    }
+
+    private fun readToml() {
+        var table: String? = null
+        while (next < lines.size) {
+            val line = lines[next++]
+            if (line.text.all { it.horizontal() } || line.text.startsWith('#')) continue
+            if (line.text.startsWith('[')) {
+                val name = tableHeader.matchEntire(line.text)?.groupValues?.get(1) ?: invalid()
+                table?.let { finishField(it, line.start) }
+                table = name
+                add(name, Field(line.start, line.end, Opaque))
+                continue
+            }
+            val equal = line.text.indexOf('=')
+            if (equal < 0) invalid()
+            val name = line.text.substring(0, equal).trimEnd(' ', '\t')
+            if (!tomlKey.matches(name)) invalid()
+            val cursor = Cursor(line.text.substring(equal + 1), format)
+            val parsed = value(cursor, 0)
+            val key = table?.let { "$it.$name" } ?: name
+            add(key, Field(line.start, lines[next - 1].end, parsed))
+        }
+        table?.let { finishField(it, closingStart) }
+    }
+
+    private fun value(cursor: Cursor, indent: Int): Value {
+        val decorated = format == Format.YAML && cursor.consumeYamlProperties()
+        if (decorated && cursor.atCommentOrEnd()) return Opaque
+        if (!cursor.accept('[')) {
+            val parsed = cursor.atom(inArray = false)
+            cursor.requireEnd()
+            return if (decorated) Opaque else parsed
+        }
+        val items = mutableListOf<Scalar>()
+        var row = cursor
+        var needsComma = false
+        while (true) {
+            if (row.atCommentOrEnd()) {
+                val more = lines.getOrNull(next++) ?: invalid()
+                if (format == Format.YAML && more.text.isNotEmpty() && more.indent <= indent) invalid()
+                row = Cursor(more.text, format)
+            } else if (row.accept(']')) {
+                row.requireEnd()
+                return if (decorated) Opaque else Items(items, "inline")
+            } else if (needsComma) {
+                if (!row.accept(',')) invalid()
+                needsComma = false
+            } else {
+                items += row.atom(inArray = true) as? Scalar ?: invalid()
+                needsComma = true
+            }
+        }
+    }
+}
+
+private fun Char.horizontal() = this == ' ' || this == '\t'
+
+/** Token cursor for one physical line. Only the array reader can request another line. */
+private class Cursor(private val source: String, private val format: Format) {
+    private var pos = 0
+    val current: Char? get() = source.getOrNull(pos)
+
+    init { skipSpaces() }
+
+    fun take(): Char = source.getOrNull(pos++) ?: invalid()
+
+    fun accept(c: Char): Boolean {
+        if (current != c) return false
+        pos++
+        return true
+    }
+
+    private fun skipSpaces() {
+        while (current?.horizontal() == true) pos++
+    }
+
+    private fun comment(): Boolean = current == '#' &&
+        (format == Format.TOML || pos == 0 || source[pos - 1].horizontal())
+
+    fun atCommentOrEnd(): Boolean {
+        skipSpaces()
+        return current == null || comment()
+    }
+
+    fun requireEnd() {
+        if (!atCommentOrEnd()) invalid()
+    }
+
+    fun atom(inArray: Boolean): Value {
+        if (atCommentOrEnd()) invalid()
+        when (current) {
+            '\'', '"' -> return quoted()
+            '[' -> invalid()
+            '{' -> {
+                if (format != Format.YAML || inArray) invalid()
+                skipFlowMap()
+                return Opaque
+            }
+            '&', '*', '!' -> invalid()
+            else -> Unit
+        }
+        val start = pos
+        while (current != null && !comment()) {
+            if (inArray && (current == ',' || current == ']')) break
+            if (inArray && source[pos] in "[{}") invalid()
+            pos++
+        }
+        val text = source.substring(start, pos).trimEnd(' ', '\t')
+        if (text.isEmpty()) invalid()
+        if (format == Format.TOML) {
+            if (!tomlBare(text)) invalid()
+        } else {
+            if (text.first() in ",]}%@\u0060|>" || yamlMappingColon.containsMatchIn(text)) invalid()
+            if (text.first() in "-?:" && (text.length == 1 || text[1].horizontal())) invalid()
+        }
+        return Scalar(text, "plain")
+    }
+
+    // Anchors, aliases and tagged values are preserved but never exposed as scalars.
+    fun consumeYamlProperties(): Boolean {
+        var anchor = false
+        var tag = false
+        while (current == '&' || current == '*' || current == '!') {
+            val marker = take()
+            val name = pos
+            while (pos < source.length && !source[pos].horizontal() && source[pos] !in ",[]{}") pos++
+            if (name == pos && marker != '!') invalid()
+            if (current != null && !source[pos].horizontal()) invalid()
+            when (marker) {
+                '*' -> {
+                    if (anchor || tag || !atCommentOrEnd()) invalid()
+                    return true
+                }
+                '&' -> { if (anchor) invalid(); anchor = true }
+                '!' -> { if (tag) invalid(); tag = true }
+            }
+            if (atCommentOrEnd()) break
+        }
+        return anchor || tag
+    }
+
+    private fun skipFlowMap() {
+        val closers = ArrayDeque<Char>()
+        closers.addLast('}')
+        pos++
+        while (closers.isNotEmpty()) {
+            if (atCommentOrEnd()) invalid()
+            when (current) {
+                '\'', '"' -> quoted()
+                '{' -> { pos++; closers.addLast('}') }
+                '[' -> { pos++; closers.addLast(']') }
+                '}', ']' -> if (take() != closers.removeLast()) invalid()
+                else -> pos++
+            }
+        }
+    }
+
+    private fun quoted(): Scalar {
+        val quote = take()
+        val value = StringBuilder()
+        while (current != null) {
+            val c = take()
+            when {
+                c == quote -> {
+                    if (format == Format.YAML && quote == '\'' && accept('\'')) {
+                        value.append('\'')
+                    } else {
+                        val text = value.toString()
+                        if (!wellFormedUtf16(text)) invalid()
+                        return Scalar(text, if (quote == '\'') "single" else "double")
+                    }
+                }
+                c == '\\' && quote == '"' -> value.append(escape())
+                else -> value.append(c)
+            }
+        }
+        invalid()
+    }
+
+    private fun escape(): Char = when (val c = take()) {
+        '"', '\\' -> c
+        '/' -> if (format == Format.YAML) c else invalid()
+        'n' -> '\n'
+        'r' -> '\r'
+        't' -> '\t'
+        'u' -> {
+            var code = 0
+            repeat(4) {
+                val digit = take()
+                if (digit !in '0'..'9' && digit !in 'a'..'f' && digit !in 'A'..'F') invalid()
+                code = code * 16 + digit.digitToInt(16)
+            }
+            code.toChar()
+        }
+        else -> invalid()
+    }
+}
+
+private fun wellFormedUtf16(text: String): Boolean {
+    var i = 0
+    while (i < text.length) {
+        val c = text[i++]
+        if (c.isHighSurrogate()) {
+            if (i == text.length || !text[i++].isLowSurrogate()) return false
+        } else if (c.isLowSurrogate()) return false
+    }
+    return true
+}
+
+private val yamlMappingColon = Regex(""":(?:[ \t]|$)""")
+private val decimal = """(?:0|[1-9](?:_?[0-9])*+)"""
+private val digits = """[0-9](?:_?[0-9])*+"""
+private val number = Regex("""[+-]?(?:$decimal(?:\.$digits)?(?:[eE][+-]?$digits)?|inf|nan)""")
+private val radixInteger = Regex("""(?:0x[0-9a-fA-F](?:_?[0-9a-fA-F])*+|0o[0-7](?:_?[0-7])*+|0b[01](?:_?[01])*+)""")
+private val clock = """(?:[01][0-9]|2[0-3]):[0-5][0-9]:(?:[0-5][0-9]|60)(?:\.[0-9]++)?"""
+private val localTime = Regex(clock)
+private val dateTime = Regex("""([0-9]{4})-([0-9]{2})-([0-9]{2})(?:[Tt ]$clock(?:[Zz]|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])?)?""")
+
+private fun tomlBare(text: String): Boolean {
+    if (text == "true" || text == "false" || number.matches(text) || radixInteger.matches(text) || localTime.matches(text)) return true
+    val match = dateTime.matchEntire(text) ?: return false
+    val (year, month, day) = match.destructured
+    return try {
+        LocalDate.of(year.toInt(), month.toInt(), day.toInt())
+        true
+    } catch (_: DateTimeException) {
+        false
+    }
+}
