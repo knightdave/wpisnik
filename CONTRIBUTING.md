@@ -1,5 +1,20 @@
 # Local development
 
+## Verify a change
+
+In `nix develop`, run the same secret-free checks as CI:
+
+```sh
+bt=$(scripts/sdk-versions.sh | awk -F= '$1 == "build_tools" {print $2}')
+bash scripts/check.sh "$ANDROID_HOME/build-tools/$bt"
+```
+
+CI splits the core tests into the publisher read suite and its complement. The
+`android` shard runs the remaining Gradle tasks, APK checks and release guard
+self-tests. The four device self-test shards each get a fresh loopback-only
+Docker container. Locally the default runs all 26 groups in a private network
+namespace; set `WPISNIK_TEST_NETWORK=docker` to use the container instead.
+
 ## Check staged changes for secrets
 
 Run `nix develop` to put the pinned Gitleaks on `PATH`. The pre-commit

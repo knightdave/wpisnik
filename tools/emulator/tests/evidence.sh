@@ -79,8 +79,6 @@ provenance_cases() {
         <(grep -E '^(SOURCE|EMULATOR)=' "$OUT/provenance.txt") || fail_case provenance-control-values
 }
 
-absent_path() { [[ ! -e $1 && ! -L $1 ]] || fail_case "unexpected path: ${1##*/}"; }
-
 export_cases() {
     local OUT S password64 secret rc dst private
     # shellcheck disable=SC2034 # Consumed by evidence_files in the sourced library.

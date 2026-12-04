@@ -1,8 +1,28 @@
 #!/usr/bin/env bash
 # Synthetic device and fixture processes; their fixed ports exist only in this test netns.
+# shellcheck source-path=SCRIPTDIR
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-if [[ ${1-} == --docker ]]; then
+backend=namespace
+case ${1-} in --docker|--in-test-net) backend=${1#--}; shift ;; esac
+shard=all
+if (( $# )); then
+    if [[ $# != 2 || $1 != --shard ]]; then
+        echo "Usage: $0 [--docker] [--shard phases|driver|interruptions|revisions-pixel]" >&2
+        exit 2
+    fi
+    shard=$2
+fi
+case $shard in
+    all) expected_groups=({1..26}) ;;
+    phases) expected_groups=({1..15}) ;;
+    driver) expected_groups=({16..19}) ;;
+    interruptions) expected_groups=(20) ;;
+    revisions-pixel) expected_groups=({21..26}) ;;
+    *) echo "Unknown gate test shard: $shard" >&2; exit 2 ;;
+esac
+readonly shard expected_groups
+if [[ $backend == docker ]]; then
     # Hosted runners provide Docker but can restrict unprivileged user namespaces.
     image=$(docker build --quiet - < "$here/tests/Dockerfile")
     root=$(cd "$here/../.." && pwd)
@@ -10,9 +30,9 @@ if [[ ${1-} == --docker ]]; then
         --env GATE_TEST_PARENT_NET="$(readlink /proc/self/ns/net)" --env GATE_TEST_ROOT_DIRS='' \
         --volume "$here:/src/tools/emulator:ro" --volume "$root/gradle:/src/gradle:ro" \
         --volume "$root/devicetest/src:/src/devicetest/src:ro" \
-        "$image" bash /src/tools/emulator/run-device-gate-selftest.sh --in-test-net
+        "$image" bash /src/tools/emulator/run-device-gate-selftest.sh --in-test-net --shard "$shard"
 fi
-if [[ ${1-} != --in-test-net ]]; then
+if [[ $backend == namespace ]]; then
     # Single-UID user namespaces display host root as the overflow UID.
     # Preserve the identity of root-owned ancestors for the synthetic remote.
     root_dirs=''
@@ -30,8 +50,8 @@ if [[ ${1-} != --in-test-net ]]; then
     exec unshare --user --map-current-user --keep-caps --net bash -c '
         [[ $(readlink /proc/self/ns/net) != "$2" ]] || exit 99
         ip link set lo up || exit 99
-        exec bash "$1" --in-test-net
-    ' bash "$here/run-device-gate-selftest.sh" "$(readlink /proc/self/ns/net)"
+        exec bash "$1" --in-test-net --shard "$3"
+    ' bash "$here/run-device-gate-selftest.sh" "$GATE_TEST_PARENT_NET" "$shard"
 fi
 [[ -n ${GATE_TEST_PARENT_NET-} && $(readlink /proc/self/ns/net) != "$GATE_TEST_PARENT_NET" ]] || exit 99
 # Both backends must provide a private, loopback-only network.
@@ -88,6 +108,7 @@ run_body() {
 }
 
 failed=0
+completed_groups=()
 check_failed=0
 fail_case() {
     printf 'FAIL %s %s\n' "$check" "$1"
@@ -95,6 +116,7 @@ fail_case() {
 }
 
 finish_check() {
+    completed_groups+=("$check")
     if [[ $check_failed == 0 ]]; then printf 'ok %s\n' "$check"; fi
     check_failed=0
 }
@@ -122,16 +144,31 @@ gate_selftest_ready() {
        -n $current_net && -n ${GATE_TEST_PARENT_NET-} && $current_net != "$GATE_TEST_PARENT_NET" ]]
 }
 
-# Load each group in order. Later groups reuse the same isolated checkout and device fixtures.
-# shellcheck source=tools/emulator/tests/scanner.sh
-source "$here/tests/scanner.sh"
-# shellcheck source=tools/emulator/tests/device-phases.sh
-source "$here/tests/device-phases.sh"
-# shellcheck source=tools/emulator/tests/evidence.sh
-source "$here/tests/evidence.sh"
-# shellcheck source=tools/emulator/tests/emulator-driver.sh
-source "$here/tests/emulator-driver.sh"
-# shellcheck source=tools/emulator/tests/pixel.sh
-source "$here/tests/pixel.sh"
+absent_path() { [[ ! -e $1 && ! -L $1 ]] || fail_case "unexpected path: ${1##*/}"; }
+
+wants() { [[ $shard == all || $shard == "$1" ]]; }
+# Only this namespace-checked runner sources the fixtures and groups, also in sharded CI.
+if wants phases; then
+    source "$here/tests/scanner.sh"
+fi
+source "$here/tests/device-fixture.sh"
+if wants phases; then
+    source "$here/tests/device-phases.sh"
+    source "$here/tests/evidence.sh"
+fi
+if [[ $shard != phases ]]; then
+    source "$here/tests/driver-fixture.sh"
+fi
+if wants driver; then source "$here/tests/driver-preflight.sh"; fi
+if wants interruptions; then source "$here/tests/emulator-driver.sh"; fi
+if wants revisions-pixel; then
+    source "$here/tests/driver-revisions.sh"
+    source "$here/tests/pixel.sh"
+fi
+
+if [[ ${completed_groups[*]} != "${expected_groups[*]}" ]]; then
+    echo "Incomplete gate shard $shard: expected ${expected_groups[*]}, finished ${completed_groups[*]}" >&2
+    exit 1
+fi
 
 exit "$failed"
