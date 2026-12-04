@@ -19,7 +19,9 @@ https://github.com/knightdave/wpisnik
 
 Once publishing begins, each push to `main` is eligible for a pre-release named `X.Y.Z-pre.N` with tag `pre-N`. A newer push can supersede an earlier one. Normal releases use signed `vX.Y.Z` tags.
 
-Until the first `vX.Y.Z` release exists there are only pre-releases, so the badge adds the app with "Include prereleases" on and "Verify the latest tag" off. From the first normal release on it will add normal releases only, with the latest tag verified. Existing Obtainium users can select either channel in the app's settings.
+Until the first `vX.Y.Z` release exists there are only pre-releases, so the badge adds the app with "Include prereleases" on and "Verify the latest tag" off. From the first normal release on it will add normal releases only, with the latest tag verified.
+
+To switch an existing subscription, edit Wpisnik's settings in Obtainium. For normal releases only, turn **Include prereleases** off and **Verify the latest tag** on. To include pre-releases, turn **Include prereleases** on and **Verify the latest tag** off. If the installed pre-release has a higher versionCode than the latest normal release, Android will keep it installed until a normal release with a higher code is available.
 
 ## Verify a release
 
