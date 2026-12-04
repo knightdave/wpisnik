@@ -120,7 +120,7 @@ class FrontMatterPatchTest {
         assertEquals("+++\na = \"+4.0\"\nb = \"2\"\nc = 2026-02-28 07:00:00\nd = \"TRUE\"\n+++",
             patch(input) { it.with("a", "+4.0").with("b", "2").with("c", "2026-02-28 07:00:00").with("d", "TRUE") })
         val yaml = "---\na: 42\nb: false\nc: null\nd: 2026-03-01\n---"
-        assertEquals("---\na: +1.5e2\nb: true\nc: NULL\nd: 2026-04-02\n---",
+        assertEquals("---\na: '+1.5e2'\nb: true\nc: 'NULL'\nd: 2026-04-02\n---",
             patch(yaml) { it.with("a", "+1.5e2").with("b", "true").with("c", "NULL").with("d", "2026-04-02") })
     }
 
@@ -277,5 +277,103 @@ class FrontMatterPatchTest {
             assertEquals(v, doc["title"]); assertEquals(listOf(v), doc["tags"])                        // a String, never a boolean, number or two lines
         }
         assertThrows(IllegalArgumentException::class.java) { FrontMatter.parse(n)!!.frontMatter.with("title", "a\uD800b") }   // no UTF-8 form
+    }
+
+    @Test fun yamlTypeHazardsDoNotProveTheOldValueWasTyped() {
+        val cases = listOf(
+            "tRuE" to "false",
+            "2026-01-30 travel notes" to "2026-02-01",
+            "2026-02-31" to "2026-03-01",
+            "0x_" to "42",
+            "1e3" to "1000",
+            "y" to "false",
+        )
+        for ((old, value) in cases) {
+            val input = "---\ntitle: $old  # keep\n---\n"
+            val result = patch(input) { it.with("title", value) }
+            assertEquals(old, "---\ntitle: '$value'  # keep\n---\n", result)
+            assertEquals(old, value, independentYaml(result)["title"])
+        }
+        assertEquals("tRuE", independentYaml("---\ntitle: tRuE\n---\n")["title"])
+        assertEquals("2026-01-30 travel notes", independentYaml("---\ntitle: 2026-01-30 travel notes\n---\n")["title"])
+    }
+
+    @Test fun yamlAmbiguousInvalidOrIncompatibleReplacementsAreQuoted() {
+        val cases = listOf(
+            "2026-01-30" to "2026-02-31",
+            "2026-01-30" to "0000-01-01",
+            "2026-01-30" to "2026-02-01Tstory",
+            "2026-01-30" to "2026-02-01T12:00:00Z",
+            "2026-01-30T12:00:00Z" to "2026-02-01T25:00:00Z",
+            "2026-01-30T12:00:00Z" to "2026-02-01T12:00:00+02:99",
+            "1" to "0x_",
+            "1" to "012",
+            "1" to "0o77",
+            "1" to "9007199254740993",
+            "1" to "1.5",
+            "1.5" to "1.5e2",
+            "1.5" to "1.5e+999",
+            "false" to "tRuE",
+            "false" to "True",
+            "false" to "on",
+            "off" to "true",
+            "null" to "NULL",
+        )
+        for ((old, value) in cases) {
+            val result = patch("---\nvalue: $old\n---\n") { it.with("value", value) }
+            assertEquals("$old -> $value", "---\nvalue: '$value'\n---\n", result)
+            assertEquals("$old -> $value", value, independentYaml(result)["value"])
+        }
+    }
+
+    @Test fun yamlKnownCompatibleLiteralsKeepPlainStyle() {
+        fun check(key: String, old: String, value: String, oldLoaded: Any?, newLoaded: Any?) {
+            val input = "---\n$key: $old\n---\n"
+            assertEquals(oldLoaded, independentYaml(input)[key])
+            val result = patch(input) { it.with(key, value) }
+            assertEquals("---\n$key: $value\n---\n", result)
+            assertEquals(newLoaded, independentYaml(result)[key])
+        }
+        check("draft", "false", "true", false, true)
+        check("draft", "Off", "YES", "Off", "YES") // Both are booleans in YAML 1.1.
+        check("summary", "Null", "NULL", "Null", "NULL") // Both are null in YAML 1.1 and 1.2 Core.
+        check("weight", "-12", "42", -12, 42)
+        check("weight", "+12", "0x2a", "+12", "0x2a") // Both are integers outside Engine's JSON schema.
+        check("weight", "1.25", "1.5e+2", 1.25, 150.0)
+        check("date", "2026-01-30", "2028-02-29", "2026-01-30", "2028-02-29")
+        check("date", "2026-01-30T12:00:00Z", "2026-02-01 07:30:00.125+02:00",
+            "2026-01-30T12:00:00Z", "2026-02-01 07:30:00.125+02:00")
+    }
+
+    @Test fun yamlSexagesimalStringsAreQuotedInScalarAndSharedListRenderers() {
+        val values = listOf("10:20", "1_0:20", "1:20.1_2", "+1_0:02:09.2_3", "-1_0:02:09", "0:20", "1:20._")
+        val quoted = values.map { "'$it'" }
+        for ((value, rendered) in values.zip(quoted)) {
+            assertTrue(value, !yamlPlainSafe(value))
+            val existing = patch("---\ntitle: sample\n---\n") { it.with("title", value) }
+            assertEquals("---\ntitle: $rendered\n---\n", existing)
+            assertEquals(value, independentYaml(existing)["title"])
+            val missing = patch("---\n---\n") { it.with("title", value) }
+            assertEquals("---\ntitle: \"$value\"\n---\n", missing)
+            assertEquals(value, independentYaml(missing)["title"])
+        }
+        val inline = "tags: [${quoted.joinToString(", ")}]\n"
+        val block = quoted.joinToString("\n", prefix = "tags:\n", postfix = "\n") { "  - $it" }
+        for ((header, rendered) in listOf("tags: []\n" to inline, "tags:\n  - old\n" to block)) {
+            val result = patch("---\n$header---\n") { it.withList("tags", values) }
+            assertEquals("---\n$rendered---\n", result)
+            assertEquals(values, independentYaml(result)["tags"])
+        }
+        for ((isInline, rendered) in listOf(true to inline, false to block)) {
+            val result = renderYamlList("tags", values, null, inline = isInline, prefix = "  - ", eol = "\n")
+            assertEquals(rendered, result)
+            assertEquals(values, independentYaml("---\n$result---\n")["tags"])
+        }
+        for (string in listOf(".", "+.", "e1", ".e2")) {
+            val input = "---\ntitle: sample\n---\n"
+            assertEquals("---\ntitle: '$string'\n---\n", patch(input) { it.with("title", string) })
+        }
+        assertTrue(yamlPlainSafe("1:60"))
+        assertTrue(yamlPlainSafe("section 1_0:20"))
     }
 }
