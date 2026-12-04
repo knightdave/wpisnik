@@ -1,0 +1,7 @@
+#!/bin/sh
+if ! command -v gitleaks >/dev/null 2>&1; then
+    echo 'Commit blocked: enter nix develop or install Gitleaks and put it on PATH.' >&2
+    exit 1
+fi
+
+exec gitleaks git --pre-commit --staged --redact=100 --verbose --no-banner

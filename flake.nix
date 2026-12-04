@@ -21,7 +21,7 @@
         includeNDK = false;
       } // extra);
       shell = android: let sdk = "${android.androidsdk}/libexec/android-sdk"; in pkgs.mkShell {
-        packages = [ pkgs.jdk21 android.androidsdk pkgs.git pkgs.jq pkgs.openssh pkgs.python3 pkgs.iproute2 pkgs.openssl ];
+        packages = [ pkgs.jdk21 android.androidsdk pkgs.git pkgs.gitleaks pkgs.jq pkgs.openssh pkgs.python3 pkgs.iproute2 pkgs.openssl ];
         JAVA_HOME = pkgs.jdk21.home;
         ANDROID_HOME = sdk;
         ANDROID_SDK_ROOT = sdk;
