@@ -16,7 +16,11 @@ while IFS= read -r line; do
     uses-permission*)
         name=$(printf '%s\n' "$line" | sed -n "s/^uses-permission[a-z0-9-]*: name='\([^']*\)'.*/\1/p")
         case "$name" in
-        android.permission.INTERNET) internet=1 ;;
+        android.permission.INTERNET)
+            case "$line" in
+                "uses-permission: name='android.permission.INTERNET'"|"uses-permission-sdk-23: name='android.permission.INTERNET'")
+                    internet=1 ;;
+            esac ;;
         android.permission.ACCESS_NETWORK_STATE | android.permission.WAKE_LOCK | android.permission.RECEIVE_BOOT_COMPLETED) ;;
         android.permission.POST_NOTIFICATIONS | android.permission.FOREGROUND_SERVICE) ;;
         pl.rycerz.wpisnik.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION) ;;

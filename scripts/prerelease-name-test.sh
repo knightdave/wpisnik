@@ -16,7 +16,7 @@ mkdir "$tmp/tmp" "$tmp/stubs"
 # No path is written into a script made here: it reads HOME, or TOOL_PATH, when it runs.
 clean() {
     env -i PATH="$PATH" TOOL_PATH="$PATH" HOME="$tmp" TMPDIR="$tmp/tmp" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
-        GIT_CEILING_DIRECTORIES="$tmp" GIT_ALLOW_PROTOCOL=file GIT_DEFAULT_HASH=sha1 GIT_DEFAULT_REF_FORMAT=files \
+        GIT_TERMINAL_PROMPT=0 GIT_CEILING_DIRECTORIES="$tmp" GIT_ALLOW_PROTOCOL=file GIT_DEFAULT_HASH=sha1 GIT_DEFAULT_REF_FORMAT=files \
         GIT_AUTHOR_NAME=T GIT_AUTHOR_EMAIL=t@example.org GIT_COMMITTER_NAME=T GIT_COMMITTER_EMAIL=t@example.org "$@"
 }
 git() { clean git "$@"; }
@@ -300,8 +300,10 @@ if [ "$mode" != nested ]; then
     # sets a repository up, which GIT_TRACE_SETUP records.
     silent=
     for setting; do
-        env -i PATH="$PATH" GIT_CONFIG_NOSYSTEM=1 "$setting" git init -q "$tmp/probe" || :
-        env -i PATH="$PATH" GIT_CONFIG_NOSYSTEM=1 "$setting" git -C "$tmp/probe" for-each-ref || :
+        # HOME alone cannot override the explicit global config file.
+        case "$setting" in HOME=*) continue ;; esac
+        clean env "$setting" git init -q "$tmp/probe" || :
+        clean env "$setting" git -C "$tmp/probe" for-each-ref || :
         [ -n "$(ls -A "$tmp/outside")" ] || silent="$silent ${setting%%=*}"
         find "$tmp/outside" -mindepth 1 -delete
     done
