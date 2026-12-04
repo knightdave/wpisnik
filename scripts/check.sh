@@ -3,6 +3,9 @@
 # The same secret-free checks run in CI and before the first public push.
 set -euo pipefail
 [ "$#" -eq 1 ] || { echo "usage: $0 <build-tools dir>" >&2; exit 2; }
+# Keep local checks unsigned even when invoked from a signing shell.
+unset KEYSTORE_BASE64 WPISNIK_KEYSTORE_BASE64 WPISNIK_KEYSTORE_FILE WPISNIK_KEY_ALIAS \
+    WPISNIK_KEYSTORE_PASSWORD WPISNIK_KEY_PASSWORD
 bt=$1
 case $bt in /*) ;; *) bt=$PWD/$bt ;; esac
 cd "$(dirname "$0")/.."
