@@ -1,5 +1,7 @@
 package pl.rycerz.wpisnik.core.post
 
+import java.net.URI
+import java.net.URISyntaxException
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
@@ -118,7 +120,10 @@ private class HeaderReader(
     private val format: Format,
 ) {
     private val fields = linkedMapOf<String, Field>()
+    private val anchors = mutableSetOf<String>()
     private var next = 0
+
+    private fun cursorFor(text: String) = Cursor(text, format, anchors)
 
     fun read(): Map<String, Field> {
         if (format == Format.YAML) readYaml() else readToml()
@@ -159,10 +164,10 @@ private class HeaderReader(
             val colon = line.text.indexOf(':', line.indent)
             if (colon < 0) invalid()
             val key = line.text.substring(line.indent, colon)
-            if (!yamlKey.matches(key) || !level.keys.add(key)) invalid()
+            if (!isYamlStringKey(key) || !level.keys.add(key)) invalid()
             val rest = line.text.substring(colon + 1)
             if (rest.isNotEmpty() && !rest.first().horizontal()) invalid()
-            val cursor = Cursor(rest, format)
+            val cursor = cursorFor(rest)
             val value = when {
                 cursor.atCommentOrEnd() -> {
                     var child = next
@@ -219,7 +224,7 @@ private class HeaderReader(
             }
             if (line.indent != indent || !line.isListItem()) break
             next = first + 1
-            val cursor = Cursor(line.text.substring(indent + 1), format)
+            val cursor = cursorFor(line.text.substring(indent + 1))
             val item = if (cursor.atCommentOrEnd()) Opaque else value(cursor, indent)
             if (item is Scalar) items += item else opaque = true
         }
@@ -270,7 +275,7 @@ private class HeaderReader(
             if (equal < 0) invalid()
             val name = line.text.substring(0, equal).trimEnd(' ', '\t')
             if (!tomlKey.matches(name)) invalid()
-            val cursor = Cursor(line.text.substring(equal + 1), format)
+            val cursor = cursorFor(line.text.substring(equal + 1))
             val parsed = value(cursor, 0)
             val key = table?.let { "$it.$name" } ?: name
             add(key, Field(line.start, lines[next - 1].end, parsed))
@@ -293,7 +298,7 @@ private class HeaderReader(
             if (row.atCommentOrEnd(tokenStart = !needsComma)) {
                 val more = lines.getOrNull(next++) ?: invalid()
                 if (format == Format.YAML && more.text.isNotEmpty() && more.indent <= indent) invalid()
-                row = Cursor(more.text, format)
+                row = cursorFor(more.text)
             } else if (row.accept(']')) {
                 row.requireEnd()
                 return if (decorated) Opaque else Items(items, "inline")
@@ -311,7 +316,11 @@ private class HeaderReader(
 private fun Char.horizontal() = this == ' ' || this == '\t'
 
 /** Token cursor for one physical line. Only the array reader can request another line. */
-private class Cursor(private val source: String, private val format: Format) {
+private class Cursor(
+    private val source: String,
+    private val format: Format,
+    private val anchors: MutableSet<String>,
+) {
     private var pos = 0
     val current: Char? get() = source.getOrNull(pos)
 
@@ -381,20 +390,24 @@ private class Cursor(private val source: String, private val format: Format) {
         var tag = false
         while (current == '&' || current == '*' || current == '!') {
             val marker = take()
-            if (marker == '!') {
-                readTag()
-            } else {
-                if (readPropertyName().isEmpty()) invalid()
+            when (marker) {
+                '!' -> {
+                    if (tag) invalid()
+                    readTag()
+                    tag = true
+                }
+                '&' -> {
+                    if (anchor) invalid()
+                    anchors.add(readPropertyName().ifEmpty { invalid() })
+                    anchor = true
+                }
+                '*' -> if (anchor || tag || readPropertyName() !in anchors) invalid()
             }
             if (current != null && !source[pos].horizontal() && !(inFlow && atFlowSeparator())) invalid()
             val noValue = atCommentOrEnd() || inFlow && atFlowSeparator()
-            when (marker) {
-                '*' -> {
-                    if (anchor || tag || !noValue) invalid()
-                    return true
-                }
-                '&' -> { if (anchor) invalid(); anchor = true }
-                '!' -> { if (tag) invalid(); tag = true }
+            if (marker == '*') {
+                if (!noValue) invalid()
+                return true
             }
             if (noValue) break
         }
@@ -413,8 +426,18 @@ private class Cursor(private val source: String, private val format: Format) {
         if (accept('<')) {
             val start = pos
             while (current != null && current != '>' && !source[pos].horizontal()) pos++
-            validateTagUri(source.substring(start, pos))
+            val name = source.substring(start, pos)
+            validateTagUri(name)
             if (!accept('>')) invalid()
+            if (name.startsWith('!')) {
+                if (name.length == 1) invalid()
+            } else {
+                try {
+                    if (!URI(name).isAbsolute) invalid()
+                } catch (_: URISyntaxException) {
+                    invalid()
+                }
+            }
         } else {
             val standard = accept('!')
             val suffix = readPropertyName()
@@ -452,7 +475,7 @@ private class Cursor(private val source: String, private val format: Format) {
                 val key = atom(inArray = true, mapKey = true) as? Scalar ?: invalid()
                 // Plain numeric, boolean and null keys can have several equivalent spellings.
                 // Limit plain map keys to string identifiers; quoted keys stay literal.
-                if (key.style == "plain" && (!yamlKey.matches(key.text) || key.text.lowercase() in yamlTypedWords)) invalid()
+                if (key.style == "plain" && !isYamlStringKey(key.text)) invalid()
                 if (!level.keys.add(key.text)) invalid()
                 skipSpaces()
                 if (!accept(':')) continue  // A scalar key without a value denotes null.
@@ -478,9 +501,7 @@ private class Cursor(private val source: String, private val format: Format) {
                     if (format == Format.YAML && quote == '\'' && accept('\'')) {
                         value.append('\'')
                     } else {
-                        val text = value.toString()
-                        if (!wellFormedUtf16(text)) invalid()
-                        return Scalar(text, if (quote == '\'') "single" else "double")
+                        return Scalar(value.toString(), if (quote == '\'') "single" else "double")
                     }
                 }
                 c == '\\' && quote == '"' -> value.append(escape())
@@ -504,26 +525,17 @@ private class Cursor(private val source: String, private val format: Format) {
                 code = code * 16 + digit.digitToInt(16)
             }
             val char = code.toChar()
-            if (format == Format.TOML && char.isSurrogate()) invalid()
+            if (char.isSurrogate()) invalid()
             char
         }
         else -> invalid()
     }
 }
 
-private fun wellFormedUtf16(text: String): Boolean {
-    var i = 0
-    while (i < text.length) {
-        val c = text[i++]
-        if (c.isHighSurrogate()) {
-            if (i == text.length || !text[i++].isLowSurrogate()) return false
-        } else if (c.isLowSurrogate()) return false
-    }
-    return true
-}
-
 private val yamlMappingColon = Regex(""":(?:[ \t]|$)""")
 private val yamlTypedWords = setOf("true", "false", "null", "y", "n", "yes", "no", "on", "off")
+private fun isYamlStringKey(key: String) = yamlKey.matches(key) && key.lowercase() !in yamlTypedWords
+
 private val validTagUri = Regex("""(?:[A-Za-z0-9_~!$&'()*+,;=:/?#@.\[\]-]|%[A-Fa-f0-9]{2})++""")
 private val encodedOctets = Regex("""(?:%[0-9A-Fa-f]{2})++""")
 
