@@ -53,6 +53,9 @@ android {
             if (signRelease) signingConfig = signingConfigs.getByName("release")
         }
     }
+    // Third-party license texts ship verbatim from the repository's licenses/ directory.
+    sourceSets.getByName("main").assets.directories.add(rootProject.file("licenses").path)
+
     packaging { resources { excludes += setOf("plugin.properties", "OSGI-INF/l10n/plugin.properties") } }
 
     testOptions {
@@ -102,4 +105,29 @@ dependencies {
     testImplementation(libs.androidx.test.espresso.core)
     testImplementation(libs.androidx.compose.ui.test.junit4)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
+}
+
+tasks.register("printReleaseRuntimeModules") {
+    val modules = configurations.getByName("releaseRuntimeClasspath").incoming.resolutionResult.rootComponent.map { root ->
+        val pending = ArrayDeque(listOf(root))
+        val seen = mutableSetOf<org.gradle.api.artifacts.component.ComponentIdentifier>()
+        val coordinates = sortedSetOf<String>()
+        while (pending.isNotEmpty()) {
+            val component = pending.removeFirst()
+            val id = component.id
+            if (!seen.add(id)) continue
+            if (id is org.gradle.api.artifacts.component.ModuleComponentIdentifier) {
+                coordinates.add("${id.group}:${id.module}")
+            }
+            for (dependency in component.dependencies) {
+                when (dependency) {
+                    is org.gradle.api.artifacts.result.ResolvedDependencyResult -> pending.add(dependency.selected)
+                    is org.gradle.api.artifacts.result.UnresolvedDependencyResult -> throw dependency.failure
+                }
+            }
+        }
+        coordinates.joinToString("\n")
+    }
+    inputs.property("modules", modules)
+    doLast { println(inputs.properties.getValue("modules")) }
 }
