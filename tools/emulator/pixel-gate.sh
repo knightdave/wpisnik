@@ -85,15 +85,22 @@ pixel_prepare() {
     local version id check variant
     version=$(sed -n 's/^buildTools = "\([0-9.]*\)"$/\1/p' "$CHECKOUT/gradle/libs.versions.toml") &&
         [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 2
-    check=${ANDROID_HOME:?}/build-tools/$version/aapt2
+    [[ -n ${ANDROID_HOME-} ]] || { printf '%s\n' 'Android SDK location is missing'; return 2; }
+    check=$ANDROID_HOME/build-tools/$version/aapt2
     for variant in debug release; do
-        id=$(bounded 30 "$check" dump packagename "$APKS/devicetest-$variant.apk") &&
-            [[ $id == "$app" ]] || return 2
+        id=$(bounded 30 "$check" dump packagename "$APKS/devicetest-$variant.apk") ||
+            { printf '%s APK manifest could not be read\n' "$variant"; return 2; }
+        [[ $id == "$app" ]] ||
+            { printf '%s APK has an unexpected application ID\n' "$variant"; return 2; }
     done
     # A successful cmp means both builds produced the same artifact.
     local cmp_rc=0
     cmp -s -- "$APKS/devicetest-debug.apk" "$APKS/devicetest-release.apk" || cmp_rc=$?
-    [[ $cmp_rc == 1 ]]
+    case $cmp_rc in
+        0) printf '%s\n' 'debug and release APKs are identical'; return 2 ;;
+        1) return 0 ;;
+        *) printf '%s\n' 'could not compare debug and release APKs'; return 2 ;;
+    esac
 }
 
 pixel_measure() {
@@ -314,6 +321,7 @@ pixel_main() {
     pixel_clean_head && [[ $(pixel_git rev-parse --verify 'HEAD^{commit}') == "$SOURCE" ]] || pixel_die 'checkout changed during build'
     pixel_prepare >"$T/prepare.log" 2>&1 || { keep_private=yes; pixel_die apk-validation; }
 
+    pixel_interrupted
     S=$T/servers
     (exec {lock_fd}>&-; exec timeout -k 5 180 "$HERE/git-servers.sh" start "$S" "${ports[@]}") \
         >"$T/servers-start.log" 2>&1 || { keep_private=yes; pixel_die servers-start; }
@@ -322,6 +330,7 @@ pixel_main() {
     listing=$(pixel_server_ports "${ports[@]}" 2>"$T/servers-env.log") && mapfile -t reversed_ports <<<"$listing" &&
         [[ ${#reversed_ports[@]} == 2 ]] || pixel_die servers-env
     for p in "${reversed_ports[@]}"; do
+        pixel_interrupted
         attempted+=("$p")
         dadb reverse --no-rebind "tcp:$p" "tcp:$p" >/dev/null 2>&1 || pixel_die reverse
         created+=("$p")

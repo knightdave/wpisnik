@@ -333,6 +333,13 @@ case ${1-} in
         printf 'synthetic sshd log\n' >"$2/sshd/sshd.log"
         printf 'synthetic http log\n' >"$2/http.log"
         if [[ -n ${GATE_TEST_PIXEL-} ]]; then
+            if [[ ${GATE_FAULT-} == pixel-term-ports ]]; then
+                cat >>"$2/env" <<'ENV_SIGNAL'
+if [[ ! -e $GATE_TEST_ROOT/ports-read ]]; then
+    touch "$GATE_TEST_ROOT/ports-read" && kill -TERM "$GATE_TEST_PIXEL_DRIVER" || return 1
+fi
+ENV_SIGNAL
+            fi
             if [[ ${GATE_FAULT-} == pixel-partial-state ]]; then
                 rm -f -- "$2/env"
                 exit 1
@@ -3036,6 +3043,9 @@ mkdir -p "$ANDROID_HOME/build-tools/$build_tools"
 cat >"$ANDROID_HOME/build-tools/$build_tools/aapt2" <<'FAKE_AAPT'
 #!/usr/bin/env bash
 [[ $# == 3 && $1 == dump && $2 == packagename ]] || exit 99
+if [[ ${GATE_FAULT-} == pixel-term-prepare && $3 == */devicetest-release.apk ]]; then
+    kill -TERM "$GATE_TEST_PIXEL_DRIVER" || exit 99
+fi
 sed -n 's/^package=//p' "$3"
 FAKE_AAPT
 chmod +x "$ANDROID_HOME/build-tools/$build_tools/aapt2"
@@ -3063,15 +3073,22 @@ pixel_reset() {
 pixel_run() {
     local expected=$1 message=$2 rc=0
     shift 2
-    (cd -- "$t" && "$pixel" "$@") >"$t/pixel.out" 2>&1 || rc=$?
+    (cd -- "$t" && export GATE_TEST_PIXEL_DRIVER=$BASHPID && exec "$pixel" "$@") >"$t/pixel.out" 2>&1 || rc=$?
     [[ $rc == "$expected" ]] || fail_case "$message (exit $rc, expected $expected)"
     pixel_evidence=$(awk '/^EVIDENCE / { print substr($0, 10) }' "$t/pixel.out")
 }
 
-pixel_no_writes() {
+pixel_trace_absent() {
     local rc=0
-    grep -Eq '^(install|uninstall|tcp:187[0-3][0-9]|--no-rebind|--remove|--remove-all)$' "$t/adb.calls" || rc=$?
-    [[ $rc == 1 && ! -s $t/git-servers.calls && ! -s $t/gradlew.calls ]] || fail_case "$1 changed state"
+    grep -Eq -- "$1" "$t/adb.calls" || rc=$?
+    [[ $rc == 1 ]]
+}
+
+pixel_no_writes() {
+    if ! pixel_trace_absent '^(install|uninstall|tcp:187[0-3][0-9]|--no-rebind|--remove|--remove-all)$' ||
+        ! cmp -s -- /dev/null "$t/git-servers.calls" || ! cmp -s -- /dev/null "$t/gradlew.calls"; then
+        fail_case "$1 changed state or the call trace is unavailable"
+    fi
 }
 
 for fault in none two emulator offline unsafe-serial present query-offline query-empty reverse-present reverse-list-fail dirty; do
@@ -3214,8 +3231,10 @@ PY_PIXEL_PARTIAL
 done
 pixel_reset
 GATE_FAULT=pixel-wrong-id pixel_run 2 wrong-release-id --only debug
-[[ ! -s $t/git-servers.calls ]] || fail_case wrong-apk-started-fixture
-if grep -Exq 'install|--no-rebind' "$t/adb.calls"; then fail_case wrong-apk-device-change; fi
+cmp -s -- /dev/null "$t/git-servers.calls" || fail_case wrong-apk-started-fixture
+pixel_trace_absent '^(install|--no-rebind)$' || fail_case wrong-apk-device-change
+retained=$(sed -n 's/^RETAINED //p' "$t/pixel.out")
+grep -Fxq 'release APK has an unexpected application ID' "$retained/prepare.log" || fail_case wrong-apk-reason
 pixel_reset
 GATE_FAULT=pixel-partial-state pixel_run 2 partial-fixture
 [[ -s $pixel_evidence/provenance.txt && -f $pixel_evidence/SHA256SUMS ]] || fail_case partial-fixture-receipt
@@ -3254,6 +3273,18 @@ PY_PIXEL_LOGS
 finish_check
 
 check=26
+for fault in pixel-term-prepare pixel-term-ports; do
+    pixel_reset
+    GATE_FAULT=$fault pixel_run 2 "$fault" --only debug
+    grep -Fxq 'HARNESS_ERROR interrupted' "$t/pixel.out" || fail_case "$fault signal"
+    pixel_trace_absent '^(install|--no-rebind|--remove)$' || fail_case "$fault device-mutation"
+    if [[ $fault == pixel-term-prepare ]]; then
+        cmp -s -- /dev/null "$t/git-servers.calls" || fail_case "$fault started-fixture"
+    else
+        cmp -s -- <(printf 'start\nstop\n') <(grep -Ex 'start|stop' "$t/git-servers.calls") ||
+            fail_case "$fault fixture-cleanup"
+    fi
+done
 pixel_reset
 touch "$dev/hold-pixel-install"
 "$pixel" --only debug >"$t/pixel-term.log" 2>&1 &
@@ -3270,7 +3301,7 @@ rc=0; wait "$pixel_pid" || rc=$?
 flock -w 40 "$HOME/.local/state/wpisnik-gate/pixel-PX1.lock" true || fail_case term-lock
 [[ $rc == 2 && ! -e $dev/$app ]] || fail_case term-cleanup
 grep -Fxq 'HARNESS_ERROR interrupted' "$t/pixel-term.log" || fail_case term-verdict
-if grep -q '^am start ' "$t/adb.calls"; then fail_case post-interrupt-launch; fi
+pixel_trace_absent '^am start ' || fail_case post-interrupt-launch
 for fault in pixel-missing-log pixel-wrong-steps pixel-missing-digest; do
     pixel_reset
     GATE_FAULT=$fault pixel_run 2 "$fault" --only debug
@@ -3279,7 +3310,9 @@ for fault in pixel-missing-log pixel-wrong-steps pixel-missing-digest; do
 done
 pixel_reset
 GATE_FAULT=duplicate pixel_run 2 duplicate-apk --only release
-[[ ! -s $t/git-servers.calls ]] || fail_case duplicate-apk-started-fixture
+cmp -s -- /dev/null "$t/git-servers.calls" || fail_case duplicate-apk-started-fixture
+retained=$(sed -n 's/^RETAINED //p' "$t/pixel.out")
+grep -Fxq 'debug and release APKs are identical' "$retained/prepare.log" || fail_case duplicate-apk-reason
 pixel_reset
 pixel_run 0 only-debug --only debug
 grep -Fxq 'PIXEL GATE PARTIAL debug: PASSED' "$t/pixel.out" || fail_case debug-partial-line

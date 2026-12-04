@@ -120,7 +120,8 @@ and then the empty `~/tmp/wpisnik-gate/.state/lock.d` directory. Do not remove t
 
 ## the maintainer's Pixel run
 
-Run this check on your Pixel before the first release. Enable Developer options and USB debugging, connect
+Milestone 1 can start after the emulator gate passes. Run this check on your Pixel before the first release.
+Enable Developer options and USB debugging, connect
 the phone to the Linux machine with the checkout and Nix, and approve its ADB prompt. For Wireless
 debugging, use `adb pair` and `adb connect` in the Nix dev shell with the addresses and ports shown on the
 phone. Disconnect other devices and stop any emulators, then run this from a clean checkout.
