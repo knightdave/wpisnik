@@ -164,6 +164,8 @@ check "  at the digest compare" "$(said 'is signed by')" 1
 check "cert check refuses a file apksigner cannot verify" "$(st cert "$tmp/k1.sha256" "$tmp/k1.sha256")" 1
 check "cert check refuses the debug APK against another certificate" "$(st cert "$debug_apk" "$tmp/k1.sha256")" 1
 check "  at the digest compare" "$(said 'is signed by')" 1
+check "cert check refuses the debug APK against the production pin" "$(st cert "$debug_apk" "$here/../release/signing-cert.sha256")" 1
+check "  at the digest compare" "$(said 'is signed by')" 1
 for pin in crlf noeol twice nul; do
     case $pin in
     crlf) printf '%s\r\n' "$d" ;;
