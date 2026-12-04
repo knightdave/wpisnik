@@ -179,12 +179,13 @@ elif mode == 'updated':
     started, *names = args
     entries, found = secret_entries(raw, names)
     require(found == set(names))
+    latest = dt.datetime.now(dt.timezone.utc).timestamp() + 120
     for entry in entries:
         timestamp = entry['updatedAt']
         require(re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}'
                              r'(?:\.[0-9]+)?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])', timestamp))
         when = dt.datetime.fromisoformat(timestamp.replace('Z', '+00:00')).replace(microsecond=0)
-        require(when.timestamp() >= int(started) - 120)
+        require(int(started) - 120 <= when.timestamp() <= latest)
 elif mode == 'pin':
     require(re.fullmatch(rb'[a-f0-9]{64}\n', raw))
     print(raw[:-1].decode('ascii'))
@@ -215,7 +216,7 @@ require_login() {
 }
 
 check_repo() {
-    local count
+    local count helper_status=0
     require_login
     repo_lookup 200 || refuse 'could not confirm the intended public repository'
     {
@@ -223,6 +224,9 @@ check_repo() {
         capture push-url git remote get-url --all --push origin &&
         parse urls "$work/fetch-url" "$work/push-url"
     } || refuse 'origin fetch or push URL is not the fixed URL'
+    # An explicit helper can replace HTTPS even when both expanded URLs are correct.
+    git config --get-all remote.origin.vcs >/dev/null 2>&1 || helper_status=$?
+    [[ $helper_status == 1 ]] || refuse 'custom or unreadable origin transport configuration'
     # Evidence must come from the checked URL, not a redirected Git endpoint.
     GIT_CONFIG_PARAMETERS="${GIT_CONFIG_PARAMETERS:+$GIT_CONFIG_PARAMETERS }'http.$url.followRedirects'='false'" \
         capture refs git ls-remote origin || refuse 'could not read remote refs'
@@ -300,6 +304,10 @@ case $mode in
         } || refuse 'signing files did not validate against the commit pin'
         printf 'release-key: digest %s\n' "$digest" >&2
         dir=$work/signing
+        # The certificate identifies the key. Its serialized bytes and password
+        # can change independently, so audit the copy used by all four writes.
+        python3 -I "$(dirname -- "$0")/public-audit.py" "$s" --signing-dir "$dir" >/dev/null 2>&1 ||
+            refuse 'signing snapshot failed the history audit'
         # Finish encoding before the first write, so a failed producer cannot
         # send an empty or truncated value through a successful secret command.
         capture keystore-base64 base64 -w0 -- "$dir/wpisnik-release.jks" &&
