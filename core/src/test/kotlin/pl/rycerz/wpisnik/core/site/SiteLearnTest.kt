@@ -11,6 +11,93 @@ import pl.rycerz.wpisnik.core.git.TreeEntry
 class SiteLearnTest {
     private fun learn(t: FixtureTree) = SiteLearn.learn(SiteDetect.detect(t.paths), t.entries, t::read)
 
+    @Test fun skippedLiteralFolderUsesThePresetFilename() {
+        val tree = FixtureTree.of("hugo.toml" to "", "content/posts/a/index.mdx" to "")
+        val folder = SiteLearn.learn(SiteDetect.detect(tree.paths), tree.entries) { null }.folder("content/posts")
+        assertTrue(folder.detected)
+        assertEquals("{slug}.md", folder.fileName)
+        assertFalse(folder.bundle)
+    }
+
+    @Test fun undetectedDefaultKeepsItsDraftEvidenceAndUsesThePresetFilename() {
+        val tree = FixtureTree.of("astro.config.mjs" to "", "src/content/blog/a/index.md" to
+            "---\ntitle: hi\npublished: false\n---\n")
+        val profile = learn(tree)
+        val folder = profile.folder(profile.defaultFolder)
+        assertEquals(1, profile.folders.count { it.path == folder.path })
+        assertFalse(folder.detected)
+        assertTrue(folder.listed)
+        assertEquals(DraftRule("published", "false", "true"), folder.draft)
+        assertEquals("{slug}.md", folder.fileName)
+        assertFalse(folder.bundle)
+    }
+
+    private fun folderWithLiterals(key: String, literals: List<String>): Folder {
+        val posts = literals.mapIndexed { i, literal ->
+            val date = "2026-01-" + (i + 1).toString().padStart(2, '0')
+            "src/content/blog/p$i.md" to "---\ntitle: Post\ndate: $date\n$key: $literal\n---\n"
+        }
+        return learn(FixtureTree.of("astro.config.mjs" to "", *posts.toTypedArray())).folder("src/content/blog")
+    }
+
+    @Test fun draftValuesVoteIndependentlyOfSingleAndDoubleQuotes() {
+        val votes = List(3) { "'true'" } + List(3) { "\"true\"" } + List(4) { "\"false\"" }
+        val folder = folderWithLiterals("draft", votes)
+        assertNull(folder.draft)
+        assertEquals(Field("draft", "draft", "double", "true"), folder.template.single { it.key == "draft" })
+
+        val mixed = folderWithLiterals("draft", listOf("true", "true", "'true'", "\"false\"", "'false'", "'false'"))
+        assertEquals(Field("draft", "draft", "single", "false"), mixed.template.single { it.key == "draft" })
+        val tied = folderWithLiterals("draft", listOf("'false'", "false"))
+        assertEquals(Field("draft", "draft", "plain", "false"), tied.template.single { it.key == "draft" })
+    }
+
+    @Test fun constantsCompareTheirDecodedValueAndLearnedQuoteStyle() {
+        val mixed = folderWithLiterals("author", listOf("'Ola'", ">-\n  Ola", "|-\n  Ola"))
+        assertEquals(Field("author", "constant", "single", "Ola"), mixed.template.single { it.key == "author" })
+        for (different in listOf("Ola", "\"Ola\"", "'Anna'", "|\n  Ola")) {
+            val folder = folderWithLiterals("author", listOf("'Ola'", ">-\n  Ola", different))
+            assertFalse(different, folder.template.any { it.key == "author" })
+        }
+    }
+
+    @Test fun tomlDateVotesChooseAQuoteWhenTheWinningFormatRequiresAString() {
+        for ((format, older) in listOf(
+            "d-mmmm-yyyy" to listOf("'1 January 2026'", "\"1 December 2025\""),
+            "d-mmm-yyyy" to listOf("'1 Jan 2026'", "\"1 Dec 2025\""),
+            "ymd-hms-offset" to listOf("'2026-01-01 03:04:05 +0000'", "\"2025-12-01 03:04:05 +0000\""),
+        )) {
+            val dates = listOf("2026-01-03T03:04:05+00:00", "2026-01-02") + older
+            val posts = dates.mapIndexed { i, date -> "content/blog/p$i.md" to "+++\ntitle = 'Post'\ndate = $date\n+++\n" }
+            val folder = learn(FixtureTree.of("config.toml" to "", "templates/index.html" to "", *posts.toTypedArray())).folder("content/blog")
+            assertEquals(Field("date", "date", "single $format"), folder.template.single { it.kind == "date" })
+        }
+    }
+
+    @Test fun plainDiscoveryDoesNotScanTheTreeOncePerMediaDirectory() {
+        fun entry(path: String, mode: Int = 0x81a4) = TreeEntry(path, "0".repeat(40), mode)
+        val files = (1..1000).map { entry("images/$it/photo.webp") } + listOf(
+            entry("root.md"), entry("posts/a/index.mdx", 0x81ed), entry("posts/a/index.mdx"),
+            entry("posts/_index.md"), entry("links/skip.md", 0xa000), entry("mods/skip.md", 0xe000),
+        )
+        var visits = 0
+        val measured = object : AbstractList<TreeEntry>() {
+            override val size get() = files.size
+            override fun get(index: Int): TreeEntry {
+                visits++
+                return files[index]
+            }
+        }
+        val reads = mutableListOf<String>()
+        val profile = SiteLearn.learn(Presets.all.single { it.generator == "plain" }, measured) {
+            reads.add(it)
+            "---\ntitle: Post\n---\n".toByteArray()
+        }
+        assertEquals(listOf("", "posts", "posts/a"), profile.folders.map { it.path })
+        assertEquals(listOf("posts/a/index.mdx", "root.md"), reads.sorted())
+        assertTrue("visited $visits entries for a tree of ${files.size}", visits <= files.size * 5)
+    }
+
     // Review Focus 4
     @Test fun astroWorkedExample() {
         val p = learn(FixtureTree.resource("sites/astro"))
@@ -42,10 +129,11 @@ class SiteLearnTest {
         assertEquals(listOf("date", "publishDate", "pubDate", "publish_date"), PostKeys.DATE)
         assertEquals(listOf("tags", "taxonomies.tags"), PostKeys.TAGS)
         assertEquals(listOf("language", "lang", "locale"), PostKeys.LANGUAGE)
-        val old = (1..5).map { "src/content/blog/old-$it.md" to "---\ntitle: \"Old $it\"\ndate: \"2019-01-0$it\"\n---\n\nx\n" }
+        val old = (1..5).map { "src/content/blog/old-$it.md" to "---\ntitle: \"Old $it\"\ndate: \"2019-01-0$it\"\ndraft: true\n---\n\nx\n" }
         val new = (10..29).map { "src/content/blog/new-$it.md" to "---\ntitle: \"New $it\"\npubDate: \"2026-01-${it}T10:00:00Z\"\n---\n\nx\n" }
         val f = learn(FixtureTree.of("astro.config.mjs" to "", *(old + new).toTypedArray())).folder("src/content/blog")
         assertEquals(listOf("title", "pubDate"), f.template.map { it.key }); assertEquals("double iso-z", f.template[1].style)
+        assertNull(f.draft) // Only posts outside the sample carry evidence for a draft rule.
     }
 
     @Test fun emptySiteUsesThePresetAlone() {
