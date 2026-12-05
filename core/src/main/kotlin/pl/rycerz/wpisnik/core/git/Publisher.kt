@@ -1,5 +1,6 @@
 package pl.rycerz.wpisnik.core.git
 
+import kotlinx.serialization.Serializable
 import org.eclipse.jgit.lib.Constants
 import org.eclipse.jgit.lib.ObjectInserter
 
@@ -16,6 +17,7 @@ sealed interface Auth {
 fun interface HostKeyTrust { fun accept(offer: HostKeyOffer): Boolean }
 data class HostKeyOffer(val host: String, val port: Int, val keyType: String, val fingerprint: String)  // "SHA256:..." as ssh-keygen -lf prints
 
+@Serializable
 data class Identity(val name: String, val email: String)
 data class TreeEntry(val path: String, val blobId: String, val mode: Int)     // mode as git stores it, 0o160000 is a submodule link
 data class CheckResult(val headBranch: String, val branches: List<String>, val canPush: Boolean, val filterSupported: Boolean)
