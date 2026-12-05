@@ -1,0 +1,273 @@
+package pl.rycerz.wpisnik.data
+
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.rules.Timeout
+import pl.rycerz.wpisnik.core.git.Auth
+import pl.rycerz.wpisnik.core.git.GitError
+import pl.rycerz.wpisnik.core.git.GitTestServer
+import pl.rycerz.wpisnik.core.git.HostKeyOffer
+import pl.rycerz.wpisnik.core.git.Publisher
+import pl.rycerz.wpisnik.core.git.Publishers
+import pl.rycerz.wpisnik.core.git.RemoteAddress
+import pl.rycerz.wpisnik.core.git.SiteRepoBuilder
+import pl.rycerz.wpisnik.core.git.SshKeys
+import pl.rycerz.wpisnik.core.site.PostFiles
+import java.io.File
+import java.io.IOException
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.util.concurrent.CancellationException
+
+class SiteSetupTest {
+    @get:Rule val tmp = TemporaryFolder()
+    @get:Rule val timeout: Timeout = Timeout.seconds(180)
+    private lateinit var server: GitTestServer
+    private val key = SshKeys.generateEd25519("t")
+    private lateinit var keys: HostKeyStore
+    private val sites by lazy { SiteStore(File(tmp.root, "site")) }
+    private val auth get() = Auth.SshKey(key.privateKey)
+
+    @Before fun setUp() {
+        server = GitTestServer(tmp.newFolder("srv"))
+        SiteRepoBuilder.build(server.root, "site")
+        server.authorize(key.publicLine)
+        keys = HostKeyStore(File(tmp.root, "host-keys.json"))
+    }
+
+    @After fun tearDown() = server.close()
+
+    private fun setup() = SiteSetup(sites, keys)
+    private fun gens() = File(tmp.root, "site/gen").list()?.sorted() ?: emptyList()
+    private fun site(r: ConnectOutcome.Ready) = Site(
+        r.address.url, null, r.profile, resolvedBranch = r.branch, generation = r.generation,
+    )
+    private fun ssh(repo: String = "site") = RemoteAddress.parse(server.sshUrl(repo))!!
+    private fun pinServer() {
+        val r = setup().connect(ssh(), auth) as ConnectOutcome.TrustNeeded
+        assertEquals(HostKeyStore.PinResult.PINNED, keys.pin(r.challenge))
+    }
+
+    @Test fun firstConnectAsksForTrustThenReadsTheSite() {
+        val first = setup().connect(ssh(), auth) as ConnectOutcome.TrustNeeded
+        val shown = first.challenge
+        assertEquals(HostKeyOffer("127.0.0.1", server.sshPort, "ssh-ed25519", server.hostKeyFingerprint), shown.offered)
+        assertEquals(HostKeyStore.Verdict.Unknown, shown.previous)
+        assertEquals(emptyList<String>(), gens())
+        assertEquals(HostKeyStore.PinResult.PINNED, keys.pin(shown))
+
+        val refs = server.git("site", "show-ref")
+        val stages = mutableListOf<SetupStage>()
+        val r = setup().connect(ssh(), auth) { stages += it } as ConnectOutcome.Ready
+        assertEquals(listOf(SetupStage.CONNECTING, SetupStage.READING), stages)
+        assertEquals("main", r.branch)
+        assertEquals("astro", r.profile.generator)
+        assertEquals("src/content/post", r.profile.defaultFolder)
+        assertEquals(mapOf("src/content/post" to SiteRepoBuilder.POSTS), r.counts)
+        assertEquals(listOf("public/media"), r.mediaDirs)
+        assertFalse(r.profile.folders.any { it.path.startsWith("docs") })
+        assertEquals("plain iso-z", r.profile.folder("src/content/post").template.first { it.kind == "date" }.style)
+        assertEquals(refs, server.git("site", "show-ref"))
+    }
+
+    @Test fun unknownKeyOnServerIsKeyNotOnServer() {
+        pinServer()
+        assertEquals(ConnectOutcome.KeyNotOnServer, setup().connect(ssh(), Auth.SshKey(SshKeys.generateEd25519("x").privateKey)))
+    }
+
+    @Test fun readOnlyKeyIsReadOnly() {
+        pinServer()
+        val ro = SshKeys.generateEd25519("ro")
+        server.authorize(ro.publicLine, readOnly = true)
+        assertEquals(ConnectOutcome.ReadOnly, setup().connect(ssh(), Auth.SshKey(ro.privateKey)))
+        assertEquals(emptyList<String>(), gens())
+    }
+
+    @Test fun wrongPasswordIsSignInRefused() {
+        val http = RemoteAddress(server.httpUrl("site"), RemoteAddress.Kind.HTTPS, "127.0.0.1", server.httpPort, "site")
+        assertEquals(ConnectOutcome.SignInRefused, setup().connect(http, Auth.Password(GitTestServer.WRITER, "wrong".toCharArray())))
+    }
+
+    @Test fun missingRepositoryIsNotFound() {
+        pinServer()
+        assertEquals(ConnectOutcome.NotFound, setup().connect(ssh("nope"), auth))
+    }
+
+    @Test fun serverWithoutFilterIsNoFilter() {
+        pinServer()
+        SiteRepoBuilder.build(server.root, "nofilter", allowFilter = false)
+        assertEquals(ConnectOutcome.NoFilter, setup().connect(ssh("nofilter"), auth))
+        assertEquals(emptyList<String>(), gens())
+    }
+
+    @Test fun closedPortIsNoConnection() {
+        val port = ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { it.localPort }
+        val address = RemoteAddress.parse("ssh://git@127.0.0.1:$port/site.git")!!
+        assertEquals(ConnectOutcome.NoConnection, setup().connect(address, auth))
+    }
+
+    @Test fun largePostDoesNotStopSetup() {
+        pinServer()
+        val big = ("---\ntitle: \"Huge\"\npublishDate: 2026-02-01T10:00:00Z\n---\n\n" + "word ".repeat(30_000)).toByteArray()
+        server.commitDirect("site", "src/content/post/huge.md", big)
+        server.commitDirect("site", "src/content/post/huge.mdx", big)
+        server.commitDirect("site", "static/photos/deep/large.webp", big)
+        server.commitDirect("site", "static/robots.txt", "User-agent: *\n".toByteArray())
+        val r = setup().connect(ssh(), auth) as ConnectOutcome.Ready
+        assertEquals(mapOf("src/content/post" to SiteRepoBuilder.POSTS + 2), r.counts)
+        assertEquals("plain iso-z", r.profile.folder("src/content/post").template.first { it.kind == "date" }.style)
+        assertEquals(listOf("public/media", "static/photos"), r.mediaDirs)
+        sites.open(site(r), auth, keys).use {
+            assertThrows(GitError.NotLocal::class.java) { it.read("src/content/post/huge.md") }
+        }
+    }
+
+    @Test fun changedKeyIsReportedWithBothFingerprints() {
+        val fake = HostKeyOffer("127.0.0.1", server.sshPort, "ssh-ed25519", "SHA256:" + "A".repeat(43))
+        keys.trustForTest(fake)
+        val r = setup().connect(ssh(), auth) as ConnectOutcome.KeyChanged
+        assertEquals(fake, r.pinned)
+        assertEquals(fake.copy(fingerprint = server.hostKeyFingerprint), r.offered)
+        assertEquals(r.challenge, keys.challenge(r.offered))
+        assertEquals(emptyList<String>(), gens())
+    }
+
+    @Test fun attemptsWorkInTheirOwnGenerationAndTheRecordSelectsOne() {
+        pinServer()
+        val r1 = setup().connect(ssh(), auth) as ConnectOutcome.Ready
+        assertTrue(sites.create(site(r1)))
+        val g1 = sites.generationDir(sites.load()!!)
+        fun snapshot() = g1.walk().filter { it.isFile }.associate { it.relativeTo(g1).path to it.readBytes().toList() }
+        val before = snapshot()
+
+        assertEquals(ConnectOutcome.NotFound, setup().connect(ssh("nope"), auth))
+        assertEquals(listOf(g1.name), gens())
+        val cancelled = setup().connect(ssh(), auth) {
+            if (it == SetupStage.READING) throw CancellationException("SENTINEL")
+        }
+        assertEquals(ConnectOutcome.Failed, cancelled)
+        assertEquals(listOf(g1.name), gens())
+        val r2 = setup().connect(ssh(), auth) as ConnectOutcome.Ready
+        assertNotEquals(r1.generation, r2.generation)
+        assertEquals(before, snapshot())
+        SiteStore(File(tmp.root, "site")).sweep()
+        assertEquals(listOf(g1.name), gens())
+    }
+
+    @Test fun savedSiteReadsItsPostsOfflineAfterRestart() {
+        pinServer()
+        val r = setup().connect(ssh(), auth) as ConnectOutcome.Ready
+        assertTrue(sites.create(site(r)))
+        server.close()
+
+        val again = SiteStore(File(tmp.root, "site"))
+        val s = again.load()!!
+        assertNull(s.branch)
+        assertEquals("main", s.resolvedBranch)
+        again.open(s, auth, HostKeyStore(File(tmp.root, "host-keys.json"))).use { p ->
+            val posts = PostFiles.of(p.list(PostFiles.prefix("src/content/post")), "src/content/post")
+            assertEquals(SiteRepoBuilder.POSTS, posts.size)
+            posts.forEach { assertNotNull(it.path, p.read(it.path)) }
+        }
+    }
+
+    @Test fun repairAfterRemoteHeadMoved() {
+        pinServer()
+        val r = setup().connect(ssh(), auth) as ConnectOutcome.Ready
+        assertTrue(sites.create(site(r)))
+        server.git("site", "symbolic-ref", "HEAD", "refs/heads/preview")
+
+        val followed = setup().connect(ssh(), auth, sites.load()!!.branch) as ConnectOutcome.Ready
+        assertEquals("preview", followed.branch)
+        assertTrue(sites.update { it.copy(generation = followed.generation, resolvedBranch = followed.branch) })
+        assertNull(sites.load()!!.branch)
+        assertEquals(listOf(followed.generation), gens())
+        val pinned = setup().connect(ssh(), auth, "main") as ConnectOutcome.Ready
+        assertEquals("main", pinned.branch)
+    }
+
+    @Test fun unexpectedErrorsCarryNoMessage() {
+        for (error in listOf(
+            IllegalStateException("SENTINEL-detail"), GitError.Unexpected(IOException("receive-pack probe: SENTINEL exit=1")),
+            GitError.PushRefused("SENTINEL"), GitError.NotLocal("SENTINEL.md"),
+        )) {
+            val r = SiteSetup(sites, keys) { _, _, _ -> throw error }.connect(ssh(), auth)
+            assertEquals(error.javaClass.simpleName, ConnectOutcome.Failed, r)
+            assertFalse(r.toString().contains("SENTINEL"))
+        }
+        assertEquals(emptyList<String>(), gens())
+
+        pinServer()
+        val closeFails = SiteSetup(sites, keys) { dir, remote, trust ->
+            val publisher = Publishers.open(dir, remote, trust)
+            object : Publisher by publisher {
+                override fun close() {
+                    publisher.close()
+                    throw IOException("SENTINEL")
+                }
+            }
+        }
+        assertEquals(ConnectOutcome.Failed, closeFails.connect(ssh(), auth))
+        assertEquals(emptyList<String>(), gens())
+    }
+
+    @Test fun aSupersededSightingIsFailed() {
+        val b = HostKeyOffer("127.0.0.1", 1, "ssh-ed25519", "SHA256:" + "B".repeat(43))
+        val c = b.copy(fingerprint = "SHA256:" + "C".repeat(43))
+        val r = SiteSetup(sites, keys) { _, _, trust ->
+            trust.accept(b)
+            trust.accept(c)
+            throw GitError.HostKeyRejected(b)
+        }.connect(ssh(), auth)
+        assertEquals(ConnectOutcome.Failed, r)
+        assertEquals(HostKeyStore.Verdict.Unknown, keys.verdict(b))
+
+        val pinnedMeanwhile = SiteSetup(sites, keys) { _, _, _ ->
+            keys.trustForTest(b)
+            throw GitError.HostKeyRejected(b)
+        }.connect(ssh(), auth)
+        assertEquals(ConnectOutcome.Failed, pinnedMeanwhile)
+        assertEquals(emptyList<String>(), gens())
+    }
+
+    @Test fun sameOfferSeenByAnotherAttemptDoesNotSupplyOurChallenge() {
+        val offer = HostKeyOffer("127.0.0.1", 1, "ssh-ed25519", "SHA256:" + "B".repeat(43))
+        var original: HostKeyStore.Challenge? = null
+        var newer: HostKeyStore.Challenge? = null
+        val accepted = mutableListOf<Boolean>()
+        val result = SiteSetup(sites, keys) { _, _, trust ->
+            accepted += trust.accept(offer)
+            original = keys.challenge(offer)
+            accepted += keys.accept(offer)
+            newer = keys.challenge(offer)
+            throw GitError.HostKeyRejected(offer)
+        }.connect(ssh(), auth)
+        assertEquals(listOf(false, false), accepted)
+        assertTrue(requireNotNull(newer).observation > requireNotNull(original).observation)
+        assertEquals(ConnectOutcome.Failed, result)
+        assertEquals(HostKeyStore.Verdict.Unknown, keys.verdict(offer))
+        assertEquals(emptyList<String>(), gens())
+    }
+
+    @Test fun redirectKeepsOnlyTheHost() {
+        fun via(target: String) = SiteSetup(sites, keys) { _, _, _ ->
+            throw GitError.Redirected(target)
+        }.connect(ssh(), auth)
+        val r = via("https://u:SENTINEL@Other.Example.org:8443/x.git/info/refs?token=SENTINEL")
+        assertEquals(ConnectOutcome.Redirected("other.example.org"), r)
+        assertFalse(r.toString().contains("SENTINEL"))
+        assertEquals(ConnectOutcome.Redirected(null), via("https://exa mple.org/\u0007SENTINEL"))
+        assertEquals(ConnectOutcome.Redirected(null), via("/relative"))
+        assertEquals(emptyList<String>(), gens())
+    }
+}
