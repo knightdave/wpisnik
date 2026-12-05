@@ -21,6 +21,7 @@ class FrontMatter private constructor(
     data class Parsed(val frontMatter: FrontMatter, val body: String)
 
     val keys: List<String> get() = fields.keys.toList()
+    internal val valueKeys: List<String> get() = fields.mapNotNull { (key, field) -> if (field.value === Table) null else key }
     fun scalar(key: String): String? = (fields[key]?.value as? Scalar)?.text
     fun list(key: String): List<String>? = (fields[key]?.value as? Items)?.elements?.map { it.text }
     fun style(key: String): String? = fields[key]?.value?.style
@@ -794,6 +795,12 @@ private fun yamlLiteralType(value: String): YamlLiteral? = when {
     else -> null
 }
 
+/** True for a formatted ISO date or timestamp that YAML 1.1 loaders can read without changing it. */
+internal fun portableYamlDate(value: String): Boolean = when (yamlLiteralType(value)) {
+    YamlLiteral.DATE, YamlLiteral.TIMESTAMP -> true
+    else -> false
+}
+
 private fun validYamlCalendarDate(value: String): Boolean = try {
     LocalDate.parse(value).year >= 100 // JS YAML 1.1 loaders map years 0000..0099 into the 1900s.
 } catch (_: DateTimeException) {
@@ -803,7 +810,7 @@ private fun validYamlCalendarDate(value: String): Boolean = try {
 private fun Char.frontMatterControl() = this < ' ' || this in '\u007f'..'\u009f' ||
     this == '\u2028' || this == '\u2029' || this == '\ufffe' || this == '\uffff'
 
-private fun String.hasPairedSurrogates() = indices.all { i ->
+internal fun String.hasPairedSurrogates() = indices.all { i ->
     when {
         this[i].isHighSurrogate() -> getOrNull(i + 1)?.isLowSurrogate() == true
         this[i].isLowSurrogate() -> getOrNull(i - 1)?.isHighSurrogate() == true
