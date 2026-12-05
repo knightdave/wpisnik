@@ -52,6 +52,37 @@ class SiteLearnTest {
         assertEquals(Field("draft", "draft", "plain", "false"), tied.template.single { it.key == "draft" })
     }
 
+    @Test fun skippedNonDefaultWildcardFolderKeepsItsFilenameEvidence() {
+        val tree = FixtureTree.of("astro.config.mjs" to "", "src/content/blog/a.md" to post("A", "2026-01-02"),
+            "src/content/notes/a/index.md" to "")
+        val profile = SiteLearn.learn(SiteDetect.detect(tree.paths), tree.entries) { path ->
+            if (path.endsWith("index.md")) null else tree.read(path)
+        }
+        val notes = profile.folder("src/content/notes")
+        assertEquals("src/content/blog", profile.defaultFolder)
+        assertFalse(notes.detected)
+        assertTrue(notes.bundle)
+        assertEquals("{slug}/index.md", notes.fileName)
+    }
+
+    @Test fun plainYamlStringsVoteWithQuotedStringsOfTheSameValue() {
+        for (word in listOf("review", "pre-review", "writer's", "tRuE", "2026-01-30 travel notes")) {
+            val votes = List(3) { word } + List(3) { "\"$word\"" } + List(4) { "'ready'" }
+            val field = folderWithLiterals("draft", votes).template.single { it.key == "draft" }
+            assertEquals(Field("draft", "draft", "single", word), field)
+        }
+        val numeric = folderWithLiterals("draft", listOf("42", "42", "'42'", "'ready'", "'ready'", "'ready'"))
+        assertEquals(Field("draft", "draft", "single", "ready"), numeric.template.single { it.key == "draft" })
+    }
+
+    @Test fun stringOnlyTomlDatesUseTheWinningFormatsOwnQuotes() {
+        val dates = listOf("'1 January 2026'", "'1 February 2026'", "'1 March 2026'",
+            "\"2025-01-01\"", "\"2025-01-02\"", "\"2025-02-02T03:04:05Z\"", "\"2025-02-03T03:04:05Z\"")
+        val posts = dates.mapIndexed { i, date -> "content/blog/p$i.md" to "+++\ntitle = 'Post'\ndate = $date\n+++\n" }
+        val folder = learn(FixtureTree.of("config.toml" to "", "templates/index.html" to "", *posts.toTypedArray())).folder("content/blog")
+        assertEquals("single d-mmmm-yyyy", folder.template.single { it.kind == "date" }.style)
+    }
+
     @Test fun constantsCompareTheirDecodedValueAndLearnedQuoteStyle() {
         val mixed = folderWithLiterals("author", listOf("'Ola'", ">-\n  Ola", "|-\n  Ola"))
         assertEquals(Field("author", "constant", "single", "Ola"), mixed.template.single { it.key == "author" })
