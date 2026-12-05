@@ -229,10 +229,21 @@ def scope(prefix, owner, owner_start, mode, limit, command):
         time.sleep(.025)
 
 
+def adb_fixture_reverse(args):
+    port = r'tcp:187[0-3][0-9]'
+    if args == ['--list']:
+        return True
+    if len(args) == 2 and args[0] == '--remove':
+        return re.fullmatch(port, args[1]) is not None
+    return (len(args) == 3 and args[0] == '--no-rebind' and args[1] == args[2] and
+            re.fullmatch(port, args[1]) is not None)
+
+
 def adb_client(prefix, args):
     discover = args == ['devices', '-l'] or args == ['-s', 'emulator-5554', 'emu', 'avd', 'name']
     selected = (len(args) >= 3 and args[0] == '-t' and re.fullmatch(r'[1-9][0-9]*', args[1]) and
-                args[2] in ('shell', 'install', 'uninstall', 'logcat'))
+                (args[2] in ('shell', 'install', 'uninstall', 'logcat') or
+                 (args[2] == 'reverse' and adb_fixture_reverse(args[3:]))))
     if not (discover or selected):
         raise ValueError('unsupported scoped adb command')
     pid_text, start, name = read_record(prefix, '.lease')

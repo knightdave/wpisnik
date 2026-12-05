@@ -126,7 +126,7 @@ driver_case() {
         "$t/adb-lost" "$t/adb-replacement-bound" "$t/"*.worker "$t/service.stopped" "$t/foreign-launch" \
         "$t/nix-release" "$t/teardown.ready"
     printf '%s\n' "$1" >"$t/driver-fault"
-    declare -px GATE_TEST_ROOT GATE_TEST_REMOTE GATE_FAULT ANDROID_HOME GATE_TEST_PGREP GATE_TEST_SS >"$t/fake-dev-shell"
+    declare -px GATE_TEST_ROOT GATE_TEST_REMOTE GATE_FAULT ANDROID_HOME GATE_TEST_PGREP GATE_TEST_SS REAL_TIMEOUT >"$t/fake-dev-shell"
     rm -f -- "$t/java-home-set" "$t/nix-env.txt"
     fresh_device
 }

@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# shellcheck source=/dev/null
+source "$GATE_TEST_ROOT/fake-lib.sh"
+write_fake_helpers apksigner "$@"
+while [[ $# -gt 2 && $1 != --ks-pass ]]; do shift; done
+[[ $1 == --ks-pass && $2 == file:* ]]
+sha256sum <"${2#file:}" >"$GATE_TEST_ROOT/scenario-pass.sha256"
+shift 2
+[[ $# == 3 && $1 == --out ]]
+[[ ! -e $GATE_TEST_ROOT/device/refuse-signing ]]
+cat -- "$3" >"$2"
+printf 'S' >>"$2"

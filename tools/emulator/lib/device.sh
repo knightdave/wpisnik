@@ -108,6 +108,7 @@ _gate_label_value() {
 
 install_measured() {
     local LC_ALL=C label=$1 file package local_sha remote rc=0
+    shift
     local digest='^([[:xdigit:]]{64})  /[^[:cntrl:]]*/base\.apk$'
     if [[ ! $label =~ ^[a-z][a-z0-9]*$ ]] ||
         ! package=$(_gate_label_value "$label" "${INSTALLS[@]}") ||
@@ -122,7 +123,7 @@ install_measured() {
         *) _gate_harness package-query; return ;;
     esac
     printf '%s\n' "$package" >>"$OUT/.owned" || { _gate_harness ownership; return; }
-    dadb --timeout 180 install -t "$APKS/$file" >/dev/null 2>&1 || { _gate_harness install; return; }
+    dadb --timeout 180 install "$@" -t "$APKS/$file" >/dev/null 2>&1 || { _gate_harness install; return; }
     # shellcheck disable=SC2016 # These expansions run in the device shell.
     if ! remote=$(dadb shell 'p=$(pm path %s) && sha256sum "${p#package:}"' "$package" 2>&1) ||
         [[ ! $remote =~ $digest ]]; then
@@ -811,6 +812,139 @@ build_sequence() {
         fi
         if (( rc > worst )); then worst=$rc; fi
         if [[ $last_step == yes ]]; then break; fi
+    done
+    return "$worst"
+}
+
+# Scenario commands report one outcome whose type agrees with their exit code.
+_setup_read_verdict() {
+    [[ $2 != *$'\n'* && $2 != *$'\r'* ]] || return 1
+    case $1:$2 in
+        0:PASS|1:'CHECK_FAILED '[![:space:]]*|2:'HARNESS_ERROR '[![:space:]]*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+setup_read_phase() {
+    local phase=$1 nonce=$RUN_ID-scenario-$1 path=$OUT/$IMAGE-scenario-$1
+    local app=pl.rycerz.wpisnik tester=pl.rycerz.wpisnik.devicetest
+    local epoch t0 listing app_uid tester_uid result scan_rc=0 instrument_rc=0
+    # shellcheck disable=SC2016 # Expanded by the device shell.
+    epoch=$(dadb shell 'e=$(date +%%s); while [ "$(date +%%s)" = "$e" ]; do sleep 0.1; done; echo $e') &&
+        [[ $epoch =~ ^[0-9]{1,18}$ ]] || { _gate_harness clock; return; }
+    t0=$((10#$epoch + 1)).000
+    if ! listing=$(dadb shell 'pm list packages -U %s' "$app") ||
+        ! app_uid=$(_gate_uid "$app" <<<"$listing") ||
+        ! listing=$(dadb shell 'pm list packages -U %s' "$tester") ||
+        ! tester_uid=$(_gate_uid "$tester" <<<"$listing"); then
+        _gate_harness uid
+        return
+    fi
+
+    dadb --timeout 600 shell 'am instrument -w -r -e class pl.rycerz.wpisnik.devicetest.SetupAndReadScenario#%s -e nonce %s -e address %s -e hostFp %s -e posts %s pl.rycerz.wpisnik.devicetest.test/androidx.test.runner.AndroidJUnitRunner' \
+        "$phase" "$nonce" "ssh://$GIT_USER@127.0.0.1:$SSH_PORT$SRV/site.git" "$HOST_FP" "$POSTS" \
+        >"$path.instrument.txt" 2>&1 || instrument_rc=$?
+    dadb shell 'am force-stop %s' "$app" >/dev/null || { _gate_harness adb force-stop; return; }
+    if ! dadb logcat -d -v threadtime -T "$t0" "--uid=$app_uid,$tester_uid" >"$path.txt" ||
+        ! dadb logcat -d -v threadtime -T "$t0" >"$path.full.txt"; then
+        _gate_harness logcat
+        return
+    fi
+
+    # read -d '' detects a NUL and preserves trailing newlines on EOF.
+    scan_log "$path.txt" "scenario-$phase" "$nonce" >"$path.verdict" || scan_rc=$?
+    if [[ ! -r $path.verdict ]] || IFS= read -r -d '' result <"$path.verdict"; then
+        _gate_harness scanner-verdict
+        return
+    fi
+    result=${result%$'\n'}
+    _setup_read_verdict "$scan_rc" "$result" || { _gate_harness scanner-verdict; return; }
+    if (( scan_rc != 2 )) &&
+        { (( instrument_rc != 0 )) || ! grep -Fxq 'OK (1 test)' "$path.instrument.txt" ||
+            ! grep -Fxq 'INSTRUMENTATION_CODE: -1' "$path.instrument.txt"; }; then
+        result='CHECK_FAILED instrumentation'
+    fi
+    printf '%s\n' "$result" || return 2
+    outcome_exit "$result"
+}
+
+_setup_read_install() {
+    local sdk
+    sdk=$(dadb shell 'getprop ro.build.version.sdk') && [[ $sdk == "$WANT_SDK" ]] ||
+        { _gate_harness sdk; return; }
+    # An incremental install can report success for speed compilation while running from the APK.
+    install_measured app --no-incremental && install_measured devicetest && install_measured instr
+}
+
+_setup_read_key() {
+    local result key rc=0
+    if ! dadb reverse --no-rebind "tcp:$SSH_PORT" "tcp:$SSH_PORT" >/dev/null ||
+        ! dadb reverse --no-rebind "tcp:$HTTP_PORT" "tcp:$HTTP_PORT" >/dev/null; then
+        _gate_harness reverse
+        return
+    fi
+    result=$(setup_read_phase key) || rc=$?
+    if (( rc < 2 )); then
+        if ! key=$(pubkey_from_log "$OUT/$IMAGE-scenario-key.txt") || ! _gate_authorize "$key"; then
+            _gate_harness authorize
+            return
+        fi
+    fi
+    printf '%s\n' "$result" || return 2
+    return "$rc"
+}
+
+_setup_read_read() {
+    local result list rc=0 port="(^|[[:space:]])tcp:($SSH_PORT|$HTTP_PORT)($|[[:space:]])"
+    result=$(setup_read_phase read) || rc=$?
+    if (( rc < 2 )); then
+        if ! dadb reverse --remove "tcp:$SSH_PORT" >/dev/null ||
+            ! dadb reverse --remove "tcp:$HTTP_PORT" >/dev/null ||
+            ! list=$(dadb reverse --list) || [[ $list =~ $port ]]; then
+            _gate_harness reverse
+            return
+        fi
+    fi
+    printf '%s\n' "$result" || return 2
+    return "$rc"
+}
+
+_setup_read_offline() {
+    local result rc=0
+    result=$(setup_read_phase offline) || rc=$?
+    if (( rc < 2 )); then
+        compile_speed scenario 2 pl.rycerz.wpisnik || return
+    fi
+    printf '%s\n' "$result" || return 2
+    return "$rc"
+}
+
+setup_read_steps() {
+    local step result rc worst=0
+    local -a step_command
+    local SSH_PORT HTTP_PORT SRV HOST_FP POSTS GIT_USER
+    # shellcheck source=/dev/null
+    source "$S/env" || { _gate_harness servers; return; }
+    for step in install compile key read offline; do
+        case $step in
+            install) step_command=(_setup_read_install) ;;
+            compile) step_command=(compile_speed scenario 1 pl.rycerz.wpisnik) ;;
+            key) step_command=(_setup_read_key) ;;
+            read) step_command=(_setup_read_read) ;;
+            offline) step_command=(_setup_read_offline) ;;
+        esac
+        rc=0
+        result=$("${step_command[@]}") || rc=$?
+        # Install and compile report success through their status alone.
+        if [[ $rc == 0 && -z $result && ( $step == install || $step == compile ) ]]; then
+            result=PASS
+        elif ! _setup_read_verdict "$rc" "$result"; then
+            result='HARNESS_ERROR step-result' rc=2
+        fi
+        printf '%s-scenario-%s %s\n' "$IMAGE" "$step" "$result" >>"$OUT/summary.txt" ||
+            { _gate_harness evidence; return; }
+        if (( rc > worst )); then worst=$rc; fi
+        if (( rc == 2 )); then break; fi
     done
     return "$worst"
 }

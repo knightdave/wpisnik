@@ -84,4 +84,33 @@ source_is_c
 driver_case selector
 GIT_DIR=$other/.git GIT_WORK_TREE=$other driver_run 0 --image newest
 source_is_c
+printf '%s\n' "$rundir/src" develop .#emulator --command bash tools/emulator/run-device-gate.sh \
+    --remote "$run" newest "$commit" "$tree" gate | cmp -s -- - "$t/nix-stage.txt" ||
+    fail_case default-remote-arguments
+
+# The selected archive has its own entry point with the old launcher arity.
+# Stop at that boundary after recording the call. There is no stage export.
+"${fixture_git[@]}" switch -qc fixture-legacy-launch "$commit"
+cat >"$driver" <<'LEGACY_LAUNCH'
+#!/usr/bin/env bash
+if [[ $# != 5 || $1 != --launch ]]; then
+    printf '%s\n' 'HARNESS_ERROR remote-entry'
+    exit 2
+fi
+printf '%s\n' "$PWD" "$@" >"$GATE_TEST_ROOT/legacy-launch.calls"
+printf '%s\n' 'HARNESS_ERROR image'
+exit 2
+LEGACY_LAUNCH
+"${fixture_git[@]}" add -- tools/emulator/run-device-gate.sh
+fixture_commit 'Four-argument launcher'
+legacy=$("${fixture_git[@]}" rev-parse HEAD)
+legacy_tree=$("${fixture_git[@]}" rev-parse 'HEAD^{tree}')
+"${fixture_git[@]}" switch -q "$original_branch"
+
+driver_case legacy-launch
+driver_run 3 --image newest --commit "$legacy"
+printf '%s\n' "$rundir/src" --launch "$run" newest "$legacy" "$legacy_tree" |
+    cmp -s -- - "$t/legacy-launch.calls" || fail_case legacy-launch-arguments
+line_is '[wpisnik-emulator] HARNESS_ERROR image' "$t/driver.log"
+provenance_is "SOURCE=$legacy" "TREE=$legacy_tree" DIRTY=clean
 finish_check

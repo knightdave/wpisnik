@@ -74,7 +74,7 @@ with (root / 'driver.log').open('wb') as log:
         out_before = (active / 'out').stat().st_ino
         for path in (active, foreign):
             result = sp.run(['bash', str(path / 'src/tools/emulator/run-device-gate.sh'), '--remote', path.name,
-                             'newest', commit, tree], cwd=path / 'src', env=dict(env, HOME=str(path / 'home'), WPISNIK_GATE_ROOT=str(gate)),
+                             'newest', commit, tree, 'gate'], cwd=path / 'src', env=dict(env, HOME=str(path / 'home'), WPISNIK_GATE_ROOT=str(gate)),
                             stdout=sp.PIPE, stderr=sp.STDOUT, text=True, timeout=10)
             assert (result.returncode, result.stdout.strip()) == (2, 'HARNESS_ERROR remote-entry'), result
         assert (gate / '.state/lock.d/owner').read_text().strip() == run
