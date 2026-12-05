@@ -1,5 +1,7 @@
 package pl.rycerz.wpisnik.core.site
 
+import java.io.File
+import pl.rycerz.wpisnik.core.git.TreeEntry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Test
@@ -50,6 +52,7 @@ class SiteLearnMediaTest {
             "Try `$example` or ``$example``.",
             "<!-- $example\n$example -->",
             "\\$example \\$example",
+            "An unclosed ![ precedes [a regular link](/demo/x.webp).",
         )
         for (text in examples) {
             val tree = astro("src/content/blog/a.md" to post(2, "$text\n\n![real](/photos/x.webp)"),
@@ -97,6 +100,14 @@ class SiteLearnMediaTest {
             val tree = astro("src/content/blog/a.md" to post(2, "![x](/$path)"), "static/$path" to "")
             assertEquals(MediaRule("static/${path.substringBeforeLast('/')}", "/${path.substringBeforeLast('/')}", "slug-n"), learn(tree).media)
         }
+    }
+
+    @Test fun aLargeFolderFitsInABoundedHeapAndReadsEveryPostOnce() {
+        val java = File(System.getProperty("java.home"), "bin/java")
+        val process = ProcessBuilder(java.path, "-Xmx64m", "-cp", System.getProperty("java.class.path"),
+            MediaSampleHeapCheck::class.java.name).redirectErrorStream(true).start()
+        val output = process.inputStream.bufferedReader().use { it.readText() }
+        assertEquals(output, 0, process.waitFor())
     }
 
     @Test fun relativeEvidenceMustExistBesideThePost() {
@@ -202,5 +213,27 @@ class SiteLearnMediaTest {
             "public/old/x.webp" to "", "public/new/x.webp" to "",
         )
         assertEquals(MediaRule("public/new", "/new", "slug-n"), learn(tree).media)
+    }
+}
+
+// Run in a child JVM so the heap bound is independent of the Gradle test worker.
+object MediaSampleHeapCheck {
+    @JvmStatic fun main(args: Array<String>) {
+        val count = 1200
+        val directory = "src/content/blog/"
+        val posts = (1..count).map { TreeEntry("${directory}${it.toString().padStart(4, '0')}.md", "", 0x81a4) }
+        val image = TreeEntry("public/photos/image.webp", "", 0x81a4)
+        val filler = "x".repeat(80_000)
+        val reads = mutableSetOf<String>()
+        val preset = Presets.all.single { it.generator == "astro" }
+        val profile = SiteLearn.learn(preset, posts + image) { path ->
+            check(reads.add(path))
+            val newest = path == posts.last().path
+            val date = if (newest) "2026-02-01" else "2026-01-01"
+            val body = if (newest) "![real](/photos/image.webp)\n\n" else ""
+            "---\ntitle: example\ndate: $date\n---\n$body$filler".toByteArray()
+        }
+        check(reads.size == count)
+        check(profile.media == MediaRule("public/photos", "/photos", "slug-n"))
     }
 }

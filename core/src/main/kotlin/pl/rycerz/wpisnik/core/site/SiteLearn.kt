@@ -1,6 +1,7 @@
 package pl.rycerz.wpisnik.core.site
 
 import java.time.Instant
+import java.util.TreeSet
 import org.commonmark.node.AbstractVisitor
 import org.commonmark.node.Image
 import org.commonmark.parser.Parser
@@ -36,16 +37,23 @@ object SiteLearn {
 
     fun learn(preset: Preset, entries: List<TreeEntry>, read: (String) -> ByteArray?): SiteProfile {
         val candidates = candidateFiles(preset, entries)
-        // Bundle files can belong to two candidates. Read once per path, including skipped paths.
-        val posts = candidates.values.asSequence().flatten().map { it.path }.distinct()
-            .associateWith { readPost(preset, it, read) }
-        val samples = candidates.mapValues { (_, files) -> samplePosts(files, posts) }
+        val samples = samplePosts(preset, candidates, read)
         val folders = candidates.mapValues { (path, files) -> learnFolder(preset, path, files, samples.getValue(path)) }
         return profile(preset, folders, candidates.mapValues { it.value.size }, samples, entries)
     }
 
     private data class ReadPost(val path: String, val date: Instant?, val header: FrontMatter?, val body: String?)
-    private data class Sample(val newest: List<ReadPost>, val anyFrontMatter: Boolean)
+    private class Sample {
+        val newest = TreeSet(newestFirst)
+        var anyFrontMatter = false
+            private set
+
+        fun consider(post: ReadPost) {
+            if (post.header != null) anyFrontMatter = true
+            newest.add(post)
+            if (newest.size > SAMPLE_SIZE) newest.pollLast()
+        }
+    }
     private data class Language(val key: String?, val values: List<String>, val asTag: Boolean)
     private data class Literal(val value: String, val style: String)
 
@@ -120,10 +128,24 @@ object SiteLearn {
         return ReadPost(path, date, header, body)
     }
 
-    private fun samplePosts(files: List<TreeEntry>, posts: Map<String, ReadPost?>): Sample {
-        val read = files.mapNotNull { posts[it.path] }
-        val newest = read.sortedWith(newestFirst).take(SAMPLE_SIZE)
-        return Sample(newest, read.any { it.header != null })
+    private fun samplePosts(
+        preset: Preset,
+        candidates: Map<String, List<TreeEntry>>,
+        read: (String) -> ByteArray?,
+    ): Map<String, Sample> {
+        val samples = candidates.mapValues { Sample() }
+        val memberships = mutableMapOf<String, MutableList<Sample>>()
+        for ((folder, files) in candidates) {
+            val sample = samples.getValue(folder)
+            for (file in files) memberships.getOrPut(file.path) { mutableListOf() }.add(sample)
+        }
+        // An overlapping bundle contributes to both folders from a single read.
+        // Eviction releases its body as soon as no folder needs it.
+        for ((path, members) in memberships) {
+            val post = readPost(preset, path, read) ?: continue
+            for (sample in members) sample.consider(post)
+        }
+        return samples
     }
 
     // 3. Files without a readable header still count in the denominator if their bytes were read.
@@ -257,7 +279,7 @@ object SiteLearn {
         }
     }
 
-    private fun learnFormat(preset: Preset, sample: List<ReadPost>): String =
+    private fun learnFormat(preset: Preset, sample: Collection<ReadPost>): String =
         if (preset.format != "learned") preset.format else majority(sample.mapNotNull { it.header?.format })?.name?.lowercase() ?: "yaml"
 
     // 9. The already sorted candidates break ties in file counts by path.
@@ -272,7 +294,7 @@ object SiteLearn {
         val defaultFolder = preset.preferredFolders.firstOrNull { candidates[it]?.detected == true }
             ?: detected.maxByOrNull { counts.getValue(it.path) }?.path
             ?: preset.preferredFolders.firstOrNull() ?: "posts"
-        val fallback = candidates[defaultFolder] ?: learnFolder(preset, defaultFolder, emptyList(), Sample(emptyList(), false))
+        val fallback = candidates[defaultFolder] ?: learnFolder(preset, defaultFolder, emptyList(), Sample())
         val listed = if (fallback.detected) fallback else fallback.copy(
             listed = true, fileName = preset.fileName, bundle = preset.fileName == BUNDLE_NAME,
         )
