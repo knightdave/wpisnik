@@ -45,15 +45,17 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import pl.rycerz.wpisnik.AppContainer
 import pl.rycerz.wpisnik.R
-import pl.rycerz.wpisnik.data.ConnectOutcome
 import pl.rycerz.wpisnik.core.post.PostFile
 import pl.rycerz.wpisnik.core.site.Folder
+import pl.rycerz.wpisnik.data.ConnectOutcome
+import pl.rycerz.wpisnik.data.PostCache
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteStore
-import pl.rycerz.wpisnik.data.PostCache
 import pl.rycerz.wpisnik.ui.home.HomeScreen
 import pl.rycerz.wpisnik.ui.home.HomeViewModel
 import pl.rycerz.wpisnik.ui.home.NewPostPlaceholder
+import pl.rycerz.wpisnik.ui.settings.SettingsScreen
+import pl.rycerz.wpisnik.ui.settings.SettingsViewModel
 import pl.rycerz.wpisnik.ui.setup.AddSiteScreen
 import pl.rycerz.wpisnik.ui.setup.AddSiteViewModel
 import pl.rycerz.wpisnik.ui.setup.FolderScan
@@ -173,7 +175,7 @@ fun AppNav(container: AppContainer) {
                             Route.AddSite, Route.Repair -> SetupRoute(container, nav, owner, repair = route == Route.Repair)
                             Route.Home -> HomeRoute(container, nav, owner)
                             Route.NewPost -> NewPostPlaceholder(onClose = { if (nav.isTop(owner)) nav.back() })
-                            Route.Settings -> Text(name)
+                            Route.Settings -> SettingsRoute(container, nav, owner)
                             is Route.Folders -> FoldersRoute(container, nav, owner, route.ready)
                         }
                     }
@@ -202,6 +204,9 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
         )
     }
     LaunchedEffect(nav, owner, model) {
+        // The pin the user just approved must reach disk before another SSH observation.
+        // Consume the return after waiting so recreation cannot lose the reload.
+        container.settingsStorage.awaitPending()
         if (nav.isTop(owner) && nav.consumeReturn(owner)) model.reload()
     }
     val state by model.state.collectAsState()
@@ -218,6 +223,35 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
             today = container.clock().toLocalDate(),
         )
     }
+}
+
+@Composable
+private fun SettingsRoute(container: AppContainer, nav: NavState, owner: ViewModelStoreOwner) {
+    val model = viewModel {
+        SettingsViewModel(container.prefs, container.siteStore, container.hostKeys, container.settingsStorage, container::siteName)
+    }
+    LaunchedEffect(nav, owner, model) {
+        if (nav.consumeReturn(owner)) model.reload()
+    }
+    val siteUnavailable by model.siteUnavailable.collectAsState()
+    LaunchedEffect(nav, owner, siteUnavailable) {
+        if (siteUnavailable && nav.isTop(owner)) nav.replaceAll(Route.AddSite)
+    }
+    val state by model.state.collectAsState()
+    SettingsScreen(
+        state = state ?: return,
+        onBack = { if (nav.isTop(owner)) nav.back() },
+        onSignIn = { if (nav.isTop(owner)) nav.go(Route.Repair) },
+        onFolders = { if (nav.isTop(owner)) nav.go(Route.Folders()) },
+        onTrustNewKey = { model.trustNewKey(it) },
+        onToggleStartFormatted = model::toggleStartFormatted,
+        onLanguage = model::setDefaultLanguage,
+        onOpenAuthor = model::openAuthor,
+        onCancelAuthor = model::cancelAuthor,
+        onSaveAuthor = model::saveAuthor,
+        onToggleDynamicColor = model::toggleDynamicColor,
+        onPhotoSize = model::setPhotoSize,
+    )
 }
 
 @Composable
@@ -250,6 +284,9 @@ private fun SetupRoute(container: AppContainer, nav: NavState, owner: ViewModelS
                 adopted
             },
         )
+    }
+    LaunchedEffect(nav, owner, model) {
+        if (repair) model.reconcileHostKey(container.settingsStorage::awaitPending)
     }
     val state by model.state.collectAsState()
     val context = LocalContext.current

@@ -1,18 +1,25 @@
 package pl.rycerz.wpisnik.ui.home
 
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.espresso.Espresso.pressBack
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertSame
@@ -41,6 +48,7 @@ import pl.rycerz.wpisnik.core.git.TreeEntry
 import pl.rycerz.wpisnik.data.ConnectOutcome
 import pl.rycerz.wpisnik.data.HostKeyStore
 import pl.rycerz.wpisnik.data.Site
+import pl.rycerz.wpisnik.data.trustForTest
 import pl.rycerz.wpisnik.data.SiteSetup
 import pl.rycerz.wpisnik.ui.NavHolder
 import pl.rycerz.wpisnik.ui.NavState
@@ -129,6 +137,57 @@ class HomeRouteTest {
         }
     }
 
+    @Test fun returningFromTrustWaitsForTheSubmittedPinBeforeCheckingTheServerAgain() {
+        val c = app.container
+        val replacement = offer.copy(fingerprint = "SHA256:" + "B".repeat(43))
+        val files = mapOf("src/content/post/a.md" to "---\ntitle: Harbour notes\n---\n\nRain.\n")
+        val syncs = AtomicInteger()
+        val secondSync = CountDownLatch(1)
+        app.publisherFactory = {
+            val server = FakeSite(files, it.hostKeys, replacement)
+            object : Publisher by server {
+                override fun sync(allowFullTip: Boolean, progress: (SyncProgress) -> Unit): SyncResult {
+                    if (syncs.incrementAndGet() == 2) secondSync.countDown()
+                    return server.sync(allowFullTip, progress)
+                }
+            }
+        }
+        assertTrue(c.siteStore.save(Site(address, null, workedExample)))
+        c.hostKeys.trustForTest(offer)
+        val pending = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        app.beforeSettingsCommit = {
+            pending.countDown()
+            release.await(20, TimeUnit.SECONDS)
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            try {
+                waitFor(hasTestTag("home-problem"))
+                rule.onNodeWithText("Harbour notes").assertExists()
+                val home = scenario.nav().topOwner
+                rule.onNodeWithText("Settings").performClick()
+                waitFor(hasText("The server's key changed"))
+                rule.target("Start with formatting on").performClick()
+                assertTrue(pending.await(10, TimeUnit.SECONDS))
+                rule.target("The server's key changed").performClick()
+                rule.onNodeWithText("Now: " + replacement.fingerprint).assertExists()
+                rule.target("Trust new key").performClick()
+                rule.target("Back").performClick()
+                waitFor(hasText("Harbour notes"))
+                assertSame(home, scenario.nav().topOwner)
+                assertFalse("Home reconnected while the pin was queued", secondSync.await(750, TimeUnit.MILLISECONDS))
+                release.countDown()
+                rule.waitUntil(10_000) {
+                    rule.onAllNodes(hasTestTag("home-problem")).fetchSemanticsNodes().isEmpty()
+                }
+                assertEquals(2, syncs.get())
+                assertEquals(HostKeyStore.Verdict.Trusted, c.hostKeys.verdict(replacement))
+            } finally {
+                release.countDown()
+            }
+        }
+    }
+
     private fun ActivityScenario<MainActivity>.nav(): NavState {
         lateinit var result: NavState
         onActivity { result = ViewModelProvider(it)[NavHolder::class.java].nav!! }
@@ -189,12 +248,25 @@ class HomeRouteTest {
             rule.onNodeWithText("Travel notes").assertDoesNotExist()
             rule.target("Settings").performClick()
             waitFor(hasTestTag("route-Settings"))
-            assertTrue(c.siteStore.update { site ->
-                site.copy(profile = site.profile.copy(folders = site.profile.folders.map {
-                    if (it.path == "src/content/tag") it.copy(listed = true) else it
-                }))
-            })
+            val siteName = c.siteName(requireNotNull(c.siteStore.load()))
+            waitFor(hasText(siteName))
+            rule.target(siteName).performClick()
+            rule.onNodeWithText("Where posts go").performClick()
+            waitFor(hasText("New posts go to"))
+            val listedFolder = rule.onNode(hasText("src/content/tag") and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Checkbox))
+            listedFolder.performScrollTo().performClick()
+            listedFolder.assertIsOn()
+            rule.target("Done").performClick()
+            waitFor(hasText("Start with formatting on"))
+            val saved = requireNotNull(c.siteStore.load())
+            assertTrue("Done must persist the newly listed folder", saved.profile.folders.single { it.path == "src/content/tag" }.listed)
             pressBack()
+            assertEquals("System Back must return to the original Home", Route.Home, scenario.nav().top)
+            waitFor(hasTestTag("route-Home"))
+            rule.waitUntil(10_000) {
+                rule.onAllNodes(hasText("Harbour notes")).fetchSemanticsNodes()
+                syncs.get() >= 2
+            }
             waitFor(hasText("Travel notes"))
             rule.waitUntil(10_000) { syncs.get() == 2 }
             scenario.recreate()

@@ -21,12 +21,13 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         val app = application as WpisnikApp
         setContent {
-            WpisnikTheme(dynamicColor = app.settings.dynamicColor.collectAsState().value) {
+            val container = produceState<AppContainer?>(null, app) {
+                value = withContext(Dispatchers.IO) { app.container }
+            }.value
+            val dynamicColor = container?.prefs?.dynamicColor?.collectAsState()?.value ?: false
+            WpisnikTheme(dynamicColor = dynamicColor) {
                 Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    val container = produceState<AppContainer?>(null, app) {
-                        value = withContext(Dispatchers.IO) { app.container }
-                    }
-                    container.value?.let { AppNav(it) }
+                    container?.let { AppNav(it) }
                 }
             }
         }
