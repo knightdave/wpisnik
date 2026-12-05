@@ -330,6 +330,8 @@ class FrontMatterPatchTest {
     @Test fun likeForLikeYamlEditsKeepTheOriginalLiteralForm() {
         val pairs = listOf(
             "1e3" to "2e3", "1.5e2" to "2.5e3", "1_000" to "2_000",
+            "+.5e3" to "+.6e3", "+.5e+3" to "+.6e+3",
+            "2026-02-01 10:00:00 Z" to "2026-03-01 10:00:00 Z",
             "2026-01-30 10:00:00 +01:00" to "2026-02-01 10:00:00 +02:00",
             "2026-01-30 10:00:00 +0100" to "2026-02-01 10:00:00 +0200",
         )
@@ -339,7 +341,24 @@ class FrontMatterPatchTest {
                 val expected = "---\nv: $value # keep\n---\n"
                 val actual = patch(input) { it.with("v", value) }
                 assertEquals(expected, actual)
-                assertEquals(independentYaml(expected), independentYaml(actual))
+                val jsonSchemaValue: Any = if (old == "1e3" || old == "1.5e2") value.toDouble() else value
+                assertEquals(jsonSchemaValue, independentYaml(actual)["v"])
+            }
+        }
+    }
+
+    @Test fun yamlTimestampWritesKeepOffsetsThatResolveToTheRequestedInstant() {
+        for (space in listOf("", " ")) {
+            val prefix = "2026-02-01T10:00:00$space"
+            val original = "---\ndate: ${prefix}+01:00\n---\n"
+            for (sign in listOf("+", "-")) {
+                for (minute in 0..59) {
+                    val value = prefix + sign + "00:" + minute.toString().padStart(2, '0')
+                    val written = patch(original) { it.with("date", value) }
+                    val literal = if (minute in 1..29) "'$value'" else value
+                    assertEquals("---\ndate: $literal\n---\n", written)
+                    assertEquals(value, independentYaml(written)["date"])
+                }
             }
         }
     }
@@ -352,7 +371,7 @@ class FrontMatterPatchTest {
             assertEquals("---\nv: '$value'\n---\n", actual)
             assertEquals(value, independentYaml(actual)["v"])
         }
-        for (value in listOf("0XDEAD", "0O755", "0B101", "1e1_0")) {
+        for (value in listOf("0XDEAD", "0O755", "0B101", "1e1_0", "1e_10")) {
             assertFalse(value, yamlPlainSafe(value))
             assertEquals("tags: ['$value']\n", renderYamlList("tags", listOf(value), null, true, "", "\n"))
         }
