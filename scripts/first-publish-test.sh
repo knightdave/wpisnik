@@ -9,6 +9,8 @@ scripts="$(cd "$(dirname "$0")" && pwd)"
 t=$(mktemp -d)
 trap 'rm -rf -- "$t"' EXIT
 export T=$t HOME="$t/home" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0
+export WPISNIK_PRIVATE_TERMS_FILE="$t/private-terms"
+printf '%s\n' synthetic-fixture.invalid > "$WPISNIK_PRIVATE_TERMS_FILE"
 REAL_GIT=$(command -v git)
 export GIT_ALLOW_PROTOCOL='' REAL_GIT
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
@@ -187,7 +189,7 @@ all_hosted() { check "  every gh command names its host" "$(grep -cv '^api --hos
 secrets() { run "$1" "$2" "$3" secrets "$S" 4242 "${4:-$t/sign}" "$t/ledger"; }
 check_repo() { run "$1" "$2" 0 check "$S" 4242; }
 main_refs() { printf '%s\tHEAD\n%s\trefs/heads/main\n' "$S" "$S" >"$t/refs"; }
-lock_ref() { printf '%040d\trefs/locks/publish\n' 1 >>"$t/refs"; }
+lock_ref() { printf '%s\trefs/locks/publish\n' "${1:-$S}" >>"$t/refs"; }
 tag_ref() { printf '%s\trefs/tags/pre-%s\n' "$S" "$1" >>"$t/refs"; }
 one_run() { printf '[{"number":5}]\n' >"$t/runs.json"; }
 repo_replace() {
@@ -207,6 +209,10 @@ new_case; secrets 'secrets sends the exact four inputs on stdin' 0 4; stdout_is 
 check '  writes in order' "$(awk '/^secret set / {print $3}' "$t/gh.calls" | paste -sd ' ' -)" \
     'WPISNIK_KEYSTORE_BASE64 WPISNIK_KEYSTORE_PASSWORD WPISNIK_KEY_ALIAS WPISNIK_KEY_PASSWORD'
 check '  nonempty, every write immediately preceded by an id lookup' "$(awk '/^secret set / && pre && /stdin=[1-9][0-9]*$/ {n++} {pre = ($0 == "api --hostname github.com -i repos/knightdave/wpisnik")} END {print n+0}' "$t/gh.calls")" 4
+new_case
+unset WPISNIK_PRIVATE_TERMS_FILE
+secrets 'absent privacy policy refuses all writes' 1 0
+export WPISNIK_PRIVATE_TERMS_FILE="$t/private-terms"
 new_case; GH_HOST=ghe.example.invalid GH_REPO=other/repo TRACE=-x secrets 'host remains pinned and tracing never leaks a password' 0 4
 all_hosted; no_password
 new_case; git config url.https://ghe.example.invalid/.insteadOf https://github.com/
@@ -262,6 +268,15 @@ secrets 'id changes immediately before the third write' 1 2; error_is 'stopped a
 new_case; lock_ref; secrets 'lock without main is refused' 1 0
 new_case; tag_ref 5; one_run; secrets 'tag without main is refused' 1 0
 new_case; main_refs; lock_ref; tag_ref 5; one_run; check_repo 'check accepts refs from the one push run' 0
+new_case; main_refs; one_run
+unrelated=$(printf 'independent fixture root\n' | git commit-tree "$S^{tree}")
+lock_ref "$unrelated"; check_repo 'unrelated publish lock is refused' 1
+new_case; main_refs; one_run
+child=$(printf 'publish lock for fixture run\n' | git commit-tree "$S^{tree}" -p "$S")
+lock_ref "$child"; check_repo 'audited publish lock descendant is accepted' 0
+new_case; main_refs; one_run
+child=$(printf 'lock synthetic-fixture.invalid\n' | git commit-tree "$S^{tree}" -p "$S")
+lock_ref "$child"; check_repo 'private metadata on a publish lock is refused' 1
 new_case; main_refs; lock_ref; tag_ref 6; one_run; check_repo 'tag naming another run is refused' 1
 new_case; main_refs; printf '[{"number":5},{"number":6}]\n' >"$t/runs.json"
 check_repo 'multiple runs are refused' 1

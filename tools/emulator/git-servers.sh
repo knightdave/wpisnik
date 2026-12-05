@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 
-# Lifecycle helpers from the emulator fixture, with the polling
-# commands bounded here as well. Unlike stop_pid, only the subreaper may KILL.
+# Only the subreaper may send KILL while stopping fixture processes.
 # Every stop and check command runs under bounded: TERM after <seconds>, KILL 5 s later. Nothing can hang.
 bounded() { local t=$1; shift; timeout -k 5 "$t" "$@"; }
 # True while process $1 exists and is not a zombie.
