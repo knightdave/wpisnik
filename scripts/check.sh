@@ -39,3 +39,4 @@ fi
 bash scripts/check-apk-permissions.sh "$bt/aapt2" app/build/outputs/apk/debug/app-debug.apk
 bash scripts/check-apk-permissions.sh "$bt/aapt2" app/build/outputs/apk/release/app-release-unsigned.apk
 scripts/release-guards-test.sh "$bt/apksigner" app/build/outputs/apk/debug/app-debug.apk
+rc=0; grep -rnE 'android\.util\.Log|\bLog\.[deivw]\(|printStackTrace|println\(' app/src/main || rc=$?; [ "$rc" = 1 ]
