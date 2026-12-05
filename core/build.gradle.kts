@@ -19,6 +19,7 @@ dependencies {
     testFixturesImplementation(libs.sshd.osgi)
     testFixturesImplementation(libs.eddsa)
     testImplementation(libs.junit)
+    testImplementation(libs.snakeyaml.engine)
 }
 
 tasks.test {
