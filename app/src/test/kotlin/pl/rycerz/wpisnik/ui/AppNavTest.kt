@@ -1,5 +1,7 @@
 package pl.rycerz.wpisnik.ui
 
+import android.os.Looper
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -49,8 +51,38 @@ class AppNavTest {
         nav.topOwner, viewModelFactory { initializer { Probe() } },
     )[Probe::class.java]
 
+    private fun awaitRoute(name: String) {
+        rule.waitUntil(10_000) {
+            rule.onAllNodesWithTag("route-$name").fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    @Test fun delayedContainerInitializationKeepsUiResponsiveAndRoutesUnavailable() {
+        val started = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        app.beforeContainerCreation = {
+            check(Looper.myLooper() != Looper.getMainLooper())
+            started.countDown()
+            check(release.await(15, java.util.concurrent.TimeUnit.SECONDS))
+        }
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                try {
+                    rule.waitUntil(10_000) { started.count == 0L }
+                    scenario.onActivity { assertNull(ViewModelProvider(it)[NavHolder::class.java].nav) }
+                } finally {
+                    release.countDown()
+                }
+                awaitRoute("AddSite")
+            }
+        } finally {
+            release.countDown()
+            app.beforeContainerCreation = null
+        }
+    }
+
     @Test fun noSiteStartsAtAddSite() {
-        ActivityScenario.launch(MainActivity::class.java).use { rule.onNodeWithTag("route-AddSite").assertExists() }
+        ActivityScenario.launch(MainActivity::class.java).use { awaitRoute("AddSite") }
     }
 
     @Test fun navStateIsABackStack() {
@@ -131,6 +163,7 @@ class AppNavTest {
     @Test fun aSetupFoldersEntryCarriesItsOwnReady() {
         val secondReady = ready.copy(generation = "fedcba9876543210")
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitRoute("AddSite")
             lateinit var firstOwner: ViewModelStoreOwner
             scenario.onActivity { activity ->
                 val nav = ViewModelProvider(activity)[NavHolder::class.java].nav!!
@@ -139,6 +172,7 @@ class AppNavTest {
             }
             rule.onNodeWithTag("route-Folders").assertExists()
             scenario.recreate()
+            awaitRoute("Folders")
             scenario.onActivity { activity ->
                 val nav = ViewModelProvider(activity)[NavHolder::class.java].nav!!
                 assertSame(firstOwner, nav.topOwner)
@@ -161,14 +195,14 @@ class AppNavTest {
     @Test fun systemBackReturnsFromSettingsAfterRecreate() {
         assertTrue(app.container.siteStore.save(Site(ready.address.url, "main", workedExample)))
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            rule.onNodeWithTag("route-Home").assertExists()
+            awaitRoute("Home")
             lateinit var home: Probe
             lateinit var settings: Probe
             scenario.onActivity { home = probe(ViewModelProvider(it)[NavHolder::class.java].nav!!) }
             rule.onNodeWithTag("nav-settings").performClick()
             scenario.onActivity { settings = probe(ViewModelProvider(it)[NavHolder::class.java].nav!!) }
             scenario.recreate()
-            rule.onNodeWithTag("route-Settings").assertExists()
+            awaitRoute("Settings")
             scenario.onActivity {
                 assertSame(settings, probe(ViewModelProvider(it)[NavHolder::class.java].nav!!))
                 assertFalse(home.cleared)
@@ -183,11 +217,12 @@ class AppNavTest {
             rule.onNodeWithTag("nav-settings").performClick()
         }
         // Unlike rotation, a launch with a new activity scope starts from the stored site.
-        ActivityScenario.launch(MainActivity::class.java).use { rule.onNodeWithTag("route-Home").assertExists() }
+        ActivityScenario.launch(MainActivity::class.java).use { awaitRoute("Home") }
     }
 
     @Test fun unavailableRouteIsReplacedWithAnAddSiteRoot() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitRoute("AddSite")
             scenario.onActivity { ViewModelProvider(it)[NavHolder::class.java].nav!!.go(Route.Folders()) }
             rule.onNodeWithTag("route-AddSite").assertExists()
             scenario.onActivity {
