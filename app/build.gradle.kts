@@ -100,6 +100,7 @@ dependencies {
 
     // Robolectric 4.18.1 DefaultSdkProvider: SDK 37 (17, build 16653203, instrumentation i7).
     robolectricRuntime("org.robolectric:android-all-instrumented:17-robolectric-16653203-i7")
+    testImplementation(testFixtures(project(":core")))
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)
     testImplementation(libs.androidx.test.core)
