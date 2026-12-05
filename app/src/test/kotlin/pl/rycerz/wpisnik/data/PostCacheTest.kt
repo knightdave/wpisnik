@@ -1,0 +1,242 @@
+package pl.rycerz.wpisnik.data
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeFalse
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import pl.rycerz.wpisnik.core.git.Change
+import pl.rycerz.wpisnik.core.git.CheckResult
+import pl.rycerz.wpisnik.core.git.GitError
+import pl.rycerz.wpisnik.core.git.Identity
+import pl.rycerz.wpisnik.core.git.PublishResult
+import pl.rycerz.wpisnik.core.git.Publisher
+import pl.rycerz.wpisnik.core.git.Publishers
+import pl.rycerz.wpisnik.core.git.SyncProgress
+import pl.rycerz.wpisnik.core.git.SyncResult
+import pl.rycerz.wpisnik.core.git.TreeEntry
+import pl.rycerz.wpisnik.core.site.DraftRule
+import pl.rycerz.wpisnik.core.site.Field
+import pl.rycerz.wpisnik.core.site.Folder
+import pl.rycerz.wpisnik.core.site.MediaRule
+import pl.rycerz.wpisnik.core.site.SiteProfile
+import java.io.File
+import java.time.Instant
+
+class PostCacheTest {
+    @get:Rule val tmp = TemporaryFolder()
+    private class FakePublisher(val files: MutableMap<String, String>) : Publisher {
+        var reads = 0
+        override fun list(prefix: String) = files.filterKeys { it.startsWith(prefix) }.map { TreeEntry(it.key, Publishers.blobId(it.value.toByteArray()), 0x81A4) }
+        override fun read(path: String): ByteArray? { reads++; return files[path]?.toByteArray() }
+        // an accidental network or write call fails with its own name, never a generic TODO
+        override fun check(): CheckResult = error("unexpected call: check"); override fun sync(allowFullTip: Boolean, progress: (SyncProgress) -> Unit): SyncResult = error("unexpected call: sync")
+        override fun fetch(paths: List<String>): Map<String, ByteArray> = error("unexpected call: fetch")
+        override fun publish(changes: List<Change>, author: Identity): PublishResult = error("unexpected call: publish"); override fun close() {}
+    }
+    private fun folder(path: String, listed: Boolean = true, draft: DraftRule? = null) =
+        Folder(path, listed, "yaml", emptyList(), "{slug}.md", false, null, draft, "language", listOf("pl"), true)
+    private val profile = SiteProfile("astro", listOf(folder("src/content/notes", draft = DraftRule("draft", "true", "false")), folder("src/content/post"),
+        folder("src/content/tag", listed = false)), "src/content/post", MediaRule("public/media", "/media", "sha256-sharded"), null, null)
+    private fun post(title: String, date: String, extra: String = "", body: String = "Tekst.") = "---\ntitle: \"$title\"\npublishDate: \"$date\"\n$extra---\n\n$body\n"
+    private val files = mutableMapOf(
+        "src/content/post/a.md" to post("Źródło pod lasem", "2025-11-13T17:02:41.512Z", "tags: [\"spacery\", \"pl\"]\nlanguage: pl\n", "Woda spod kamienia. ![a](/media/a.webp) ![b](/media/b.webp)"),
+        "src/content/post/b.md" to post("Ferry day", "2 Apr 2026", "language: en\n"),
+        "src/content/post/c.mdx" to post("Old one", "2020-03-23"),
+        "src/content/post/raw.md" to "No front matter here, just words.\n",
+        "src/content/post/image.webp" to "x",
+        "src/content/notes/n.md" to post("Rain again, the third day in a row, and the awning finall...", "2025-12-01", "draft: true\n", "Rain again, the third day in a row."),
+        "src/content/tag/t.md" to "---\ntitle: Travel\n---\n")
+    private val pub = FakePublisher(files)
+
+    @Test fun listedFoldersParsedNewestFirst() {
+        val posts = PostCache(File(tmp.root, "c.json")).update(pub, profile)
+        assertEquals(listOf("src/content/post/b.md", "src/content/notes/n.md", "src/content/post/a.md", "src/content/post/c.mdx", "src/content/post/raw.md"), posts.map { it.path })
+        val a = posts.first { it.path.endsWith("a.md") }
+        assertEquals(2, a.photos); assertEquals("pl", a.language); assertEquals(listOf("spacery", "pl"), a.tags); assertFalse(a.draft)
+        val n = posts.first { it.path.endsWith("n.md") }; assertTrue(n.draft); assertEquals("Rain again, the third day in a row.", n.rowText())
+        val raw = posts.last(); assertNull(raw.title); assertNull(raw.date); assertEquals("No front matter here, just words.", raw.rowText())
+        assertEquals("Źródło pod lasem", a.rowText())
+    }
+    @Test fun tomlTaxonomyTagsAndBareDateAreRead() {
+        val toml = FakePublisher(mutableMapOf("src/content/post/z.md" to "+++\ntitle = \"Rails\"\ndate = 2026-01-30\n\n[taxonomies]\ntags = [\"walks\", \"railway\"]\n+++\n\nSleepers.\n"))
+        val z = PostCache(File(tmp.root, "t.json")).update(toml, profile).single()
+        assertEquals("Rails", z.title); assertEquals(listOf("walks", "railway"), z.tags)
+        assertEquals(Instant.parse("2026-01-30T00:00:00Z").toEpochMilli(), z.date)
+    }
+    // Review Focus 5
+    @Test fun secondUpdateReadsOnlyChangedBlobs() {
+        val cache = PostCache(File(tmp.root, "c.json")); cache.update(pub, profile); val first = pub.reads
+        files["src/content/post/b.md"] = post("Ferry night", "2 Apr 2026"); files.remove("src/content/post/c.mdx")
+        val posts = cache.update(pub, profile)
+        assertEquals(first + 1, pub.reads); assertEquals("Ferry night", posts.first().title); assertFalse(posts.any { it.path.endsWith("c.mdx") })
+    }
+    // Review Focus 5
+    @Test fun cacheSurvivesRestart() {
+        val before = PostCache(File(tmp.root, "c.json")).update(pub, profile)
+        assertEquals(before, PostCache(File(tmp.root, "c.json")).posts())
+        File(tmp.root, "c.json").writeText("{broken"); assertEquals(emptyList<PostMeta>(), PostCache(File(tmp.root, "c.json")).posts())
+    }
+    @Test fun failedWriteKeepsTheLastFileAndStillReturnsTheList() {
+        assumeFalse(System.getProperty("user.name") == "root")
+        val dir = tmp.newFolder("w"); val c = PostCache(File(dir, "c.json")); val first = c.update(pub, profile); dir.setWritable(false)
+        try {
+            files["src/content/post/b.md"] = post("Ferry night", "2 Apr 2026")
+            assertEquals("Ferry night", c.update(pub, profile).first().title); assertEquals("Ferry night", c.posts().first().title)
+            assertEquals(first, PostCache(File(dir, "c.json")).posts())
+        } finally { dir.setWritable(true) }
+    }
+    // Review Focus 4
+    @Test fun postTheFilterLeftOutIsListedByName() {
+        val big = object : Publisher by FakePublisher(mutableMapOf("src/content/post/big.md" to "x", "src/content/post/a.md" to post("A", "2026-01-02"))) {
+            var reads = 0
+            override fun read(path: String): ByteArray? { reads++; if (path.endsWith("big.md")) throw GitError.NotLocal(path) else return post("A", "2026-01-02").toByteArray() }
+        }
+        val cache = PostCache(File(tmp.root, "b.json")); val posts = cache.update(big, profile)
+        val b = posts.first { it.path.endsWith("big.md") }
+        assertEquals("big.md", b.title); assertEquals("big.md", b.rowText()); assertFalse(b.downloaded); assertTrue(posts.first { it.path.endsWith("a.md") }.downloaded)
+        val reads = big.reads; assertEquals(posts, cache.update(big, profile)); assertEquals(reads, big.reads)   // cached by blob id, never retried
+    }
+    // Projection is per path and per current profile; facts are per blob
+    @Test fun sameBlobAtTwoPathsRenameAndRuleChange() {
+        val text = post("Twin", "2026-01-02", "draft: true\n")
+        val files2 = mutableMapOf("src/content/notes/x.md" to text, "src/content/post/x.md" to text); val p = FakePublisher(files2)
+        val cache = PostCache(File(tmp.root, "d.json")); val first = cache.update(p, profile)
+        assertEquals(setOf("src/content/notes/x.md", "src/content/post/x.md"), first.map { it.path }.toSet()); assertEquals(1, p.reads)
+        assertTrue(first.first { it.path.startsWith("src/content/notes/") }.draft); assertFalse(first.first { it.path.startsWith("src/content/post/") }.draft)
+        files2.remove("src/content/post/x.md"); files2["src/content/post/renamed.md"] = text
+        assertTrue(cache.update(p, profile).any { it.path == "src/content/post/renamed.md" }); assertEquals(1, p.reads)
+        val noRule = profile.copy(folders = profile.folders.map { it.copy(draft = null) })
+        assertFalse(cache.update(p, noRule).first { it.path.startsWith("src/content/notes/") }.draft); assertEquals(1, p.reads)
+    }
+    @Test fun olderPostWithAnotherDateKeyIsStillDated() {
+        val f = folder("src/content/post").copy(template = listOf(Field("publishDate", "date", "double iso-z")))
+        val p = FakePublisher(mutableMapOf("src/content/post/old.md" to "---\ntitle: \"Old\"\npubDate: 2019-05-01\n---\n\nx\n"))
+        val old = PostCache(File(tmp.root, "k.json")).update(p, profile.copy(folders = listOf(f))).single()
+        assertEquals(Instant.parse("2019-05-01T00:00:00Z").toEpochMilli(), old.date)
+    }
+    @Test fun rowTextNeverSplitsASurrogatePair() {
+        val m = PostMeta("p.md", "0".repeat(40), null, "a".repeat(199) + "\uD83D\uDE00" + " tail", null, null, emptyList(), 0, false)
+        assertEquals("a".repeat(199), m.rowText())
+        assertEquals("b".repeat(200), m.copy(text = "b".repeat(250)).rowText())
+    }
+    @Test fun rootAndOverlappingFoldersGiveEachPostOneOwner() {
+        val p = FakePublisher(mutableMapOf("a.md" to post("A", "2026-01-01"), "README.txt" to "x",
+            "src/content/post/x/index.md" to post("X", "2026-01-02", "draft: true\n")))
+        val overlap = profile.copy(folders = listOf(folder(""), folder("src/content/post"),
+            folder("src/content/post/x", draft = DraftRule("draft", "true", "false"))))
+        val posts = PostCache(File(tmp.root, "o.json")).update(p, overlap)
+        assertEquals(listOf("src/content/post/x/index.md", "a.md"), posts.map { it.path })
+        assertTrue(posts.first().draft)                                  // owned by the deepest listed folder, whose rule applies
+    }
+    @Test fun draftIsATypedBoolean() {
+        val p = FakePublisher(mutableMapOf("src/content/notes/s.md" to post("S", "2026-01-02", "draft: \"true\"\n"),
+            "src/content/notes/b.md" to post("B", "2026-01-03", "draft: True\n")))
+        val posts = PostCache(File(tmp.root, "y.json")).update(p, profile)
+        assertFalse(posts.first { it.path.endsWith("s.md") }.draft); assertTrue(posts.first { it.path.endsWith("b.md") }.draft)
+    }
+    @Test fun searchIgnoresCaseAndPolishDiacritics() {
+        val cache = PostCache(File(tmp.root, "c.json")); cache.update(pub, profile); val reads = pub.reads
+        assertEquals(listOf("src/content/post/a.md"), cache.search("zrodlo").map { it.path })
+        assertEquals(listOf("src/content/post/a.md"), cache.search("#SPACERY kamienia").map { it.path })
+        assertEquals(emptyList<PostMeta>(), cache.search("spacery ferry"))
+        assertEquals(cache.posts(), cache.search("  "))
+        assertEquals(reads, pub.reads)
+    }
+
+    @Test fun nullReadStaysUnavailableAcrossRestartAndRename() {
+        val file = File(tmp.root, "missing.json")
+        val path = "src/content/post/missing.md"
+        val entries = mutableMapOf(path to "omitted bytes")
+        val p = object : Publisher by FakePublisher(entries) {
+            var reads = 0
+            override fun read(path: String): ByteArray? {
+                reads++
+                return null
+            }
+        }
+        val first = PostCache(file).update(p, profile).single()
+        assertEquals(PostMeta(path, Publishers.blobId("omitted bytes".toByteArray()), "missing.md", "",
+            null, null, emptyList(), 0, false, false), first)
+        val renamed = "src/content/post/renamed.md"
+        entries[renamed] = entries.remove(path)!!
+        val restarted = PostCache(file)
+        assertEquals(listOf(first), restarted.posts())
+        assertEquals(first.copy(path = renamed, title = "renamed.md"), restarted.update(p, profile).single())
+        assertEquals(1, p.reads)
+    }
+
+    @Test fun malformedUtf8UsesTheWholeFileAndCountsOnlyMarkdownImages() {
+        val path = "src/content/post/raw.md"
+        val markdown = "---\ntitle: Looks valid\ndate: 2026-01-02\n---\n\n" +
+            "**Bright** ![alt][photo] `![not an image](/fake)` Broken "
+        val bytes = markdown.toByteArray() + byteArrayOf(0xFF.toByte()) + "\n\n[photo]: /real.png\n".toByteArray()
+        val p = object : Publisher by FakePublisher(mutableMapOf()) {
+            override fun list(prefix: String) = listOf(TreeEntry(path, Publishers.blobId(bytes), 0x81A4))
+            override fun read(path: String) = bytes
+        }
+        val row = PostCache(File(tmp.root, "raw.json")).update(p, profile).single()
+        assertTrue(row.downloaded)
+        assertNull(row.title)
+        assertNull(row.date)
+        assertTrue(row.text.contains("Looks valid"))
+        assertTrue(row.text.contains("Bright"))
+        assertTrue(row.text.contains("Broken \uFFFD"))
+        assertFalse(row.text.contains("**Bright**"))
+        assertEquals(1, row.photos)
+    }
+
+    @Test fun savedFactsSurviveRemovalAndProjectCurrentKeysWithoutReadingAgain() {
+        val file = File(tmp.root, "facts.json")
+        val path = "src/content/post/x.md"
+        val source = post("Default title", "2026-01-02", """
+            heading: Custom title
+            customDate: invalid
+            categories: []
+            tags: [fallback]
+            customLanguage: en
+            language: pl
+            lang: fr
+        """.trimIndent() + "\n")
+        val entries = mutableMapOf(path to source)
+        val p = FakePublisher(entries)
+        val firstCache = PostCache(file)
+        assertEquals("Default title", firstCache.update(p, profile).single().title)
+        entries.clear()
+        assertEquals(emptyList<PostMeta>(), firstCache.update(p, profile))
+        val restarted = PostCache(file)
+        assertEquals(emptyList<PostMeta>(), restarted.posts())
+        entries[path] = source
+        val custom = folder("src/content/post").copy(
+            languageKey = "lang",
+            template = listOf(Field("heading", "title", "plain"), Field("customDate", "date", "plain"),
+                Field("categories", "tags", "inline plain"), Field("customLanguage", "language", "plain")),
+        )
+        val row = restarted.update(p, profile.copy(folders = listOf(custom))).single()
+        assertEquals("Custom title", row.title)
+        assertNull(row.date)
+        assertEquals(emptyList<String>(), row.tags)
+        assertEquals("en", row.language)
+        val withoutLanguageField = custom.copy(template = custom.template.filterNot { it.kind == "language" })
+        assertEquals("fr", restarted.update(p, profile.copy(folders = listOf(withoutLanguageField))).single().language)
+        assertEquals(1, p.reads)
+    }
+
+    @Test fun failedWriteLeavesDiskUnchangedButSearchUsesNewMemoryProjection() {
+        val dir = tmp.newFolder("blocked-stage")
+        val file = File(dir, "post-cache.json")
+        val cache = PostCache(file)
+        val first = cache.update(pub, profile)
+        val blocker = File(dir, "post-cache.json.tmp")
+        assertTrue(blocker.mkdir())
+        File(blocker, "keep").writeText("non-empty directory blocks stage creation")
+        files["src/content/post/b.md"] = post("Ferry night", "2 Apr 2026")
+        val updated = cache.update(pub, profile)
+        assertEquals("Ferry night", updated.first().title)
+        assertEquals(listOf(updated.first()), cache.search("ferry night"))
+        assertEquals(first, PostCache(file).posts())
+    }
+}

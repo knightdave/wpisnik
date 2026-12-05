@@ -1,0 +1,182 @@
+package pl.rycerz.wpisnik.data
+
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.Json
+import org.commonmark.node.AbstractVisitor
+import org.commonmark.node.Image
+import org.commonmark.parser.Parser
+import org.commonmark.renderer.text.TextContentRenderer
+import pl.rycerz.wpisnik.core.git.GitError
+import pl.rycerz.wpisnik.core.git.Publisher
+import pl.rycerz.wpisnik.core.git.TreeEntry
+import pl.rycerz.wpisnik.core.post.FrontMatter
+import pl.rycerz.wpisnik.core.post.PostDate
+import pl.rycerz.wpisnik.core.site.Folder
+import pl.rycerz.wpisnik.core.site.PostFiles
+import pl.rycerz.wpisnik.core.site.PostKeys
+import pl.rycerz.wpisnik.core.site.SiteProfile
+import pl.rycerz.wpisnik.core.site.hides
+import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.text.Normalizer
+
+@Serializable
+data class PostMeta(
+    val path: String,
+    val blobId: String,
+    val title: String?,
+    val text: String,
+    val date: Long?,
+    val language: String?,
+    val tags: List<String>,
+    val photos: Int,
+    val draft: Boolean,
+    val downloaded: Boolean = true,
+)
+
+fun PostMeta.rowText(): String {
+    title?.let { if (!it.endsWith("...")) return it }
+    if (text.length <= 200) return text
+    val splitPair = text[199].isHighSurrogate() && text[200].isLowSurrogate()
+    return text.substring(0, if (splitPair) 199 else 200)
+}
+
+/** A generation's cached blob facts and the last projection of its listed folders. */
+class PostCache(private val file: File) {
+    @Volatile private var current: CacheSnapshot? = null
+
+    fun posts(): List<PostMeta> = snapshot().posts
+
+    @Synchronized
+    fun update(publisher: Publisher, profile: SiteProfile): List<PostMeta> {
+        // Keep facts even when a path disappears: the same blob can return under a new path.
+        val facts = snapshot().facts.toMutableMap()
+        val folders = profile.folders.filter { it.listed }
+        val folderPaths = folders.map { it.path }
+        val foldersByPath = folders.associateBy { it.path }
+        val posts = folders.asSequence()
+            .flatMap { PostFiles.of(publisher.list(PostFiles.prefix(it.path)), it.path).asSequence() }
+            .distinctBy { it.path }
+            .map { entry ->
+                // PostFiles.of already established that at least one listed folder includes this path.
+                val owner = checkNotNull(PostFiles.owner(entry.path, folderPaths))
+                val blob = facts.getOrPut(entry.blobId) { readFacts(publisher, entry.path) }
+                blob.project(entry, foldersByPath.getValue(owner))
+            }
+            .sortedWith(compareByDescending<PostMeta> { it.date }.thenBy { it.path })
+            .toList()
+        val next = CacheSnapshot(facts, posts)
+        // On write failure the previous file is still usable, but this instance serves fresh rows.
+        try {
+            atomicWrite(file, Json.encodeToString(next).encodeToByteArray())
+        } catch (_: SecurityException) {
+            // File access denied before the rename.
+        }
+        current = next
+        return posts
+    }
+
+    fun search(query: String): List<PostMeta> {
+        val words = fold(query).split(wordSeparator).map { it.removePrefix("#") }.filter { it.isNotEmpty() }
+        val posts = posts()
+        if (words.isEmpty()) return posts
+        return posts.filter { post ->
+            val searchable = fold(listOfNotNull(post.title, post.text).plus(post.tags).joinToString(" "))
+            words.all { it in searchable }
+        }
+    }
+
+    private fun snapshot(): CacheSnapshot = current ?: synchronized(this) {
+        current ?: (load() ?: CacheSnapshot(emptyMap(), emptyList())).also { current = it }
+    }
+
+    private fun load(): CacheSnapshot? = try {
+        val path = file.toPath()
+        if (Files.isRegularFile(path, NOFOLLOW_LINKS)) {
+            Json.decodeFromString<CacheSnapshot>(Files.readAllBytes(path).decodeToString(throwOnInvalidSequence = true))
+        } else null
+    } catch (_: SerializationException) {
+        null
+    } catch (_: IOException) {
+        null
+    } catch (_: SecurityException) {
+        null
+    }
+}
+
+@Serializable
+private data class CacheSnapshot(val facts: Map<String, BlobFacts>, val posts: List<PostMeta>)
+
+@Serializable
+private data class FrontMatterValue(val scalar: String?, val list: List<String>?, val style: String?)
+
+@Serializable
+private data class BlobFacts(
+    val values: Map<String, FrontMatterValue>,
+    val text: String,
+    val photos: Int,
+    val frontMatterRead: Boolean,
+    val downloaded: Boolean,
+) {
+    fun project(entry: TreeEntry, folder: Folder): PostMeta {
+        if (!downloaded) {
+            return PostMeta(entry.path, entry.blobId, entry.path.substringAfterLast('/'), "", null, null,
+                emptyList(), 0, draft = false, downloaded = false)
+        }
+        fun value(kind: String, defaults: List<String>, preferredFallback: String? = null): FrontMatterValue? {
+            if (!frontMatterRead) return null
+            val templateKey = folder.template.firstOrNull { it.kind == kind }?.key
+            val candidates = sequenceOf(templateKey, preferredFallback).filterNotNull() + defaults.asSequence()
+            return candidates.firstNotNullOfOrNull(values::get)
+        }
+        val draft = folder.draft?.let { rule ->
+            val field = values[rule.key]
+            rule.hides(field?.scalar, field?.style)
+        } ?: false
+        return PostMeta(
+            path = entry.path,
+            blobId = entry.blobId,
+            title = value("title", PostKeys.TITLE)?.scalar,
+            text = text,
+            date = value("date", PostKeys.DATE)?.scalar?.let(PostDate::parse)?.instant?.toEpochMilli(),
+            language = value("language", PostKeys.LANGUAGE, folder.languageKey)?.scalar,
+            tags = value("tags", PostKeys.TAGS)?.list.orEmpty(),
+            photos = photos,
+            draft = draft,
+        )
+    }
+}
+
+private val markdown = Parser.builder().build()
+private val plainText = TextContentRenderer.builder().build()
+private val combiningMarks = Regex("\\p{M}+")
+private val wordSeparator = Regex("[\\s\\p{Z}]+")
+
+private fun fold(text: String): String = Normalizer.normalize(text.lowercase(), Normalizer.Form.NFD)
+    .replace(combiningMarks, "").replace('ł', 'l')
+
+private fun readFacts(publisher: Publisher, path: String): BlobFacts {
+    val bytes = try {
+        publisher.read(path)
+    } catch (_: GitError.NotLocal) {
+        null
+    } ?: return BlobFacts(emptyMap(), "", 0, frontMatterRead = false, downloaded = false)
+
+    val decoded = FrontMatter.decode(bytes)
+    val parsed = decoded?.let(FrontMatter::parse)
+    val values = parsed?.frontMatter?.let { header ->
+        header.keys.associateWith { key -> FrontMatterValue(header.scalar(key), header.list(key), header.style(key)) }
+    }.orEmpty()
+    val body = markdown.parse(parsed?.body ?: decoded ?: bytes.decodeToString())
+    var photos = 0
+    body.accept(object : AbstractVisitor() {
+        override fun visit(image: Image) {
+            photos++
+            visitChildren(image)
+        }
+    })
+    return BlobFacts(values, plainText.render(body).trim(), photos, parsed != null, downloaded = true)
+}
