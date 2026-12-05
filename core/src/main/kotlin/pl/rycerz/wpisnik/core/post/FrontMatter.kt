@@ -709,7 +709,7 @@ private fun validateTagUri(uri: String) {
 // This includes invalid or ambiguous spellings, not just constructible literals.
 private val yamlSpecialFloat = Regex("""[+-]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN)""")
 private val yamlNumberHazard = Regex(
-    """[+-]?(?:(?:\.[0-9_]*+|[0-9][0-9_]*+(?:\.[0-9_]*+)?)(?:[eE][+-]?[0-9][0-9_]*+)?|[eE][+-]?[0-9]++|0[xX][0-9a-fA-F_]++|0[oO][0-7_]++|0[bB][01_]++)""",
+    """[+-]?(?:(?:\.[0-9_]*+|[0-9][0-9_]*+(?:\.[0-9_]*+)?)(?:[eE][+-]?[0-9_]++)?|[eE][+-]?[0-9]++|0[xX][0-9a-fA-F_]++|0[oO][0-7_]++|0[bB][01_]++)""",
 )
 private val yamlSexagesimal = Regex("""[+-]?[0-9][0-9_]*+(?::[0-5]?[0-9])++(?:\.[0-9_]*+)?""")
 private val yamlTimestampHazard = Regex("""[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}(?:[Tt ][\s\S]*)?""")
@@ -735,16 +735,17 @@ private val yamlLegacyBoolean = Regex("yes|Yes|YES|no|No|NO|on|On|ON|off|Off|OFF
 private const val yamlDecimal = "(?:0|[1-9][0-9]*+)"
 private val yamlIntegerLiteral = Regex("[+-]?$yamlDecimal")
 private val yamlGroupedInteger = Regex("""[+-]?[1-9](?:_?[0-9])*+""")
-// PyYAML needs both a decimal point and an explicit exponent sign to resolve a float.
-private val yamlExponent = Regex("""(?:[+-]?$yamlDecimal[eE][+-]?|[+-]?$yamlDecimal\.[0-9]*+[eE]|\.[0-9]++[eE])[0-9]++""")
+private val yamlExponent = Regex("""[+-]?(?:$yamlDecimal(?:\.[0-9]*+)?|\.[0-9]++)[eE][+-]?[0-9]++""")
 private val yamlHexLiteral = Regex("0x[0-9a-fA-F]++")
 private val yamlFloatLiteral = Regex("""(?:[+-]?$yamlDecimal\.[0-9]*+|\.[0-9]++)(?:[eE][+-][0-9]++)?""")
 private const val yamlDateDigits = "[0-9]{4}-[0-9]{2}-[0-9]{2}"
 private val yamlDateLiteral = Regex(yamlDateDigits)
 private const val yamlDateClock = """$yamlDateDigits[Tt ](?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]++)?"""
 private const val yamlOffsetHour = """[+-](?:[01][0-9]|2[0-3])"""
-private val yamlDateTimeLiteral = Regex("""$yamlDateClock(?:Z|${yamlOffsetHour}:[0-5][0-9])?""")
-private val yamlSpacedOffset = Regex("""$yamlDateClock +${yamlOffsetHour}:[0-5][0-9]""")
+// npm's YAML 1.1 timestamp loader treats a nonzero offset below 30 minutes as hours.
+private const val yamlPortableOffset = """[+-](?:00:(?:00|[3-5][0-9])|(?:0[1-9]|1[0-9]|2[0-3]):[0-5][0-9])"""
+private val yamlDateTimeLiteral = Regex("""$yamlDateClock(?:Z|$yamlPortableOffset)?""")
+private val yamlSpacedOffset = Regex("""$yamlDateClock +(?:Z|$yamlPortableOffset)""")
 private val yamlCompactOffset = Regex("""$yamlDateClock +${yamlOffsetHour}[0-5][0-9]""")
 private val yamlExactIntegerRange = -9_007_199_254_740_991L..9_007_199_254_740_991L // Also exact in JS loaders.
 
@@ -764,10 +765,11 @@ private fun yamlLiteralType(value: String): YamlLiteral? = when {
     yamlHexLiteral.matches(value) && fitsYamlInteger(value.substring(2), 16) -> YamlLiteral.CORE_INTEGER
     '_' in value && yamlGroupedInteger.matches(value) && fitsYamlInteger(value.replace("_", "")) ->
         YamlLiteral.GROUPED_INTEGER
-    yamlExponent.matches(value) && finiteFloatFits(value) ->
-        if (value.startsWith('+') || value.startsWith('.')) YamlLiteral.CORE_EXPONENT else YamlLiteral.EXPONENT
+    // Test PyYAML's narrower float spelling before exponents that it resolves as strings.
     yamlFloatLiteral.matches(value) && finiteFloatFits(value) ->
         if (value.startsWith('+') || value.startsWith('.')) YamlLiteral.CORE_FLOAT else YamlLiteral.FLOAT
+    yamlExponent.matches(value) && finiteFloatFits(value) ->
+        if (value.startsWith('+') || value.startsWith('.')) YamlLiteral.CORE_EXPONENT else YamlLiteral.EXPONENT
     yamlSpecialFloat.matches(value) -> when (value) {
         ".inf", "-.inf", ".nan" -> YamlLiteral.FLOAT
         else -> YamlLiteral.CORE_FLOAT
