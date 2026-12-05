@@ -107,6 +107,26 @@ class HostKeyStoreTest {
         assertEquals(HostKeyStore.Verdict.Changed(c), reopened.verdict(a))
     }
 
+    @Test fun successfulPinRetiresOnlyItsOwnChallenge() {
+        val keys = store()
+        val other = a.copy(port = 2222)
+        assertFalse(keys.accept(a))
+        val first = requireNotNull(keys.challenge(a))
+        assertFalse(keys.accept(other))
+        val pending = requireNotNull(keys.challenge(other))
+
+        assertEquals(PINNED, keys.pin(first))
+        assertNull(keys.challenge(a))
+        assertEquals(STALE, keys.pin(first))
+        assertEquals(pending, keys.challenge(other))
+
+        assertFalse(keys.accept(b))
+        val replacement = requireNotNull(keys.challenge(b))
+        assertEquals(PINNED, keys.pin(replacement))
+        assertNull(keys.challenge(b))
+        assertEquals(PINNED, keys.pin(pending))
+    }
+
     @Test fun failedEncodingKeepsThePreviousPin() {
         val keys = store()
         keys.trustForTest(a)
@@ -125,6 +145,30 @@ class HostKeyStoreTest {
         val shown = s.challenge(a)!!; assertEquals(HostKeyStore.Verdict.Changed(null), shown.previous)
         assertEquals(STALE, s.pin(shown.copy(previous = unknown))); assertEquals(PINNED, s.pin(shown)); assertTrue(s.accept(a))
     }
+    @Test fun unreadableChangeRecordsSurviveAnotherHostMismatch() {
+        val keys = store()
+        val other = a.copy(host = "other.example.invalid")
+        val changedOther = other.copy(fingerprint = c.fingerprint)
+        keys.trustForTest(a)
+        keys.trustForTest(other)
+        assertFalse(keys.accept(changedOther))
+        val history = File(tmp.root, "host-key-changes.json")
+        val original = history.readBytes()
+        val incomplete = original.copyOf(original.size - 1)
+        history.writeBytes(incomplete)
+
+        assertFalse(keys.accept(b))
+        assertEquals(HostKeyStore.Mismatch(a, b), keys.mismatch(a.host, a.port))
+        assertTrue(incomplete.contentEquals(history.readBytes()))
+        assertEquals(HostKeyStore.Verdict.Trusted, store().verdict(a))
+
+        history.writeBytes(original)
+        assertFalse(keys.accept(b))
+        val reopened = store()
+        assertEquals(HostKeyStore.Mismatch(a, b), reopened.mismatch(a.host, a.port))
+        assertEquals(HostKeyStore.Mismatch(other, changedOther), reopened.mismatch(other.host, other.port))
+    }
+
     @Test fun failedChangeRecordStillReportsTheChange() {
         assumeFalse(System.getProperty("user.name") == "root")
         val s = store(); s.trustForTest(a); tmp.root.setWritable(false)
