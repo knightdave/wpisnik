@@ -19,6 +19,59 @@ class PostFileTest {
     private fun new(title: String, draft: Boolean, tags: List<String> = listOf("bridge"), description: String = title, language: String? = "en", body: String = "Body.\n") =
         PostFile.NewPost(title, description, tags, language, draft, time, body)
 
+    @Test fun filenamePatternsLeaveTheSelectedFolderLiteral() {
+        val dir = "content/{slug}"
+        val folder = learn(FixtureTree.of("hugo.toml" to "",
+            "$dir/old/index.md" to "---\ntitle: Old\ndate: 2026-01-02\n---\n")).folder(dir)
+        assertTrue(folder.detected && folder.bundle)
+        assertEquals("$dir/my-news/index.md", PostFile.render(folder, new("My News", false)).path)
+    }
+
+    @Test fun learnedTomlTableIsKeptWithoutWritingAnArrayAtTheSameKey() {
+        val files = (1..3).map { day -> "p$day.md" to
+            "+++\ntitle = 'Sample'\ndate = 2026-03-0$day\n[tags]\ngroup = 'notes'\n+++\n" }
+        val folder = learn(FixtureTree.of(*files.toTypedArray())).folder("")
+        val rendered = PostFile.render(folder, new("News", false)).text
+        val parsed = requireNotNull(FrontMatter.parse(rendered)).frontMatter
+        assertEquals("notes", parsed.scalar("tags.group"))
+        assertEquals(null, parsed.list("tags"))
+        val conflict = folder.copy(template = folder.template + Field("tags", "tags", "inline plain"))
+        assertThrows(IllegalArgumentException::class.java) { PostFile.render(conflict, new("News", false)) }
+    }
+
+    @Test fun languageTagsSurviveLearningFromRenderedPosts() {
+        val seed = FixtureTree.of("astro.config.mjs" to "", "src/content/blog/seed.md" to
+            "---\ntitle: Old\npubDate: 2026-01-02\nlanguage: en\ntags: [en]\n---\n")
+        val folder = learn(seed).folder("src/content/blog")
+        assertTrue(folder.languageAsTag)
+        val updates = listOf("First", "Second").map { title ->
+            PostFile.render(folder, new(title, false, tags = listOf("EN")))
+        }
+        val learned = learn(FixtureTree(seed.files + updates.associate { it.path to it.text.toByteArray() })).folder(folder.path)
+        assertTrue(learned.languageAsTag)
+        val next = PostFile.render(learned, new("Third", false, tags = emptyList()))
+        assertEquals(listOf("en"), requireNotNull(FrontMatter.parse(next.text)).frontMatter.list("tags"))
+    }
+
+    @Test fun invalidUserTextIsRejectedEvenWhenItsFieldIsAbsent() {
+        val folder = learn(FixtureTree.of("a.md" to "---\ntitle: Old\ndate: 2026-01-02\n---\n")).folder("")
+        val post = new("News", false)
+        for (invalid in listOf(post.copy(description = "\uD800"), post.copy(tags = listOf("\uDC00")), post.copy(language = "\uD800"))) {
+            assertThrows(IllegalArgumentException::class.java) { PostFile.render(folder, invalid) }
+        }
+    }
+
+    @Test fun nativeTomlDatesRequireARepresentableYear() {
+        val folder = learn(FixtureTree.of("p.md" to "+++\ntitle = 'Old'\ndate = 2026-04-03\n+++\n")).folder("")
+        for (year in listOf(-1, 10000)) {
+            assertThrows(IllegalArgumentException::class.java) {
+                PostFile.render(folder, new("News", false).copy(time = time.withYear(year)))
+            }
+        }
+        val supported = PostFile.render(folder, new("News", false).copy(time = time.withYear(9999))).text
+        assertEquals("plain", requireNotNull(FrontMatter.parse(supported)).frontMatter.style("date"))
+    }
+
     @Test fun learnedTomlDateFormatsRoundTripThroughTheWriter() {
         val samples = listOf(
             listOf("'1 January 2026'", "'1 December 2025'") to "2 December 2026",
