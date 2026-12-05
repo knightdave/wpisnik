@@ -1,6 +1,7 @@
 package pl.rycerz.wpisnik.ui
 
 import android.os.Looper
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -161,13 +162,14 @@ class AppNavTest {
     }
 
     @Test fun aSetupFoldersEntryCarriesItsOwnReady() {
-        val secondReady = ready.copy(generation = "fedcba9876543210")
+        val firstReady = ready.copy(counts = mapOf(ready.profile.defaultFolder to 1))
+        val secondReady = ready.copy(generation = "fedcba9876543210", counts = mapOf(ready.profile.defaultFolder to 2))
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             awaitRoute("AddSite")
             lateinit var firstOwner: ViewModelStoreOwner
             scenario.onActivity { activity ->
                 val nav = ViewModelProvider(activity)[NavHolder::class.java].nav!!
-                nav.go(Route.Folders(ready))
+                nav.go(Route.Folders(firstReady))
                 firstOwner = nav.topOwner
             }
             rule.onNodeWithTag("route-Folders").assertExists()
@@ -176,19 +178,20 @@ class AppNavTest {
             scenario.onActivity { activity ->
                 val nav = ViewModelProvider(activity)[NavHolder::class.java].nav!!
                 assertSame(firstOwner, nav.topOwner)
-                assertSame(ready, (nav.top as Route.Folders).ready)
+                assertSame(firstReady, (nav.top as Route.Folders).ready)
                 nav.go(Route.Folders(secondReady))
                 assertNotSame(firstOwner, nav.topOwner)
                 assertSame(secondReady, (nav.top as Route.Folders).ready)
             }
-            rule.onNodeWithTag("route-Folders").assertExists()
+            rule.waitUntil(10_000) { rule.onAllNodesWithText("${ready.profile.defaultFolder}, 2 posts").fetchSemanticsNodes().isNotEmpty() }
             pressBack()
             scenario.onActivity { activity ->
                 val nav = ViewModelProvider(activity)[NavHolder::class.java].nav!!
-                assertSame(ready, (nav.top as Route.Folders).ready)
+                assertSame(firstReady, (nav.top as Route.Folders).ready)
             }
+            rule.waitUntil(10_000) { rule.onAllNodesWithText("${ready.profile.defaultFolder}, 1 post").fetchSemanticsNodes().isNotEmpty() }
             pressBack()
-            rule.onNodeWithTag("route-AddSite").assertExists()
+            awaitRoute("AddSite")
         }
     }
 

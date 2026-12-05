@@ -1,0 +1,148 @@
+package pl.rycerz.wpisnik.ui.setup
+
+import androidx.lifecycle.ViewModel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import pl.rycerz.wpisnik.core.git.Publisher
+import pl.rycerz.wpisnik.core.git.TreeEntry
+import pl.rycerz.wpisnik.core.post.PostFile
+import pl.rycerz.wpisnik.core.site.Folder
+import pl.rycerz.wpisnik.core.site.MediaRule
+import pl.rycerz.wpisnik.core.site.PostFiles
+import pl.rycerz.wpisnik.core.site.SiteProfile
+import pl.rycerz.wpisnik.core.site.mediaUrlPrefix
+import pl.rycerz.wpisnik.core.site.valid
+import pl.rycerz.wpisnik.data.Site
+
+data class FoldersState(
+    val profile: SiteProfile,
+    val counts: Map<String, Int>,
+    val previewPath: String,
+    val previewLines: String, // Front matter of the sample post without its delimiter lines.
+    val previewNote: String?, // Set when the default folder has no posts yet.
+    val noneFound: Boolean, // No folder in profile.folders is detected.
+    val canFinish: Boolean, // profile.media.valid()
+)
+
+/**
+ * The edits of "Where posts go". [save] writes the edited site; it may block, so call [done] off the main thread.
+ * [note] makes the preview note from a generator id, in the user's language.
+ */
+class FoldersViewModel(
+    start: Site,
+    counts: Map<String, Int>,
+    private val sample: (Folder) -> PostFile.NewPost,
+    private val note: (generator: String) -> String,
+    private val save: (Site) -> Boolean,
+) : ViewModel() {
+    constructor(start: Site, counts: Map<String, Int>, sample: (Folder) -> PostFile.NewPost, save: (Site) -> Boolean) :
+        this(start, counts, sample, ::englishPreviewNote, save)
+
+    private val site = start
+    private val counts = counts.toMap()
+    private val mutableState = MutableStateFlow(stateOf(start.profile))
+    val state: StateFlow<FoldersState> = mutableState.asStateFlow()
+
+    /** Also marks the folder listed. */
+    fun setDefault(path: String) = edit { profile ->
+        if (profile.folders.none { it.path == path }) null
+        else profile.copy(defaultFolder = path, folders = profile.folders.map { if (it.path == path) it.copy(listed = true) else it })
+    }
+
+    /** A folder in the repository; its public address follows it. Kept even when invalid: [FoldersState.canFinish] says. */
+    fun setMedia(folder: String) = edit { profile ->
+        val trimmed = folder.trim()
+        val naming = profile.media.naming.takeUnless { it == BESIDE_POST } ?: "slug-n"
+        profile.copy(media = MediaRule(trimmed, mediaUrlPrefix(trimmed), naming))
+    }
+
+    /** The public address of the media folder, edited by hand. Kept even when invalid. */
+    fun setMediaPrefix(prefix: String) = edit { profile ->
+        if (profile.media.naming == BESIDE_POST) null else profile.copy(media = profile.media.copy(urlPrefix = prefix.trim()))
+    }
+
+    /** The default folder cannot be unticked. */
+    fun setListed(path: String, listed: Boolean) = edit { profile ->
+        if (path == profile.defaultFolder || profile.folders.none { it.path == path }) null
+        else profile.copy(folders = profile.folders.map { if (it.path == path) it.copy(listed = listed) else it })
+    }
+
+    /** False without saving while the screen cannot finish; else whether [save] wrote the site with the edited profile. */
+    fun done(): Boolean {
+        val current = mutableState.value
+        if (!current.canFinish) return false
+        return save(site.copy(profile = current.profile))
+    }
+
+    // Edits come from the main thread; done() may read the state from a worker.
+    private fun edit(change: (SiteProfile) -> SiteProfile?) {
+        val changed = change(mutableState.value.profile) ?: return
+        mutableState.value = stateOf(changed)
+    }
+
+    private fun stateOf(profile: SiteProfile): FoldersState {
+        val folder = profile.folders.firstOrNull { it.path == profile.defaultFolder }
+        val rendered = folder?.let { previewOf(it) }
+        return FoldersState(
+            profile = profile,
+            counts = counts,
+            previewPath = rendered?.path ?: PostFiles.prefix(profile.defaultFolder),
+            previewLines = rendered?.let { frontMatterLines(it.text).joinToString("\n") }.orEmpty(),
+            previewNote = if (counts[profile.defaultFolder] == 0) note(profile.generator) else null,
+            noneFound = profile.folders.none { it.detected },
+            canFinish = profile.media.valid(),
+        )
+    }
+
+    private fun previewOf(folder: Folder): PostFile.Rendered? = try {
+        // The preview always shows a public post.
+        PostFile.render(folder, sample(folder).copy(draft = false))
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+}
+
+const val BESIDE_POST = "beside-post"
+
+/** The front matter lines of a rendered post, without its delimiter lines. */
+internal fun frontMatterLines(text: String): List<String> {
+    val lines = text.lines()
+    val delimiter = lines.firstOrNull() ?: return emptyList()
+    val end = lines.drop(1).indexOf(delimiter)
+    return if (end < 0) emptyList() else lines.subList(1, end + 1)
+}
+
+/** The generator's display name. */
+fun generatorName(generator: String): String? = when (generator) {
+    "astro" -> "Astro"
+    "hugo" -> "Hugo"
+    "jekyll" -> "Jekyll"
+    "zola" -> "Zola"
+    else -> null
+}
+
+private fun englishPreviewNote(generator: String): String =
+    "No posts in this folder yet. The preview uses the ${generatorName(generator) ?: "Plain Markdown"} defaults."
+
+/** What "Where posts go" needs from the local repository: post counts per folder and the photo folder choices. */
+data class FolderScan(val counts: Map<String, Int>, val mediaDirs: List<String>)
+
+/**
+ * Reads the synced tree of [publisher], the local repository only. Overlapping folders each count their own files.
+ * Blocking: call on a worker thread.
+ */
+fun scanFolders(publisher: Publisher, profile: SiteProfile): FolderScan = FolderScan(
+    counts = profile.folders.associate { it.path to PostFiles.of(publisher.list(PostFiles.prefix(it.path)), it.path).size },
+    mediaDirs = mediaDirs(publisher.list("")),
+)
+
+/** Every directory directly under public/ or static/ that appears in the tree. */
+internal fun mediaDirs(entries: List<TreeEntry>): List<String> = entries.asSequence().mapNotNull { entry ->
+    val parts = entry.path.split('/', limit = 3)
+    if (parts.size == 3 && (parts[0] == "public" || parts[0] == "static") && parts[1].isNotEmpty()) "${parts[0]}/${parts[1]}" else null
+}.distinct().sorted().toList()
+
+/** The photo folder choices: the profile's own media folder and the tree's directories under public/ and static/, sorted. */
+fun mediaChoices(media: MediaRule, mediaDirs: List<String>): List<String> =
+    (mediaDirs + media.folder).filter { it.isNotEmpty() }.distinct().sorted()
