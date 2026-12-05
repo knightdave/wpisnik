@@ -795,6 +795,12 @@ private fun yamlLiteralType(value: String): YamlLiteral? = when {
     else -> null
 }
 
+/** True for a formatted ISO date or timestamp that YAML 1.1 loaders can read without changing it. */
+internal fun portableYamlDate(value: String): Boolean = when (yamlLiteralType(value)) {
+    YamlLiteral.DATE, YamlLiteral.TIMESTAMP -> true
+    else -> false
+}
+
 private fun validYamlCalendarDate(value: String): Boolean = try {
     LocalDate.parse(value).year >= 100 // JS YAML 1.1 loaders map years 0000..0099 into the 1900s.
 } catch (_: DateTimeException) {

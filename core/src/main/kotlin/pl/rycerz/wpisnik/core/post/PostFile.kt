@@ -99,6 +99,12 @@ object PostFile {
     private fun scalarQuote(field: Field, kind: Kind, value: String, toml: Boolean): Char? {
         val style = field.style.substringBefore(' ')
         if (style != "plain") return quote(style)
+        if (!toml && kind == Kind.DATE) {
+            val format = field.style.substringAfter(' ')
+            if (format == "date" || format.startsWith("iso-")) {
+                require(portableYamlDate(value)) { "Date cannot be represented as a native YAML timestamp" }
+            }
+        }
         return when {
             // These kinds explicitly carry literals, not user-supplied strings.
             kind == Kind.DATE || kind == Kind.CONSTANT || kind == Kind.DRAFT -> null
