@@ -31,8 +31,6 @@ import org.eclipse.jgit.util.FS
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
-import java.net.URI
-import java.net.URISyntaxException
 import java.nio.file.FileVisitResult
 import java.nio.file.Files
 import java.nio.file.Path
@@ -56,12 +54,13 @@ private fun trackingRef(branch: String) = "refs/remotes/$ORIGIN/$branch"
 
 internal class JGitPublisher(
     dir: File,
-    private val remote: RemoteSpec,
+    requestedRemote: RemoteSpec,
     private val trust: HostKeyTrust,
     private val replaceShallow: (Path, Path) -> Unit = { source, target ->
         Files.move(source, target, ATOMIC_MOVE, REPLACE_EXISTING)
     },
 ) : Publisher {
+    private val remote = requestedRemote.copy(url = requestedRemote.url.trim())
     private val uri = checkedRemote(remote)
     private val home = File(dir, "home")
     private val repo: Repository
@@ -503,25 +502,13 @@ private val WRITE_DENIALS = listOf(
 
 private fun checkedRemote(remote: RemoteSpec): URIish {
     IsolatedSystemReader.install()
+    val uri = requireNotNull(parseTransportAddress(remote.url, allowHttp = true)) { "invalid remote URL" }
+    if (uri.scheme == "http" || uri.scheme == "https") {
+        require(remote.auth is Auth.Password) { "HTTP(S) requires a password" }
+    } else {
+        require(remote.auth is Auth.SshKey) { "SSH requires a key" }
+    }
     require(remote.branch == null || Repository.isValidRefName(HEADS + remote.branch)) { "invalid explicit branch" }
-    val ssh = remote.url.startsWith("ssh://")
-    if (ssh) require(remote.auth is Auth.SshKey) { "SSH requires a key" }
-    else {
-        require((remote.url.startsWith("http://") || remote.url.startsWith("https://")) && remote.auth is Auth.Password) {
-            "HTTP(S) requires a password; other schemes are not supported"
-        }
-        val parsed = try { URI(remote.url) } catch (_: URISyntaxException) {
-            throw IllegalArgumentException("invalid HTTP(S) URL")
-        }
-        require(parsed.host != null && parsed.rawUserInfo == null && parsed.rawQuery == null && parsed.rawFragment == null) {
-            "HTTP(S) URL must identify a host without credentials, query or fragment"
-        }
-    }
-    val uri = try { URIish(remote.url) } catch (_: URISyntaxException) {
-        throw IllegalArgumentException("invalid remote URL")
-    }
-    require(uri.pass == null && (ssh || uri.user == null)) { "credentials are not allowed in the remote URL" }
-    require(uri.host != null) { "missing remote host" }
     return uri
 }
 
