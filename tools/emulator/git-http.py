@@ -220,6 +220,7 @@ def main(root, port, user, password_file, tls, home):
             # Each worker handles its own handshake; one idle connection cannot
             # block accept() for all other clients.
             server.socket = ctx.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
+            log.write('READY HTTPS\n')
             server.serve_forever()
 
 

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import datetime
 import hashlib
 import json
 import os
@@ -69,8 +70,10 @@ assert len(args) >= 3 and args[:2] == ['-s', serial], args
 args = args[2:]
 app = 'pl.rycerz.wpisnik.devicetest'
 probe = 'pl.rycerz.wpisnik.gateprobe'
+site_app = 'pl.rycerz.wpisnik'
+instr = app + '.test'
 other = 'org.example.foreign'
-uids = {app: '10123', probe: '10124' if not (dev / 'same-uid').exists() else '10123'}
+uids = {app: '10123', probe: '10124' if not (dev / 'same-uid').exists() else '10123', site_app: '10125'}
 
 def read(name, default=''):
     p = dev / name
@@ -155,7 +158,7 @@ def logcat_write(text, pid=None):
             if (pid is None or pid == record_pid) and priorities.index(priority) >= priorities.index(filters.get(tag.strip(), filters['*'])):
                 print(line)
 
-if args[0] == 'reverse' and serial == 'PX1':
+if args[0] == 'reverse' and (serial == 'PX1' or exists('scenario-fixture')):
     if args == ['reverse', '--list']:
         if exists('reverse-list-fail'):
             offline()
@@ -175,14 +178,17 @@ if args[0] == 'reverse' and serial == 'PX1':
         if exists('reverse-remove-fail'):
             sys.exit('synthetic remove refused')
         assert exists('reverse-' + args[2]), args
-        remove('reverse-' + args[2])
+        if not (exists('reverse-stays') and args[2] == read('scenario-ssh')):
+            remove('reverse-' + args[2])
     else:
         sys.exit('unrecognised fake reverse operation')
 elif args[0] == 'install':
-    assert len(args) == 3 and args[1] == '-t', args
-    apk = Path(args[2])
+    apk = Path(args[-1])
+    options = ['--no-incremental', '-t'] if apk.name == 'app-scenario.apk' else ['-t']
+    assert args[1:-1] == options, args
     package = {'devicetest-debug.apk': app, 'devicetest-release.apk': app,
-               'gateprobe-debug.apk': probe}[apk.name]
+               'gateprobe-debug.apk': probe, 'app-scenario.apk': site_app,
+               'devicetest-debug-androidTest.apk': instr}[apk.name]
     if exists('install-fail'):
         sys.exit('Failure [synthetic]')
     put(package, '0\n')
@@ -211,7 +217,17 @@ elif args[0] == 'logcat':
     if 'ANDROID_LOG_TAGS' in os.environ:
         put('inherited-log-tags')
     assert '-c' not in args
-    if '-b' in args:
+    if exists('scenario-fixture'):
+        assert args[1:5] == ['-d', '-v', 'threadtime', '-T'], args
+        assert args[6:] in ([], [f'--uid={uids[site_app]},{uids[app]}']), args
+        if args[6:] and exists('refuse-scenario-uid'):
+            sys.exit('logcat: synthetic UID filter refusal')
+        assert exists('stopped'), args
+        for line in read('scenario-buffer').splitlines():
+            stamp = datetime.datetime.strptime('1970-' + line[:18], '%Y-%m-%d %H:%M:%S.%f')
+            if (stamp - datetime.datetime(1970, 1, 1)).total_seconds() >= float(args[5]):
+                print(line)
+    elif '-b' in args:
         crash_dump()
     elif '-d' in args:
         if exists('offline-dump') or ('-s' in args and exists('offline-tag-dump')):
@@ -256,7 +272,12 @@ elif args[0] == 'shell':
     assert len(args) == 2, args
     cmd = args[1]
     tokens = shlex.split(cmd)
-    if cmd == "date +'%m-%d %H:%M:%S.000'":
+    if cmd == 'e=$(date +%s); while [ "$(date +%s)" = "$e" ]; do sleep 0.1; done; echo $e':
+        assert exists('scenario-fixture'), args
+        tick = int(read('scenario-tick', '0')) + 1
+        put('scenario-tick', str(tick))
+        print(1190 + 10 * tick)
+    elif cmd == "date +'%m-%d %H:%M:%S.000'":
         remove('active')
         remove('stopped')
         print('12-03 14:15:16.000')
@@ -341,10 +362,14 @@ elif args[0] == 'shell':
         package = match[1]
         if not exists(package):
             sys.exit(1)
-        sha = '0' * 64 if exists('wrong-sha') else read(f'hash-{package}')
+        bad_hash = exists('wrong-sha') or (package == app and exists('wrong-scenario-tester-sha'))
+        sha = '0' * 64 if bad_hash else read(f'hash-{package}')
         print(f'{sha}  {base(package)}')
         if serial == 'emulator-5554':
-            name = 'probe' if package == probe else read('installed-build')
+            if exists('scenario-fixture'):
+                name = {site_app: 'app', app: 'devicetest', instr: 'instr'}[package]
+            else:
+                name = 'probe' if package == probe else read('installed-build')
             append(root / 'installed.calls', f'INSTALLED_{name}={sha}')
     elif tokens[:2] == ['pm', 'path']:
         if exists(tokens[2]):
@@ -383,7 +408,7 @@ elif args[0] == 'shell':
         else:
             event('pidof-empty', app)
             print('pidof-exit=1')
-    elif tokens == ['am', 'force-stop', app]:
+    elif tokens[:2] == ['am', 'force-stop'] and tokens[2:] in ([app], [site_app]):
         put('stopped')
     elif tokens[:4] == ['am', 'start', '-W', '-n']:
         assert tokens[4] in (f'{app}/.CheckActivity', f'{probe}/.ProbeActivity'), tokens[:5]
@@ -400,6 +425,25 @@ elif args[0] == 'shell':
         if exists('launch-exit-error'):
             offline()
         print('Status: ' + read('launch-status', 'ok'))
+    elif tokens[:2] == ['am', 'instrument']:
+        assert exists('scenario-fixture'), args
+        phase = ['key', 'read', 'offline'][int(read('scenario-tick')) - 1]
+        nonce = tokens[9]
+        assert re.fullmatch(rf'[0-9]{{8}}-[0-9]{{6}}-[0-9a-f]{{4}}-scenario-{phase}', nonce), nonce
+        address = tokens[12]
+        match = re.fullmatch(r'ssh://fixture@127[.]0[.]0[.]1:(18[0-9]{3})/(.*)/servers/srv/site[.]git', address)
+        assert match and tokens == [
+            'am', 'instrument', '-w', '-r',
+            '-e', 'class', app + '.SetupAndReadScenario#' + phase,
+            '-e', 'nonce', nonce, '-e', 'address', address, '-e', 'hostFp', 'SHA256:dGVzdA==',
+            '-e', 'posts', '12', instr + '/androidx.test.runner.AndroidJUnitRunner',
+        ], tokens
+        put('scenario-ssh', 'tcp:' + match[1])
+        mappings = list(dev.glob('reverse-tcp:*'))
+        assert len(mappings) == (0 if phase == 'offline' else 2), mappings
+        remove('stopped')
+        put('scenario-buffer', read('scenario-buffer') + read(f'{phase}.log').replace('synthetic-nonce', nonce))
+        print(read(f'{phase}.instrument'), end='')
     elif tokens[:6] == ['cmd', 'package', 'compile', '-m', 'speed', '-f']:
         assert len(tokens) == 7 and exists(tokens[6]), tokens
         print('Success')

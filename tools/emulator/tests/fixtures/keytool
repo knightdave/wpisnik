@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# shellcheck source=/dev/null
+source "$GATE_TEST_ROOT/fake-lib.sh"
+write_fake_helpers keytool "$@"
+while [[ $# -gt 1 && $1 != -keystore ]]; do shift; done
+[[ $1 == -keystore ]]
+printf 'synthetic key store\n' >"$2"

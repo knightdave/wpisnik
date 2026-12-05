@@ -54,31 +54,6 @@ expect_result timeout-text 2 'HARNESS_ERROR dadb-timeout' dadb --timeout x shell
 expect_result timeout-missing 2 'HARNESS_ERROR dadb-timeout' dadb --timeout
 cmp -s -- /dev/null "$t/adb.calls" || fail_case invalid-adb-call
 
-export REAL_TIMEOUT
-REAL_TIMEOUT=$(type -P timeout)
-mkdir "$t/timeout-bin"
-cat >"$t/timeout-bin/timeout" <<'FAKE_TIMEOUT'
-#!/usr/bin/env python3
-import os
-import sys
-
-# The live log reader and phase launch can record calls concurrently.
-record = '\n'.join([*sys.argv[1:], '---', '']).encode()
-with open(os.path.join(os.environ['GATE_TEST_ROOT'], 'timeout.calls'), 'ab', buffering=0) as calls:
-    if calls.write(record) != len(record):
-        sys.exit('incomplete timeout call record')
-# Simulate a descheduled owner receiving an already completed pidof reply.
-device = os.path.join(os.environ['GATE_TEST_ROOT'], 'device')
-if ('pidof' in sys.argv[-1] and os.path.exists(os.path.join(device, 'pid-query-result'))
-        and not os.path.exists(os.path.join(device, 'stopped'))):
-    import subprocess
-    import time
-    status = subprocess.run([os.environ['REAL_TIMEOUT'], *sys.argv[1:]], check=False).returncode
-    time.sleep(4)
-    sys.exit(status)
-os.execv(os.environ['REAL_TIMEOUT'], ['timeout', *sys.argv[1:]])
-FAKE_TIMEOUT
-chmod +x "$t/timeout-bin/timeout"
 # Use the timeout stand-in only when a check inspects its argument records.
 for bound in default 600 default; do
     if [[ $bound == default ]]; then

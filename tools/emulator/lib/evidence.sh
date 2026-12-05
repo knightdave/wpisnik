@@ -389,21 +389,36 @@ bundle_ok() (
     done
 
     for step in "${steps[@]}"; do
-        case $step in release-*) required+=(release-mapping.txt) ;; esac
-        if [[ $step =~ ^(.+)-(keygen|run)[0-9]+$ ]]; then
+        phase_count=''
+        case $step in
+            release-*) required+=(release-mapping.txt) ;;
+            scenario-install)
+                if [[ ${count[BYTES_app]:-0} != 1 || ! ${field[BYTES_app]-} =~ ^[1-9][0-9]*$ ]]; then
+                    _gate_bundle_bad 5 'BYTES_app must be a single positive byte count'
+                    return
+                fi ;;
+            scenario-key) phase_count=4 ;;
+            scenario-read) phase_count=6 ;;
+            scenario-offline) phase_count=2 ;;
+        esac
+        if [[ -n $phase_count ]]; then
+            required+=("$img-$step.full.txt" "$img-$step.instrument.txt")
+        elif [[ $step =~ ^(.+)-(keygen|run)[0-9]+$ ]]; then
             required+=(status.txt)
             phase_count=17
             if [[ ${BASH_REMATCH[2]} == keygen ]]; then phase_count=1; fi
-            file=$img-$step.txt
-            if ! _gate_bundle_record "$dir/$file" WpisnikCheck 'done' "WPISNIK-DONE $phase_count/$phase_count" 2>/dev/null; then
-                _gate_bundle_bad 5 "$file is missing or lacks exactly one expected DONE record"
-                return
-            fi
         elif [[ $step == *-protected ]]; then
             build=${step%-protected}
             file=$img-$build-probe.txt
             if ! _gate_bundle_record "$dir/$file" WpisnikProbe probe '' 2>/dev/null; then
                 _gate_bundle_bad 5 "$file is missing or lacks a probe denial record"
+                return
+            fi
+        fi
+        if [[ -n $phase_count ]]; then
+            file=$img-$step.txt
+            if ! _gate_bundle_record "$dir/$file" WpisnikCheck 'done' "WPISNIK-DONE $phase_count/$phase_count" 2>/dev/null; then
+                _gate_bundle_bad 5 "$file is missing or lacks exactly one expected DONE record"
                 return
             fi
         fi

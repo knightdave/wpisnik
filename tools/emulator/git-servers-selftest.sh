@@ -189,6 +189,7 @@ source "$s1/env"
 [[ $HTTP_USER == gate && $POSTS == 12 ]]
 listener "$s1" sshd "$ssh_port"
 listener "$s1" http "$http_port"
+wait_until grep -Fxq 'READY HTTPS' "$s1/http.log"
 [[ $(stat -c %a "$s1") == 700 ]]
 for f in "$s1/env" "$s1/http.pass" "$s1/pp_ed25519" "$s1/sshd/host_ed25519" "$s1/tls/server.key"; do
     [[ $(stat -c %a "$f") == 600 ]]

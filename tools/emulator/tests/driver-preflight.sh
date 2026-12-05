@@ -88,7 +88,7 @@ for fault in good duplicate; do
     printf '%s\n' :devicetest:assembleDebug :devicetest:assembleRelease :gateprobe:assembleDebug :app:assembleRelease --- |
         cmp -s -- - "$t/gradlew.calls" || fail_case driver-gradle-args
     printf '%s\n' "$rundir/src" "$rundir/home" "$t/sdk" | cmp -s -- - "$t/gradle-env.txt" || fail_case driver-gradle-env
-    printf '%s\n' "$rundir/src" develop .#emulator --command bash tools/emulator/run-device-gate.sh --remote "$run" newest "$commit" "$tree" |
+    printf '%s\n' "$rundir/src" develop .#emulator --command bash tools/emulator/run-device-gate.sh --remote "$run" newest "$commit" "$tree" gate |
         cmp -s -- - "$t/nix-stage.txt" || fail_case driver-archived-command
     [[ -f $evidence/newest-debug-extra\ line.txt ]] || fail_case evidence-path-with-space
     python3 - "$t" "$evidence" <<'PY_DRIVER' || fail_case driver-transcript
