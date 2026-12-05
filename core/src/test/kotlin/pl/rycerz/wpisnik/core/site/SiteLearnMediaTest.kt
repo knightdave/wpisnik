@@ -104,8 +104,12 @@ class SiteLearnMediaTest {
 
     @Test fun aLargeFolderFitsInABoundedHeapAndReadsEveryPostOnce() {
         val java = File(System.getProperty("java.home"), "bin/java")
-        val process = ProcessBuilder(java.path, "-Xmx64m", "-cp", System.getProperty("java.class.path"),
-            MediaSampleHeapCheck::class.java.name).redirectErrorStream(true).start()
+        val process = ProcessBuilder(
+            java.path, "-Xmx64m",
+            "-Duser.home=${System.getProperty("user.home")}",
+            "-Djava.io.tmpdir=${System.getProperty("java.io.tmpdir")}",
+            "-cp", System.getProperty("java.class.path"), MediaSampleHeapCheck::class.java.name,
+        ).redirectErrorStream(true).start()
         val output = process.inputStream.bufferedReader().use { it.readText() }
         assertEquals(output, 0, process.waitFor())
     }
@@ -219,6 +223,9 @@ class SiteLearnMediaTest {
 // Run in a child JVM so the heap bound is independent of the Gradle test worker.
 object MediaSampleHeapCheck {
     @JvmStatic fun main(args: Array<String>) {
+        val privateHome = File(System.getenv("HOME"))
+        check(File(System.getProperty("user.home")) == privateHome) { "Child JVM did not inherit the worker home" }
+        check(File(System.getProperty("java.io.tmpdir")) == File(privateHome.parentFile, "tmp")) { "Child JVM did not inherit the worker temp directory" }
         val count = 1200
         val directory = "src/content/blog/"
         val posts = (1..count).map { TreeEntry("${directory}${it.toString().padStart(4, '0')}.md", "", 0x81a4) }
