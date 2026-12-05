@@ -1,0 +1,150 @@
+package pl.rycerz.wpisnik.data
+
+import pl.rycerz.wpisnik.core.git.Auth
+import pl.rycerz.wpisnik.core.git.GitError
+import pl.rycerz.wpisnik.core.git.HostKeyOffer
+import pl.rycerz.wpisnik.core.git.HostKeyTrust
+import pl.rycerz.wpisnik.core.git.Publisher
+import pl.rycerz.wpisnik.core.git.Publishers
+import pl.rycerz.wpisnik.core.git.RemoteAddress
+import pl.rycerz.wpisnik.core.git.RemoteSpec
+import pl.rycerz.wpisnik.core.git.TreeEntry
+import pl.rycerz.wpisnik.core.site.PostFiles
+import pl.rycerz.wpisnik.core.site.SiteDetect
+import pl.rycerz.wpisnik.core.site.SiteLearn
+import pl.rycerz.wpisnik.core.site.SiteProfile
+import java.io.File
+import java.net.URI
+import kotlin.io.path.ExperimentalPathApi
+import kotlin.io.path.deleteRecursively
+
+sealed interface ConnectOutcome {
+    data class Ready(
+        val address: RemoteAddress,
+        val branch: String,
+        val profile: SiteProfile,
+        val counts: Map<String, Int>,
+        val mediaDirs: List<String>,
+        val generation: String,
+    ) : ConnectOutcome
+
+    data class TrustNeeded(val challenge: HostKeyStore.Challenge) : ConnectOutcome
+    data class KeyChanged(val challenge: HostKeyStore.Challenge) : ConnectOutcome {
+        val pinned: HostKeyOffer? get() = (challenge.previous as HostKeyStore.Verdict.Changed).pinned
+        val offered: HostKeyOffer get() = challenge.offered
+    }
+
+    data object KeyNotOnServer : ConnectOutcome
+    data object SignInRefused : ConnectOutcome
+    data object ReadOnly : ConnectOutcome
+    data object NoConnection : ConnectOutcome
+    data object NotFound : ConnectOutcome
+    data object NoFilter : ConnectOutcome
+    data class Redirected(val host: String?) : ConnectOutcome
+    data object Failed : ConnectOutcome
+}
+
+private val redirectHostPattern = Regex("[a-z0-9.-]{1,253}")
+
+/** A lower-cased DNS name or IPv4 address, never the redirect's user info, port, path or query. */
+internal fun redirectHost(target: String): String? =
+    runCatching { URI(target).host }.getOrNull()?.lowercase()?.takeIf(redirectHostPattern::matches)
+
+enum class SetupStage { CONNECTING, READING }
+
+open class SiteSetup(
+    private val sites: SiteStore,
+    private val hostKeys: HostKeyStore,
+    private val open: (File, RemoteSpec, HostKeyTrust) -> Publisher = Publishers::open,
+) {
+    /** Call off the main thread. The caller adopts a current [ConnectOutcome.Ready] by saving its generation. */
+    @OptIn(ExperimentalPathApi::class)
+    open fun connect(
+        address: RemoteAddress,
+        auth: Auth,
+        branch: String? = null,
+        stage: (SetupStage) -> Unit = {},
+    ): ConnectOutcome {
+        val trust = SetupTrust(hostKeys)
+        return try {
+            stage(SetupStage.CONNECTING)
+            val dir = sites.newGeneration()
+            var keepGeneration = false
+            try {
+                open(repoDir(dir), RemoteSpec(address.url, branch, auth), trust).use { publisher ->
+                    val check = publisher.check()
+                    when {
+                        !check.filterSupported -> ConnectOutcome.NoFilter
+                        !check.canPush -> ConnectOutcome.ReadOnly
+                        else -> {
+                            stage(SetupStage.READING)
+                            val entries = publisher.list("")
+                            val preset = SiteDetect.detect(entries.mapTo(mutableSetOf()) { it.path })
+                            val profile = SiteLearn.learn(preset, entries, publisher::read)
+                            val counts = profile.folders.associate { it.path to PostFiles.of(entries, it.path).size }
+                            ConnectOutcome.Ready(address, branch ?: check.headBranch, profile, counts, mediaDirs(entries), dir.name)
+                        }
+                    }
+                }.also { keepGeneration = it is ConnectOutcome.Ready }
+            } finally {
+                // Retain a ready cache only after the publisher has closed. Path deletion does not follow symlinks.
+                if (!keepGeneration) dir.toPath().deleteRecursively()
+            }
+        } catch (error: GitError) {
+            runCatching { outcomeFor(error, address.kind, trust) }.getOrDefault(ConnectOutcome.Failed)
+        } catch (_: Throwable) {
+            ConnectOutcome.Failed
+        }
+    }
+
+    private fun outcomeFor(error: GitError, kind: RemoteAddress.Kind, trust: SetupTrust): ConnectOutcome = when (error) {
+        is GitError.HostKeyRejected -> trust.rejectedKey(error.offer)
+        is GitError.AuthRefused -> when (kind) {
+            RemoteAddress.Kind.SSH -> ConnectOutcome.KeyNotOnServer
+            RemoteAddress.Kind.HTTPS -> ConnectOutcome.SignInRefused
+        }
+        is GitError.NoConnection -> ConnectOutcome.NoConnection
+        is GitError.NoSuchRepository -> ConnectOutcome.NotFound
+        is GitError.NoFilter -> ConnectOutcome.NoFilter
+        is GitError.Redirected -> ConnectOutcome.Redirected(redirectHost(error.target))
+        is GitError.NotLocal, is GitError.PushRefused, is GitError.Unexpected -> ConnectOutcome.Failed
+    }
+}
+
+/** Retain only the observation made through this connect attempt's callback. */
+private class SetupTrust(private val hostKeys: HostKeyStore) : HostKeyTrust {
+    private var rejected: HostKeyStore.Challenge? = null
+
+    override fun accept(offer: HostKeyOffer): Boolean = synchronized(hostKeys) {
+        val accepted = hostKeys.accept(offer)
+        rejected = if (accepted) null else hostKeys.challenge(offer)
+        accepted
+    }
+
+    fun rejectedKey(offer: HostKeyOffer): ConnectOutcome = synchronized(hostKeys) {
+        val challenge = rejected ?: return@synchronized ConnectOutcome.Failed
+        if (challenge.offered != offer || hostKeys.challenge(offer) != challenge ||
+            hostKeys.verdict(offer) != challenge.previous
+        ) return@synchronized ConnectOutcome.Failed
+        when (challenge.previous) {
+            HostKeyStore.Verdict.Unknown -> ConnectOutcome.TrustNeeded(challenge)
+            is HostKeyStore.Verdict.Changed -> ConnectOutcome.KeyChanged(challenge)
+            HostKeyStore.Verdict.Trusted -> ConnectOutcome.Failed
+        }
+    }
+}
+
+/** Reopen the cached repository with its requested branch, not the last resolved HEAD. */
+fun SiteStore.open(
+    site: Site,
+    auth: Auth,
+    trust: HostKeyTrust,
+    open: (File, RemoteSpec, HostKeyTrust) -> Publisher = Publishers::open,
+): Publisher = open(repoDir(generationDir(site)), RemoteSpec(site.address, site.branch, auth), trust)
+
+private fun repoDir(generation: File): File = File(generation, "repo")
+
+private fun mediaDirs(entries: List<TreeEntry>): List<String> = entries.asSequence().mapNotNull { entry ->
+    val parts = entry.path.split('/', limit = 3)
+    if (parts.size == 3 && (parts[0] == "public" || parts[0] == "static")) "${parts[0]}/${parts[1]}" else null
+}.distinct().sorted().toList()
