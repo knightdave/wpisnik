@@ -1,0 +1,242 @@
+package pl.rycerz.wpisnik.ui.home
+
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import androidx.lifecycle.ViewModelProvider
+import androidx.test.core.app.ActivityScenario
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.espresso.Espresso.pressBack
+import java.util.concurrent.atomic.AtomicInteger
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeFalse
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import pl.rycerz.wpisnik.MainActivity
+import pl.rycerz.wpisnik.TestWpisnikApp
+import pl.rycerz.wpisnik.core.git.Change
+import pl.rycerz.wpisnik.core.git.CheckResult
+import pl.rycerz.wpisnik.core.git.GitError
+import pl.rycerz.wpisnik.core.git.HostKeyOffer
+import pl.rycerz.wpisnik.core.git.HostKeyTrust
+import pl.rycerz.wpisnik.core.git.Identity
+import pl.rycerz.wpisnik.core.git.PublishResult
+import pl.rycerz.wpisnik.core.git.Publisher
+import pl.rycerz.wpisnik.core.git.Publishers
+import pl.rycerz.wpisnik.core.git.RemoteAddress
+import pl.rycerz.wpisnik.core.git.SyncProgress
+import pl.rycerz.wpisnik.core.git.SyncResult
+import pl.rycerz.wpisnik.core.git.TreeEntry
+import pl.rycerz.wpisnik.data.ConnectOutcome
+import pl.rycerz.wpisnik.data.HostKeyStore
+import pl.rycerz.wpisnik.data.Site
+import pl.rycerz.wpisnik.data.SiteSetup
+import pl.rycerz.wpisnik.ui.NavHolder
+import pl.rycerz.wpisnik.ui.NavState
+import pl.rycerz.wpisnik.ui.Route
+import pl.rycerz.wpisnik.ui.target
+import pl.rycerz.wpisnik.workedExample
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [37], application = TestWpisnikApp::class)
+class HomeRouteTest {
+    @get:Rule val rule = createEmptyComposeRule()
+    private val app get() = ApplicationProvider.getApplicationContext<TestWpisnikApp>()
+    private val address = "git@git.example.org:sample/blog.git"
+    private val offer = HostKeyOffer("git.example.org", 22, "ssh-ed25519", "SHA256:" + "A".repeat(43))
+
+    private class FakeSite(
+        private val files: Map<String, String>,
+        private val trust: HostKeyTrust,
+        private val offer: HostKeyOffer,
+    ) : Publisher {
+        private fun hello() {
+            if (!trust.accept(offer)) throw GitError.HostKeyRejected(offer)
+        }
+
+        override fun check(): CheckResult {
+            hello()
+            return CheckResult("main", listOf("main"), canPush = true, filterSupported = true)
+        }
+
+        override fun sync(allowFullTip: Boolean, progress: (SyncProgress) -> Unit): SyncResult {
+            hello()
+            return SyncResult("t", true)
+        }
+
+        override fun list(prefix: String) = files.filterKeys { it.startsWith(prefix) }.map { (path, text) ->
+            TreeEntry(path, Publishers.blobId(text.encodeToByteArray()), 0x81A4)
+        }
+
+        override fun read(path: String) = files[path]?.encodeToByteArray()
+        override fun fetch(paths: List<String>): Map<String, ByteArray> = error("unexpected call: fetch")
+        override fun publish(changes: List<Change>, author: Identity): PublishResult = error("unexpected call: publish")
+        override fun close() = Unit
+    }
+
+    private fun waitFor(matcher: SemanticsMatcher) = rule.waitUntil(10_000) {
+        rule.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty()
+    }
+
+    @Test fun fixFromHomeRecoversAMissingPinAndAFailedAdoptionKeepsTheSite() {
+        assumeFalse(System.getProperty("user.name") == "root")
+        val c = app.container
+        val posts = mapOf("src/content/post/a.md" to "---\ntitle: \"Rain over the harbour\"\npublishDate: 2026-11-02T10:00:00Z\n---\n\nGrey.\n")
+        app.publisherFactory = { FakeSite(posts, it.hostKeys, offer) }
+        app.setupFactory = { cc -> SiteSetup(cc.siteStore, cc.hostKeys) { _, _, trust -> FakeSite(posts, trust, offer) } }
+        assertTrue(c.siteStore.save(Site(address, null, workedExample, generation = c.siteStore.newGeneration().name)))
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitFor(hasText("Wpisnik does not know this server's key"))
+            rule.onNodeWithText("Rain over the harbour").assertExists()
+            val originalHome = scenario.nav().topOwner
+            rule.target("Fix").performClick()
+            waitFor(hasTestTag("route-Repair"))
+            waitFor(hasTestTag("public-key"))
+            rule.target("Connect").performClick()
+            waitFor(hasText("Trust this server?"))
+            rule.target("Trust").performClick()
+            waitFor(hasText("Rain over the harbour"))
+            assertEquals(HostKeyStore.Verdict.Trusted, c.hostKeys.verdict(offer))
+            rule.onNodeWithTag("home-problem").assertDoesNotExist()
+            val adopted = c.siteStore.load()!!.generation
+            assertNotSame(originalHome, scenario.nav().topOwner)
+
+            // This is the route opened by Settings' Sign-in and key item.
+            scenario.onActivity { ViewModelProvider(it)[NavHolder::class.java].nav!!.go(Route.Repair) }
+            waitFor(hasTestTag("public-key"))
+            assertTrue(c.siteDir.setWritable(false))
+            try {
+                rule.target("Connect").performClick()
+                waitFor(hasText("Something went wrong. Try again."))
+                rule.onNodeWithTag("route-Repair").assertExists()
+                assertEquals(adopted, c.siteStore.load()!!.generation)
+            } finally {
+                c.siteDir.setWritable(true)
+            }
+            rule.target("Back").performClick()
+            waitFor(hasTestTag("route-Home"))
+        }
+    }
+
+    private fun ActivityScenario<MainActivity>.nav(): NavState {
+        lateinit var result: NavState
+        onActivity { result = ViewModelProvider(it)[NavHolder::class.java].nav!! }
+        return result
+    }
+
+    @Test fun folderAdoptionStartsAFreshHomeWithLocalPostsWhileOffline() {
+        val c = app.container
+        val files = mapOf("src/content/post/a.md" to "---\ntitle: Harbour notes\n---\n\nRain.\n")
+        val ready = ConnectOutcome.Ready(
+            RemoteAddress.parse(address)!!, "main", workedExample, emptyMap(), emptyList(), c.siteStore.newGeneration().name,
+        )
+        val prepared = Site(address, null, workedExample, resolvedBranch = ready.branch, generation = ready.generation)
+        val local = FakeSite(files, { false }, offer)
+        app.publisherFactory = {
+            assertEquals(prepared, it.siteStore.load())
+            object : Publisher by local {
+                override fun sync(allowFullTip: Boolean, progress: (SyncProgress) -> Unit): SyncResult =
+                    throw GitError.NoConnection(null)
+            }
+        }
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitFor(hasTestTag("route-AddSite"))
+            val setup = scenario.nav()
+            scenario.onActivity { setup.go(Route.Folders(ready)) }
+            waitFor(hasTestTag("route-Folders"))
+            val foldersOwner = scenario.nav().topOwner
+            waitFor(hasText("Done"))
+            rule.target("Done").performClick()
+            waitFor(hasText("Harbour notes"))
+            assertNotSame(foldersOwner, scenario.nav().topOwner)
+            assertEquals(listOf("Harbour notes"), c.postCache(prepared).posts().map { it.title })
+            rule.onNodeWithTag("home-problem").assertDoesNotExist()
+        }
+    }
+
+    @Test fun returningFromSettingsReloadsAndNewPostClosesAcrossRecreation() {
+        val c = app.container
+        val files = mapOf(
+            "src/content/post/a.md" to "---\ntitle: Harbour notes\n---\n\nRain.\n",
+            "src/content/tag/b.md" to "---\ntitle: Travel notes\n---\n\nBoats.\n",
+        )
+        val syncs = AtomicInteger()
+        val local = FakeSite(files, { true }, offer)
+        app.publisherFactory = {
+            object : Publisher by local {
+                override fun sync(allowFullTip: Boolean, progress: (SyncProgress) -> Unit): SyncResult {
+                    syncs.incrementAndGet()
+                    return local.sync(allowFullTip, progress)
+                }
+            }
+        }
+        assertTrue(c.siteStore.save(Site(address, null, workedExample)))
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitFor(hasText("Harbour notes"))
+            val home = scenario.nav().topOwner
+            rule.onNodeWithText("Travel notes").assertDoesNotExist()
+            rule.target("Settings").performClick()
+            waitFor(hasTestTag("route-Settings"))
+            assertTrue(c.siteStore.update { site ->
+                site.copy(profile = site.profile.copy(folders = site.profile.folders.map {
+                    if (it.path == "src/content/tag") it.copy(listed = true) else it
+                }))
+            })
+            pressBack()
+            waitFor(hasText("Travel notes"))
+            rule.waitUntil(10_000) { syncs.get() == 2 }
+            scenario.recreate()
+            waitFor(hasText("Travel notes"))
+            assertSame(home, scenario.nav().topOwner)
+            assertEquals(2, syncs.get())
+
+            rule.target("New post").performClick()
+            waitFor(hasText("Writing posts comes in the next version."))
+            scenario.recreate()
+            waitFor(hasTestTag("route-NewPost"))
+            rule.target("Close").performClick()
+            waitFor(hasText("Travel notes"))
+            assertSame(home, scenario.nav().topOwner)
+            rule.target("New post").performClick()
+            waitFor(hasTestTag("route-NewPost"))
+            pressBack()
+            waitFor(hasTestTag("route-Home"))
+            assertSame(home, scenario.nav().topOwner)
+        }
+    }
+
+    @Test fun searchKeepsItsQueryAcrossRecreationAndClosesOnBack() {
+        val c = app.container
+        val files = mapOf(
+            "src/content/post/a.md" to "---\ntitle: Harbour notes\n---\n\nRain.\n",
+            "src/content/post/b.md" to "---\ntitle: Ferry day\n---\n\nBoat.\n",
+        )
+        app.publisherFactory = { FakeSite(files, { true }, offer) }
+        assertTrue(c.siteStore.save(Site(address, null, workedExample)))
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitFor(hasText("Ferry day"))
+            rule.target("Search").performClick()
+            rule.onNodeWithTag("home-query").performTextInput("harbour")
+            rule.waitUntil(10_000) { rule.onAllNodes(hasText("Ferry day")).fetchSemanticsNodes().isEmpty() }
+
+            scenario.recreate()
+            waitFor(hasTestTag("home-query"))
+            rule.onNodeWithText("Ferry day").assertDoesNotExist()
+            scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+            waitFor(hasText("Ferry day"))
+            rule.onNodeWithTag("home-query").assertDoesNotExist()
+        }
+    }
+}

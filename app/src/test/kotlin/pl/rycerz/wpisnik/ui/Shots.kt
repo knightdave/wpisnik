@@ -14,6 +14,7 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.ComposeContentTestRule
+import androidx.compose.ui.test.junit4.ComposeTestRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.unit.dp
 import com.github.takahirom.roborazzi.RoborazziOptions
@@ -60,7 +61,7 @@ fun ComposeContentTestRule.windowShot(name: String, shown: SemanticsMatcher, dar
 }
 
 /** The one node with a click action whose text or content description is [label]. */
-fun ComposeContentTestRule.target(label: String): SemanticsNodeInteraction =
+fun ComposeTestRule.target(label: String): SemanticsNodeInteraction =
     onNode(hasClickAction() and (hasText(label) or hasContentDescription(label)))
 
 /** Require the clickable node to reserve 48 dp in each direction and have that much touchable area. */
