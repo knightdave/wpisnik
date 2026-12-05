@@ -52,6 +52,39 @@ class PostCacheTest {
         "src/content/tag/t.md" to "---\ntitle: Travel\n---\n")
     private val pub = FakePublisher(files)
 
+    @Test fun unrepresentableDatesLeaveOnlyTheirOwnRowsUndated() {
+        val publisher = FakePublisher(mutableMapOf(
+            "src/content/post/a.md" to post("Past", "-300000000-01-01"),
+            "src/content/post/b.md" to post("Future", "+300000000-01-01"),
+            "src/content/post/c.md" to post("Current", "2026-01-01"),
+        ))
+        val file = File(tmp.root, "dates.json")
+        val rows = PostCache(file).update(publisher, profile)
+        assertEquals(listOf("Current", "Past", "Future"), rows.map { it.title })
+        assertEquals(listOf(Instant.parse("2026-01-01T00:00:00Z").toEpochMilli(), null, null), rows.map { it.date })
+        assertEquals(rows, PostCache(file).posts())
+    }
+
+    @Test fun changedPathDuringReadKeepsTheLastCompleteSnapshot() {
+        val path = "src/content/post/a.md"
+        val stable = FakePublisher(mutableMapOf(path to post("Original", "2026-01-01")))
+        val file = File(tmp.root, "raced.json")
+        val cache = PostCache(file)
+        val before = cache.update(stable, profile)
+        val saved = file.readBytes()
+        stable.files[path] = post("Listed", "2026-01-02")
+        val raced = object : Publisher by stable {
+            override fun read(path: String) = post("Other blob", "2026-01-03").toByteArray()
+        }
+        assertEquals(before, cache.update(raced, profile))
+        assertEquals(before, cache.posts())
+        assertTrue(saved.contentEquals(file.readBytes()))
+        val reopened = PostCache(file)
+        assertEquals(before, reopened.posts())
+        assertEquals("Listed", reopened.update(stable, profile).single().title)
+        assertEquals(2, stable.reads)
+    }
+
     @Test fun listedFoldersParsedNewestFirst() {
         val posts = PostCache(File(tmp.root, "c.json")).update(pub, profile)
         assertEquals(listOf("src/content/post/b.md", "src/content/notes/n.md", "src/content/post/a.md", "src/content/post/c.mdx", "src/content/post/raw.md"), posts.map { it.path })

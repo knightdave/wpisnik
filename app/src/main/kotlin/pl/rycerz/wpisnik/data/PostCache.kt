@@ -9,6 +9,7 @@ import org.commonmark.parser.Parser
 import org.commonmark.renderer.text.TextContentRenderer
 import pl.rycerz.wpisnik.core.git.GitError
 import pl.rycerz.wpisnik.core.git.Publisher
+import pl.rycerz.wpisnik.core.git.Publishers
 import pl.rycerz.wpisnik.core.git.TreeEntry
 import pl.rycerz.wpisnik.core.post.FrontMatter
 import pl.rycerz.wpisnik.core.post.PostDate
@@ -53,21 +54,24 @@ class PostCache(private val file: File) {
     @Synchronized
     fun update(publisher: Publisher, profile: SiteProfile): List<PostMeta> {
         // Keep facts even when a path disappears: the same blob can return under a new path.
-        val facts = snapshot().facts.toMutableMap()
+        val previous = snapshot()
+        val facts = previous.facts.toMutableMap()
         val folders = profile.folders.filter { it.listed }
         val folderPaths = folders.map { it.path }
         val foldersByPath = folders.associateBy { it.path }
-        val posts = folders.asSequence()
+        val entries = folders.asSequence()
             .flatMap { PostFiles.of(publisher.list(PostFiles.prefix(it.path)), it.path).asSequence() }
             .distinctBy { it.path }
-            .map { entry ->
-                // PostFiles.of already established that at least one listed folder includes this path.
-                val owner = checkNotNull(PostFiles.owner(entry.path, folderPaths))
-                val blob = facts.getOrPut(entry.blobId) { readFacts(publisher, entry.path) }
-                blob.project(entry, foldersByPath.getValue(owner))
+        val rows = mutableListOf<PostMeta>()
+        for (entry in entries) {
+            val owner = checkNotNull(PostFiles.owner(entry.path, folderPaths))
+            val blob = facts.getOrPut(entry.blobId) {
+                // A concurrent sync changed this path. Keep the last complete projection.
+                readFacts(publisher, entry) ?: return previous.posts
             }
-            .sortedWith(compareByDescending<PostMeta> { it.date }.thenBy { it.path })
-            .toList()
+            rows += blob.project(entry, foldersByPath.getValue(owner))
+        }
+        val posts = rows.sortedWith(compareByDescending<PostMeta> { it.date }.thenBy { it.path })
         val next = CacheSnapshot(facts, posts)
         // On write failure the previous file is still usable, but this instance serves fresh rows.
         try {
@@ -141,7 +145,9 @@ private data class BlobFacts(
             blobId = entry.blobId,
             title = value("title", PostKeys.TITLE)?.scalar,
             text = text,
-            date = value("date", PostKeys.DATE)?.scalar?.let(PostDate::parse)?.instant?.toEpochMilli(),
+            date = value("date", PostKeys.DATE)?.scalar?.let(PostDate::parse)?.instant?.let {
+                try { it.toEpochMilli() } catch (_: ArithmeticException) { null }
+            },
             language = value("language", PostKeys.LANGUAGE, folder.languageKey)?.scalar,
             tags = value("tags", PostKeys.TAGS)?.list.orEmpty(),
             photos = photos,
@@ -158,12 +164,14 @@ private val wordSeparator = Regex("[\\s\\p{Z}]+")
 private fun fold(text: String): String = Normalizer.normalize(text.lowercase(), Normalizer.Form.NFD)
     .replace(combiningMarks, "").replace('ł', 'l')
 
-private fun readFacts(publisher: Publisher, path: String): BlobFacts {
+private fun readFacts(publisher: Publisher, entry: TreeEntry): BlobFacts? {
     val bytes = try {
-        publisher.read(path)
+        publisher.read(entry.path)
     } catch (_: GitError.NotLocal) {
         null
     } ?: return BlobFacts(emptyMap(), "", 0, frontMatterRead = false, downloaded = false)
+
+    if (Publishers.blobId(bytes) != entry.blobId) return null
 
     val decoded = FrontMatter.decode(bytes)
     val parsed = decoded?.let(FrontMatter::parse)
