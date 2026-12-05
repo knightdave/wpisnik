@@ -829,6 +829,9 @@ setup_read_phase() {
     local phase=$1 nonce=$RUN_ID-scenario-$1 path=$OUT/$IMAGE-scenario-$1
     local app=pl.rycerz.wpisnik tester=pl.rycerz.wpisnik.devicetest
     local epoch t0 listing app_uid tester_uid result scan_rc=0 instrument_rc=0
+    # A freshly booted emulator can draw the activity behind its lock screen.
+    dadb shell 'input keyevent KEYCODE_WAKEUP && wm dismiss-keyguard' >/dev/null ||
+        { _gate_harness prepare-screen; return; }
     # shellcheck disable=SC2016 # Expanded by the device shell.
     epoch=$(dadb shell 'e=$(date +%%s); while [ "$(date +%%s)" = "$e" ]; do sleep 0.1; done; echo $e') &&
         [[ $epoch =~ ^[0-9]{1,18}$ ]] || { _gate_harness clock; return; }
@@ -869,9 +872,16 @@ setup_read_phase() {
 }
 
 _setup_read_install() {
-    local sdk
+    local sdk idle windows anr_window='Window #[0-9]+ Window\{[^}]* Application Not Responding: '
     sdk=$(dadb shell 'getprop ro.build.version.sdk') && [[ $sdk == "$WANT_SDK" ]] ||
         { _gate_harness sdk; return; }
+    # Boot completion can precede launcher startup. An existing system error dialog
+    # takes focus from the app and makes every subsequent UI check misleading.
+    idle=$(dadb --timeout 120 shell 'am wait-for-broadcast-idle') && [[ ${idle,,} == *'all broadcast queues are idle'* ]] ||
+        { _gate_harness boot-idle; return; }
+    windows=$(dadb shell 'dumpsys window windows') && [[ $windows == *'Window #'* ]] ||
+        { _gate_harness boot-windows; return; }
+    if [[ $windows =~ $anr_window ]]; then _gate_harness boot-anr; return; fi
     # An incremental install can report success for speed compilation while running from the APK.
     install_measured app --no-incremental && install_measured devicetest && install_measured instr
 }
