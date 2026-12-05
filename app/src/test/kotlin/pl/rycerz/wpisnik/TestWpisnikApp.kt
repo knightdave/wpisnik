@@ -11,10 +11,12 @@ import java.time.OffsetDateTime
 import javax.crypto.KeyGenerator
 
 class TestWpisnikApp : WpisnikApp() {
+    var beforeContainerCreation: (() -> Unit)? = null
     var setupFactory: ((AppContainer) -> SiteSetup)? = null
     var publisherFactory: ((AppContainer) -> Publisher?) = { OfflinePublisher }
 
     override fun createContainer(): AppContainer {
+        beforeContainerCreation?.invoke()
         val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
         val now = OffsetDateTime.parse("2026-12-02T14:05:12+01:00")
         return object : AppContainer(this, { key }, { now }) {

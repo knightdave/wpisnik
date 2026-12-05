@@ -14,6 +14,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -114,11 +115,12 @@ fun guard(top: Route, hasSite: Boolean): Route = when (top) {
 @Composable
 fun AppNav(container: AppContainer) {
     val holder = viewModel<NavHolder>()
-    val nav = holder.nav ?: NavState(if (container.siteStore.load() != null) Route.Home else Route.AddSite)
+    val hasSite by container.siteStore.hasSite.collectAsState()
+    val nav = holder.nav ?: NavState(if (hasSite) Route.Home else Route.AddSite)
         .also { holder.nav = it }
     val route = nav.top
     val owner = nav.topOwner
-    val allowed = guard(route, container.siteStore.load() != null)
+    val allowed = guard(route, hasSite)
     LaunchedEffect(nav, owner, allowed) {
         if (allowed != route && nav.isTop(owner)) nav.replaceAll(allowed)
     }

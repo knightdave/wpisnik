@@ -1,5 +1,7 @@
 package pl.rycerz.wpisnik.data
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
@@ -33,6 +35,9 @@ data class Site(
 
 /** Share one store per site among concurrent callers. */
 class SiteStore(private val dir: File) {
+    private val presence = MutableStateFlow(false)
+    val hasSite = presence.asStateFlow()
+
     private val record = File(dir, "site.json")
     private val generations = File(dir, "gen")
 
@@ -64,6 +69,7 @@ class SiteStore(private val dir: File) {
         } catch (_: SecurityException) {
             false
         }
+        if (written) presence.value = true
         if (written && previous != null && previous.generation != site.generation) {
             // A cleanup failure cannot undo the write. Startup sweeps any orphan.
             if (isGenerationRootDirectory()) deleteTree(generationDir(previous).toPath())
@@ -105,6 +111,7 @@ class SiteStore(private val dir: File) {
     @Synchronized
     fun sweep() {
         val current = load()
+        presence.value = current != null
         if (current == null && !recordIsAbsent()) return
         if (!isGenerationRootDirectory()) return
         val children = try { generations.listFiles() } catch (_: SecurityException) { null } ?: return
@@ -117,6 +124,7 @@ class SiteStore(private val dir: File) {
     fun clear(): Boolean {
         // Never discard a generation while the record could still name it.
         if (!deletePath(record.toPath())) return false
+        presence.value = false
         val stageRemoved = deletePath(File(dir, "site.json.tmp").toPath())
         val generationsRemoved = deleteTree(generations.toPath())
         return stageRemoved && generationsRemoved

@@ -4,7 +4,14 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.Modifier
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import pl.rycerz.wpisnik.ui.AppNav
 import pl.rycerz.wpisnik.ui.theme.WpisnikTheme
 
@@ -12,10 +19,15 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val container = (application as WpisnikApp).container
+        val app = application as WpisnikApp
         setContent {
-            WpisnikTheme(dynamicColor = container.prefs.dynamicColor.collectAsState().value) {
-                AppNav(container)
+            WpisnikTheme(dynamicColor = app.settings.dynamicColor.collectAsState().value) {
+                Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                    val container = produceState<AppContainer?>(null, app) {
+                        value = withContext(Dispatchers.IO) { app.container }
+                    }
+                    container.value?.let { AppNav(it) }
+                }
             }
         }
     }
