@@ -13,6 +13,7 @@ import java.nio.file.FileVisitResult
 import java.nio.file.FileVisitResult.CONTINUE
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.NotDirectoryException
 import java.nio.file.Path
 import java.nio.file.SimpleFileVisitor
 import java.nio.file.attribute.BasicFileAttributes
@@ -55,8 +56,9 @@ class SiteStore(private val dir: File) {
         if (!generationId.matches(site.generation) || RemoteAddress.parse(site.address) == null) return false
         val previous = load()
         val written = try {
+            val bytes = siteJson.encodeToString(site).encodeToByteArray(throwOnInvalidSequence = true)
             Files.createDirectories(dir.toPath())
-            atomicWrite(record, siteJson.encodeToString(site).encodeToByteArray())
+            atomicWrite(record, bytes)
         } catch (_: IOException) {
             false
         } catch (_: SecurityException) {
@@ -82,7 +84,8 @@ class SiteStore(private val dir: File) {
     @Synchronized
     fun newGeneration(): File {
         val root = generations.toPath()
-        Files.createDirectories(root) // Rejects a symlink at root, even if it points to a directory.
+        Files.createDirectories(root)
+        if (!isGenerationRootDirectory()) throw NotDirectoryException(root.toString())
         while (true) {
             val id = ByteArray(8).also(generationRandom::nextBytes).toHexString()
             try {
