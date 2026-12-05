@@ -733,6 +733,7 @@ private enum class YamlLiteral {
 private val yamlCoreBoolean = Regex("True|TRUE|False|FALSE")
 private val yamlLegacyBoolean = Regex("yes|Yes|YES|no|No|NO|on|On|ON|off|Off|OFF")
 private const val yamlDecimal = "(?:0|[1-9][0-9]*+)"
+private val yamlJsonNumberStart = Regex("-?[0-9]")
 private val yamlIntegerLiteral = Regex("[+-]?$yamlDecimal")
 private val yamlGroupedInteger = Regex("""[+-]?[1-9](?:_?[0-9])*+""")
 private val yamlExponent = Regex("""[+-]?(?:$yamlDecimal(?:\.[0-9]*+)?|\.[0-9]++)[eE][+-]?[0-9]++""")
@@ -767,9 +768,9 @@ private fun yamlLiteralType(value: String): YamlLiteral? = when {
         YamlLiteral.GROUPED_INTEGER
     // Test PyYAML's narrower float spelling before exponents that it resolves as strings.
     yamlFloatLiteral.matches(value) && finiteFloatFits(value) ->
-        if (value.startsWith('+') || value.startsWith('.')) YamlLiteral.CORE_FLOAT else YamlLiteral.FLOAT
+        if (yamlJsonNumberStart.matchesAt(value, 0)) YamlLiteral.FLOAT else YamlLiteral.CORE_FLOAT
     yamlExponent.matches(value) && finiteFloatFits(value) ->
-        if (value.startsWith('+') || value.startsWith('.')) YamlLiteral.CORE_EXPONENT else YamlLiteral.EXPONENT
+        if (yamlJsonNumberStart.matchesAt(value, 0)) YamlLiteral.EXPONENT else YamlLiteral.CORE_EXPONENT
     yamlSpecialFloat.matches(value) -> when (value) {
         ".inf", "-.inf", ".nan" -> YamlLiteral.FLOAT
         else -> YamlLiteral.CORE_FLOAT

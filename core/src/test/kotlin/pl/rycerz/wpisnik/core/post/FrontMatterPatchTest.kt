@@ -347,6 +347,22 @@ class FrontMatterPatchTest {
         }
     }
 
+    @Test fun signedExponentEditsRespectTheJsonMantissa() {
+        fun check(old: String, replacement: String, rendered: String, before: Any, after: Any) {
+            val input = "---\nv: $old # keep\n---\n"
+            assertEquals(old, before, independentYaml(input)["v"])
+            val result = patch(input) { it.with("v", replacement) }
+            assertEquals("$old -> $replacement", "---\nv: $rendered # keep\n---\n", result)
+            assertEquals("$old -> $replacement", after, independentYaml(result)["v"])
+        }
+        for (old in listOf("-.5e3", "-.5e-2", "-.5e+3")) {
+            check(old, "1e3", "'1e3'", old, "1e3")
+            check(old, "+.6e3", "+.6e3", old, "+.6e3")
+        }
+        check("-1e3", "1e3", "1e3", -1000.0, 1000.0)
+        check("-1e3", "+.6e3", "'+.6e3'", -1000.0, "+.6e3")
+    }
+
     @Test fun yamlTimestampWritesKeepOffsetsThatResolveToTheRequestedInstant() {
         for (space in listOf("", " ")) {
             val prefix = "2026-02-01T10:00:00$space"
