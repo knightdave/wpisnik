@@ -12,6 +12,7 @@ android {
     buildToolsVersion = libs.versions.buildTools.get()
     defaultConfig {
         applicationId = "pl.rycerz.wpisnik.devicetest"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
     }
@@ -32,6 +33,9 @@ android {
 dependencies {
     implementation(project(":core"))
     implementation(libs.jgit)
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.androidx.test.ext.junit)
+    androidTestImplementation(libs.androidx.test.uiautomator)
     testImplementation(libs.junit)
     testImplementation(testFixtures(project(":core")))
 }
