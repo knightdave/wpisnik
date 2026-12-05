@@ -1,0 +1,261 @@
+package pl.rycerz.wpisnik.core.site
+
+import java.time.Instant
+import pl.rycerz.wpisnik.core.git.GitError
+import pl.rycerz.wpisnik.core.git.TreeEntry
+import pl.rycerz.wpisnik.core.post.FrontMatter
+import pl.rycerz.wpisnik.core.post.PostDate
+
+object PostKeys {
+    val TITLE = listOf("title")
+    val DATE = listOf("date", "publishDate", "pubDate", "publish_date")
+    val TAGS = listOf("tags", "taxonomies.tags")
+    val LANGUAGE = listOf("language", "lang", "locale")
+}
+
+object SiteLearn {
+    private const val SAMPLE_SIZE = 20
+    private const val BUNDLE_NAME = "{slug}/index.md"
+    private const val DATED_NAME = "{yyyy}-{mm}-{dd}-{slug}.md"
+    private val datedPrefix = Regex("""^\d{4}-\d{2}-\d{2}-""")
+    private val identifiers = setOf("id", "uuid", "guid", "slug", "url", "uri", "permalink", "canonical", "aliases", "source")
+    private val identifierSuffix = Regex("[_-](?:id|url|uri)$", RegexOption.IGNORE_CASE)
+    private val camelIdentifierSuffix = Regex("[a-z](?:Id|ID|Url|URL|Uri|URI)$")
+    private val draftRule = DraftRule("draft", "true", "false")
+    private val publishedRule = DraftRule("published", "false", "true")
+
+    fun learn(preset: Preset, entries: List<TreeEntry>, read: (String) -> ByteArray?): SiteProfile {
+        val candidates = candidateFiles(preset, entries)
+        // Bundle files can belong to two candidates. Read once per path, including skipped paths.
+        val posts = candidates.values.asSequence().flatten().map { it.path }.distinct()
+            .associateWith { readPost(preset, it, read) }
+        val folders = candidates.mapValues { (path, files) -> learnFolder(preset, path, files, samplePosts(files, posts)) }
+        return profile(preset, folders, candidates.mapValues { it.value.size })
+    }
+
+    private data class ReadPost(val path: String, val date: Instant?, val header: FrontMatter?)
+    private data class Sample(val newest: List<ReadPost>, val anyFrontMatter: Boolean)
+    private data class Language(val key: String?, val values: List<String>, val asTag: Boolean)
+    private data class Literal(val value: String, val style: String)
+
+    private fun learnFolder(preset: Preset, path: String, files: List<TreeEntry>, sample: Sample): Folder {
+        val detected = detectFolder(preset, path, files, sample)
+        val format = learnFormat(preset, if (detected) sample.newest else emptyList())
+        val compatible = sample.newest.mapNotNull { it.header }.filter { it.format.name.lowercase() == format }
+        val teaching = if (detected) compatible else emptyList()
+        val template = learnTemplate(preset, teaching)
+        val language = learnLanguage(preset, template, teaching)
+        val fileName = learnFileName(preset, files)
+        return Folder(
+            path = path,
+            listed = detected,
+            format = format,
+            template = template,
+            fileName = fileName,
+            bundle = fileName == BUNDLE_NAME,
+            titleLimit = learnTitleLimit(teaching),
+            draft = learnDraft(preset, compatible),
+            languageKey = language.key,
+            languages = language.values,
+            languageAsTag = language.asTag,
+            detected = detected,
+            draftSwitch = false,
+        )
+    }
+
+    // 1. Expand folder patterns over Git paths, not host filesystem paths.
+    private fun candidateFiles(preset: Preset, entries: List<TreeEntry>): Map<String, List<TreeEntry>> {
+        val directories by lazy {
+            buildSet {
+                add("")
+                for (entry in entries) {
+                    var slash = entry.path.indexOf('/')
+                    while (slash >= 0) {
+                        add(entry.path.substring(0, slash))
+                        slash = entry.path.indexOf('/', slash + 1)
+                    }
+                }
+            }
+        }
+        val paths = preset.postFolders.flatMap { pattern ->
+            when {
+                pattern == "**" -> directories
+                '*' in pattern -> {
+                    val glob = Regex(pattern.split('*').joinToString("[^/]*") { Regex.escape(it) })
+                    directories.filter { glob.matches(it) }
+                }
+                else -> listOf(pattern)
+            }
+        }.toSortedSet()
+        return paths.associateWith { PostFiles.of(entries, it) }.filterValues { it.isNotEmpty() }
+    }
+
+    // 2. Prefer dates from the first present key. A Jekyll filename only supplies a sort date.
+    private fun readPost(preset: Preset, path: String, read: (String) -> ByteArray?): ReadPost? {
+        val bytes = try {
+            read(path)
+        } catch (_: GitError.NotLocal) {
+            null
+        } ?: return null
+        val header = FrontMatter.decode(bytes)?.let(FrontMatter::parse)?.frontMatter
+        val key = header?.keys?.let { keys -> PostKeys.DATE.firstOrNull { it in keys } }
+        val date = key?.let { header.scalar(it)?.let(PostDate::parse)?.instant }
+            ?: if (preset.generator == "jekyll") {
+                datedPrefix.find(path.substringAfterLast('/'))?.let { PostDate.parse(it.value.dropLast(1))?.instant }
+            } else null
+        return ReadPost(path, date, header)
+    }
+
+    private fun samplePosts(files: List<TreeEntry>, posts: Map<String, ReadPost?>): Sample {
+        val read = files.mapNotNull { posts[it.path] }
+        val newest = read.sortedWith(compareByDescending<ReadPost> { it.date }.thenBy { it.path }).take(SAMPLE_SIZE)
+        return Sample(newest, read.any { it.header != null })
+    }
+
+    // 3. Files without a readable header still count in the denominator if their bytes were read.
+    private fun detectFolder(preset: Preset, path: String, files: List<TreeEntry>, sample: Sample): Boolean =
+        if (preset.generator == "plain") sample.anyFrontMatter
+        else atLeastHalf(sample.newest.count { it.date != null }, sample.newest.size) ||
+            (files.isNotEmpty() && path in preset.postFolders && '*' !in path &&
+                (sample.anyFrontMatter || sample.newest.isEmpty()))
+
+    // 4. Discover order before dropping any keys. Each key's voters are already in recency order.
+    private fun learnTemplate(preset: Preset, headers: List<FrontMatter>): List<Field> {
+        if (headers.isEmpty()) return preset.template
+        val order = mutableListOf<String>()
+        val sources = mutableMapOf<String, MutableList<FrontMatter>>()
+        for (header in headers) {
+            var previous: String? = null
+            for (key in header.keys) {
+                sources.getOrPut(key) {
+                    order.add(previous?.let { order.indexOf(it) + 1 } ?: 0, key)
+                    mutableListOf()
+                }.add(header)
+                previous = key
+            }
+        }
+        return order.mapNotNull { key ->
+            if (preset.draftNative && key in listOf("draft", "published") && key != preset.draft.key) return@mapNotNull null
+            val voters = sources.getValue(key)
+            val kind = fieldKind(preset, key, voters)
+            if (kind == null) constantField(key, voters, headers.size)
+            else if (atLeastHalf(voters.size, headers.size)) knownField(preset, key, kind, voters)
+            else null
+        }
+    }
+
+    private fun fieldKind(preset: Preset, key: String, voters: List<FrontMatter>): String? = when {
+        preset.draftNative && key == preset.draft.key -> "draft"
+        key in PostKeys.TITLE -> "title"
+        key in listOf("description", "summary", "excerpt") -> "description"
+        key in PostKeys.DATE -> "date"
+        key == "tags" || key == preset.tagsKey -> "tags"
+        key in PostKeys.LANGUAGE -> "language"
+        key == "draft" || (key == "published" && voters.all {
+            val value = it.scalar(key)
+            val style = it.style(key)
+            draftRule.hides(value, style) || publishedRule.hides(value, style)
+        }) -> "draft"
+        else -> null
+    }
+
+    private fun constantField(key: String, voters: List<FrontMatter>, sampleSize: Int): Field? {
+        if (sampleSize < 3 || voters.size != sampleSize || key.lowercase() in identifiers ||
+            identifierSuffix.containsMatchIn(key) || camelIdentifierSuffix.containsMatchIn(key)) return null
+        val first = voters.first().literal(key) ?: return null
+        val style = quote(first.style) ?: return null
+        return if (voters.all { it.literal(key) == first }) Field(key, "constant", style, first.value) else null
+    }
+
+    private fun knownField(preset: Preset, key: String, kind: String, voters: List<FrontMatter>): Field {
+        val fallback = preset.template.firstOrNull { it.key == key && it.kind == kind }
+            ?: preset.template.firstOrNull { it.kind == kind }
+        if (kind == "tags") {
+            val style = majority(voters.mapNotNull { if (it.list(key) != null) it.style(key) else null })
+            return Field(key, kind, style ?: fallback?.style ?: "inline plain")
+        }
+        if (kind == "draft") {
+            // A bare false and a quoted "false" are different literals, even if scalar() agrees.
+            val literal = majority(voters.mapNotNull { header ->
+                val value = header.scalar(key) ?: return@mapNotNull null
+                val style = quote(header.style(key)) ?: return@mapNotNull null
+                Literal(value, style)
+            })
+            return Field(key, kind, literal?.style ?: fallback?.style ?: "plain", literal?.value)
+        }
+        val style = majority(voters.mapNotNull { quote(it.style(key)) }) ?: fallback?.style?.substringBefore(' ') ?: "plain"
+        if (kind != "date") return Field(key, kind, style)
+        val format = majority(voters.mapNotNull { it.scalar(key)?.let(PostDate::parse)?.format })
+            ?: fallback?.style?.substringAfter(' ', "iso-offset") ?: "iso-offset"
+        return Field(key, kind, "$style $format")
+    }
+
+    private fun FrontMatter.literal(key: String): Literal? {
+        val value = scalar(key) ?: return null
+        val style = style(key) ?: return null
+        return Literal(value, style)
+    }
+
+    private fun quote(style: String?): String? = when (style) {
+        "block" -> "single"
+        "plain", "single", "double" -> style
+        else -> null
+    }
+
+    // 5. Draft visibility is independent of whether the folder or the template was detected.
+    private fun learnDraft(preset: Preset, headers: List<FrontMatter>): DraftRule? =
+        if (preset.draftNative) preset.draft else listOf(draftRule, publishedRule).firstOrNull { rule ->
+            headers.any { rule.hides(it.scalar(rule.key), it.style(rule.key)) }
+        }
+
+    // 6. Only posts with a value for the template's language key vote on language-as-tag.
+    private fun learnLanguage(preset: Preset, template: List<Field>, headers: List<FrontMatter>): Language {
+        val key = template.firstOrNull { it.kind == "language" }?.key ?: return Language(null, emptyList(), false)
+        val tagKeys = listOfNotNull("tags", preset.tagsKey).distinct()
+        val uses = headers.mapNotNull { header -> header.scalar(key)?.let { it to header } }
+        val values = uses.groupBy { it.first }.entries.sortedByDescending { it.value.size }.map { it.key }
+        val tagged = uses.count { (language, header) -> tagKeys.any { language in header.list(it).orEmpty() } }
+        return Language(key, values, atLeastHalf(tagged, uses.size))
+    }
+
+    // 7. A longer uncut title disproves the apparent limit.
+    private fun learnTitleLimit(headers: List<FrontMatter>): Int? {
+        val titles = headers.flatMap { header -> PostKeys.TITLE.mapNotNull(header::scalar) }
+        val longest = titles.maxOfOrNull { it.length } ?: return null
+        return longest.takeIf { it >= 20 && titles.any { title -> title.length == it && title.endsWith("...") } }
+    }
+
+    // 8. Filename conventions use all tree files; format uses readable headers in the sample.
+    private fun learnFileName(preset: Preset, files: List<TreeEntry>): String {
+        val names = files.map { it.path.substringAfterLast('/') }
+        return when {
+            atLeastHalf(names.count { it == "index.md" || it == "index.mdx" }, names.size) -> BUNDLE_NAME
+            atLeastHalf(names.count { datedPrefix.containsMatchIn(it) }, names.size) -> DATED_NAME
+            else -> preset.fileName
+        }
+    }
+
+    private fun learnFormat(preset: Preset, sample: List<ReadPost>): String =
+        if (preset.format != "learned") preset.format else majority(sample.mapNotNull { it.header?.format })?.name?.lowercase() ?: "yaml"
+
+    // 9. The already sorted candidates break ties in file counts by path.
+    private fun profile(preset: Preset, candidates: Map<String, Folder>, counts: Map<String, Int>): SiteProfile {
+        val detected = candidates.values.filter { it.detected }
+        val defaultFolder = preset.preferredFolders.firstOrNull { candidates[it]?.detected == true }
+            ?: detected.maxByOrNull { counts.getValue(it.path) }?.path
+            ?: preset.preferredFolders.firstOrNull() ?: "posts"
+        val fallback = candidates[defaultFolder] ?: learnFolder(preset, defaultFolder, emptyList(), Sample(emptyList(), false))
+        val folders = (candidates + (defaultFolder to fallback.copy(listed = true))).toSortedMap().values.toList()
+        return SiteProfile(preset.generator, folders, defaultFolder, learnMedia(preset), siteUrl = null, permalink = preset.permalink)
+    }
+
+    // 10. Task 11a learns from sampled images instead of using only the preset.
+    private fun learnMedia(preset: Preset): MediaRule = preset.media ?: MediaRule("", "", "slug-n")
+
+    private fun atLeastHalf(count: Int, total: Int): Boolean = total > 0 && count >= total - count
+
+    private fun <T> majority(values: List<T>): T? {
+        val counts = values.groupingBy { it }.eachCount()
+        return values.maxByOrNull { counts.getValue(it) }
+    }
+}
