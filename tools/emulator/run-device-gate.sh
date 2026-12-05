@@ -35,6 +35,54 @@ scenario_gate() {
     EVIDENCE=(release-mapping.txt servers-stop.txt servers-stop.err '*-debug-*.txt' '*-release-*.txt')
 }
 
+scenario_setup_read() {
+    GRADLE_TASKS=':app:assembleRelease :devicetest:assembleDebug :devicetest:assembleDebugAndroidTest'
+    PREPARE=setup_read_prepare
+    STEPS=setup_read_steps
+    ARTIFACTS=(app=app-scenario.apk devicetest=devicetest-debug.apk instr=devicetest-debug-androidTest.apk)
+    INSTALLS=(app=pl.rycerz.wpisnik devicetest=pl.rycerz.wpisnik.devicetest instr=pl.rycerz.wpisnik.devicetest.test)
+    EVIDENCE=('*-scenario-*.txt')
+}
+
+_gate_scenario_valid() { [[ $1 == gate || $1 == setup-read ]]; }
+
+_gate_select_scenario() {
+    case $1 in
+        gate) scenario_gate ;;
+        setup-read) scenario_setup_read ;;
+        *) return 2 ;;
+    esac
+}
+
+setup_read_prepare() (
+    set +x
+    local sign=${APKS%/*}/sign file password
+    local -a inputs=(app/build/outputs/apk/release/app-release-unsigned.apk
+        devicetest/build/outputs/apk/debug/devicetest-debug.apk
+        devicetest/build/outputs/apk/androidTest/debug/devicetest-debug-androidTest.apk)
+    for file in "${inputs[@]}"; do
+        [[ -f $file && ! -L $file ]] || { _gate_harness build; return; }
+    done
+    cp -- "${inputs[@]}" "$APKS/" || { _gate_harness build; return; }
+
+    local signer=${ANDROID_HOME-}/build-tools/37.0.0/apksigner
+    [[ -n ${ANDROID_HOME-} && -x $signer ]] || { _gate_harness sign; return; }
+    umask 077
+    if ! mkdir -- "$sign" ||
+        ! password=$(od -An -N10 -tx1 /dev/urandom | tr -d ' \n') ||
+        [[ ! $password =~ ^[0-9a-f]{20}$ ]] ||
+        ! printf '%s\n' "$password" >"$sign/scenario.pass"; then
+        _gate_harness sign
+        return
+    fi
+    if ! keytool -genkeypair -keystore "$sign/scenario.jks" -storetype PKCS12 -keyalg RSA -keysize 2048 \
+        -validity 2 -alias scenario -dname CN=wpisnik-scenario -storepass:file "$sign/scenario.pass" >/dev/null 2>&1 ||
+        ! "$signer" sign --ks "$sign/scenario.jks" --ks-pass "file:$sign/scenario.pass" \
+            --out "$APKS/app-scenario.apk" "$APKS/app-release-unsigned.apk" >/dev/null 2>&1; then
+        _gate_harness sign
+    fi
+)
+
 gate_prepare() {
     local file
     local -a inputs=(devicetest/build/outputs/apk/debug/devicetest-debug.apk
@@ -508,7 +556,12 @@ stage_finish() {
             if [[ -f $OUT/summary.txt ]]; then
                 while IFS= read -r line; do
                     line=${line#* }
-                    case $line in 'CHECK_FAILED '*|'HARNESS_ERROR '*) STAGE_OUTCOME=$line; break ;; esac
+                    case $line in
+                        'HARNESS_ERROR '*) STAGE_OUTCOME=$line; break ;;
+                        'CHECK_FAILED '*)
+                            STAGE_OUTCOME=${STAGE_OUTCOME:-$line}
+                            [[ $SCENARIO == setup-read ]] || break ;;
+                    esac
                 done <"$OUT/summary.txt"
             fi
             STAGE_OUTCOME=${STAGE_OUTCOME:-HARNESS_ERROR steps}
@@ -535,10 +588,10 @@ stage_finish() {
 # A cancelled realization never entered the stage. Its own ECHILD witness
 # makes this minimal export safe; the host still does its independent checks.
 launch_cancelled() {
-    local RUN_ID=$1 IMAGE=$2 SOURCE=$3 TREE=$4 DIRTY=clean OUT=$5/out APKS='' FIXTURE_ATTEMPT=no ports=open
+    local RUN_ID=$1 IMAGE=$2 SOURCE=$3 TREE=$4 DIRTY=clean OUT=$6/out APKS='' FIXTURE_ATTEMPT=no ports=open
     printf '%s\n' 'HARNESS_ERROR interrupted'
     mkdir -m 700 -- "$OUT" || return 2
-    scenario_gate
+    _gate_select_scenario "$5" || return 2
     if [[ $(listeners_now "$PORT_RANGES") != LISTENERS=unknown ]]; then ports=closed; fi
     local -a facts=(EMULATOR=absent ADB=absent SERVERS=absent AVD=absent "PORTS=$ports")
     printf 'CLEANUP %s %s\n' "$RUN_ID" "${facts[*]}"
@@ -553,8 +606,9 @@ launch_cancelled() {
 launch_stage() {
     local root=$HOME/$REMOTE_DIR run_home rc=0 read_status interrupted=no
     local deadline=$((SECONDS + 7200)) reap_deadline=0 cancel_deadline=0 pulse=$((SECONDS + 5))
-    if [[ $# != 4 ]] || ! _gate_id "$1" || [[ $2 != min && $2 != newest ]] ||
-        ! _gate_sha "$3" || ! _gate_sha "$4" || ! _gate_run_owned "$root" "$1" ||
+    if [[ $# == 4 ]]; then set -- "$@" gate; fi
+    if [[ $# != 5 ]] || ! _gate_id "$1" || [[ $2 != min && $2 != newest ]] ||
+        ! _gate_sha "$3" || ! _gate_sha "$4" || ! _gate_scenario_valid "${5-}" || ! _gate_run_owned "$root" "$1" ||
         ! lock_owned "$root/.state" "$1" || [[ $CHECKOUT != "$root/runs/$1/src" || $(pwd -P) != "$CHECKOUT" ]]; then
         _gate_harness remote-entry
         return
@@ -632,11 +686,11 @@ remote_stage() {
     local root=${WPISNIK_GATE_ROOT-} answer p rc=0 deadline
     # Re-source the verified driver for each supervised scenario command.
     # shellcheck disable=SC2016 # Expanded inside the worker Bash.
-    local worker='source "$1"; shift; scenario_gate; "$@"'
+    local worker='source "$1"; _gate_select_scenario "$2" || exit 2; shift 2; "$@"'
     local driver=$HERE/run-device-gate.sh
-    if [[ $# != 4 || $root != /*/tmp/wpisnik-gate || $HOME != "$root/runs/${1-}/home" ]] ||
+    if [[ $# != 5 || $root != /*/tmp/wpisnik-gate || $HOME != "$root/runs/${1-}/home" ]] ||
         ! _gate_id "$1" || [[ $2 != min && $2 != newest ]] ||
-        ! _gate_sha "$3" || ! _gate_sha "$4" || ! _gate_run_owned "$root" "$1" ||
+        ! _gate_sha "$3" || ! _gate_sha "$4" || ! _gate_scenario_valid "${5-}" || ! _gate_run_owned "$root" "$1" ||
         ! lock_owned "$root/.state" "$1" || ! _gate_dir "$root/runs/$1/src" ||
         [[ $(pwd -P) != "$root/runs/$1/src" || $HERE != "$root/runs/$1/src/tools/emulator" ]] ||
         ! _gate_dir "$HOME/.launch" || ! python3 -IB "$HERE/gate-process.py" handoff "$HOME/.launch" 2>/dev/null ||
@@ -644,7 +698,7 @@ remote_stage() {
         _gate_harness remote-entry
         return
     fi
-    RUN_ID=$1 IMAGE=$2 SOURCE=$3 TREE=$4 DIRTY=clean
+    RUN_ID=$1 IMAGE=$2 SOURCE=$3 TREE=$4 SCENARIO=$5 DIRTY=clean
     RUN_PATH=$root/runs/$RUN_ID OUT=$root/runs/$RUN_ID/out APKS=$root/runs/$RUN_ID/out/apks
     AVD=wpisnik-gate-$RUN_ID S=$RUN_PATH/servers
     AVD_ATTEMPT=no FIXTURE_ATTEMPT=no STAGE_INTERRUPTED=no STAGE_FINISHING=no STEPS_DONE=no STAGE_OUTCOME=''
@@ -654,13 +708,13 @@ remote_stage() {
     child_start "$STAGE_OWNER" - STAGE_OWNER_START || { _gate_harness setup; return; }
     export RUN_ID IMAGE OUT APKS S AVD STAGE_OWNER STAGE_OWNER_START GATE_SCOPES=$OUT/.scopes GATE_CONTROL=$HOME/.launch
     mkdir -m 700 -- "$GATE_SCOPES" || { _gate_harness setup; return; }
-    scenario_gate
+    _gate_select_scenario "$5" || return 2
     exec {STAGE_STDOUT}>&1 {STAGE_STDERR}>&2
     trap 'stage_finish "$?"' EXIT
     trap 'STAGE_INTERRUPTED=yes' INT TERM HUP
     exec </dev/null
     ulimit -c 0 || stage_die core
-    scope_spawn transient cancel-watch 7200 bash -euo pipefail -c "$worker" bash "$driver" watch_cancel
+    scope_spawn transient cancel-watch 7200 bash -euo pipefail -c "$worker" bash "$driver" "$5" watch_cancel
     stage_interrupted
 
     if ! _gate_dir "$RUN_PATH/home" || ! _gate_dir "$RUN_PATH/avd"; then stage_die setup; fi
@@ -678,7 +732,10 @@ remote_stage() {
     mkdir -p -- "$APKS" "$ANDROID_USER_HOME" "$XDG_RUNTIME_DIR" "$TMPDIR" || stage_die setup
     # shellcheck disable=SC2086 # scenario interface is a fixed list of task words.
     stage_command build 1200 ./gradlew $GRADLE_TASKS >"$OUT/gradle.log" 2>&1 || stage_die build
-    stage_command prepare 120 bash -euo pipefail -c "$worker" bash "$driver" "$PREPARE" >"$OUT/prepare.log" 2>&1 || stage_die build
+    stage_command prepare 120 bash -euo pipefail -c "$worker" bash "$driver" "$5" "$PREPARE" >"$OUT/prepare.log" 2>&1 || {
+        if [[ $(<"$OUT/prepare.log") == 'HARNESS_ERROR sign' ]]; then stage_die sign; fi
+        stage_die build
+    }
     stage_interrupted
 
     answer=$(listeners_now "$PORT_RANGES") || answer=LISTENERS=unknown
@@ -731,14 +788,14 @@ remote_stage() {
         -wipe-data -no-boot-anim -no-metrics -crash-report-mode disabled -accel on -gpu swiftshader_indirect \
         -cores 4 -memory 4096 </dev/null >"$OUT/emulator.log" 2>&1
     export SERIAL=emulator-5554 HOSTADDR=10.0.2.2
-    stage_command boot 300 bash -euo pipefail -c "$worker" bash "$driver" stage_boot >"$OUT/boot.log" 2>&1 || {
+    stage_command boot 300 bash -euo pipefail -c "$worker" bash "$driver" "$5" stage_boot >"$OUT/boot.log" 2>&1 || {
         if [[ $? == 124 || -f $GATE_SCOPES/emulator.result ]]; then stage_die boot; fi
         stage_die adb
     }
     IFS= read -r TRANSPORT_ID <"$GATE_SCOPES/transport" && [[ $TRANSPORT_ID =~ ^[1-9][0-9]*$ ]] || stage_die adb
     export TRANSPORT_ID
     rc=0
-    stage_command steps 3600 bash -euo pipefail -c "$worker" bash "$driver" "$STEPS" >"$OUT/steps.log" 2>&1 || rc=$?
+    stage_command steps 3600 bash -euo pipefail -c "$worker" bash "$driver" "$5" "$STEPS" >"$OUT/steps.log" 2>&1 || rc=$?
     STEPS_DONE=yes
     exit "$rc"
 }
@@ -791,14 +848,17 @@ driver_interrupt() {
 }
 
 run_remote() {
-    local rc=0
+    local rc=0 scenario=${1:-gate} launch_suffix=''
+    _gate_scenario_valid "$scenario" || return 2
+    # Older commits have a four-argument launcher for the default gate.
+    if [[ $scenario == setup-read ]]; then launch_suffix=' setup-read'; fi
     mkfifo -m 600 -- "$LOCAL_TMP/control" || return 2
     # Keep SSH's stdin open without a real terminal and without giving the SSH
     # process a copy of the write end. Host death closes it automatically.
     exec {CONTROL_OUT}<>"$LOCAL_TMP/control" || return 2
     STAGE_SENT=yes
     # shellcheck disable=SC2029 # All interpolated arguments have fixed grammars.
-    rsh 7900 "umask 077; cd ~/$REMOTE_DIR/runs/$RUN_ID/src && exec bash tools/emulator/run-device-gate.sh --launch $RUN_ID $IMAGE $SOURCE $TREE" \
+    rsh 7900 "umask 077; cd ~/$REMOTE_DIR/runs/$RUN_ID/src && exec bash tools/emulator/run-device-gate.sh --launch $RUN_ID $IMAGE $SOURCE $TREE$launch_suffix" \
         <"$LOCAL_TMP/control" >"$LOCAL_TMP/remote.log" 2>/dev/null {CONTROL_OUT}>&- &
     local child=$! completed
     while :; do
@@ -870,7 +930,7 @@ read_stage_report() {
             'HARNESS_ERROR '*)
                 # Print only known diagnostics from the fixed driver protocol.
                 case $line in
-                    'HARNESS_ERROR remote-entry'|'HARNESS_ERROR core'|'HARNESS_ERROR setup'|'HARNESS_ERROR build'|\
+                    'HARNESS_ERROR remote-entry'|'HARNESS_ERROR core'|'HARNESS_ERROR setup'|'HARNESS_ERROR build'|'HARNESS_ERROR sign'|\
                     'HARNESS_ERROR servers'|'HARNESS_ERROR adb'|'HARNESS_ERROR boot'|'HARNESS_ERROR avd'|\
                     'HARNESS_ERROR image'|'HARNESS_ERROR evidence'|'HARNESS_ERROR provenance'|'HARNESS_ERROR export'|\
                     'HARNESS_ERROR ports'|'HARNESS_ERROR workers'|'HARNESS_ERROR interrupted')
@@ -950,7 +1010,7 @@ main() {
     if [[ ${1-} == --launch ]]; then shift; launch_stage "$@"; return; fi
     if [[ ${1-} == --remote ]]; then shift; remote_stage "$@"; return; fi
 
-    local commit='' top status answer row rc=0 lock_dir=$HOME/.local/state/wpisnik-gate lock_fd git_home
+    local commit='' SCENARIO='' top status answer row rc=0 lock_dir=$HOME/.local/state/wpisnik-gate lock_fd git_home
     IMAGE=''
     while (( $# )); do
         case $1 in
@@ -959,12 +1019,17 @@ main() {
                     printf '%s\n' 'refused: --image needs min or newest'; return 2
                 fi
                 IMAGE=$2 ;;
+            --scenario)
+                if [[ -n $SCENARIO ]] || ! _gate_scenario_valid "${2-}"; then
+                    printf '%s\n' 'refused: --scenario needs gate or setup-read and may appear once'; return 2
+                fi
+                SCENARIO=$2 ;;
             --commit)
                 if [[ -n $commit ]] || ! _gate_sha "${2-}"; then
                     printf '%s\n' 'refused: --commit needs a full commit id'; return 2
                 fi
                 commit=$2 ;;
-            *) printf '%s\n' 'refused: expected --image min|newest [--commit <sha>]'; return 2 ;;
+            *) printf '%s\n' 'refused: expected --image min|newest [--scenario gate|setup-read] [--commit <sha>]'; return 2 ;;
         esac
         shift 2
     done
@@ -998,7 +1063,8 @@ main() {
     _gate_id "$RUN_ID" || return 2
     WPISNIK_EVIDENCE=${WPISNIK_EVIDENCE:-$CHECKOUT/build/device-gate}
     if [[ $WPISNIK_EVIDENCE != /* ]]; then WPISNIK_EVIDENCE=$PWD/$WPISNIK_EVIDENCE; fi
-    scenario_gate
+    SCENARIO=${SCENARIO:-gate}
+    _gate_select_scenario "$SCENARIO" || return 2
     HOST_OUTCOME='HARNESS_ERROR remote' HOST_BASELINE=unknown LOCK_STATUS=unknown RUN_CREATED=no STAGE_SENT=no
     CONTROL_OUT='' INTERRUPTED=no STAGE_FACTS='' EXPORT_HASH='' SSH_PORT_SELECTED=- HTTP_PORT_SELECTED=-
     IMPORTED=no REMOTE_IMPORTED=no
@@ -1032,7 +1098,7 @@ main() {
     fi
     DIRTY=clean
     rc=0
-    run_remote || rc=$?
+    run_remote "$SCENARIO" || rc=$?
     if [[ -f $LOCAL_TMP/remote.log ]]; then read_stage_report <"$LOCAL_TMP/remote.log"; fi
     # Once dispatched, cancellation is a request to the remote worker. The
     # stage freezes its result on entry to teardown; a later STOP cannot

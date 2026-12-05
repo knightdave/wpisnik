@@ -14,9 +14,9 @@ Run `python3 -I scripts/public-audit.py "$candidate"` with the commit ID or anno
 
 ## The freeze
 
-Start with a clean checkout of the exact candidate commit. The newest push run of `ci.yml` on `main` for that SHA must succeed. The Milestone 1 release gate requires the minified setup-and-read scenario, which is scheduled for the end of the milestone. Once that scenario is available, run both emulator images in order. Set `sha` to the full candidate commit ID.
+Start with a clean checkout of the exact candidate commit. The newest push run of `ci.yml` on `main` for that SHA must succeed. The Milestone 1 release gate requires the minified setup-and-read scenario on both emulator images. Run them in order as described in the emulator guide. Set `sha` to the full candidate commit ID.
 
-Run this block in Bash. It keeps a transcript for each image, stops at the first failed driver or bundle check, and prints the directory containing the records.
+Run the emulator guide's `bundle_ok` check for each image using the five scenario steps and the labels `app devicetest instr`. Both driver invocations must exit 0. Run this block in Bash. It keeps a transcript for each image, stops at the first failed driver or bundle check, and prints the directory containing the records.
 
 ```bash
 (

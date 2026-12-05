@@ -170,3 +170,41 @@ For a completed run, send back the result line, printed summary and folder named
 `build/device-gate/pixel-<run-id>/` under the checkout. Set `WPISNIK_EVIDENCE` to change the parent
 directory. The bundle contains redacted logs, device metadata and the ADB serial, which can be a network
 address for Wireless debugging. A full `PIXEL GATE PASSED` is the result to record for release.
+
+## Setup and reading scenario
+
+Run from the build host with the full candidate commit ID in `sha`:
+
+```bash
+tools/emulator/run-device-gate.sh --image newest --scenario setup-read --commit "$sha"
+```
+
+The driver builds the minified release app, the debug device test app and its
+instrumentation APK from the selected commit. It signs the release app with a
+throwaway key in the emulator host's run directory. The emulator dev shell needs
+`keytool` and `$ANDROID_HOME/build-tools/37.0.0/apksigner`. The driver installs
+and measures all three APKs on the fresh emulator, then speed-compiles the app.
+
+The instrumentation adds a site and generates an SSH key. The driver authorizes
+that key on the fixture server before the instrumentation checks folders,
+previews, Home, search, and Home after restart.
+`adb reverse` lets the guest use loopback for the temporary SSH and HTTP servers
+without Android's local-network permission. The driver removes both mappings
+and checks that they are gone before testing cached Home and search offline.
+The driver then checks speed compilation again and tears down the run.
+
+Set `WPISNIK_EVIDENCE` to choose where to import the bundle. The default is
+`build/device-gate`. The printed `EVIDENCE` path contains the manifest, summary,
+provenance with the APK hashes and sizes, server logs, and per-phase filtered,
+full, and instrumentation logs. It also contains the two dexopt snapshots.
+
+Require the driver to exit 0 and verify the imported run directory. Use the same
+image and commit as the driver:
+
+```bash
+WPISNIK_GATE_LIB=1 source tools/emulator/run-device-gate.sh
+bundle_ok "$evidence" newest "$sha" \
+    "scenario-install scenario-compile scenario-key scenario-read scenario-offline" "app devicetest instr"
+```
+
+Repeat with `min` for the release candidate checks in RELEASING.md.

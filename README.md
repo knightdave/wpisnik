@@ -1,6 +1,6 @@
 # Wpisnik
 
-Wpisnik is an Android app for publishing Markdown posts and photos to a static site by committing them to its Git repository. This early build installs and opens. Connecting a site over SSH and reading its posts are the next features.
+Wpisnik is an Android app that connects to a static site over SSH and lets you read and search its posts. Writing posts and publishing them to the site comes next.
 
 ## Requirements
 

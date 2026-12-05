@@ -5,6 +5,15 @@ scan_run_names() {
     printf '%s\n' 'key-after-restart ssh-check ssh-sync ssh-hostkey-mismatch http-sync http-wrong-password http-no-filter front-matter image-by-id ssh-publish push-rejected-recovered second-fetch http-publish stale home-isolated passphrase-import no-non-sdk-api'
 }
 
+scan_scenario_names() {
+    case $1 in
+        scenario-key) printf '%s\n' 'add-site-shown key-card trust-dialog key-not-known' ;;
+        scenario-read) printf '%s\n' 'no-second-dialog folders preview home-list search home-after-restart' ;;
+        scenario-offline) printf '%s\n' 'home-offline search-offline' ;;
+        *) return 2 ;;
+    esac
+}
+
 outcome_exit() {
     case ${1-} in
         PASS) return 0 ;;
@@ -90,7 +99,8 @@ _scan_threadtime() {
                 return "HARNESS_ERROR start"
             # Compare the PID columns as strings, not awk strnums.
             for (i = 1; i <= records; i++)
-                if ("p" pid[i] != "p" phase_pid) return "HARNESS_ERROR foreign-pid " pid[i]
+                if ((phase !~ /^scenario-/ || tag[i] == "WpisnikCheck") && "p" pid[i] != "p" phase_pid)
+                    return "HARNESS_ERROR foreign-pid " pid[i]
             return ""
         }
 
@@ -118,7 +128,7 @@ _scan_threadtime() {
             return ""
         }
 
-        function rule_checks(   i, n, seen) {
+        function rule_checks(   i, n, seen, ordered) {
             # FAIL has already been handled. Each remaining CHECK must be a
             # named PASS at a distinct number in the expected range.
             for (i = 1; i <= records; i++) {
@@ -128,6 +138,8 @@ _scan_threadtime() {
                 if (seen[n]++) return "HARNESS_ERROR checks duplicate " n
                 if (check_name[i] != expected[n])
                     return "HARNESS_ERROR checks name " n " " check_name[i] " expected " expected[n]
+                if (phase ~ /^scenario-/ && n != ++ordered)
+                    return "HARNESS_ERROR checks order " n " expected " ordered
             }
             for (n = 1; n <= total; n++)
                 if (!seen[n]) return "HARNESS_ERROR checks missing " n
@@ -139,7 +151,13 @@ _scan_threadtime() {
             if (done_index != last_marker) return "HARNESS_ERROR done not-last"
             if (done_total != total || done_passes != passes)
                 return "HARNESS_ERROR done counts " done_passes "/" done_total " expected " passes "/" total
-            return keys == 1 ? "" : "HARNESS_ERROR pubkey"
+            return rule_pubkey()
+        }
+
+        function rule_pubkey(   expected_keys) {
+            expected_keys = (phase == "scenario-read" || phase == "scenario-offline") ? 0 : 1
+            if (phase ~ /^scenario-/ && key_records != expected_keys) return "HARNESS_ERROR pubkey"
+            return keys == expected_keys ? "" : "HARNESS_ERROR pubkey"
         }
 
         function outcome(   error) {
@@ -178,6 +196,7 @@ scan_log() {
         case $2 in
             keygen) names=keygen ;;
             run) names=$(scan_run_names) ;;
+            scenario-key|scenario-read|scenario-offline) names=$(scan_scenario_names "$2") ;;
         esac
     fi
     if [[ -z $names ]]; then

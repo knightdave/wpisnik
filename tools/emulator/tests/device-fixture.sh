@@ -75,6 +75,7 @@ if [[ -n ${GATE_TEST_REMOTE-} ]]; then
 fi
 for path in devicetest/build/outputs/apk/debug/devicetest-debug.apk \
     devicetest/build/outputs/apk/release/devicetest-release.apk \
+    devicetest/build/outputs/apk/androidTest/debug/devicetest-debug-androidTest.apk \
     gateprobe/build/outputs/apk/debug/gateprobe-debug.apk \
     app/build/outputs/apk/release/app-release-unsigned.apk \
     devicetest/build/outputs/mapping/release/mapping.txt; do
@@ -289,3 +290,29 @@ make_build() {
         case $fault in started|unexpected-start) make_probe "$fault" ;; *) make_probe ;; esac
     fi
 }
+
+export REAL_TIMEOUT
+REAL_TIMEOUT=$(type -P timeout)
+mkdir "$t/timeout-bin"
+cat >"$t/timeout-bin/timeout" <<'FAKE_TIMEOUT'
+#!/usr/bin/env python3
+import os
+import sys
+
+# The live log reader and phase launch can record calls concurrently.
+record = '\n'.join([*sys.argv[1:], '---', '']).encode()
+with open(os.path.join(os.environ['GATE_TEST_ROOT'], 'timeout.calls'), 'ab', buffering=0) as calls:
+    if calls.write(record) != len(record):
+        sys.exit('incomplete timeout call record')
+# Simulate a descheduled owner receiving an already completed pidof reply.
+device = os.path.join(os.environ['GATE_TEST_ROOT'], 'device')
+if ('pidof' in sys.argv[-1] and os.path.exists(os.path.join(device, 'pid-query-result'))
+        and not os.path.exists(os.path.join(device, 'stopped'))):
+    import subprocess
+    import time
+    status = subprocess.run([os.environ['REAL_TIMEOUT'], *sys.argv[1:]], check=False).returncode
+    time.sleep(4)
+    sys.exit(status)
+os.execv(os.environ['REAL_TIMEOUT'], ['timeout', *sys.argv[1:]])
+FAKE_TIMEOUT
+chmod +x "$t/timeout-bin/timeout"

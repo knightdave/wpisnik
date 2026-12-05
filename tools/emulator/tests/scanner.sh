@@ -9,6 +9,9 @@ check=1
 { run_body; record 'WPISNIK-DONE 17/17'; record 'normal shutdown' Runtime
   printf '%s\n' 'FATAL EXCEPTION: not a threadtime record'; } >"$t/run"
 expect_scan clean-run 0 PASS "$t/run"
+# The legacy run still accepts the same checks in a different record order.
+sed '/WPISNIK-CHECK 1 PASS/{h;d;}; /WPISNIK-CHECK 2 PASS/G' "$t/run" >"$t/run-swapped"
+expect_scan legacy-swapped 0 PASS "$t/run-swapped"
 expect_result run-names 0 "$names" scan_run_names
 finish_check
 

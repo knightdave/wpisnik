@@ -8,17 +8,18 @@ case ${1-} in --docker|--in-test-net) backend=${1#--}; shift ;; esac
 shard=all
 if (( $# )); then
     if [[ $# != 2 || $1 != --shard ]]; then
-        echo "Usage: $0 [--docker] [--shard phases|driver|interruptions|revisions-pixel]" >&2
+        echo "Usage: $0 [--docker] [--shard phases|driver|interruptions|revisions-pixel|scenario]" >&2
         exit 2
     fi
     shard=$2
 fi
 case $shard in
-    all) expected_groups=({1..26}) ;;
+    all) expected_groups=({1..31}) ;;
     phases) expected_groups=({1..15}) ;;
-    driver) expected_groups=({16..19}) ;;
+    driver) expected_groups=({16..19} {27..31}) ;;
     interruptions) expected_groups=(20) ;;
     revisions-pixel) expected_groups=({21..26}) ;;
+    scenario) expected_groups=({27..31}) ;;
     *) echo "Unknown gate test shard: $shard" >&2; exit 2 ;;
 esac
 readonly shard expected_groups
@@ -165,6 +166,8 @@ if wants revisions-pixel; then
     source "$here/tests/driver-revisions.sh"
     source "$here/tests/pixel.sh"
 fi
+
+if wants scenario || [[ $shard == driver ]]; then source "$here/tests/setup-read.sh"; fi
 
 if [[ ${completed_groups[*]} != "${expected_groups[*]}" ]]; then
     echo "Incomplete gate shard $shard: expected ${expected_groups[*]}, finished ${completed_groups[*]}" >&2
