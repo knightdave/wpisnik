@@ -1,5 +1,8 @@
 package pl.rycerz.wpisnik.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,10 +21,13 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.lifecycle.ViewModel
@@ -29,8 +35,15 @@ import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 import pl.rycerz.wpisnik.AppContainer
+import pl.rycerz.wpisnik.R
 import pl.rycerz.wpisnik.data.ConnectOutcome
+import pl.rycerz.wpisnik.data.Site
+import pl.rycerz.wpisnik.ui.setup.AddSiteScreen
+import pl.rycerz.wpisnik.ui.setup.AddSiteViewModel
 
 sealed interface Route {
     data object AddSite : Route
@@ -135,11 +148,14 @@ fun AppNav(container: AppContainer) {
                 CompositionLocalProvider(LocalViewModelStoreOwner provides owner) {
                     val name = routeName(route)
                     Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).testTag("route-$name")) {
-                        Column {
-                            Text(name)
-                            if (route == Route.Home) {
-                                Button(onClick = { nav.go(Route.Settings) }, modifier = Modifier.testTag("nav-settings")) {
-                                    Text(routeName(Route.Settings))
+                        when (route) {
+                            Route.AddSite, Route.Repair -> SetupRoute(container, nav, owner, repair = route == Route.Repair)
+                            else -> Column {
+                                Text(name)
+                                if (route == Route.Home) {
+                                    Button(onClick = { nav.go(Route.Settings) }, modifier = Modifier.testTag("nav-settings")) {
+                                        Text(routeName(Route.Settings))
+                                    }
                                 }
                             }
                         }
@@ -148,6 +164,61 @@ fun AppNav(container: AppContainer) {
             }
         }
     }
+}
+
+@Composable
+private fun SetupRoute(container: AppContainer, nav: NavState, owner: ViewModelStoreOwner, repair: Boolean) {
+    val repairSite = if (repair) {
+        val stored by produceState<Site?>(null, container, owner) {
+            value = withContext(Dispatchers.IO) { container.siteStore.load() }
+            if (value == null && nav.isTop(owner)) nav.replaceAll(Route.AddSite)
+        }
+        stored ?: return
+    } else null
+
+    val model = viewModel {
+        AddSiteViewModel(
+            credentials = container.credentials,
+            hostKeys = container.hostKeys,
+            setup = container::siteSetup,
+            onReady = { if (nav.isTop(owner)) nav.go(Route.Folders(it)) },
+            repairSite = repairSite,
+            repaired = { ready, base ->
+                val adopted = nav.isTop(owner) && withContext(Dispatchers.IO) {
+                    container.siteStore.update {
+                        // The store lock can outlive a Back press. Recheck at the adoption boundary.
+                        if (isActive && it.generation == base) {
+                            it.copy(generation = ready.generation, resolvedBranch = ready.branch)
+                        } else null
+                    }
+                }
+                if (adopted && nav.isTop(owner)) nav.replaceAll(Route.Home)
+                adopted
+            },
+        )
+    }
+    val state by model.state.collectAsState()
+    val context = LocalContext.current
+    val clipLabel = stringResource(R.string.app_name)
+    AddSiteScreen(
+        state = state,
+        onBack = if (repair) ({ nav.back() }) else null,
+        onAddress = model::onAddress,
+        onConnect = model::connect,
+        onTrust = model::trust,
+        onCancelTrust = model::dismissTrust,
+        onCopy = { text ->
+            val clip = ClipData.newPlainText(clipLabel, text)
+            context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(clip)
+        },
+        onShare = { publicLine ->
+            val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, publicLine)
+            context.startActivity(Intent.createChooser(send, null))
+        },
+        onNewKey = model::newKey,
+        onRetryKey = model::retryKey,
+        onOpenSettings = { nav.go(Route.Settings) },
+    )
 }
 
 private fun routeName(route: Route): String = when (route) {
