@@ -61,8 +61,8 @@ class SshKeysTest {
 
     @Test fun keyResultsRedactTheirStringRepresentations() {
         val sample = byteArrayOf(1, 2, 3)
-        assertEquals("Generated(<redacted>)", SshKeys.Generated(sample, "sample").toString())
-        assertEquals("Ok(<redacted>)", SshKeys.Imported.Ok(sample, "sample").toString())
+        assertEquals("Generated(sample, privateKey=<redacted>)", SshKeys.Generated(sample, "sample").toString())
+        assertEquals("Ok(sample, privateKey=<redacted>)", SshKeys.Imported.Ok(sample, "sample").toString())
     }
 
     @Test fun importRejectsAnUnrelatedOuterPublicKey() {

@@ -21,13 +21,13 @@ import org.apache.sshd.common.session.SessionContext
 import org.apache.sshd.common.signature.BuiltinSignatures
 
 object SshKeys {
-    data class Generated(val privateKey: ByteArray, val publicLine: String) {
-        override fun toString(): String = "Generated(<redacted>)"
+    class Generated(val privateKey: ByteArray, val publicLine: String) {
+        override fun toString(): String = "Generated($publicLine, privateKey=<redacted>)"
     }
 
     sealed interface Imported {
-        data class Ok(val privateKey: ByteArray, val publicLine: String) : Imported {
-            override fun toString(): String = "Ok(<redacted>)"
+        class Ok(val privateKey: ByteArray, val publicLine: String) : Imported {
+            override fun toString(): String = "Ok($publicLine, privateKey=<redacted>)"
         }
         data object NeedsPassphrase : Imported
         data object WrongPassphrase : Imported
