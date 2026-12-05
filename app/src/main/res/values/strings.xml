@@ -52,6 +52,11 @@
     <string name="folders_another_folder">Another folder</string>
     <string name="folders_also_list">Also list posts from</string>
     <string name="folders_none_found">No folder with posts found. Wpisnik looks for Markdown files with front matter; new posts will start this folder.</string>
+    <string name="folders_drafts">Drafts</string>
+    <string name="folders_drafts_help">Wpisnik offers Draft only where your site already hides drafts. It cannot hide a post itself: anywhere else a draft is published like any other post.</string>
+    <string name="folders_draft_on">Your site already hides drafts here</string>
+    <string name="folders_draft_off">A draft would be published here</string>
+    <string name="folders_draft_also">A draft also gets:</string>
     <string name="folders_new_post">A new post</string>
     <string name="folders_preview_note">No posts in this folder yet. The preview uses the %1$s defaults.</string>
     <string name="folders_plain_markdown">Plain Markdown</string>
