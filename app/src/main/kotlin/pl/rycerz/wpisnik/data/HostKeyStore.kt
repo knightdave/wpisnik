@@ -41,8 +41,9 @@ class HostKeyStore(private val file: File) : HostKeyTrust {
         sightings[endpoint] = Sighting(offer, verdict, ++observation)
         if (verdict is Verdict.Changed) {
             mismatches[endpoint] = Mismatch(verdict.pinned, offer)
-            val changes = readRecords<ChangeDto>(changesFile).orEmpty().filterNot { it.offered.endpoint == endpoint }
-            writeRecords(changesFile, changes + ChangeDto(verdict.pinned?.let(::PinDto), PinDto(offer)))
+            val changes = readRecords<ChangeDto>(changesFile) ?: return false
+            val remaining = changes.filterNot { it.offered.endpoint == endpoint }
+            writeRecords(changesFile, remaining + ChangeDto(verdict.pinned?.let(::PinDto), PinDto(offer)))
         }
         return verdict == Verdict.Trusted
     }
@@ -64,6 +65,7 @@ class HostKeyStore(private val file: File) : HostKeyTrust {
         val updated = pins.orEmpty().filterNot { it.endpoint == endpoint } + PinDto(shown.offered)
         if (!writeRecords(file, updated)) return PinResult.WRITE_FAILED
 
+        sightings.remove(endpoint)
         clearMismatch(endpoint)
         return PinResult.PINNED
     }
