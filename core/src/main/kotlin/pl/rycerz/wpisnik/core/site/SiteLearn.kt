@@ -115,7 +115,7 @@ object SiteLearn {
         val text = FrontMatter.decode(bytes)
         val parsed = text?.let(FrontMatter::parse)
         val header = parsed?.frontMatter
-        val key = header?.keys?.let { keys -> PostKeys.DATE.firstOrNull { it in keys } }
+        val key = header?.valueKeys?.let { keys -> PostKeys.DATE.firstOrNull { it in keys } }
         val date = key?.let { header.scalar(it)?.let(PostDate::parse)?.instant }
             ?: if (preset.generator == "jekyll") {
                 datedPrefix.find(path.substringAfterLast('/'))?.let { PostDate.parse(it.value.dropLast(1))?.instant }
@@ -162,7 +162,7 @@ object SiteLearn {
         val sources = mutableMapOf<String, MutableList<FrontMatter>>()
         for (header in headers) {
             var previous: String? = null
-            for (key in header.keys) {
+            for (key in header.valueKeys) {
                 sources.getOrPut(key) {
                     order.add(previous?.let { order.indexOf(it) + 1 } ?: 0, key)
                     mutableListOf()
@@ -258,7 +258,9 @@ object SiteLearn {
         val tagKeys = listOfNotNull("tags", preset.tagsKey).distinct()
         val uses = headers.mapNotNull { header -> header.scalar(key)?.let { it to header } }
         val values = uses.groupBy { it.first }.entries.sortedByDescending { it.value.size }.map { it.key }
-        val tagged = uses.count { (language, header) -> tagKeys.any { language in header.list(it).orEmpty() } }
+        val tagged = uses.count { (language, header) ->
+            tagKeys.any { key -> header.list(key).orEmpty().any { it.equals(language, ignoreCase = true) } }
+        }
         return Language(key, values, atLeastHalf(tagged, uses.size))
     }
 
