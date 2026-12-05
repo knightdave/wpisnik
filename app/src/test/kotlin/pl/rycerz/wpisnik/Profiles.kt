@@ -30,5 +30,6 @@ val workedExample = SiteProfile("astro", listOf(
         Field("author", "constant", "double", "Ola"),
         Field("language", "language", "double"),
     ), "{slug}.md", false, 60, null, "language", listOf("en", "pl"), true, true),
-    Folder("src/content/tag", false, "yaml", astroTemplate, "{slug}.md", false, null, null, emptyList(), false, false),
+    Folder("src/content/tag", false, "yaml", astroTemplate, "{slug}.md", false, titleLimit = null,
+        draft = null, languageKey = null, languages = emptyList(), languageAsTag = false, detected = false),
 ), "src/content/post", MediaRule("public/media", "/media", "sha256-sharded"), null, "/blog/{slug}/")
