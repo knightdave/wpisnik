@@ -1,6 +1,35 @@
 <resources>
     <string name="app_name">Wpisnik</string>
     <string name="new_post">Nowy wpis</string>
+    <string name="new_post_close">Zamknij</string>
+    <string name="new_post_placeholder">Pisanie wpisów będzie dostępne w następnej wersji.</string>
+
+    <string name="home_search">Szukaj</string>
+    <string name="home_search_posts">Szukaj wpisów</string>
+    <string name="home_close_search">Zamknij wyszukiwanie</string>
+    <string name="home_clear">Wyczyść</string>
+    <string name="home_no_posts">Nie ma jeszcze wpisów</string>
+    <string name="home_empty_help">Tutaj pojawią się wpisy z Twojej strony. Przeciągnij w dół, aby sprawdzić ponownie.</string>
+    <string name="home_no_matches">Brak wpisów pasujących do „%1$s”</string>
+    <string name="home_draft">Szkic</string>
+    <string name="home_not_downloaded">Nie pobrano</string>
+    <plurals name="home_photos">
+        <item quantity="one">%d zdjęcie</item>
+        <item quantity="few">%d zdjęcia</item>
+        <item quantity="many">%d zdjęć</item>
+        <item quantity="other">%d zdjęcia</item>
+    </plurals>
+    <string name="home_key_changed">Klucz serwera się zmienił</string>
+    <string name="home_server_not_trusted">Wpisnik nie zna klucza tego serwera</string>
+    <string name="home_key_unreadable">Nie udało się odczytać klucza tego telefonu</string>
+    <string name="home_sign_in_refused">Odmowa logowania</string>
+    <string name="home_redirected_host">Serwer przekierował Wpisnik pod inny adres (%1$s).</string>
+    <string name="home_redirected">Serwer przekierował Wpisnik pod inny adres.</string>
+    <string name="home_refresh_posts">Odśwież wpisy</string>
+    <string name="home_refresh_failed">Nie udało się odświeżyć.</string>
+    <string name="home_fix">Napraw</string>
+    <string name="home_retry">Ponów</string>
+
 
     <string name="setup_add_site">Dodaj swoją stronę</string>
     <string name="setup_sign_in">Logowanie</string>

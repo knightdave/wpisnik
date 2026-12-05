@@ -5,13 +5,11 @@ import android.content.ClipboardManager
 import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.material3.Button
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -52,6 +50,10 @@ import pl.rycerz.wpisnik.core.post.PostFile
 import pl.rycerz.wpisnik.core.site.Folder
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteStore
+import pl.rycerz.wpisnik.data.PostCache
+import pl.rycerz.wpisnik.ui.home.HomeScreen
+import pl.rycerz.wpisnik.ui.home.HomeViewModel
+import pl.rycerz.wpisnik.ui.home.NewPostPlaceholder
 import pl.rycerz.wpisnik.ui.setup.AddSiteScreen
 import pl.rycerz.wpisnik.ui.setup.AddSiteViewModel
 import pl.rycerz.wpisnik.ui.setup.FolderScan
@@ -164,23 +166,57 @@ fun AppNav(container: AppContainer) {
             key(owner) {
                 CompositionLocalProvider(LocalViewModelStoreOwner provides owner) {
                     val name = routeName(route)
-                    Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).testTag("route-$name")) {
+                    val entryModifier = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)
+                    val routeTag = if (route == Route.Home) Modifier else Modifier.testTag("route-$name")
+                    Box(entryModifier.then(routeTag)) {
                         when (route) {
                             Route.AddSite, Route.Repair -> SetupRoute(container, nav, owner, repair = route == Route.Repair)
+                            Route.Home -> HomeRoute(container, nav, owner)
+                            Route.NewPost -> NewPostPlaceholder(onClose = { if (nav.isTop(owner)) nav.back() })
+                            Route.Settings -> Text(name)
                             is Route.Folders -> FoldersRoute(container, nav, owner, route.ready)
-                            else -> Column {
-                                Text(name)
-                                if (route == Route.Home) {
-                                    Button(onClick = { nav.go(Route.Settings) }, modifier = Modifier.testTag("nav-settings")) {
-                                        Text(routeName(Route.Settings))
-                                    }
-                                }
-                            }
                         }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelStoreOwner) {
+    val stored by produceState<Pair<Site, PostCache>?>(null, container, owner) {
+        value = withContext(Dispatchers.IO) {
+            container.siteStore.load()?.let { it to container.postCache(it) }
+        }
+        if (value == null && nav.isTop(owner)) nav.replaceAll(Route.AddSite)
+    }
+    val (site, cache) = stored ?: return
+    val model = viewModel {
+        HomeViewModel(
+            profile = { container.siteStore.load()?.takeIf { it.generation == site.generation }?.profile },
+            cache = cache,
+            hostKeys = container.hostKeys,
+            open = container::openPublisher,
+            siteName = container.siteName(site),
+        )
+    }
+    LaunchedEffect(nav, owner, model) {
+        if (nav.isTop(owner) && nav.consumeReturn(owner)) model.reload()
+    }
+    val state by model.state.collectAsState()
+    Box(Modifier.fillMaxSize().testTag("route-Home")) {
+        HomeScreen(
+            state = state,
+            onRefresh = model::refresh,
+            onSearch = model::openSearch,
+            onCloseSearch = model::closeSearch,
+            onQuery = model::onQuery,
+            onSettings = { if (nav.isTop(owner)) nav.go(Route.Settings) },
+            onFix = { if (nav.isTop(owner)) nav.go(Route.Repair) },
+            onNewPost = { if (nav.isTop(owner)) nav.go(Route.NewPost) },
+            today = container.clock().toLocalDate(),
+        )
     }
 }
 

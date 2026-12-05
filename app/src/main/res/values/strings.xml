@@ -1,6 +1,33 @@
 <resources>
     <string name="app_name">Wpisnik</string>
     <string name="new_post">New post</string>
+    <string name="new_post_close">Close</string>
+    <string name="new_post_placeholder">Writing posts comes in the next version.</string>
+
+    <string name="home_search">Search</string>
+    <string name="home_search_posts">Search posts</string>
+    <string name="home_close_search">Close search</string>
+    <string name="home_clear">Clear</string>
+    <string name="home_no_posts">No posts yet</string>
+    <string name="home_empty_help">Posts on your site appear here. Pull down to check again.</string>
+    <string name="home_no_matches">No posts match \"%1$s\"</string>
+    <string name="home_draft">Draft</string>
+    <string name="home_not_downloaded">Not downloaded</string>
+    <plurals name="home_photos">
+        <item quantity="one">%d photo</item>
+        <item quantity="other">%d photos</item>
+    </plurals>
+    <string name="home_key_changed">The server\'s key changed</string>
+    <string name="home_server_not_trusted">Wpisnik does not know this server\'s key</string>
+    <string name="home_key_unreadable">This phone\'s key could not be read</string>
+    <string name="home_sign_in_refused">Sign-in refused</string>
+    <string name="home_redirected_host">The server sent Wpisnik to another address (%1$s).</string>
+    <string name="home_redirected">The server sent Wpisnik to another address.</string>
+    <string name="home_refresh_posts">Refresh posts</string>
+    <string name="home_refresh_failed">Could not refresh.</string>
+    <string name="home_fix">Fix</string>
+    <string name="home_retry">Retry</string>
+
 
     <string name="setup_add_site">Add your site</string>
     <string name="setup_sign_in">Sign-in</string>

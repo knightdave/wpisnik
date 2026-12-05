@@ -212,7 +212,7 @@ class AppNavTest {
                 assertFalse(settings.cleared)
             }
             pressBack()
-            rule.onNodeWithTag("route-Home").assertExists()
+            awaitRoute("Home")
             scenario.onActivity {
                 assertSame(home, probe(ViewModelProvider(it)[NavHolder::class.java].nav!!))
                 assertTrue(settings.cleared)

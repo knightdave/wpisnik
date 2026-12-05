@@ -1,0 +1,232 @@
+package pl.rycerz.wpisnik.ui.home
+
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import pl.rycerz.wpisnik.core.git.Change
+import pl.rycerz.wpisnik.core.git.Auth
+import pl.rycerz.wpisnik.core.git.CheckResult
+import pl.rycerz.wpisnik.core.git.GitError
+import pl.rycerz.wpisnik.core.git.HostKeyOffer
+import pl.rycerz.wpisnik.core.git.Identity
+import pl.rycerz.wpisnik.core.git.PublishResult
+import pl.rycerz.wpisnik.core.git.Publisher
+import pl.rycerz.wpisnik.core.git.Publishers
+import pl.rycerz.wpisnik.core.git.RemoteSpec
+import pl.rycerz.wpisnik.core.git.SyncProgress
+import pl.rycerz.wpisnik.core.git.SyncResult
+import pl.rycerz.wpisnik.core.git.TreeEntry
+import pl.rycerz.wpisnik.core.site.SiteProfile
+import pl.rycerz.wpisnik.data.CredentialsUnreadable
+import pl.rycerz.wpisnik.data.HostKeyStore
+import pl.rycerz.wpisnik.data.PostCache
+import pl.rycerz.wpisnik.data.trustForTest
+import pl.rycerz.wpisnik.workedExample
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class HomeViewModelTest {
+    @get:Rule val tmp = TemporaryFolder()
+    private class Fake(
+        var files: Map<String, String>,
+        var syncError: GitError? = null,
+        val onSync: (Fake) -> Unit = {},
+    ) : Publisher {
+        override fun sync(allowFullTip: Boolean, progress: (SyncProgress) -> Unit): SyncResult {
+            syncError?.let { throw it }
+            onSync(this)
+            return SyncResult("t", true)
+        }
+
+        override fun list(prefix: String) = files.filterKeys { it.startsWith(prefix) }.map { (path, text) ->
+            TreeEntry(path, Publishers.blobId(text.encodeToByteArray()), 0x81A4)
+        }
+
+        override fun read(path: String) = files[path]?.encodeToByteArray()
+        override fun check(): CheckResult = error("unexpected call: check")
+        override fun fetch(paths: List<String>): Map<String, ByteArray> = error("unexpected call: fetch")
+        override fun publish(changes: List<Change>, author: Identity): PublishResult = error("unexpected call: publish")
+        override fun close() = Unit
+    }
+    private val files = mapOf(
+        "src/content/post/a.md" to "---\ntitle: \"Źródło pod lasem\"\npublishDate: \"2025-11-13\"\n---\n\nWoda.\n",
+        "src/content/post/b.md" to "---\ntitle: \"Ferry day\"\npublishDate: \"2 Apr 2026\"\n---\n\nBoat.\n",
+    )
+    private val a = HostKeyOffer("git.example.org", 22, "ssh-ed25519", "SHA256:" + "A".repeat(43))
+    private val b = a.copy(fingerprint = "SHA256:" + "B".repeat(43))
+    private val cache by lazy { PostCache(File(tmp.root, "c.json")) }
+    private val keys by lazy { HostKeyStore(File(tmp.root, "hk.json")) }
+    private var opens = 0
+    @Before fun main() = Dispatchers.setMain(UnconfinedTestDispatcher())
+    @After fun resetMain() = Dispatchers.resetMain()
+    private var profile: SiteProfile? = workedExample
+    private lateinit var m: HomeViewModel
+    private var postsAtOpen = -1
+    // The test scheduler queues IO until the model is assigned.
+    private fun TestScope.vm(fake: Fake, open: () -> Publisher? = { fake }) = HomeViewModel(
+        profile = { profile },
+        cache = cache,
+        hostKeys = keys,
+        open = {
+            if (opens++ == 0) postsAtOpen = m.state.value.posts.size
+            open()
+        },
+        siteName = "blog",
+        io = StandardTestDispatcher(testScheduler),
+    ).also { m = it }
+
+    @Test fun listShowsFromCacheBeforeAnyNetwork() = runTest {
+        cache.update(Fake(files), workedExample)
+        vm(Fake(files))
+        advanceUntilIdle()
+        assertEquals(2, postsAtOpen)
+        assertEquals(listOf("src/content/post/b.md", "src/content/post/a.md"), m.state.value.posts.map { it.path })
+    }
+    // Setup's Connect already fetched; the connection is gone by the time Home opens
+    @Test fun firstHomeIsFilledFromTheLocalTipWhenOffline() = runTest {
+        vm(Fake(files, GitError.NoConnection(null)))
+        advanceUntilIdle()
+        assertEquals(2, m.state.value.posts.size)
+        assertNull(m.state.value.problem)
+        assertEquals(2, PostCache(File(tmp.root, "c.json")).posts().size)
+    }
+    @Test fun firstHomePublishesLocalTipBeforeSyncAndShowsTheUpdatedTipAfterward() = runTest {
+        val added = "src/content/post/c.md"
+        var titlesAtSync = emptyList<String?>()
+        vm(Fake(files) { publisher ->
+            titlesAtSync = m.state.value.posts.map { it.title }
+            publisher.files = files + (added to "---\ntitle: Lighthouse walk\n---\n\nWind.\n")
+        })
+        advanceUntilIdle()
+        assertEquals(listOf("Ferry day", "Źródło pod lasem"), titlesAtSync)
+        assertEquals(listOf("Ferry day", "Źródło pod lasem", "Lighthouse walk"), m.state.value.posts.map { it.title })
+        assertEquals(m.state.value.posts, PostCache(File(tmp.root, "c.json")).posts())
+    }
+
+    @Test fun reloadUsesTheProfileSettingsChanged() = runTest {
+        val more = files + ("src/content/tag/t.md" to "---\ntitle: \"Travel\"\n---\n")
+        vm(Fake(more))
+        advanceUntilIdle()
+        assertEquals(2, m.state.value.posts.size)
+        profile = workedExample.copy(folders = workedExample.folders.map {
+            if (it.path == "src/content/tag") it.copy(listed = true) else it
+        })
+        m.reload()
+        advanceUntilIdle()
+        assertEquals(3, m.state.value.posts.size)
+    }
+    @Test fun missingTipKeepsOfflineRowsUntilAnAuthoritativeEmptyTreeArrives() = runTest {
+        val seeded = cache.update(Fake(files), workedExample)
+        val spec = RemoteSpec("https://example.invalid/blog.git", null, Auth.Password("test", charArrayOf('x')))
+        var recovered = false
+        vm(Fake(emptyMap())) {
+            if (recovered) Fake(emptyMap())
+            else {
+                val missingTip = Publishers.open(File(tmp.root, "repo"), spec) { false }
+                object : Publisher by missingTip {
+                    override fun sync(allowFullTip: Boolean, progress: (SyncProgress) -> Unit): SyncResult =
+                        throw GitError.NoConnection(null)
+                }
+            }
+        }
+        advanceUntilIdle()
+        assertEquals(seeded, m.state.value.posts)
+        assertNull(m.state.value.problem)
+        m.openSearch()
+        m.onQuery("Ferry")
+        advanceUntilIdle()
+        assertEquals(listOf("Ferry day"), m.state.value.posts.map { it.title })
+        val reopened = PostCache(File(tmp.root, "c.json"))
+        assertEquals(seeded, reopened.posts())
+        assertEquals(listOf("Ferry day"), reopened.search("Ferry").map { it.title })
+        recovered = true
+        m.closeSearch()
+        m.refresh()
+        advanceUntilIdle()
+        assertTrue(m.state.value.posts.isEmpty())
+        assertTrue(PostCache(File(tmp.root, "c.json")).posts().isEmpty())
+    }
+
+    @Test fun offlineRefreshIsQuiet() = runTest {
+        cache.update(Fake(files), workedExample)
+        vm(Fake(files, GitError.NoConnection(null)))
+        advanceUntilIdle()
+        assertNull(m.state.value.problem)
+        assertFalse(m.state.value.refreshing)
+        assertEquals(2, m.state.value.posts.size)
+    }
+    @Test fun trustAndSignInProblemsNeverApproveAKey() = runTest {
+        keys.trustForTest(a)
+        val fake = Fake(files, GitError.HostKeyRejected(b))
+        vm(fake)
+        advanceUntilIdle()
+        assertEquals(HomeProblem.KeyChanged(a, b), m.state.value.problem)
+        assertEquals(HostKeyStore.Verdict.Changed(a), keys.verdict(b))
+        val stranger = b.copy(host = "other.example.org")
+        fake.syncError = GitError.HostKeyRejected(stranger)
+        m.refresh()
+        advanceUntilIdle()
+        assertEquals(HomeProblem.ServerNotTrusted, m.state.value.problem)
+        assertEquals(HostKeyStore.Verdict.Unknown, keys.verdict(stranger))
+        fake.syncError = GitError.AuthRefused(null)
+        m.refresh()
+        advanceUntilIdle()
+        assertEquals(HomeProblem.SignInRefused, m.state.value.problem)
+        fake.syncError = GitError.Redirected("https://other.example.org/x.git?token=SENTINEL")
+        m.refresh()
+        advanceUntilIdle()
+        assertEquals(HomeProblem.Redirected("other.example.org"), m.state.value.problem)
+        assertFalse(m.state.value.toString().contains("SENTINEL"))
+        val failures = listOf(
+            GitError.Unexpected(IllegalStateException("SENTINEL-detail")),
+            GitError.NoSuchRepository(null),
+            GitError.NoFilter(),
+            GitError.PushRefused("SENTINEL"),
+            GitError.NotLocal("SENTINEL.md"),
+        )
+        for (e in failures) {
+            fake.syncError = e
+            m.refresh()
+            advanceUntilIdle()
+            assertEquals(e.toString(), HomeProblem.Failed, m.state.value.problem)
+            assertFalse(m.state.value.toString().contains("SENTINEL"))
+            assertEquals(2, m.state.value.posts.size)
+        }
+    }
+    @Test fun searchFiltersWithoutNetwork() = runTest {
+        vm(Fake(files))
+        advanceUntilIdle()
+        val before = opens
+        m.openSearch()
+        m.onQuery("zrodlo")
+        advanceUntilIdle()
+        assertEquals(listOf("src/content/post/a.md"), m.state.value.posts.map { it.path })
+        m.closeSearch()
+        advanceUntilIdle()
+        assertEquals(2, m.state.value.posts.size)
+        assertEquals(before, opens)
+    }
+    // An unusable key is not "no site": the cached list stays and Fix is offered
+    @Test fun unreadableKeyKeepsTheListAndAsksForFix() = runTest {
+        cache.update(Fake(files), workedExample)
+        vm(Fake(files)) { throw CredentialsUnreadable() }
+        advanceUntilIdle()
+        assertEquals(HomeProblem.KeyUnreadable, m.state.value.problem)
+        assertEquals(2, m.state.value.posts.size)
+    }
+}
