@@ -10,6 +10,7 @@ import pl.rycerz.wpisnik.data.CredentialsUnreadable
 import pl.rycerz.wpisnik.data.HostKeyStore
 import pl.rycerz.wpisnik.data.PostCache
 import pl.rycerz.wpisnik.data.SITE_DIR
+import pl.rycerz.wpisnik.data.SettingsStorageQueue
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteSetup
 import pl.rycerz.wpisnik.data.SiteStore
@@ -28,6 +29,7 @@ open class AppContainer(
     val clock: () -> OffsetDateTime = { OffsetDateTime.now() },
 ) {
     val prefs = AppPrefs(context)
+    internal val settingsStorage = SettingsStorageQueue()
     val siteDir = File(context.filesDir, SITE_DIR)
     val credentials = CredentialStore(File(siteDir, "credentials"), keystoreKey)
     val siteStore = SiteStore(siteDir)

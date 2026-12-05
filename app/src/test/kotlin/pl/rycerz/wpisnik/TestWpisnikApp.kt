@@ -1,5 +1,6 @@
 package pl.rycerz.wpisnik
 
+import android.content.SharedPreferences
 import pl.rycerz.wpisnik.core.git.Change
 import pl.rycerz.wpisnik.core.git.GitError
 import pl.rycerz.wpisnik.core.git.Identity
@@ -11,6 +12,30 @@ import java.time.OffsetDateTime
 import javax.crypto.KeyGenerator
 
 class TestWpisnikApp : WpisnikApp() {
+    var beforeSettingsCommit: (() -> Boolean)? = null
+    var beforeSettingsRead: (() -> Unit)? = null
+
+    override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
+        val prefs = super.getSharedPreferences(name, mode)
+        if (name != "settings") return prefs
+        return object : SharedPreferences by prefs {
+            override fun getBoolean(key: String, defValue: Boolean): Boolean {
+                beforeSettingsRead?.invoke()
+                return prefs.getBoolean(key, defValue)
+            }
+
+            override fun edit(): SharedPreferences.Editor {
+                val editor = prefs.edit()
+                return object : SharedPreferences.Editor by editor {
+                    override fun putBoolean(key: String, value: Boolean) = apply { editor.putBoolean(key, value) }
+                    override fun putString(key: String, value: String?) = apply { editor.putString(key, value) }
+                    override fun putInt(key: String, value: Int) = apply { editor.putInt(key, value) }
+                    override fun commit() = beforeSettingsCommit?.invoke() != false && editor.commit()
+                }
+            }
+        }
+    }
+
     var beforeContainerCreation: (() -> Unit)? = null
     var setupFactory: ((AppContainer) -> SiteSetup)? = null
     var publisherFactory: ((AppContainer) -> Publisher?) = { OfflinePublisher }

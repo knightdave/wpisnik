@@ -41,10 +41,48 @@ import pl.rycerz.wpisnik.data.HostKeyStore
 fun TrustDialog(challenge: HostKeyStore.Challenge, onCopy: (String) -> Unit, onCancel: () -> Unit, onTrust: (HostKeyStore.Challenge) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val offer = challenge.offered
-    Dialog(onDismissRequest = onCancel, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    WpisnikDialog(onCancel) {
+        Text(
+            stringResource(R.string.setup_trust_title),
+            modifier = Modifier.semantics { heading() },
+            style = MaterialTheme.typography.headlineSmall,
+        )
+        Text(
+            stringResource(R.string.setup_trust_description, offer.host),
+            color = colors.onSurfaceVariant,
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(10.dp),
+            color = colors.surfaceContainerHigh,
+            contentColor = colors.onSurface,
+        ) {
+            Text(
+                offer.fingerprint,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp).testTag("fingerprint"),
+                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+            )
+        }
+        FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            TrustAction(R.string.setup_copy) { onCopy(offer.fingerprint) }
+            Spacer(Modifier.weight(1f))
+            FlowRow(horizontalArrangement = Arrangement.End) {
+                TrustAction(R.string.setup_cancel, onCancel)
+                TrustAction(R.string.setup_trust) { onTrust(challenge) }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+internal fun WpisnikDialog(onDismiss: () -> Unit, content: @Composable () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             // The native dialog owns this whole strip, including the gutters beside the panel.
-            Spacer(Modifier.matchParentSize().pointerInput(onCancel) { detectTapGestures { onCancel() } })
+            Spacer(Modifier.matchParentSize().pointerInput(onDismiss) { detectTapGestures { onDismiss() } })
             Surface(
                 // A Dialog is its own window, so the activity's tag export does not reach it.
                 modifier = Modifier.padding(horizontal = 20.dp).widthIn(max = 560.dp).fillMaxWidth()
@@ -57,36 +95,7 @@ fun TrustDialog(challenge: HostKeyStore.Challenge, onCopy: (String) -> Unit, onC
                     modifier = Modifier.verticalScroll(rememberScrollState()).padding(start = 24.dp, top = 24.dp, end = 24.dp, bottom = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Text(
-                        stringResource(R.string.setup_trust_title),
-                        modifier = Modifier.semantics { heading() },
-                        style = MaterialTheme.typography.headlineSmall,
-                    )
-                    Text(
-                        stringResource(R.string.setup_trust_description, offer.host),
-                        color = colors.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(10.dp),
-                        color = colors.surfaceContainerHigh,
-                        contentColor = colors.onSurface,
-                    ) {
-                        Text(
-                            offer.fingerprint,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp).testTag("fingerprint"),
-                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                        )
-                    }
-                    FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        TrustAction(R.string.setup_copy) { onCopy(offer.fingerprint) }
-                        Spacer(Modifier.weight(1f))
-                        FlowRow(horizontalArrangement = Arrangement.End) {
-                            TrustAction(R.string.setup_cancel, onCancel)
-                            TrustAction(R.string.setup_trust) { onTrust(challenge) }
-                        }
-                    }
+                    content()
                 }
             }
         }

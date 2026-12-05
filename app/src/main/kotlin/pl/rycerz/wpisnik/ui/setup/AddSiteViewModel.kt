@@ -136,6 +136,15 @@ class AddSiteViewModel(
         if (current.outcome is ConnectOutcome.TrustNeeded) _state.value = current.copy(outcome = null)
     }
 
+    suspend fun reconcileHostKey(awaitSettings: suspend () -> Unit) {
+        if (repairSite == null) return
+        val shown = _state.value.outcome as? ConnectOutcome.KeyChanged ?: return
+        awaitSettings()
+        val resolved = withContext(io) { hostKeys.verdict(shown.offered) == HostKeyStore.Verdict.Trusted }
+        val current = _state.value
+        if (resolved && current.outcome === shown) _state.value = current.copy(outcome = null)
+    }
+
     private fun startAttempt(shown: HostKeyStore.Challenge? = null) {
         val current = _state.value
         val address = current.parsed ?: return
