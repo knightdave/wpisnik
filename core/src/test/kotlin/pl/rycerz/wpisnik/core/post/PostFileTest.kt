@@ -72,6 +72,40 @@ class PostFileTest {
         assertEquals("plain", requireNotNull(FrontMatter.parse(supported)).frontMatter.style("date"))
     }
 
+    @Test fun nativeYamlDatesRequireAPortableCalendarYear() {
+        fun folder(date: String) = learn(FixtureTree.of("p.md" to "---\ntitle: Old\ndate: $date\n---\n")).folder("")
+        val dates = listOf("2026-04-03", "2026-04-03T10:00:00Z", "2026-04-03T10:00:00.123Z", "2026-04-03T10:00:00+01:00")
+        for (sample in dates) {
+            val learned = folder(sample)
+            for (year in listOf(-1, 0, 50, 99, 10000)) {
+                assertThrows(IllegalArgumentException::class.java) {
+                    PostFile.render(learned, new("News", false).copy(time = time.withYear(year)))
+                }
+            }
+            for (year in listOf(100, 9999)) {
+                val rendered = PostFile.render(learned, new("News", false).copy(time = time.withYear(year)))
+                assertEquals("plain", requireNotNull(FrontMatter.parse(rendered.text)).frontMatter.style("date"))
+            }
+        }
+        val quoted = PostFile.render(folder("'2026-04-03'"), new("News", false).copy(time = time.withYear(50)))
+        assertTrue(quoted.text.contains("date: '0050-12-02'"))
+    }
+
+    @Test fun nativeYamlTimestampsCheckTheFormattedUtcYearAndOffset() {
+        fun render(date: String, at: String) = PostFile.render(
+            learn(FixtureTree.of("p.md" to "---\ntitle: Old\ndate: $date\n---\n")).folder(""),
+            new("News", false).copy(time = OffsetDateTime.parse(at)),
+        )
+        val utc = "2026-04-03T10:00:00Z"
+        assertThrows(IllegalArgumentException::class.java) { render(utc, "0100-01-01T00:01:00+01:00") }
+        assertTrue(render(utc, "0099-12-31T23:59:00-01:00").text.contains("date: 0100-01-01T00:59:00Z"))
+        val offset = "2026-04-03T10:00:00+01:00"
+        for (sign in listOf("+", "-")) {
+            assertThrows(IllegalArgumentException::class.java) { render(offset, "2026-04-03T10:00:00${sign}00:29") }
+            assertTrue(render(offset, "2026-04-03T10:00:00${sign}00:30").text.contains("10:00:00${sign}00:30"))
+        }
+    }
+
     @Test fun learnedTomlDateFormatsRoundTripThroughTheWriter() {
         val samples = listOf(
             listOf("'1 January 2026'", "'1 December 2025'") to "2 December 2026",
