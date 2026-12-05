@@ -1,0 +1,185 @@
+package pl.rycerz.wpisnik.data
+
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import java.io.File
+import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.CharBuffer
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.NoSuchFileException
+import java.nio.file.attribute.BasicFileAttributes
+import java.security.GeneralSecurityException
+import java.security.KeyStore
+import java.security.ProviderException
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import pl.rycerz.wpisnik.core.git.Auth
+import pl.rycerz.wpisnik.core.git.SshKeys
+
+class CredentialsUnreadable : IOException("the stored key could not be read")
+
+/**
+ * One instance per process. Stores only AES-256-GCM ciphertext (with its IV) on disk.
+ * The Android Keystore key is not bound to user presence; [key] can be injected for tests.
+ */
+class CredentialStore(private val dir: File, private val key: () -> SecretKey = ::keystoreKey) {
+    class SshKey(val privateKey: ByteArray, val publicLine: String) {
+        override fun toString(): String = "SshKey($publicLine, privateKey=<redacted>)"
+    }
+
+    sealed interface KeyRead {
+        data object Missing : KeyRead
+        data object Unreadable : KeyRead
+        class Present(val key: SshKey) : KeyRead
+    }
+
+    private val sshFile = File(dir, "ssh-key.enc")
+    private val passwordFile = File(dir, "password.enc")
+
+    @Synchronized
+    fun sshKey(): KeyRead = storageOperation {
+        val path = sshFile.toPath()
+        val attrs = try {
+            Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+        } catch (_: NoSuchFileException) {
+            return KeyRead.Missing
+        }
+        if (!attrs.isRegularFile) return KeyRead.Unreadable
+        val privateKey = decrypt(Files.readAllBytes(path)) ?: return KeyRead.Unreadable
+        when (val imported = SshKeys.import(privateKey, null)) {
+            is SshKeys.Imported.Ok -> {
+                imported.privateKey.fill(0) // The original decrypted bytes are the ones we return.
+                KeyRead.Present(SshKey(privateKey, "${imported.publicLine} $COMMENT"))
+            }
+            else -> {
+                privateKey.fill(0)
+                KeyRead.Unreadable
+            }
+        }
+    } ?: KeyRead.Unreadable
+
+    @Synchronized
+    @Throws(IOException::class)
+    fun ensureSshKey(): SshKey = when (val current = sshKey()) {
+        KeyRead.Missing -> newSshKey()
+        KeyRead.Unreadable -> throw CredentialsUnreadable()
+        is KeyRead.Present -> current.key
+    }
+
+    /** Use only for an explicit request to replace the stored SSH identity. */
+    @Synchronized
+    @Throws(IOException::class)
+    fun newSshKey(): SshKey {
+        val generated = storageOperation { SshKeys.generateEd25519(COMMENT) }
+            ?: throw IOException("the SSH key could not be generated")
+        if (storageOperation { save(sshFile, generated.privateKey) } != true) {
+            generated.privateKey.fill(0)
+            throw IOException("the SSH key could not be saved")
+        }
+        return SshKey(generated.privateKey, generated.publicLine)
+    }
+
+    @Synchronized
+    fun password(): Auth.Password? = storageOperation {
+        val path = passwordFile.toPath()
+        if (!Files.isRegularFile(path, NOFOLLOW_LINKS)) return null
+        val bytes = decrypt(Files.readAllBytes(path)) ?: return null
+        try {
+            val separator = bytes.indexOf(0)
+            if (separator < 0) return null
+            val user = Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes, 0, separator)).toString()
+            val secret = Charsets.UTF_8.newDecoder().decode(
+                ByteBuffer.wrap(bytes, separator + 1, bytes.size - separator - 1),
+            )
+            try {
+                Auth.Password(user, CharArray(secret.remaining()).also { secret.get(it) })
+            } finally {
+                secret.array().fill('\u0000')
+            }
+        } finally {
+            bytes.fill(0)
+        }
+    }
+
+    @Synchronized
+    fun savePassword(user: String, secret: CharArray): Boolean = storageOperation {
+        if ('\u0000' in user) return false
+        val text = CharArray(user.length + 1 + secret.size)
+        user.toCharArray(text, 0)
+        secret.copyInto(text, user.length + 1)
+        try {
+            // Avoid making an immutable String of the password.
+            val encoded = Charsets.UTF_8.newEncoder().encode(CharBuffer.wrap(text))
+            try {
+                save(passwordFile, encoded.array(), encoded.remaining())
+            } finally {
+                encoded.array().fill(0)
+            }
+        } finally {
+            text.fill('\u0000')
+        }
+    } ?: false
+
+    /** A failed deletion does not prevent attempting the others. Safe to retry. */
+    @Synchronized
+    fun clear(): Boolean {
+        var cleared = true
+        for (file in listOf(sshFile, passwordFile)) {
+            for (path in listOf(file, File(dir, "${file.name}.tmp"))) {
+                if (storageOperation { Files.deleteIfExists(path.toPath()) } == null) cleared = false
+            }
+        }
+        return cleared
+    }
+
+    private fun save(file: File, plain: ByteArray, length: Int = plain.size): Boolean {
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, key()) // The provider generates a fresh IV for each write.
+        val iv = cipher.iv
+        if (iv.size != IV_BYTES) return false
+        val encrypted = iv + cipher.doFinal(plain, 0, length)
+        Files.createDirectories(dir.toPath())
+        return atomicWrite(file, encrypted)
+    }
+
+    private fun decrypt(blob: ByteArray): ByteArray? {
+        if (blob.size < IV_BYTES + TAG_BITS / Byte.SIZE_BITS) return null
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(TAG_BITS, blob, 0, IV_BYTES))
+        return cipher.doFinal(blob, IV_BYTES, blob.size - IV_BYTES)
+    }
+}
+
+private const val COMMENT = "wpisnik"
+private const val KEY_ALIAS = "pl.rycerz.wpisnik.credentials"
+private const val TRANSFORMATION = "AES/GCM/NoPadding"
+private const val IV_BYTES = 12
+private const val TAG_BITS = 128
+
+private inline fun <T> storageOperation(operation: () -> T): T? = try {
+    operation()
+} catch (_: IOException) {
+    null
+} catch (_: GeneralSecurityException) {
+    null
+} catch (_: ProviderException) {
+    null
+} catch (_: SecurityException) {
+    null
+}
+
+@Synchronized
+internal fun keystoreKey(): SecretKey {
+    val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+    (store.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
+    val spec = KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+        .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+        .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+        .setKeySize(256)
+        .build()
+    return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply { init(spec) }.generateKey()
+}
