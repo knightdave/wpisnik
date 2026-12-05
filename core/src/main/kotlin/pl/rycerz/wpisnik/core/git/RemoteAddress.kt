@@ -24,6 +24,8 @@ private val AUTHORITY = Regex("(?:([A-Za-z0-9._-]+)@)?([A-Za-z0-9][A-Za-z0-9.-]*
 
 // The publisher also admits HTTP for the existing Git fixtures.
 internal fun parseTransportAddress(url: String, allowHttp: Boolean): URIish? {
+    // The Git config storing this address is UTF-8.
+    if (!Charsets.UTF_8.newEncoder().canEncode(url)) return null
     // URIish decodes percent escapes in full URIs; the checked text must be the transport text.
     if (url.any { it == '%' || it == '?' || it == '#' || it.isWhitespace() || it.isISOControl() }) return null
     val colon = url.indexOf(':')
@@ -42,6 +44,8 @@ internal fun parseTransportAddress(url: String, allowHttp: Boolean): URIish? {
     val authorityEnd = if (scheme == null) colon else pathStart
     val authority = AUTHORITY.matchEntire(url.substring(authorityStart, authorityEnd)) ?: return null
     val user = authority.groups[1]?.value
+    // Git reads transport::address as a remote helper, even when URIish sees an scp path.
+    if (scheme == null && user == null && path.startsWith(':')) return null
     if (user != null && scheme != null && scheme != "ssh") return null
     val host = authority.groupValues[2]
     val port = authority.groups[3]?.value?.let { it.toIntOrNull()?.takeIf { n -> n in 1..65535 } ?: return null } ?: -1

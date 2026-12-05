@@ -54,6 +54,41 @@ class RemoteAddressTest {
         Publishers.open(tmp.newFolder(), RemoteSpec(valid, null, auth), trust).close()
     }
 
+    @Test fun remoteHelperAddressesAreRefusedBeforeCreatingACache() {
+        val url = "fixture::project/site.git"
+        val auth = Auth.SshKey(SshKeys.generateEd25519("fixture").privateKey)
+        val trust = HostKeyTrust { error("open must not connect") }
+        val cache = File(tmp.root, "not-created")
+        assertRefused(url)
+        assertThrows(IllegalArgumentException::class.java) {
+            Publishers.open(cache, RemoteSpec(url, null, auth), trust).close()
+        }
+        assertFalse(cache.exists())
+        for (scp in listOf("fixture:22/site.git", "fixture:notes::draft/site.git", "git@fixture::project/site.git")) {
+            assertEquals(RemoteAddress.Kind.SSH, RemoteAddress.parse(scp)?.kind)
+            Publishers.open(tmp.newFolder(), RemoteSpec(scp, null, auth), trust).close()
+        }
+    }
+
+    @Test fun remoteNamesMustRoundTripThroughTheGitCache() {
+        val auth = Auth.Password("fixture", "disposable".toCharArray())
+        val trust = HostKeyTrust { error("open must not connect") }
+        val cache = File(tmp.root, "not-created")
+        for (unpaired in listOf('\uD83D', '\uDE00')) {
+            val url = "https://git.example.invalid/odd${unpaired}.git"
+            assertRefused(url)
+            assertThrows(IllegalArgumentException::class.java) {
+                Publishers.open(cache, RemoteSpec(url, null, auth), trust).close()
+            }
+            assertFalse(cache.exists())
+        }
+        val name = "notes-\uD83D\uDE00"
+        val url = "https://git.example.invalid/$name.git"
+        assertEquals(name, RemoteAddress.parse(url)?.name)
+        val spec = RemoteSpec(url, null, auth)
+        repeat(2) { Publishers.open(cache, spec, trust).close() }
+    }
+
     @Test fun secretsAndExtraPartsAreRefused() {
         assertRefused(
             "https://SENTINELtoken@git.example.invalid/x.git", "https://ola@git.example.invalid/x.git",
