@@ -52,6 +52,11 @@
     <string name="folders_another_folder">Inny folder</string>
     <string name="folders_also_list">Pokazuj też wpisy z</string>
     <string name="folders_none_found">Nie znaleziono folderu z wpisami. Wpisnik szuka plików Markdown z nagłówkiem front matter; pierwszy nowy wpis założy ten folder.</string>
+    <string name="folders_drafts">Szkice</string>
+    <string name="folders_drafts_help">Wpisnik proponuje szkic tylko tam, gdzie strona już ukrywa szkice. Sam nie ukryje wpisu: w każdym innym folderze szkic zostanie opublikowany jak zwykły wpis.</string>
+    <string name="folders_draft_on">Strona już ukrywa tu szkice</string>
+    <string name="folders_draft_off">Szkic zostałby tu opublikowany</string>
+    <string name="folders_draft_also">Szkic ma dodatkowo:</string>
     <string name="folders_new_post">Nowy wpis</string>
     <string name="folders_preview_note">W tym folderze nie ma jeszcze wpisów. Podgląd używa ustawień domyślnych: %1$s.</string>
     <string name="folders_plain_markdown">zwykły Markdown</string>

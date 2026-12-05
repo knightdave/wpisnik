@@ -8,6 +8,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import pl.rycerz.wpisnik.core.post.PostFile
+import pl.rycerz.wpisnik.core.site.DraftRule
 import pl.rycerz.wpisnik.core.site.Folder
 import pl.rycerz.wpisnik.core.site.MediaRule
 import pl.rycerz.wpisnik.core.site.Presets
@@ -70,5 +71,39 @@ class FoldersViewModelTest {
         assertTrue(m.state.value.noneFound); assertFalse(m.state.value.canFinish); assertFalse(m.done()); assertNull(saved)
         m.setMedia("static/uploads"); assertEquals(MediaRule("static/uploads", "/uploads", "slug-n"), m.state.value.profile.media)
         assertTrue(m.state.value.canFinish); assertTrue(m.done())
+    }
+    // Contract addition 9 (c): the owner's case, src/content/post
+    @Test fun draftSwitchOffersDraftWithThePresetKey() {
+        val m = vm(); assertEquals(listOf("src/content/post", "src/content/pleroma"), m.state.value.switchable); assertNull(m.state.value.previewDraft)
+        m.setDraftSwitch("src/content/post", true)
+        val post = m.state.value.profile.folder("src/content/post")
+        assertTrue(post.draftSwitch); assertEquals(DraftRule("draft", "true", "false"), post.draft); assertEquals("draft: true", m.state.value.previewDraft)
+        assertNull(m.state.value.profile.folder("src/content/pleroma").draft)                          // one switch per folder
+        assertEquals(listOf("src/content/post", "src/content/pleroma"), m.state.value.switchable)       // still there, to be turned off
+        assertTrue(m.done()); assertTrue(SiteStore(tmp.root).save(saved!!))
+        assertEquals(post, SiteStore(tmp.root).load()!!.profile.folder("src/content/post"))             // stored with the folder
+        m.setDraftSwitch("src/content/post", false)
+        assertFalse(m.state.value.profile.folder("src/content/post").draftSwitch)
+        assertNull(m.state.value.profile.folder("src/content/post").draft); assertNull(m.state.value.previewDraft)
+    }
+    @Test fun draftPreviewOnlyDiffersByDraftEvenWhenTheClockAdvances() {
+        var nextTime = time
+        val model = FoldersViewModel(Site("git@git.example.org:ola/blog.git", null, profile), counts, { folder ->
+            sample(folder).copy(time = nextTime).also { nextTime = nextTime.plusNanos(1_000_000) }
+        }) { true }
+        model.setDraftSwitch(profile.defaultFolder, true)
+        assertEquals("draft: true", model.state.value.previewDraft)
+    }
+
+    @Test fun aRuleTheSiteGivesIsNeverSwitched() {
+        val rule = DraftRule("draft", "true", "false")
+        val hugo = workedExample.copy(generator = "hugo", folders = workedExample.folders.map { it.copy(draft = rule) })
+        val m = FoldersViewModel(Site("git@git.example.org:ola/blog.git", "main", hugo), counts, ::sample) { saved = it; true }
+        assertEquals(emptyList<String>(), m.state.value.switchable); assertEquals("draft: true", m.state.value.previewDraft)
+        m.setDraftSwitch("src/content/post", false); assertEquals(rule, m.state.value.profile.folder("src/content/post").draft)
+        val sampled = workedExample.copy(folders = workedExample.folders.map { if (it.path == "src/content/pleroma") it.copy(draft = rule) else it })
+        val n = FoldersViewModel(Site("git@git.example.org:ola/blog.git", "main", sampled), counts, ::sample) { true }
+        assertEquals(listOf("src/content/post"), n.state.value.switchable)                               // rule (b) holds in pleroma: no switch there
+        n.setDefault("src/content/pleroma"); assertEquals("draft: true", n.state.value.previewDraft)      // the sampled draft: false becomes draft: true
     }
 }
