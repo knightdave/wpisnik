@@ -10,6 +10,7 @@ kotlin { jvmToolchain(21) }
 
 dependencies {
     api(libs.kotlinx.serialization.json)
+    implementation(libs.commonmark)
     implementation(libs.jgit)
     implementation(libs.jgit.ssh.apache) {
         exclude(group = "org.apache.sshd", module = "sshd-sftp")

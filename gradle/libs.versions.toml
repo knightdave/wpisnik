@@ -18,12 +18,14 @@ roborazzi = "1.79.0"
 espresso = "3.7.0"
 coroutines = "1.11.0"
 serialization = "1.13.0"
+commonmark = "0.33.0"
 lifecycle = "2.11.1"
 jgit = "7.8.1.202611041320-r"
 sshd = "2.19.0"
 eddsa = "0.3.0"
 
 [libraries]
+commonmark = { module = "org.commonmark:commonmark", version.ref = "commonmark" }
 snakeyaml-engine = { module = "org.snakeyaml:snakeyaml-engine", version.ref = "snakeyamlEngine" }
 jgit = { module = "org.eclipse.jgit:org.eclipse.jgit", version.ref = "jgit" }
 jgit-ssh-apache = { module = "org.eclipse.jgit:org.eclipse.jgit.ssh.apache", version.ref = "jgit" }
