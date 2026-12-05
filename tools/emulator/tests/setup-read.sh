@@ -191,7 +191,7 @@ app = 'pl.rycerz.wpisnik'
 tester = app + '.devicetest'
 packages = [app, tester, tester + '.test']
 apks = ['app-scenario.apk', 'devicetest-debug.apk', 'devicetest-debug-androidTest.apk']
-expected = [sdk]
+expected = [sdk, ['shell', 'am wait-for-broadcast-idle'], ['shell', 'dumpsys window windows']]
 for package, apk in zip(packages, apks):
     expected += [
         ['shell', f'dumpsys package {package}; echo dumpsys-exit=$?'],
@@ -226,6 +226,8 @@ for call in device_calls:
     bound = '60'
     if call[0] == 'install':
         bound = '180'
+    elif call[-1] == 'am wait-for-broadcast-idle':
+        bound = '120'
     elif call[-1].startswith('cmd package compile '):
         bound = '300'
     elif call[-1].startswith('am instrument '):
@@ -303,7 +305,10 @@ scenario_step_verdict() (
     OUT=$t/verdict-$fault S=$t/verdict-servers
     mkdir -p -- "$OUT" "$S"
     printf '%s\n' SSH_PORT=18700 HTTP_PORT=18701 SRV=/fixture HOST_FP=SHA256:dGVzdA== POSTS=12 GIT_USER=fixture >"$S/env"
-    install_measured() { [[ $fault != silent-install ]]; }
+    install_measured() {
+        printf '%s\n' "$1" >> "$OUT/install-attempts"
+        [[ $fault != silent-install ]]
+    }
     compile_speed() {
         [[ $fault:$2 != silent-compile:1 && $fault:$2 != silent-recheck:2 ]]
     }
@@ -311,6 +316,12 @@ scenario_step_verdict() (
     dadb() {
         case $1:$2 in
             shell:'input keyevent KEYCODE_WAKEUP && wm dismiss-keyguard') [[ $fault != locked-screen ]] ;;
+            --timeout:120)
+                [[ $fault != boot-busy ]] && printf '%s\n' 'All broadcast queues are idle!' ;;
+            shell:'dumpsys window windows')
+                if [[ $fault == boot-windows ]]; then return 1; fi
+                printf '%s\n' '  Window #0 Window{abc u0 Launcher}'
+                if [[ $fault == boot-anr ]]; then printf '%s\n' '  Window #1 Window{def u0 Application Not Responding: com.android.launcher3}'; fi ;;
             shell:'getprop ro.build.version.sdk') printf '%s\n' "$WANT_SDK" ;;
             shell:'e=$(date '*) printf '%s\n' 100 ;;
             shell:'pm list packages -U %s') printf 'package:%s uid:10123\n' "$3" ;;
@@ -346,12 +357,15 @@ scenario_step_verdict() (
     setup_read_steps
 )
 
-for fault in pass crash locked-screen silent-scanner empty-verdict nul-verdict pass-nonzero failure-zero mismatch-harness multiple-verdicts \
+for fault in pass crash boot-busy boot-windows boot-anr locked-screen silent-scanner empty-verdict nul-verdict pass-nonzero failure-zero mismatch-harness multiple-verdicts \
     trailing-blank explicit-harness silent-install silent-compile silent-recheck silent-phase; do
     status=2 step=offline result='HARNESS_ERROR scanner-verdict'
     case $fault in
         pass) status=0 result=PASS ;;
         crash) status=1 result='CHECK_FAILED crash' ;;
+        boot-busy) step=install result='HARNESS_ERROR boot-idle' ;;
+        boot-windows) step=install result='HARNESS_ERROR boot-windows' ;;
+        boot-anr) step=install result='HARNESS_ERROR boot-anr' ;;
         locked-screen) step=key result='HARNESS_ERROR prepare-screen' ;;
         explicit-harness) result='HARNESS_ERROR injected' ;;
         silent-install) step=install result='HARNESS_ERROR step-result' ;;
@@ -360,6 +374,7 @@ for fault in pass crash locked-screen silent-scanner empty-verdict nul-verdict p
         silent-phase) step=key result='HARNESS_ERROR step-result' ;;
     esac
     expect_result "$fault" "$status" '' scenario_step_verdict "$fault"
+    if [[ $fault == boot-* && -e $t/verdict-$fault/install-attempts ]]; then fail_case "$fault installed a package"; fi
     summary=$t/verdict-$fault/summary.txt
     [[ $(tail -n 1 -- "$summary") == "newest-scenario-$step $result" ]] || fail_case "$fault summary"
     if (( status != 0 )); then not_matching "^newest-scenario-$step PASS$" "$summary"; fi

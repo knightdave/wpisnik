@@ -281,6 +281,10 @@ elif args[0] == 'shell':
         remove('active')
         remove('stopped')
         print('12-03 14:15:16.000')
+    elif cmd == 'am wait-for-broadcast-idle':
+        print('All broadcast queues are idle!')
+    elif cmd == 'dumpsys window windows':
+        print('  Window #0 Window{abc u0 Launcher}')
     elif cmd == 'input keyevent KEYCODE_WAKEUP && wm dismiss-keyguard':
         assert exists('scenario-fixture'), args
     elif cmd == 'getprop ro.boot.qemu.avd_name' and serial == 'emulator-5554':

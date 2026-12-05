@@ -872,9 +872,16 @@ setup_read_phase() {
 }
 
 _setup_read_install() {
-    local sdk
+    local sdk idle windows anr_window='Window #[0-9]+ Window\{[^}]* Application Not Responding: '
     sdk=$(dadb shell 'getprop ro.build.version.sdk') && [[ $sdk == "$WANT_SDK" ]] ||
         { _gate_harness sdk; return; }
+    # Boot completion can precede launcher startup. An existing system error dialog
+    # takes focus from the app and makes every subsequent UI check misleading.
+    idle=$(dadb --timeout 120 shell 'am wait-for-broadcast-idle') && [[ ${idle,,} == *'all broadcast queues are idle'* ]] ||
+        { _gate_harness boot-idle; return; }
+    windows=$(dadb shell 'dumpsys window windows') && [[ $windows == *'Window #'* ]] ||
+        { _gate_harness boot-windows; return; }
+    if [[ $windows =~ $anr_window ]]; then _gate_harness boot-anr; return; fi
     # An incremental install can report success for speed compilation while running from the APK.
     install_measured app --no-incremental && install_measured devicetest && install_measured instr
 }
