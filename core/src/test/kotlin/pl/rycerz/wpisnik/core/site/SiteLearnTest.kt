@@ -75,6 +75,14 @@ class SiteLearnTest {
         assertEquals(Field("draft", "draft", "single", "ready"), numeric.template.single { it.key == "draft" })
     }
 
+    @Test fun yamlTimestampVotesStaySeparateFromTheSameQuotedText() {
+        for (timestamp in listOf("2026-01-30\t12:34:56Z", "2026-01-30T12:3:4Z", "2026-01-30 1:02:03 +00:30")) {
+            val votes = List(3) { timestamp } + List(3) { "'$timestamp'" } + List(4) { "\"ready\"" }
+            val field = folderWithLiterals("draft", votes).template.single { it.key == "draft" }
+            assertEquals(timestamp, Field("draft", "draft", "double", "ready"), field)
+        }
+    }
+
     @Test fun stringOnlyTomlDatesUseTheWinningFormatsOwnQuotes() {
         val dates = listOf("'1 January 2026'", "'1 February 2026'", "'1 March 2026'",
             "\"2025-01-01\"", "\"2025-01-02\"", "\"2025-02-02T03:04:05Z\"", "\"2025-02-03T03:04:05Z\"")
