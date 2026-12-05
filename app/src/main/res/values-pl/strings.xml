@@ -40,4 +40,48 @@
     <string name="setup_redirected_host">Serwer przekierował Wpisnik na inny adres (%1$s). Wpisnik łączy się tylko z podanym adresem: użyj adresu do klonowania pokazanego przez serwis Git.</string>
     <string name="setup_redirected">Serwer przekierował Wpisnik na inny adres. Wpisnik łączy się tylko z podanym adresem: użyj adresu do klonowania pokazanego przez serwis Git.</string>
     <string name="setup_failed">Coś poszło nie tak. Spróbuj ponownie.</string>
+
+    <string name="folders_title">Gdzie trafiają wpisy</string>
+    <string name="folders_new_posts">Nowe wpisy trafiają do</string>
+    <string name="folders_photos">Zdjęcia trafiają do</string>
+    <string name="folders_beside_post">Obok każdego wpisu</string>
+    <string name="folders_choose_folder">Wybierz folder</string>
+    <string name="folders_media_invalid">Użyj folderu wewnątrz repozytorium, na przykład public/images</string>
+    <string name="folders_address">Adres na stronie</string>
+    <string name="folders_address_invalid">Użyj adresu na tej stronie, który zaczyna się od /</string>
+    <string name="folders_another_folder">Inny folder</string>
+    <string name="folders_also_list">Pokazuj też wpisy z</string>
+    <string name="folders_none_found">Nie znaleziono folderu z wpisami. Wpisnik szuka plików Markdown z nagłówkiem front matter; pierwszy nowy wpis założy ten folder.</string>
+    <string name="folders_new_post">Nowy wpis</string>
+    <string name="folders_preview_note">W tym folderze nie ma jeszcze wpisów. Podgląd używa ustawień domyślnych: %1$s.</string>
+    <string name="folders_plain_markdown">zwykły Markdown</string>
+    <string name="folders_ok">OK</string>
+    <string name="folders_done">Gotowe</string>
+    <plurals name="folders_posts">
+        <item quantity="one">%d wpis</item>
+        <item quantity="few">%d wpisy</item>
+        <item quantity="many">%d wpisów</item>
+        <item quantity="other">%d wpisu</item>
+    </plurals>
+    <plurals name="folders_files">
+        <item quantity="one">%d plik</item>
+        <item quantity="few">%d pliki</item>
+        <item quantity="many">%d plików</item>
+        <item quantity="other">%d pliku</item>
+    </plurals>
+    <plurals name="folders_path_posts">
+        <item quantity="one">%1$s, %2$d wpis</item>
+        <item quantity="few">%1$s, %2$d wpisy</item>
+        <item quantity="many">%1$s, %2$d wpisów</item>
+        <item quantity="other">%1$s, %2$d wpisu</item>
+    </plurals>
+    <plurals name="folders_path_files">
+        <item quantity="one">%1$s, %2$d plik</item>
+        <item quantity="few">%1$s, %2$d pliki</item>
+        <item quantity="many">%1$s, %2$d plików</item>
+        <item quantity="other">%1$s, %2$d pliku</item>
+    </plurals>
+    <string name="preview_sample_title">Deszczowy dzień przy starym moście</string>
+    <string name="preview_sample_text">Deszczowy dzień przy starym moście. Plac był pusty, a kawa kosztowała dwie monety.</string>
+    <string name="preview_sample_tag">podróże</string>
 </resources>
