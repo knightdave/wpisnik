@@ -1,16 +1,10 @@
 #!/usr/bin/env python3
-"""Audit the real Git history reachable from the commit about to become public."""
-
-import os
-
-os.environ['GIT_NO_REPLACE_OBJECTS'] = '1'
-# A missing object is an error, not permission to fetch it from a promisor remote.
-os.environ['GIT_NO_LAZY_FETCH'] = '1'
-os.environ['GIT_ALLOW_PROTOCOL'] = ''
+"""Audit a publication candidate, including its annotated tags and commit history."""
 
 import argparse
 import base64
 import hashlib
+import os
 import re
 import stat
 import subprocess
@@ -21,9 +15,6 @@ from typing import NamedTuple
 
 APPROVED_SIGNERS_SHA256 = '318535ff9186c7d32d5ce9bdde9b69ffaee1dd61098111d709b04d8f5795b2cb'
 SIGNERS = b'release/allowed-signers'
-NAME_PATTERN = rb'internal-example|private\.test'
-NAME = re.compile(NAME_PATTERN, re.IGNORECASE)
-PATTERN_FILES = {b'scripts/readme-test.sh', b'scripts/public-audit.py', b'scripts/public-audit-test.sh'}
 # The verbatim texts from the licence inventory, not arbitrary notes under licenses/.
 DASH_EXEMPT = {
     b'LICENSE', b'licenses/APACHE-LICENSE-2.0', b'licenses/COMMONS-CODEC-NOTICE',
@@ -36,13 +27,19 @@ PRIVATE_KEY = re.compile(
 )
 SAFE_PATH = re.compile(rb'[A-Za-z0-9._/@+\-]+')
 HEX = re.compile(rb'[a-f0-9]+')
+PUBLIC_DOT_DIRS = {b'.github', b'.githooks'}
+POLICY_ENV = 'WPISNIK_PRIVATE_TERMS_FILE'
 REGULAR = {b'100644', b'100755'}
-MODES = {**dict.fromkeys(REGULAR | {b'120000'}, b'blob'), b'160000': b'commit'}
+MODES = {**dict.fromkeys(REGULAR | {b'120000'}, b'blob'), b'160000': b'commit', b'040000': b'tree'}
 
 
 def require(condition):
     if not condition:
         raise ValueError('invalid audit input')
+
+
+class PolicyError(Exception):
+    pass
 
 
 class Arguments(argparse.ArgumentParser):
@@ -94,7 +91,7 @@ def batch_objects():
 
 
 def tree_entries(commit, width):
-    output = git('ls-tree', '-r', '-z', '--full-tree', commit)
+    output = git('ls-tree', '-r', '-t', '-z', '--full-tree', commit)
     if not output:
         return
     records = output.split(b'\0')
@@ -144,7 +141,6 @@ class BlobFacts(NamedTuple):
     keystore: bool
     sha256: str
     name: bool
-    name_without_pattern: bool
     signing: bool
     dash: bool
 
@@ -160,17 +156,74 @@ def text_has_dash(content):
     return True
 
 
-def blob_facts(content, oid, signing):
-    name = bool(NAME.search(content))
+def load_private_terms():
+    path = Path(os.environ[POLICY_ENV])
+    # Reject policy files inside a Git checkout or its object database.
+    resolved = path.resolve(strict=True)
+    require(not any((parent / '.git').exists() for parent in resolved.parents))
+    for option in ('--absolute-git-dir', '--git-common-dir'):
+        git_dir = Path(os.fsdecode(git_line('rev-parse', option))).resolve()
+        require(not resolved.is_relative_to(git_dir))
+    if git_line('rev-parse', '--is-bare-repository') == b'false':
+        worktree = Path(os.fsdecode(git_line('rev-parse', '--show-toplevel'))).resolve()
+        require(not resolved.is_relative_to(worktree))
+    content = regular_bytes(path).decode('utf-8-sig')
+    require('\0' not in content)
+    terms = [line.strip().casefold() for line in content.splitlines() if line.strip()]
+    require(terms)
+    return terms
+
+
+def has_private_name(content, terms):
+    # Preserve invalid bytes as distinct characters, including around a UTF-8 marker.
+    folded = content.decode('utf-8', errors='surrogateescape').casefold()
+    return any(term in folded for term in terms)
+
+
+# Only the armored binary payload at the end of a signature is opaque. Keep
+# armor headers (e.g. comments) and arbitrary message text visible to the audit.
+ARMOR = re.compile(
+    rb'(?:^|\n)-----BEGIN (?P<kind>PGP SIGNATURE|SSH SIGNATURE|SIGNED MESSAGE)-----\r?\n'
+    rb'(?:[!-9;-~]+:[^\n]*\n)*\r?\n?'
+    rb'(?P<payload>(?:[A-Za-z0-9+/]+={0,2}\r?\n)+(?:=[A-Za-z0-9+/]{4}\r?\n)?)'
+    rb'-----END (?P=kind)-----\r?\n?\Z'
+)
+
+
+def without_signature_payload(data):
+    match = ARMOR.search(data)
+    if match:
+        return data[:match.start('payload')] + data[match.end('payload'):]
+    return data
+
+
+def published_metadata(record, kind):
+    headers, separator, message = record.partition(b'\n\n')
+    require(separator)
+    if kind == 'tag':
+        return headers + separator + without_signature_payload(message)
+    fields = re.split(rb'\n(?! )', headers)
+    for index, field in enumerate(fields):
+        name, space, value = field.partition(b' ')
+        if name in {b'gpgsig', b'gpgsig-sha256', b'mergetag'}:
+            value = without_signature_payload(value.replace(b'\n ', b'\n'))
+            fields[index] = name + space + value
+    return b'\n'.join(fields) + separator + message
+
+
+def blob_facts(content, oid, signing, terms):
     return BlobFacts(
         bool(PRIVATE_KEY.search(content)), content.startswith(b'\xfe\xed\xfe\xed'),
-        hashlib.sha256(content).hexdigest(), name,
-        name and bool(NAME.search(content.replace(NAME_PATTERN, b''))),
+        hashlib.sha256(content).hexdigest(), has_private_name(content, terms),
         oid in signing.hashes or signing.matches(content), text_has_dash(content),
     )
 
 
-def audit(commit, signing_dir, approved):
+def audit(candidate, signing_dir, approved):
+    os.environ['GIT_NO_REPLACE_OBJECTS'] = '1'
+    # A missing object is an error, not permission to fetch it from a promisor remote.
+    os.environ['GIT_NO_LAZY_FETCH'] = '1'
+    os.environ['GIT_ALLOW_PROTOCOL'] = ''
     # Reject overrides rather than letting them hide the actual repository markers.
     require('GIT_GRAFT_FILE' not in os.environ and 'GIT_SHALLOW_FILE' not in os.environ)
     require(git_line('rev-parse', '--is-shallow-repository') == b'false')
@@ -183,40 +236,66 @@ def audit(commit, signing_dir, approved):
     else:
         raise ValueError('grafted history')
 
-    tip = git_line('rev-parse', '--verify', '--end-of-options', commit + '^{commit}')
+    try:
+        terms = load_private_terms()
+    except (OSError, KeyError, ValueError, RuntimeError) as error:
+        raise PolicyError from error
+    start = git_line('rev-parse', '--verify', '--end-of-options', candidate + '^{object}')
+    tip = git_line('rev-parse', '--verify', '--end-of-options', start + b'^{commit}')
     width = len(tip)
-    require(width in (40, 64) and is_oid(tip, width))
+    require(width in (40, 64) and is_oid(tip, width) and is_oid(start, width))
     commits = git_line('rev-list', tip).split(b'\n')
     require(commits[0] == tip and all(is_oid(c, width) for c in commits))
     signing = Signing(signing_dir, width)
     cached = {}
     findings = set()
-    signer_oid, signer_ok = b'0' * 40, False
+    ref = git('rev-parse', '--symbolic-full-name', '--verify', '--end-of-options', candidate).rstrip(b'\n')
+    if ref.startswith(b'refs/tags/'):
+        name = ref.removeprefix(b'refs/tags/')
+        if has_private_name(name, terms):
+            findings.add(('name', start, 'tag'))
+        if signing.matches(name):
+            findings.add(('signing', start, 'tag'))
+
+    def check_metadata(record, oid, kind):
+        data = published_metadata(record, kind)
+        if PRIVATE_KEY.search(data):
+            findings.add(('private-key', oid, kind))
+        if has_private_name(data, terms):
+            findings.add(('name', oid, kind))
+        if signing.matches(data):
+            findings.add(('signing', oid, kind))
+
+    signer_oid, signer_ok = b'0' * width, False
     with batch_objects() as read:
+        current = start
+        while current != tip:
+            record = read(current, b'tag')
+            check_metadata(record, current, 'tag')
+            header = record.split(b'\n', 1)[0]
+            key, _, current = header.partition(b' ')
+            require(key == b'object' and is_oid(current, width))
         for c in commits:
-            _, separator, message = read(c, b'commit').partition(b'\n\n')
-            require(separator)
-            if PRIVATE_KEY.search(message):
-                findings.add(('private-key', c, 'commit'))
-            if NAME.search(message):
-                findings.add(('name', c, 'commit'))
-            if signing.matches(message):
-                findings.add(('signing', c, 'commit'))
+            check_metadata(read(c, b'commit'), c, 'commit')
             for path, oid, mode, kind in tree_entries(c, width):
-                path_name, path_signing = bool(NAME.search(path)), signing.matches(path)
+                path_name, path_signing = has_private_name(path, terms), signing.matches(path)
                 shown = (path.decode('ascii') if SAFE_PATH.fullmatch(path) and not (path_name or path_signing)
                          else 'sha256:' + hashlib.sha256(path).hexdigest())
-                if (path.partition(b'/')[0] in {b'.private-notes', b'.private-plans', b'mock'}
-                        or path.endswith((b'.jks', b'.keystore', b'.p12', b'.pfx', b'.apk', b'.aab'))):
+                parts = path.split(b'/')
+                dirs = parts[:-1] if kind == b'blob' else parts
+                if (parts[0].lower() == b'mock'
+                        or any(name.startswith(b'.') and (i != 0 or name not in PUBLIC_DOT_DIRS)
+                               for i, name in enumerate(dirs))
+                        or path.lower().endswith((b'.jks', b'.keystore', b'.p12', b'.pfx', b'.apk', b'.aab'))):
                     findings.add(('path', oid, shown))
                 if path_name:
                     findings.add(('name', oid, shown))
                 if path_signing:
                     findings.add(('signing', oid, shown))
                 if kind != b'blob':
-                    continue  # gitlink targets belong to another repository
+                    continue  # ls-tree traverses directories and lists gitlinks without following them
                 if oid not in cached:
-                    cached[oid] = blob_facts(read(oid, b'blob'), oid, signing)
+                    cached[oid] = blob_facts(read(oid, b'blob'), oid, signing, terms)
                 facts = cached[oid]
                 approved_signer = path == SIGNERS and facts.sha256 == approved
                 if c == tip and path == SIGNERS:
@@ -225,28 +304,32 @@ def audit(commit, signing_dir, approved):
                     findings.add(('private-key', oid, shown))
                 if facts.keystore:
                     findings.add(('keystore', oid, shown))
-                if not approved_signer and (facts.name_without_pattern if path in PATTERN_FILES else facts.name):
+                if facts.name:
                     findings.add(('name', oid, shown))
                 if facts.signing:
                     findings.add(('signing', oid, shown))
                 if c == tip and facts.dash and path not in DASH_EXEMPT:
                     findings.add(('dash', oid, shown))
     if not signer_ok:
-        shown_signers = (('sha256:' + hashlib.sha256(SIGNERS).hexdigest()) if signing.matches(SIGNERS)
-                         else SIGNERS.decode('ascii'))
+        sensitive = signing.matches(SIGNERS) or has_private_name(SIGNERS, terms)
+        shown_signers = 'sha256:' + hashlib.sha256(SIGNERS).hexdigest() if sensitive else SIGNERS.decode('ascii')
         findings.add(('signer', signer_oid, shown_signers))
     return tip, findings
 
 
 def main():
     parser = Arguments(allow_abbrev=False)
-    parser.add_argument('commit')
+    parser.add_argument('candidate', help='commit or annotated tag to audit')
     parser.add_argument('--signing-dir')
     parser.add_argument('--approved-signers-sha256', default=APPROVED_SIGNERS_SHA256)
     try:
         args = parser.parse_args()
         require(re.fullmatch(r'[a-fA-F0-9]{64}', args.approved_signers_sha256))
-        tip, findings = audit(args.commit, args.signing_dir, args.approved_signers_sha256.lower())
+        tip, findings = audit(args.candidate, args.signing_dir, args.approved_signers_sha256.lower())
+    except PolicyError:
+        print(f'public-audit: {POLICY_ENV} must name a readable, nonempty UTF-8 marker file outside Git',
+              file=sys.stderr)
+        return 2
     except Exception:
         print('public-audit: unable to complete audit', file=sys.stderr)
         return 2

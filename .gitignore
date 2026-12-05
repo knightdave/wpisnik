@@ -1,5 +1,3 @@
-.private-notes/
-.private-plans/
 .gradle/
 build/
 local.properties
@@ -14,3 +12,6 @@ captures/
 result
 __pycache__/
 /mock/
+/.*/
+!/.github/
+!/.githooks/

@@ -11,7 +11,6 @@ if ! WPISNIK_SCAN_LIB=1 source "$HERE/scan-log.sh" ||
     exit 2
 fi
 
-# Lifecycle helpers from the emulator fixture.
 # Every stop and check command runs under bounded: TERM after <seconds>, KILL 5 s later. Nothing can hang.
 bounded() { local t=$1; shift; timeout -k 5 "$t" "$@"; }
 # True while process $1 exists and is not a zombie.
@@ -58,7 +57,6 @@ gate_steps() {
     return "$release"
 }
 
-# Lifecycle helpers adapted from the emulator fixture.
 # Removes a directory tree without rm -rf: files with rm -f, then the emptied directories with rmdir, deepest first.
 remove_tree() {
     [ -e "$1" ] || return 0
@@ -722,8 +720,7 @@ remote_stage() {
     stage_interrupted
     for p in 5554 5555; do free_port "$p" >/dev/null || stage_die ports; done
 
-    # Same clean emulator environment as the reference project. All writable locations are
-    # inside the run directory; no inherited credentials or emulator options.
+    # Keep writable emulator state inside the run directory.
     local -a envs=()
     local v
     for v in PATH HOME ANDROID_HOME ANDROID_SDK_ROOT ANDROID_USER_HOME ANDROID_EMULATOR_HOME ANDROID_AVD_HOME ANDROID_TMP \

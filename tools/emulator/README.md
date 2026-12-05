@@ -1,6 +1,6 @@
 # Wpisnik emulator device gate
 
-Configure the SSH alias `wpisnik-emulator` for your emulator host, then run:
+Configure the SSH alias `wpisnik-emulator` for a Linux machine with KVM, Nix flakes and Python 3 with pidfd support. From a checkout with Git, SSH, rsync and `flock`, run:
 
 ```sh
 tools/emulator/run-device-gate.sh --image min
@@ -19,10 +19,10 @@ The driver coordinates the host, fixture services and emulator. The Android chec
 ## What a run does
 
 1. Takes the build-host lock at `~/.local/state/wpisnik-gate/lock` and prints `RUN <run-id>` once the source is
-   accepted. Takes the lock on `wpisnik-emulator` at `~/tmp/wpisnik-gate/.state/lock.d`, which holds the run ID in `owner`.
+   accepted. Takes the lock on the emulator host at `~/tmp/wpisnik-gate/.state/lock.d`, which holds the run ID in `owner`.
    Other run IDs are never taken over. Reports `STALE-RUN <id>` for other run directories and leaves them alone.
 2. Streams a `git archive` of the selected commit to the new `runs/<run-id>/src/`. Nothing uncommitted is sent.
-   On `wpisnik-emulator`, initializes an isolated Git index and compares `git write-tree` with the selected commit's tree
+   On the emulator host, initializes an isolated Git index and compares `git write-tree` with the selected commit's tree
    before any script from `src/` runs. `HARNESS_ERROR source-tree` means those trees did not match or could not be
    checked. For example, fix a commit whose own `export-ignore` or `.gitignore` rules leave out tracked files;
    don't force-add them to bypass the gate's check.
@@ -58,8 +58,8 @@ The driver coordinates the host, fixture services and emulator. The Android chec
    failure manifest and keeps the remote directory rather than deleting the only complete evidence.
 
 Run state, Android and Gradle homes, logs and throwaway fixture credentials stay under the corresponding
-`~/tmp/wpisnik-gate/runs/<run-id>/` on `wpisnik-emulator`; Nix uses its own store and cache. No sudo, system services
-or power operations are part of the gate. Use only a commit whose scripts you trust to execute on `wpisnik-emulator`.
+`~/tmp/wpisnik-gate/runs/<run-id>/` on the emulator host; Nix uses its own store and cache. No sudo, system services
+or power operations are part of the gate. Use only a commit whose scripts you trust to execute on the emulator host.
 
 The remote account, temporary directory and gate directory must have an ownership and permission
 chain that prevents other accounts from replacing a run path. The launcher creates private Nix,
@@ -101,7 +101,7 @@ synthetic checkout, remote and device. The selftest loads its groups from `tests
 
 ## Cleaning up by hand
 
-A lock left by a dead run is never stolen. On `wpisnik-emulator`, read `~/tmp/wpisnik-gate/.state/lock.d/owner` and match it
+A lock left by a dead run is never stolen. On the emulator host, read `~/tmp/wpisnik-gate/.state/lock.d/owner` and match it
 against `runs/<run-id>/.wpisnik-run`. Check for processes before doing anything to the directory or lock:
 
 ```sh
@@ -120,7 +120,7 @@ Remove a `STALE-RUN` or kept directory by hand only after checking no process of
 there is no live run and you have verified that the lock still belongs to the dead run, remove its `owner` file
 and then the empty `~/tmp/wpisnik-gate/.state/lock.d` directory. Do not remove the lock of a live run.
 
-## the maintainer's Pixel run
+## Physical device check
 
 Milestone 1 can start after the emulator gate passes. Run this check on your Pixel before the first release.
 Enable Developer options and USB debugging, connect

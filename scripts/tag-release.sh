@@ -47,8 +47,11 @@ main() {
         || die "gh run list failed"
     [ "$green" = green ] || die "the newest CI run on main for $sha is not a success"
 
-    signers=$(mktemp)
-    trap 'rm -f "$signers"' EXIT
+    audit_dir=$(mktemp -d)
+    signers=$audit_dir/signers
+    auditor=$audit_dir/public-audit.py
+    trap 'rm -f "$signers" "$auditor"; rmdir "$audit_dir"' EXIT
+    git show "$sha:scripts/public-audit.py" > "$auditor" && [ -s "$auditor" ] || die "cannot load the candidate privacy check"
     git show "$sha:release/allowed-signers" > "$signers" || die "no release/allowed-signers at $sha"
 
     # check <object id>: the one object this run accepts: an annotated tag named $tag, on $sha,
@@ -61,6 +64,7 @@ main() {
         out=$(git -c gpg.ssh.allowedSignersFile="$signers" verify-tag "$1" 2>&1 > /dev/null) || die "$tag does not verify against release/allowed-signers at $sha"
         got=$(printf '%s\n' "$out" | sed -n 's/^Good "git" signature for .* key \(SHA256:[A-Za-z0-9+/]*\)$/\1/p')
         [ "$got" = "$fpr" ] || die "$tag is signed by '$got', expected $fpr"
+        python3 -I "$auditor" "$1" >/dev/null || die "tag or candidate failed the privacy check"
     }
 
     local_obj=$(git rev-parse -q --verify "refs/tags/$tag") || local_obj=
@@ -75,7 +79,7 @@ main() {
     fi
     obj=$local_obj
     if [ -z "$obj" ]; then
-        git tag -s "$tag" "$sha" -m "Wpisnik $version" || die "creating the signed tag $tag failed (no unsigned tag is made)"
+        GIT_COMMITTER_NAME='Wpisnik Release' GIT_COMMITTER_EMAIL='release@wpisnik.invalid' git -c user.name='Wpisnik Release' -c user.email='release@wpisnik.invalid' tag -s "$tag" "$sha" -m "Wpisnik $version" || die "creating the signed tag $tag failed (no unsigned tag is made)"
         obj=$(git rev-parse -q --verify "refs/tags/$tag") || die "$tag vanished after creation"
     fi
     check "$obj"

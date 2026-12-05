@@ -190,6 +190,8 @@ elif mode == 'run_refs':
                 checked.add(oid)
     else:
         require(advertised.keys() <= allowed)
+    if b'refs/locks/publish' in advertised:
+        print(advertised[b'refs/locks/publish'].decode('ascii'))
 elif mode == 'secrets':
     secret_entries(raw, args)
 elif mode == 'updated':
@@ -232,8 +234,25 @@ require_login() {
         refuse 'could not confirm authenticated owner'
 }
 
+# A publish lock has its own commit history, outside the branch namespace.
+audit_lock() {
+    local lock=$1 auditor
+    auditor=$(cd -- "$(dirname -- "$0")" && pwd)/public-audit.py || return 1
+    if ! git cat-file -e "$lock" 2>/dev/null; then
+        local isolated=(env -i HOME="$work" PATH="$PATH" GIT_CONFIG_NOSYSTEM=1 GIT_ALLOW_PROTOCOL=https GIT_TERMINAL_PROMPT=0)
+        "${isolated[@]}" git init -q --bare "$work/lock.git" || return 1
+        "${isolated[@]}" git -C "$work/lock.git" -c http.followRedirects=false fetch -q --no-tags "$url" refs/locks/publish || return 1
+        unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+        cd "$work/lock.git" || return 1
+        [[ $(git rev-parse FETCH_HEAD) == "$lock" ]] || return 1
+    fi
+    [[ $(git cat-file -t "$lock") == commit ]] &&
+        python3 -I "$auditor" "$lock" >/dev/null &&
+        git merge-base --is-ancestor "$s" "$lock"
+}
+
 check_repo() {
-    local count helper_status=0 repository_kind=fresh
+    local count lock helper_status=0 repository_kind=fresh
     require_login
     repo_lookup 200 || refuse 'could not confirm the intended public repository'
     {
@@ -265,8 +284,11 @@ check_repo() {
     if (( count )); then
         {
             capture runs gh run list --repo "$full_repo" --workflow ci.yml --event push --branch main --commit "$s" --json number &&
-            parse run_refs "$work/runs" "$work/refs" "$s" "$repository_kind"
+            lock=$(parse run_refs "$work/runs" "$work/refs" "$s" "$repository_kind")
         } || refuse 'refs are not explained by the commit and its push run'
+        if [[ -n $lock ]]; then
+            (audit_lock "$lock") 2>/dev/null || refuse 'publish lock history is unverified'
+        fi
     fi
     {
         capture secret-list gh secret list --repo "$full_repo" --json name &&

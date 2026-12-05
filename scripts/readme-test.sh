@@ -4,7 +4,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 exec python3 -I - <<'PY'
 import json
+import os
 import re
+import runpy
 import sys
 import tempfile
 import urllib.parse
@@ -43,7 +45,6 @@ def digest_matches(path, document):
     return bool(re.fullmatch(rb"[a-f0-9]{64}\n", pin)) and pin[:-1].decode("ascii") in document.splitlines()
 
 manual = f"obtainium://add/{repo}\n{repo}"
-private = re.compile(r"internal-example|private\.test|fixture-host", re.IGNORECASE)
 checks = [
     ("badge-canonical", link == prefix + urllib.parse.quote(compact(want), safe="")),
     ("badge-config", config == want),
@@ -55,8 +56,16 @@ checks = [
     ("tag-key", fingerprint in text and fingerprint in (releasing or "")),
     ("no-dashes", all(doc is not None and not re.search(r"[\u2013\u2014]", doc)
                       for doc in (readme, releasing, notices))),
-    ("no-private-names", all(doc is not None and not private.search(doc) for doc in (readme, releasing))),
 ]
+if "WPISNIK_PRIVATE_TERMS_FILE" in os.environ:
+    audit = runpy.run_path("scripts/public-audit.py")
+    try:
+        terms = audit["load_private_terms"]()
+        clean = all(doc is not None and not audit["has_private_name"](doc.encode("utf-8"), terms)
+                    for doc in (readme, releasing, notices))
+    except Exception:
+        clean = False
+    checks.append(("no-private-names", clean))
 with tempfile.TemporaryDirectory() as tmp:
     sample = Path(tmp) / "pin"
     digest = "a" * 64

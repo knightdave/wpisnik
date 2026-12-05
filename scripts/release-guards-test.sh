@@ -29,6 +29,8 @@ for a in "$@"; do case $a in fetch|ls-remote|push)
 fixture_git "$@"
 END
 chmod +x "$tmp/bin/git"
+export WPISNIK_PRIVATE_TERMS_FILE="$tmp/private-terms"
+printf '%s\n' tagger-fixture.invalid > "$WPISNIK_PRIVATE_TERMS_FILE"
 export FAKE="$tmp" HOME="$tmp" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 PATH="$tmp/bin:$PATH"
 export GIT_ALLOW_PROTOCOL=file GIT_TERMINAL_PROMPT=0
 
@@ -84,7 +86,9 @@ fresh() {
     git init -q -b main "$w"
     git -C "$w" config include.path "$tmp/gitconfig"
     mkdir "$w/release"; signer good > "$w/release/allowed-signers"
-    git -C "$w" add release; git -C "$w" commit -q -m c1; c1=$(git -C "$w" rev-parse HEAD)
+    mkdir "$w/scripts"
+    sed "s/^APPROVED_SIGNERS_SHA256 = .*/APPROVED_SIGNERS_SHA256 = '$(sha256sum "$w/release/allowed-signers" | cut -d' ' -f1)'/" "$here/public-audit.py" > "$w/scripts/public-audit.py"
+    git -C "$w" add release scripts; git -C "$w" commit -q -m c1; c1=$(git -C "$w" rev-parse HEAD)
     git -C "$w" commit -q --allow-empty -m c2; main_sha=$(git -C "$w" rev-parse HEAD)
     git -C "$w" checkout -q -b pr; git -C "$w" commit -q --allow-empty -m side; side=$(git -C "$w" rev-parse HEAD)
     git -C "$w" checkout -q main
@@ -247,6 +251,13 @@ check "tag-release refuses an existing tag on another commit" "$(st tagrel 0.1.0
 check "  and pushes nothing" "$(origin_tag)" none
 check "  and leaves the tag where it was" "$(git -C "$w" rev-parse 'v0.1.0^{commit}')" "$c1"
 
+fresh; git -C "$w" -c user.email='operator@tagger-fixture.invalid' tag -s v0.1.0 "$main_sha" -m release
+check "tag-release refuses a correctly signed tag with private tagger metadata" "$(st tagrel 0.1.0 "$main_sha" "$good_fpr" "$tmp/ledger")" 1
+check "  leaves origin without a release tag" "$(origin_tag)" none
+fresh; git -C "$w" tag -s v0.1.0 "$main_sha" -m 'release for tagger-fixture.invalid'
+check "tag-release refuses a correctly signed tag with private annotation text" "$(st tagrel 0.1.0 "$main_sha" "$good_fpr" "$tmp/ledger")" 1
+check "  leaves origin without a release tag" "$(origin_tag)" none
+
 fresh; git -C "$w" tag v0.1.0 "$main_sha"
 check "tag-release refuses an existing lightweight tag" "$(st tagrel 0.1.0 "$main_sha" "$good_fpr" "$tmp/ledger")" 1
 check "  and pushes nothing" "$(origin_tag)" none
@@ -307,6 +318,7 @@ check "tag-release creates, verifies and pushes a new tag" "$(st tagrel 0.1.0 "$
 check "  annotated" "$(git -C "$o" cat-file -t refs/tags/v0.1.0)" tag
 check "  on the SHA" "$(git -C "$o" rev-parse 'refs/tags/v0.1.0^{commit}')" "$main_sha"
 check "  and origin holds exactly that one tag" "$(git -C "$o" for-each-ref --format='%(refname) %(objectname)' refs/tags)" "refs/tags/v0.1.0 $(local_tag)"
+check "  neutral release tagger" "$(git -C "$o" for-each-ref --format='%(taggername) %(taggeremail)' refs/tags/v0.1.0)" 'Wpisnik Release <release@wpisnik.invalid>'
 pushed=$(origin_tag)
 check "tag-release run again stops without a change" "$(st tagrel 0.1.0 "$main_sha" "$good_fpr" "$tmp/ledger")" 0
 check "  origin keeps the same tag" "$(origin_tag)" "$pushed"

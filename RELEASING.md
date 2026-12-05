@@ -6,6 +6,12 @@ GitHub Actions builds pre-releases from pushes to `main` and normal releases fro
 
 The versionCode is the CI run number `N`. The owner chooses each normal version. Its versionName is the tag name without the `v`. For a main build, CI takes the highest reachable numeric `vX.Y.Z`, raises its patch number and appends `-pre.N`. With no reachable version tag the name is `0.1.0-pre.N`. If all reachable tags beginning with `v` are malformed, the build stops. Pre-release tags are named `pre-N`.
 
+## Public history audit
+
+Before publishing, set `WPISNIK_PRIVATE_TERMS_FILE` to the absolute path of a readable plaintext file outside Git. List one private marker per line in UTF-8. Blank lines and surrounding whitespace are ignored. Matching uses case-insensitive substrings. Maintain the policy locally and include every private name, path fragment and infrastructure identifier that must stay out of public history.
+
+Run `python3 -I scripts/public-audit.py "$candidate"` with the commit ID or annotated tag you intend to publish. For an annotated release, pass the tag itself so its name, tagger and message are checked along with the commit history. The audit requires a nonempty policy and exits zero only after a clean scan. The allowed dot-directories are the top-level `.github` and `.githooks`. To apply the same marker policy to documentation in the working tree, run `bash scripts/readme-test.sh` with the variable set.
+
 ## The freeze
 
 Start with a clean checkout of the exact candidate commit. The newest push run of `ci.yml` on `main` for that SHA must succeed. The Milestone 1 release gate requires the minified setup-and-read scenario, which is scheduled for the end of the milestone. Once that scenario is available, run both emulator images in order. Set `sha` to the full candidate commit ID.
@@ -39,7 +45,7 @@ Run this block in Bash. It keeps a transcript for each image, stops at the first
 
 Record a candidate only if the block exits 0. Keep both driver exit records and the corresponding `EVIDENCE` paths in the candidate ledger. From each verified bundle's `provenance.txt`, copy `SOURCE`, `TREE` and the APK digests. A driver can import a bundle before reporting a cleanup failure, so an imported bundle alone cannot establish that the gate passed.
 
-Before the first normal release, the ledger must also contain the controller's by-hand real-forge check from the public-release milestone and the maintainer's **full** physical Pixel result. After The maintainer runs `tools/emulator/pixel-gate.sh`, record its success as `PIXEL GATE PASSED <date>: <model> API <sdk>, evidence <folder>` in the Milestone 0 ledger. A run with `--only` produces `PIXEL GATE PARTIAL` and leaves the first release blocked. For later releases the Pixel run is a trial. An installation fix ships as a new patch.
+Before the first normal release, the ledger must also contain the controller's by-hand real-forge check from the public-release milestone and the **full** physical Pixel result. Run `tools/emulator/pixel-gate.sh` and record its success as `PIXEL GATE PASSED <date>: <model> API <sdk>, evidence <folder>` in the Milestone 0 ledger. A run with `--only` produces `PIXEL GATE PARTIAL` and leaves the first release blocked. For later releases the Pixel run is a trial. An installation fix ships as a new patch.
 
 Record `Candidate passed: <SHA>` only after all applicable checks above pass and the remote `main` still names that commit. From that record until publication and verification, freeze merges to `main`. A necessary repair replaces the candidate and repeats its checks. If tagging stops or its outcome is unknown, the freeze continues until the owner decides.
 
@@ -133,4 +139,4 @@ Preserve a published incomplete release and its tag. For a pre-release use the n
 
 ## The Obtainium badge
 
-Until the first normal release, the badge imports with `includePrereleases=true` and `verifyLatestTag=false`. When preparing the first normal release in Milestone 8, change those values to `false` and `true`, update the expected configuration in `scripts/readme-test.sh` and the installation sentence in the README. The maintainer tries the import on his phone. Record it as verified only after his report.
+Until the first normal release, the badge imports with `includePrereleases=true` and `verifyLatestTag=false`. When preparing the first normal release in Milestone 8, change those values to `false` and `true`, update the expected configuration in `scripts/readme-test.sh` and the installation sentence in the README. Verify the import on a physical device and record the result.
