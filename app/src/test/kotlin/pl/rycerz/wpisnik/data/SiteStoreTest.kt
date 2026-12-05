@@ -1,6 +1,7 @@
 package pl.rycerz.wpisnik.data
 
 import kotlinx.serialization.json.Json
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -17,6 +18,7 @@ import pl.rycerz.wpisnik.core.site.Folder
 import pl.rycerz.wpisnik.core.site.MediaRule
 import pl.rycerz.wpisnik.core.site.SiteProfile
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.util.concurrent.Callable
@@ -54,6 +56,30 @@ class SiteStoreTest {
         assertTrue(store.save(site))
         record.writeText("{not json")
         assertNull(store.load())
+    }
+
+    @Test fun malformedSiteTextCannotRetireTheStoredGeneration() {
+        val store = SiteStore(tmp.root)
+        val active = store.newGeneration()
+        val pending = store.newGeneration()
+        val original = site.copy(generation = active.name)
+        assertTrue(store.save(original))
+        val bytes = record.readBytes()
+        val next = site.copy(generation = pending.name)
+        for (invalid in listOf(
+            next.copy(branch = "broken\uD800branch"),
+            next.copy(author = Identity("broken\uDC00", "ola@example.invalid")),
+        )) {
+            assertFalse(store.save(invalid))
+            assertArrayEquals(bytes, record.readBytes())
+            assertEquals(original, SiteStore(tmp.root).load())
+            assertTrue(active.isDirectory && pending.isDirectory)
+        }
+        val valid = next.copy(branch = "piszę-\uD83C\uDF31")
+        assertTrue(store.save(valid))
+        assertEquals(valid, SiteStore(tmp.root).load())
+        assertFalse(active.exists())
+        assertTrue(pending.isDirectory)
     }
 
     @Test fun interruptedOrFailedSaveKeepsTheOldSite() {
@@ -109,6 +135,20 @@ class SiteStoreTest {
         SiteStore(tmp.root).sweep()
         assertTrue(g4.isDirectory)
         assertTrue(g5.isDirectory)
+    }
+
+    @Test fun allocationRequiresARealGenerationRoot() {
+        val store = SiteStore(tmp.root)
+        val other = tmp.newFolder("unused")
+        val root = File(tmp.root, "gen").toPath()
+        Files.createSymbolicLink(root, other.toPath())
+        assertThrows(IOException::class.java) { store.newGeneration() }
+        assertTrue(Files.isSymbolicLink(root))
+        assertTrue(other.list()!!.isEmpty())
+        Files.delete(root)
+        val generation = store.newGeneration()
+        assertTrue(generation.isDirectory)
+        assertEquals(root, generation.parentFile.toPath())
     }
 
     @Test fun failedAdoptionKeepsBothGenerations() {
