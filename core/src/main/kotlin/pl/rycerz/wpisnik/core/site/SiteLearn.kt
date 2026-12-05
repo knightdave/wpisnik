@@ -1,6 +1,10 @@
 package pl.rycerz.wpisnik.core.site
 
 import java.time.Instant
+import java.util.TreeSet
+import org.commonmark.node.AbstractVisitor
+import org.commonmark.node.Image
+import org.commonmark.parser.Parser
 import pl.rycerz.wpisnik.core.git.GitError
 import pl.rycerz.wpisnik.core.git.TreeEntry
 import pl.rycerz.wpisnik.core.post.FrontMatter
@@ -26,18 +30,30 @@ object SiteLearn {
     private val draftRule = DraftRule("draft", "true", "false")
     private val publishedRule = DraftRule("published", "false", "true")
     private val tomlBareDateFormats = setOf("date", "iso-z", "iso-millis-z", "iso-offset")
+    private val newestFirst = compareByDescending<ReadPost> { it.date }.thenBy { it.path }
+    private val markdown = Parser.builder().build()
+    private val urlScheme = Regex("""^[A-Za-z][A-Za-z0-9+.-]*:""")
+    private val shardName = Regex("""[0-9A-Fa-f]{64}\.[^.]+""")
 
     fun learn(preset: Preset, entries: List<TreeEntry>, read: (String) -> ByteArray?): SiteProfile {
         val candidates = candidateFiles(preset, entries)
-        // Bundle files can belong to two candidates. Read once per path, including skipped paths.
-        val posts = candidates.values.asSequence().flatten().map { it.path }.distinct()
-            .associateWith { readPost(preset, it, read) }
-        val folders = candidates.mapValues { (path, files) -> learnFolder(preset, path, files, samplePosts(files, posts)) }
-        return profile(preset, folders, candidates.mapValues { it.value.size })
+        val samples = samplePosts(preset, candidates, read)
+        val folders = candidates.mapValues { (path, files) -> learnFolder(preset, path, files, samples.getValue(path)) }
+        return profile(preset, folders, candidates.mapValues { it.value.size }, samples, entries)
     }
 
-    private data class ReadPost(val path: String, val date: Instant?, val header: FrontMatter?)
-    private data class Sample(val newest: List<ReadPost>, val anyFrontMatter: Boolean)
+    private data class ReadPost(val path: String, val date: Instant?, val header: FrontMatter?, val body: String?)
+    private class Sample {
+        val newest = TreeSet(newestFirst)
+        var anyFrontMatter = false
+            private set
+
+        fun consider(post: ReadPost) {
+            if (post.header != null) anyFrontMatter = true
+            newest.add(post)
+            if (newest.size > SAMPLE_SIZE) newest.pollLast()
+        }
+    }
     private data class Language(val key: String?, val values: List<String>, val asTag: Boolean)
     private data class Literal(val value: String, val style: String)
 
@@ -96,19 +112,40 @@ object SiteLearn {
         } catch (_: GitError.NotLocal) {
             null
         } ?: return null
-        val header = FrontMatter.decode(bytes)?.let(FrontMatter::parse)?.frontMatter
+        val text = FrontMatter.decode(bytes)
+        val parsed = text?.let(FrontMatter::parse)
+        val header = parsed?.frontMatter
         val key = header?.keys?.let { keys -> PostKeys.DATE.firstOrNull { it in keys } }
         val date = key?.let { header.scalar(it)?.let(PostDate::parse)?.instant }
             ?: if (preset.generator == "jekyll") {
                 datedPrefix.find(path.substringAfterLast('/'))?.let { PostDate.parse(it.value.dropLast(1))?.instant }
             } else null
-        return ReadPost(path, date, header)
+        // Headerless Markdown has a body, but do not mine possible metadata from a failed parse.
+        val body = parsed?.body ?: text?.takeUnless {
+            val firstLine = it.removePrefix("\uFEFF").lineSequence().first()
+            firstLine == "---" || firstLine == "+++"
+        }
+        return ReadPost(path, date, header, body)
     }
 
-    private fun samplePosts(files: List<TreeEntry>, posts: Map<String, ReadPost?>): Sample {
-        val read = files.mapNotNull { posts[it.path] }
-        val newest = read.sortedWith(compareByDescending<ReadPost> { it.date }.thenBy { it.path }).take(SAMPLE_SIZE)
-        return Sample(newest, read.any { it.header != null })
+    private fun samplePosts(
+        preset: Preset,
+        candidates: Map<String, List<TreeEntry>>,
+        read: (String) -> ByteArray?,
+    ): Map<String, Sample> {
+        val samples = candidates.mapValues { Sample() }
+        val memberships = mutableMapOf<String, MutableList<Sample>>()
+        for ((folder, files) in candidates) {
+            val sample = samples.getValue(folder)
+            for (file in files) memberships.getOrPut(file.path) { mutableListOf() }.add(sample)
+        }
+        // An overlapping bundle contributes to both folders from a single read.
+        // Eviction releases its body as soon as no folder needs it.
+        for ((path, members) in memberships) {
+            val post = readPost(preset, path, read) ?: continue
+            for (sample in members) sample.consider(post)
+        }
+        return samples
     }
 
     // 3. Files without a readable header still count in the denominator if their bytes were read.
@@ -242,25 +279,68 @@ object SiteLearn {
         }
     }
 
-    private fun learnFormat(preset: Preset, sample: List<ReadPost>): String =
+    private fun learnFormat(preset: Preset, sample: Collection<ReadPost>): String =
         if (preset.format != "learned") preset.format else majority(sample.mapNotNull { it.header?.format })?.name?.lowercase() ?: "yaml"
 
     // 9. The already sorted candidates break ties in file counts by path.
-    private fun profile(preset: Preset, candidates: Map<String, Folder>, counts: Map<String, Int>): SiteProfile {
+    private fun profile(
+        preset: Preset,
+        candidates: Map<String, Folder>,
+        counts: Map<String, Int>,
+        samples: Map<String, Sample>,
+        entries: List<TreeEntry>,
+    ): SiteProfile {
         val detected = candidates.values.filter { it.detected }
         val defaultFolder = preset.preferredFolders.firstOrNull { candidates[it]?.detected == true }
             ?: detected.maxByOrNull { counts.getValue(it.path) }?.path
             ?: preset.preferredFolders.firstOrNull() ?: "posts"
-        val fallback = candidates[defaultFolder] ?: learnFolder(preset, defaultFolder, emptyList(), Sample(emptyList(), false))
+        val fallback = candidates[defaultFolder] ?: learnFolder(preset, defaultFolder, emptyList(), Sample())
         val listed = if (fallback.detected) fallback else fallback.copy(
             listed = true, fileName = preset.fileName, bundle = preset.fileName == BUNDLE_NAME,
         )
         val folders = (candidates + (defaultFolder to listed)).toSortedMap().values.toList()
-        return SiteProfile(preset.generator, folders, defaultFolder, learnMedia(preset), siteUrl = null, permalink = preset.permalink)
+        val media = learnMedia(preset, listed.bundle, detected.flatMap { samples.getValue(it.path).newest }, entries)
+        return SiteProfile(preset.generator, folders, defaultFolder, media, siteUrl = null, permalink = preset.permalink)
     }
 
-    // 10. Task 11a learns from sampled images instead of using only the preset.
-    private fun learnMedia(preset: Preset): MediaRule = preset.media ?: MediaRule("", "", "slug-n")
+    // 10. Resolve inline image destinations against the tree, not the read callback.
+    private fun learnMedia(preset: Preset, bundle: Boolean, sample: List<ReadPost>, entries: List<TreeEntry>): MediaRule {
+        val besidePost = MediaRule("", "", "beside-post")
+        val paths = entries.mapTo(HashSet()) { it.path }
+        // A post in overlapping folder samples votes only once per reference. For ties, the
+        // first vote comes from the newest post, then path order and body order.
+        val evidence = sample.distinctBy { it.path }.sortedWith(newestFirst).flatMap { post ->
+            val directory = post.path.substringBeforeLast('/', "")
+            imageDestinations(post.body.orEmpty()).mapNotNull { url ->
+                if (url.startsWith("//") || urlScheme.containsMatchIn(url) || url.any { it in "?#\\" }) {
+                    return@mapNotNull null
+                }
+                if (!url.startsWith('/')) {
+                    val name = url.removePrefix("./")
+                    return@mapNotNull besidePost.takeIf { '/' !in name && PostFiles.join(directory, name) in paths }
+                }
+                val relative = url.substring(1)
+                val path = listOf("public/$relative", "static/$relative", relative).filter { it in paths }.singleOrNull()
+                    ?: return@mapNotNull null
+                val parts = path.split('/')
+                val name = parts.last()
+                val directories = parts.dropLast(1)
+                val sharded = shardName.matches(name) && directories.takeLast(3) == name.take(6).chunked(2)
+                val folder = (if (sharded) directories.dropLast(3) else directories).joinToString("/")
+                if (folder.isEmpty() || folder == "public" || folder == "static") return@mapNotNull null
+                MediaRule(folder, mediaUrlPrefix(folder), if (sharded) "sha256-sharded" else "slug-n").takeIf { it.valid() }
+            }
+        }
+        return majority(evidence) ?: if (bundle && preset.bundleMedia) besidePost else preset.media ?: MediaRule("", "", "slug-n")
+    }
+
+    private fun imageDestinations(body: String): List<String> = buildList {
+        markdown.parse(body).accept(object : AbstractVisitor() {
+            override fun visit(image: Image) {
+                add(image.destination)
+            }
+        })
+    }
 
     private fun atLeastHalf(count: Int, total: Int): Boolean = total > 0 && count >= total - count
 
