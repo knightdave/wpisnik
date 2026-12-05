@@ -23,6 +23,7 @@ object SiteLearn {
     private val camelIdentifierSuffix = Regex("[a-z](?:Id|ID|Url|URL|Uri|URI)$")
     private val draftRule = DraftRule("draft", "true", "false")
     private val publishedRule = DraftRule("published", "false", "true")
+    private val tomlBareDateFormats = setOf("date", "iso-z", "iso-millis-z", "iso-offset")
 
     fun learn(preset: Preset, entries: List<TreeEntry>, read: (String) -> ByteArray?): SiteProfile {
         val candidates = candidateFiles(preset, entries)
@@ -45,7 +46,7 @@ object SiteLearn {
         val teaching = if (detected) compatible else emptyList()
         val template = learnTemplate(preset, teaching)
         val language = learnLanguage(preset, template, teaching)
-        val fileName = learnFileName(preset, files)
+        val fileName = if (sample.newest.isEmpty()) preset.fileName else learnFileName(preset, files)
         return Folder(
             path = path,
             listed = detected,
@@ -65,29 +66,25 @@ object SiteLearn {
 
     // 1. Expand folder patterns over Git paths, not host filesystem paths.
     private fun candidateFiles(preset: Preset, entries: List<TreeEntry>): Map<String, List<TreeEntry>> {
-        val directories by lazy {
-            buildSet {
-                add("")
-                for (entry in entries) {
-                    var slash = entry.path.indexOf('/')
-                    while (slash >= 0) {
-                        add(entry.path.substring(0, slash))
-                        slash = entry.path.indexOf('/', slash + 1)
-                    }
-                }
+        val allFolders = "**" in preset.postFolders
+        val globs = preset.postFolders.filter { it != "**" && '*' in it }.map { pattern ->
+            Regex(pattern.split('*').joinToString("[^/]*") { Regex.escape(it) })
+        }
+        fun matches(path: String) = allFolders || path in preset.postFolders || globs.any { it.matches(path) }
+
+        // A post can belong only to its directory and, for a bundle index, its parent.
+        // PostFiles.of remains the authority for modes, paths, duplicates and ordering.
+        val byFolder = mutableMapOf<String, MutableList<TreeEntry>>()
+        for (entry in entries) {
+            val directory = entry.path.substringBeforeLast('/', "")
+            byFolder.getOrPut(directory) { mutableListOf() }.add(entry)
+            if (directory.isNotEmpty()) {
+                val parent = directory.substringBeforeLast('/', "")
+                byFolder.getOrPut(parent) { mutableListOf() }.add(entry)
             }
         }
-        val paths = preset.postFolders.flatMap { pattern ->
-            when {
-                pattern == "**" -> directories
-                '*' in pattern -> {
-                    val glob = Regex(pattern.split('*').joinToString("[^/]*") { Regex.escape(it) })
-                    directories.filter { glob.matches(it) }
-                }
-                else -> listOf(pattern)
-            }
-        }.toSortedSet()
-        return paths.associateWith { PostFiles.of(entries, it) }.filterValues { it.isNotEmpty() }
+        return byFolder.filterKeys(::matches).mapValues { (folder, files) -> PostFiles.of(files, folder) }
+            .filterValues { it.isNotEmpty() }.toSortedMap()
     }
 
     // 2. Prefer dates from the first present key. A Jekyll filename only supplies a sort date.
@@ -163,8 +160,7 @@ object SiteLearn {
         if (sampleSize < 3 || voters.size != sampleSize || key.lowercase() in identifiers ||
             identifierSuffix.containsMatchIn(key) || camelIdentifierSuffix.containsMatchIn(key)) return null
         val first = voters.first().literal(key) ?: return null
-        val style = quote(first.style) ?: return null
-        return if (voters.all { it.literal(key) == first }) Field(key, "constant", style, first.value) else null
+        return if (voters.all { it.literal(key) == first }) Field(key, "constant", first.style, first.value) else null
     }
 
     private fun knownField(preset: Preset, key: String, kind: String, voters: List<FrontMatter>): Field {
@@ -175,24 +171,30 @@ object SiteLearn {
             return Field(key, kind, style ?: fallback?.style ?: "inline plain")
         }
         if (kind == "draft") {
-            // A bare false and a quoted "false" are different literals, even if scalar() agrees.
-            val literal = majority(voters.mapNotNull { header ->
-                val value = header.scalar(key) ?: return@mapNotNull null
-                val style = quote(header.style(key)) ?: return@mapNotNull null
-                Literal(value, style)
-            })
-            return Field(key, kind, literal?.style ?: fallback?.style ?: "plain", literal?.value)
+            val literals = voters.mapNotNull { it.literal(key) }
+            // Both quote styles vote for the same string, separately from a bare literal.
+            val (value, bare) = majority(literals.map { it.value to (it.style == "plain") })
+                ?: return Field(key, kind, fallback?.style ?: "plain")
+            val styles = literals.map { it.style }.filter { (it == "plain") == bare }
+            return Field(key, kind, checkNotNull(majority(styles)), value)
         }
         val style = majority(voters.mapNotNull { quote(it.style(key)) }) ?: fallback?.style?.substringBefore(' ') ?: "plain"
         if (kind != "date") return Field(key, kind, style)
-        val format = majority(voters.mapNotNull { it.scalar(key)?.let(PostDate::parse)?.format })
+        val dates = voters.mapNotNull { header ->
+            header.scalar(key)?.let(PostDate::parse)?.let { it.format to quote(header.style(key)) }
+        }
+        val format = majority(dates.map { it.first })
             ?: fallback?.style?.substringAfter(' ', "iso-offset") ?: "iso-offset"
-        return Field(key, kind, "$style $format")
+        val dateStyle = if (style == "plain" && voters.first().format == FrontMatter.Format.TOML && format !in tomlBareDateFormats) {
+            // English and Jekyll dates are TOML strings. Keep the winning format and its observed quote style.
+            majority(dates.filter { it.first == format }.mapNotNull { it.second }.filter { it != "plain" }) ?: "double"
+        } else style
+        return Field(key, kind, "$dateStyle $format")
     }
 
     private fun FrontMatter.literal(key: String): Literal? {
         val value = scalar(key) ?: return null
-        val style = style(key) ?: return null
+        val style = quote(style(key)) ?: return null
         return Literal(value, style)
     }
 
@@ -245,7 +247,10 @@ object SiteLearn {
             ?: detected.maxByOrNull { counts.getValue(it.path) }?.path
             ?: preset.preferredFolders.firstOrNull() ?: "posts"
         val fallback = candidates[defaultFolder] ?: learnFolder(preset, defaultFolder, emptyList(), Sample(emptyList(), false))
-        val folders = (candidates + (defaultFolder to fallback.copy(listed = true))).toSortedMap().values.toList()
+        val listed = if (fallback.detected) fallback else fallback.copy(
+            listed = true, fileName = preset.fileName, bundle = preset.fileName == BUNDLE_NAME,
+        )
+        val folders = (candidates + (defaultFolder to listed)).toSortedMap().values.toList()
         return SiteProfile(preset.generator, folders, defaultFolder, learnMedia(preset), siteUrl = null, permalink = preset.permalink)
     }
 
