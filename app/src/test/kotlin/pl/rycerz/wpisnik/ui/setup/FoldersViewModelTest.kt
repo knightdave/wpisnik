@@ -1,0 +1,74 @@
+package pl.rycerz.wpisnik.ui.setup
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import pl.rycerz.wpisnik.core.post.PostFile
+import pl.rycerz.wpisnik.core.site.Folder
+import pl.rycerz.wpisnik.core.site.MediaRule
+import pl.rycerz.wpisnik.core.site.Presets
+import pl.rycerz.wpisnik.core.site.SiteProfile
+import pl.rycerz.wpisnik.core.site.folder
+import pl.rycerz.wpisnik.data.Site
+import pl.rycerz.wpisnik.data.SiteStore
+import pl.rycerz.wpisnik.workedExample
+import java.time.OffsetDateTime
+
+class FoldersViewModelTest {
+    @get:Rule val tmp = TemporaryFolder()
+    private val profile = workedExample
+    private val counts = mapOf("src/content/post" to 6, "src/content/pleroma" to 4, "src/content/tag" to 2)
+    private val time = OffsetDateTime.parse("2026-12-02T14:05:12+01:00")
+    private fun sample(f: Folder) = PostFile.NewPost("A rainy day at the old bridge", "A rainy day at the old bridge.", listOf("travel"), f.languages.firstOrNull(), false, time, "x\n")
+    private var saved: Site? = null
+    private fun vm() = FoldersViewModel(Site("git@git.example.org:ola/blog.git", "main", profile), counts, ::sample) { saved = it; true }
+
+    @Test fun previewIsBuiltFromTheDefaultFoldersTemplate() {
+        val s = vm().state.value
+        assertEquals("src/content/post/a-rainy-day-at-the-old-bridge.md", s.previewPath)
+        assertEquals("title: \"A rainy day at the old bridge\"\ndescription: \"A rainy day at the old bridge.\"\npublishDate: \"2026-12-02T13:05:12.000Z\"\n" +
+            "tags: [\"travel\", \"en\"]\nauthor: \"Ola\"\nlanguage: \"en\"", s.previewLines)
+        assertNull(s.previewNote)
+    }
+    @Test fun changesAreSavedOnDone() {
+        val m = vm(); m.setDefault("src/content/pleroma"); m.setListed("src/content/tag", true); m.setListed("src/content/pleroma", false)
+        assertTrue(m.state.value.previewLines.contains("tags:\n  - travel\n  - pl\ndraft: false"))
+        assertTrue(m.done()); val p = saved!!.profile
+        assertEquals("src/content/pleroma", p.defaultFolder); assertTrue(p.folder("src/content/pleroma").listed)
+        assertTrue(p.folder("src/content/tag").listed); assertFalse(p.folder("src/content/tag").detected)
+    }
+    @Test fun photoFolderAndAddressChangeTogether() {
+        val m = vm(); m.setMedia("public/images")
+        assertEquals(MediaRule("public/images", "/images", "sha256-sharded"), m.state.value.profile.media)
+        m.setMediaPrefix("//cdn.example.org/img"); assertFalse(m.state.value.canFinish); assertFalse(m.done()); assertNull(saved)
+        m.setMediaPrefix(" /img "); assertTrue(m.done()); assertEquals(MediaRule("public/images", "/img", "sha256-sharded"), saved!!.profile.media)
+        saved = null
+        for (bad in listOf("../outside", "/srv/media", ".git/media", "public/./media")) {
+            m.setMedia(bad); assertFalse(bad, m.state.value.canFinish); assertFalse(bad, m.done()); assertNull(bad, saved)
+        }
+        m.setMedia("assets/img"); assertEquals(MediaRule("assets/img", "/assets/img", "sha256-sharded"), m.state.value.profile.media); assertTrue(m.done())
+        val beside = FoldersViewModel(Site("git@git.example.org:ola/blog.git", "main", profile.copy(media = MediaRule("", "", "beside-post"))), counts, ::sample) { saved = it; true }
+        assertTrue(beside.state.value.canFinish); assertTrue(beside.done()); assertEquals(MediaRule("", "", "beside-post"), saved!!.profile.media)
+    }
+    // R4-5: two setups and a late Done; the first adoption wins and keeps its site, profile and repository
+    @Test fun aLateDoneFromAnotherSetupReplacesNothing() {
+        val store = SiteStore(tmp.newFolder("site")); val g1 = store.newGeneration(); val g2 = store.newGeneration()
+        fun entry(gen: String, address: String) = FoldersViewModel(Site(address, null, profile, resolvedBranch = "main", generation = gen), counts, ::sample, store::create)
+        val a = entry(g1.name, "git@git.example.org:ola/blog.git"); val b = entry(g2.name, "git@git.example.org:ola/other.git")
+        b.setDefault("src/content/pleroma"); assertTrue(a.done()); assertFalse(b.done())
+        val kept = store.load()!!; assertEquals(g1.name, kept.generation); assertEquals("git@git.example.org:ola/blog.git", kept.address)
+        assertEquals("src/content/post", kept.profile.defaultFolder); assertTrue(g1.isDirectory)
+    }
+    @Test fun unknownPhotoFolderIsAskedAndNoPostFolderIsReported() {
+        val plain = SiteProfile("plain", listOf(Folder("docs", false, "yaml", Presets.all.last().template, "{slug}.md", false, null, null, null, emptyList(), false),
+            Folder("posts", true, "yaml", Presets.all.last().template, "{slug}.md", false, null, null, null, emptyList(), false)), "posts", MediaRule("", "", "slug-n"), null, null)
+        val m = FoldersViewModel(Site("git@git.example.org:ola/blog.git", "main", plain), mapOf("docs" to 3, "posts" to 0), ::sample) { saved = it; true }
+        assertTrue(m.state.value.noneFound); assertFalse(m.state.value.canFinish); assertFalse(m.done()); assertNull(saved)
+        m.setMedia("static/uploads"); assertEquals(MediaRule("static/uploads", "/uploads", "slug-n"), m.state.value.profile.media)
+        assertTrue(m.state.value.canFinish); assertTrue(m.done())
+    }
+}

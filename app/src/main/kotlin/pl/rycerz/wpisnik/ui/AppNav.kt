@@ -33,17 +33,30 @@ import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import pl.rycerz.wpisnik.AppContainer
 import pl.rycerz.wpisnik.R
 import pl.rycerz.wpisnik.data.ConnectOutcome
+import pl.rycerz.wpisnik.core.post.PostFile
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.ui.setup.AddSiteScreen
 import pl.rycerz.wpisnik.ui.setup.AddSiteViewModel
+import pl.rycerz.wpisnik.ui.setup.FolderScan
+import pl.rycerz.wpisnik.ui.setup.FoldersScreen
+import pl.rycerz.wpisnik.ui.setup.FoldersViewModel
+import pl.rycerz.wpisnik.ui.setup.generatorName
+import pl.rycerz.wpisnik.ui.setup.mediaChoices
+import pl.rycerz.wpisnik.ui.setup.scanFolders
 
 sealed interface Route {
     data object AddSite : Route
@@ -150,6 +163,7 @@ fun AppNav(container: AppContainer) {
                     Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).testTag("route-$name")) {
                         when (route) {
                             Route.AddSite, Route.Repair -> SetupRoute(container, nav, owner, repair = route == Route.Repair)
+                            is Route.Folders -> FoldersRoute(container, nav, owner, route.ready)
                             else -> Column {
                                 Text(name)
                                 if (route == Route.Home) {
@@ -218,6 +232,117 @@ private fun SetupRoute(container: AppContainer, nav: NavState, owner: ViewModelS
         onNewKey = model::newKey,
         onRetryKey = model::retryKey,
         onOpenSettings = { nav.go(Route.Settings) },
+    )
+}
+
+/** What "Where posts go" starts from: the site to edit, its post counts and the photo folder choices. */
+private data class FoldersStart(val site: Site, val counts: Map<String, Int>, val mediaChoices: List<String>)
+
+/**
+ * The storage side of one "Where posts go" entry. From setup it starts from the route's own [ready]; from Settings it reads
+ * the stored site and the local repository once, on IO. Done writes on IO, and only while this entry is still open.
+ */
+private class FoldersEntry(private val container: AppContainer, private val ready: ConnectOutcome.Ready?) : ViewModel() {
+    private val loaded = MutableStateFlow(ready?.let { fromSetup(it) })
+    val start: StateFlow<FoldersStart?> = loaded.asStateFlow()
+    private val missing = MutableStateFlow(false)
+    val siteMissing: StateFlow<Boolean> = missing.asStateFlow()
+    private var finishing: Job? = null
+
+    init {
+        if (ready == null) {
+            viewModelScope.launch {
+                val stored = withContext(Dispatchers.IO) { fromStore() }
+                if (stored == null) missing.value = true else loaded.value = stored
+            }
+        }
+    }
+
+    private fun fromSetup(ready: ConnectOutcome.Ready) = FoldersStart(
+        Site(ready.address.url, null, ready.profile, resolvedBranch = ready.branch, generation = ready.generation),
+        ready.counts,
+        mediaChoices(ready.profile.media, ready.mediaDirs),
+    )
+
+    /** Blocking: the site record and the local repository, never the network. */
+    private fun fromStore(): FoldersStart? {
+        val site = container.siteStore.load() ?: return null
+        val scan = try {
+            container.openPublisher()?.use { scanFolders(it, site.profile) }
+        } catch (_: Exception) {
+            // No key, an unreadable key or a damaged local repository: the rows show no counts.
+            null
+        } ?: FolderScan(emptyMap(), emptyList())
+        return FoldersStart(site, scan.counts, mediaChoices(site.profile.media, scan.mediaDirs))
+    }
+
+    /**
+     * Setup adopts the site: only while no site record exists and only while this entry is open, both checked under the
+     * store's lock (SiteStore's methods synchronize on the store), so Back during a write that waits for the lock adopts nothing.
+     */
+    fun adopt(site: Site): Boolean {
+        val store = container.siteStore
+        return synchronized(store) { viewModelScope.isActive && store.create(site) }
+    }
+
+    /** Settings keeps the stored generation and author and changes only the profile. */
+    fun update(site: Site): Boolean = container.siteStore.update { stored ->
+        if (viewModelScope.isActive) stored.copy(profile = site.profile) else null
+    }
+
+    /** Runs [done] on IO once at a time; [saved] runs on the main thread after a write, unless the entry closed meanwhile. */
+    fun finish(done: () -> Boolean, saved: () -> Unit) {
+        if (finishing?.isActive == true) return
+        finishing = viewModelScope.launch {
+            if (withContext(Dispatchers.IO) { done() }) saved()
+        }
+    }
+}
+
+@Composable
+private fun FoldersRoute(container: AppContainer, nav: NavState, owner: ViewModelStoreOwner, ready: ConnectOutcome.Ready?) {
+    val entry = viewModel { FoldersEntry(container, ready) }
+    val missing by entry.siteMissing.collectAsState()
+    LaunchedEffect(missing) {
+        // The record went missing or unreadable after Settings opened: nothing to edit.
+        if (missing && nav.isTop(owner) && !nav.back()) nav.replaceAll(Route.Home)
+    }
+    val start = entry.start.collectAsState().value ?: return
+
+    val title = stringResource(R.string.preview_sample_title)
+    val text = stringResource(R.string.preview_sample_text)
+    val tag = stringResource(R.string.preview_sample_tag)
+    val plain = stringResource(R.string.folders_plain_markdown)
+    val notes = listOf("astro", "hugo", "jekyll", "zola", "plain")
+        .associateWith { stringResource(R.string.folders_preview_note, generatorName(it) ?: plain) }
+    val model = viewModel {
+        FoldersViewModel(
+            start = start.site,
+            counts = start.counts,
+            sample = { folder ->
+                PostFile.NewPost(title, text, listOf(tag), folder.languages.firstOrNull(), draft = false, time = container.clock(), body = text + "\n")
+            },
+            note = { generator -> notes[generator] ?: notes.getValue("plain") },
+            save = if (ready != null) entry::adopt else entry::update,
+        )
+    }
+    val state by model.state.collectAsState()
+    FoldersScreen(
+        state = state,
+        mediaChoices = start.mediaChoices,
+        onBack = { if (nav.isTop(owner)) nav.back() },
+        onDefault = model::setDefault,
+        onMedia = model::setMedia,
+        onMediaPrefix = model::setMediaPrefix,
+        onListed = model::setListed,
+        onDone = {
+            entry.finish(model::done) {
+                if (nav.isTop(owner)) {
+                    // Setup ends on Home, which reads the local repository first. Settings reloads when it returns.
+                    if (ready != null) nav.replaceAll(Route.Home) else nav.back()
+                }
+            }
+        },
     )
 }
 
