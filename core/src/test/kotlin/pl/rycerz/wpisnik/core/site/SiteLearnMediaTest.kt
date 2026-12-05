@@ -41,6 +41,35 @@ class SiteLearnMediaTest {
         assertEquals(Presets.all.single { it.generator == "hugo" }.media, profile.media)
     }
 
+    @Test fun examplesAndCommentsDoNotVoteForTheMediaFolder() {
+        val example = "![example](/demo/x.webp)"
+        val examples = listOf(
+            "```markdown\n$example\n$example\n```",
+            "~~~\n$example\n$example\n~~~",
+            "    $example\n    $example",
+            "Try `$example` or ``$example``.",
+            "<!-- $example\n$example -->",
+            "\\$example \\$example",
+        )
+        for (text in examples) {
+            val tree = astro("src/content/blog/a.md" to post(2, "$text\n\n![real](/photos/x.webp)"),
+                "public/demo/x.webp" to "", "public/photos/x.webp" to "")
+            assertEquals(text, MediaRule("public/photos", "/photos", "slug-n"), learn(tree).media)
+        }
+    }
+
+    @Test fun imageTitlesAndReferenceDefinitionsUseTheirRenderedDestination() {
+        val bodies = listOf(
+            "![...](</photos/x.webp> \"caption\")",
+            "![nested [alt]](/photos/x.webp 'caption')",
+            "![photo][pic]\n\n[pic]: /photos/x.webp",
+        )
+        for (body in bodies) {
+            val tree = astro("src/content/blog/a.md" to post(2, body), "public/photos/x.webp" to "")
+            assertEquals(body, MediaRule("public/photos", "/photos", "slug-n"), learn(tree).media)
+        }
+    }
+
     @Test fun absoluteEvidenceRequiresExactlyOneTreeRootAndAUsableFolder() {
         for (roots in listOf(
             emptyList(),
