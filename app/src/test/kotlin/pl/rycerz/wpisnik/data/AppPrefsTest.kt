@@ -11,7 +11,9 @@ import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -23,6 +25,33 @@ import pl.rycerz.wpisnik.MainActivity
 
 @RunWith(RobolectricTestRunner::class) @Config(sdk = [37])
 class AppPrefsTest {
+    private val ctx = ApplicationProvider.getApplicationContext<Context>()
+    @Test fun writingDefaultsAndPersistence() {
+        val p = AppPrefs(ctx)
+        assertFalse(p.startFormatted.value)
+        assertNull(p.defaultLanguage.value)
+        assertEquals(2048, p.photoSize.value)
+
+        assertTrue(p.setStartFormatted(true))
+        assertTrue(p.setDefaultLanguage("pl"))
+        assertTrue(p.setPhotoSize(1280))
+
+        val q = AppPrefs(ctx)
+        assertTrue(q.startFormatted.value)
+        assertEquals("pl", q.defaultLanguage.value)
+        assertEquals(1280, q.photoSize.value)
+        assertThrows(IllegalArgumentException::class.java) { q.setPhotoSize(1000) }
+
+        val disk = ctx.getSharedPreferences("settings", Context.MODE_PRIVATE)
+        val restored = SettingsStore(disk)
+        assertTrue(restored.startFormatted.value)
+        assertEquals("pl", restored.defaultLanguage.value)
+        assertEquals(1280, restored.photoSize.value)
+        assertTrue(q.setDefaultLanguage(null))
+        assertFalse(disk.contains("default_language"))
+        assertNull(p.defaultLanguage.value)
+    }
+
     @Test fun dynamicColorIsOffByDefaultAndPersists() {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         assertFalse(AppPrefs(ctx).dynamicColor.value)

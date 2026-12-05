@@ -1,5 +1,7 @@
 package pl.rycerz.wpisnik.data
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
@@ -30,6 +32,10 @@ class HostKeyStore(private val file: File) : HostKeyTrust {
     private val sightings = mutableMapOf<Endpoint, Sighting>()
     private val mismatches = mutableMapOf<Endpoint, Mismatch>()
     private var observation = 0L
+    private val _changes = MutableStateFlow(0L)
+
+    /** Invalidate displayed mismatches when a new sighting or pin can change their presentation. */
+    internal val changes = _changes.asStateFlow()
 
     @Synchronized
     fun verdict(offer: HostKeyOffer): Verdict = verdictFor(offer, readRecords<PinDto>(file))
@@ -38,13 +44,16 @@ class HostKeyStore(private val file: File) : HostKeyTrust {
     override fun accept(offer: HostKeyOffer): Boolean {
         val verdict = verdict(offer)
         val endpoint = offer.endpoint
-        sightings[endpoint] = Sighting(offer, verdict, ++observation)
+        val previous = sightings.put(endpoint, Sighting(offer, verdict, ++observation))
         if (verdict is Verdict.Changed) {
             mismatches[endpoint] = Mismatch(verdict.pinned, offer)
-            val changes = readRecords<ChangeDto>(changesFile) ?: return false
-            val remaining = changes.filterNot { it.offered.endpoint == endpoint }
-            writeRecords(changesFile, remaining + ChangeDto(verdict.pinned?.let(::PinDto), PinDto(offer)))
+            val changes = readRecords<ChangeDto>(changesFile)
+            if (changes != null) {
+                val remaining = changes.filterNot { it.offered.endpoint == endpoint }
+                writeRecords(changesFile, remaining + ChangeDto(verdict.pinned?.let(::PinDto), PinDto(offer)))
+            }
         }
+        if (verdict is Verdict.Changed || previous?.verdict is Verdict.Changed) _changes.value++
         return verdict == Verdict.Trusted
     }
 
@@ -67,6 +76,7 @@ class HostKeyStore(private val file: File) : HostKeyTrust {
 
         sightings.remove(endpoint)
         clearMismatch(endpoint)
+        _changes.value++
         return PinResult.PINNED
     }
 
