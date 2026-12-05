@@ -35,6 +35,7 @@ Each record gives a module or asset, its license, the accompanying files and the
 - commons-codec:commons-codec Apache-2.0 APACHE-LICENSE-2.0,COMMONS-CODEC-NOTICE https://github.com/apache/commons-codec
 - net.i2p.crypto:eddsa CC0-1.0 EDDSA-CC0-1.0 https://github.com/str4d/ed25519-java
 - org.apache.sshd:sshd-osgi Apache-2.0 APACHE-LICENSE-2.0,SSHD-NOTICE https://github.com/apache/mina-sshd
+- org.commonmark:commonmark BSD-2-Clause COMMONMARK-LICENSE,COMMONMARK-NOTICE https://github.com/commonmark/commonmark-java
 - org.eclipse.jgit:org.eclipse.jgit BSD-3-Clause JGIT-EDL-1.0 https://github.com/eclipse-jgit/jgit
 - org.eclipse.jgit:org.eclipse.jgit.ssh.apache BSD-3-Clause JGIT-EDL-1.0 https://github.com/eclipse-jgit/jgit
 - org.jetbrains.kotlin:kotlin-stdlib Apache-2.0 APACHE-LICENSE-2.0 https://github.com/JetBrains/kotlin
