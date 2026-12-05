@@ -27,8 +27,9 @@ object PostFile {
     fun render(folder: Folder, post: NewPost): Rendered {
         val rule = folder.draft
         require(!post.draft || rule != null) { "This folder has no draft rule" }
-        // These two values can be written without going through a front matter scalar writer.
-        require(post.title.hasPairedSurrogates() && post.body.hasPairedSurrogates()) { "Post has an unpaired surrogate" }
+        require(post.title.hasPairedSurrogates() && post.description.hasPairedSurrogates() &&
+            post.body.hasPairedSurrogates() && post.language?.hasPairedSurrogates() != false &&
+            post.tags.all { it.hasPairedSurrogates() }) { "Post has an unpaired surrogate" }
         val toml = when (folder.format) {
             "toml" -> true
             "yaml" -> false
@@ -77,22 +78,22 @@ object PostFile {
         }
 
         val delimiter = if (toml) "+++" else "---"
-        val text = buildString {
+        val header = buildString {
             appendLine(delimiter)
             append(root)
             for ((table, lines) in tables) {
                 appendLine().append('[').append(table).appendLine("]")
                 append(lines)
             }
-            appendLine(delimiter).appendLine()
-            append(post.body)
+            appendLine(delimiter)
         }
-        val path = PostFiles.join(folder.path, folder.fileName)
+        require(!toml || FrontMatter.parse(header) != null) { "Template produced invalid TOML front matter" }
+        val fileName = folder.fileName
             .replace("{slug}", PostRules.slug(post.title))
             .replace("{yyyy}", year.format(post.time))
             .replace("{mm}", post.time.monthValue.toString().padStart(2, '0'))
             .replace("{dd}", post.time.dayOfMonth.toString().padStart(2, '0'))
-        return Rendered(path, text)
+        return Rendered(PostFiles.join(folder.path, fileName), "$header\n${post.body}")
     }
 
     private fun scalarQuote(field: Field, kind: Kind, value: String, toml: Boolean): Char? {
@@ -122,13 +123,5 @@ object PostFile {
         "double" -> '"'
         "plain" -> null
         else -> throw IllegalArgumentException("Unknown template quote style: $style")
-    }
-
-    private fun String.hasPairedSurrogates(): Boolean = indices.all { i ->
-        when {
-            this[i].isHighSurrogate() -> getOrNull(i + 1)?.isLowSurrogate() == true
-            this[i].isLowSurrogate() -> getOrNull(i - 1)?.isHighSurrogate() == true
-            else -> true
-        }
     }
 }
