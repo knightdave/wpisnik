@@ -1,0 +1,151 @@
+package pl.rycerz.wpisnik
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import pl.rycerz.wpisnik.core.git.Auth
+import pl.rycerz.wpisnik.core.git.GitError
+import pl.rycerz.wpisnik.core.git.HostKeyOffer
+import pl.rycerz.wpisnik.core.git.Publisher
+import pl.rycerz.wpisnik.core.git.Publishers
+import pl.rycerz.wpisnik.core.git.RemoteAddress
+import pl.rycerz.wpisnik.core.git.TreeEntry
+import pl.rycerz.wpisnik.data.AppPrefs
+import pl.rycerz.wpisnik.data.ConnectOutcome
+import pl.rycerz.wpisnik.data.CredentialsUnreadable
+import pl.rycerz.wpisnik.data.HostKeyStore
+import pl.rycerz.wpisnik.data.Site
+import pl.rycerz.wpisnik.data.SiteSetup
+import pl.rycerz.wpisnik.data.open
+import pl.rycerz.wpisnik.data.trustForTest
+import java.io.File
+import java.time.OffsetDateTime
+import javax.crypto.KeyGenerator
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [37], application = TestWpisnikApp::class)
+class AppContainerTest {
+    private val app = ApplicationProvider.getApplicationContext<TestWpisnikApp>()
+    private val aes = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+    private val site = Site("git@git.example.org:ola/blog.git", null, workedExample, resolvedBranch = "main")
+    private fun container() = AppContainer(app, { aes })
+
+    @Test fun storesLiveUnderOneSiteDirectory() {
+        val c = container()
+        assertEquals(File(app.filesDir, "sites/main"), c.siteDir)
+        assertNull(c.openPublisher())
+        c.credentials.ensureSshKey()
+        assertTrue(File(c.siteDir, "credentials/ssh-key.enc").isFile)
+        val offer = HostKeyOffer("git.example.org", 22, "ssh-ed25519", "SHA256:" + "A".repeat(43))
+        c.hostKeys.trustForTest(offer)
+        val pins = File(c.siteDir, "host-keys.json")
+        assertTrue(pins.isFile)
+        assertEquals(HostKeyStore.Verdict.Trusted, HostKeyStore(pins).verdict(offer))
+    }
+
+    @Test fun applicationSharesItsContainerAndPreferenceFlow() {
+        val c = app.container
+        assertSame(c, app.container)
+        assertSame(c.credentials, app.container.credentials)
+        assertSame(c.siteStore, app.container.siteStore)
+        assertSame(c.hostKeys, app.container.hostKeys)
+        val other = AppPrefs(app)
+        assertSame(other.dynamicColor, c.prefs.dynamicColor)
+        assertFalse(c.prefs.dynamicColor.value)
+        assertTrue(other.setDynamicColor(true))
+        assertTrue(c.prefs.dynamicColor.value)
+        assertTrue(c.prefs.setDynamicColor(false))
+        assertFalse(other.dynamicColor.value)
+    }
+
+    @Test fun testApplicationCanOverrideItsOfflineDefaults() {
+        val c = app.container
+        assertEquals(OffsetDateTime.parse("2026-12-02T14:05:12+01:00"), c.clock())
+        assertSame(OfflinePublisher, c.openPublisher())
+        assertThrows(GitError.NoConnection::class.java) { c.openPublisher()!!.check() }
+        val address = RemoteAddress.parse(site.address)!!
+        val auth = Auth.SshKey(c.credentials.ensureSshKey().privateKey)
+        assertEquals(ConnectOutcome.NoConnection, c.siteSetup().connect(address, auth))
+        val setup = SiteSetup(c.siteStore, c.hostKeys) { _, _, _ -> OfflinePublisher }
+        app.setupFactory = { assertSame(c, it); setup }
+        app.publisherFactory = { assertSame(c, it); null }
+        assertSame(setup, c.siteSetup())
+        assertNull(c.openPublisher())
+    }
+
+    @Test fun noSiteIsNullButAnUnusableKeyThrows() {
+        val c = container()
+        val encryptedKey = File(c.siteDir, "credentials/ssh-key.enc")
+        assertNull(c.openPublisher())
+        assertTrue(c.siteStore.save(site))
+        assertThrows(CredentialsUnreadable::class.java) { c.openPublisher() }
+        assertFalse(encryptedKey.exists())
+        c.credentials.ensureSshKey()
+        encryptedKey.writeBytes(ByteArray(5))
+        assertThrows(CredentialsUnreadable::class.java) { c.openPublisher() }
+        assertEquals(5L, encryptedKey.length())
+    }
+
+    @Test fun openPublisherKeepsTheRequestedBranchAndRepositoryGeneration() {
+        val c = container()
+        val generation = c.siteStore.newGeneration()
+        val stored = site.copy(generation = generation.name)
+        val auth = Auth.SshKey(c.credentials.ensureSshKey().privateKey)
+        c.siteStore.open(stored, auth, c.hostKeys).close() // Initialize the bare local repository without a fetch.
+        assertTrue(c.siteStore.save(stored))
+        checkNotNull(c.openPublisher()).use { assertTrue(it.list().isEmpty()) }
+        assertTrue(File(generation, "repo/config").isFile)
+        assertEquals(listOf(generation.name), File(c.siteDir, "gen").list()?.toList())
+    }
+
+    @Test fun startUpSweepsGenerationsTheRecordDoesNotName() {
+        val c = container()
+        val keep = c.siteStore.newGeneration()
+        val stale = c.siteStore.newGeneration()
+        assertTrue(c.siteStore.save(site.copy(generation = keep.name)))
+        File(stale, "repo").mkdirs()
+        container() // The next process constructs its container.
+        assertTrue(keep.isDirectory)
+        assertFalse(stale.exists())
+    }
+
+    @Test fun postCacheFollowsTheSuppliedGenerationNotTheActiveRecord() {
+        val c = container()
+        val keep = site.copy(generation = c.siteStore.newGeneration().name)
+        val other = site.copy(generation = c.siteStore.newGeneration().name)
+        assertTrue(c.siteStore.save(keep))
+        val blob = "---\ntitle: A new post\n---\n\nBody\n".toByteArray()
+        val publisher = object : Publisher by OfflinePublisher {
+            private val path = "src/content/post/a.md"
+            override fun list(prefix: String) = listOf(TreeEntry(path, Publishers.blobId(blob), 0x81a4))
+                .filter { it.path.startsWith(prefix) }
+            override fun read(path: String) = blob
+        }
+        val posts = c.postCache(other).update(publisher, other.profile)
+        assertEquals(listOf("A new post"), posts.map { it.title })
+        assertTrue(File(c.siteStore.generationDir(other), "post-cache.json").isFile)
+        assertEquals(posts, c.postCache(other).posts())
+        assertTrue(c.postCache(keep).posts().isEmpty())
+        assertFalse(File(c.siteDir, "post-cache.json").exists())
+        assertTrue(c.siteStore.save(other))
+        assertFalse(c.siteStore.generationDir(keep).exists())
+        assertEquals(posts, container().postCache(other).posts())
+    }
+
+    @Test fun siteNameFallsBackToRepositoryName() {
+        val c = container()
+        assertEquals("blog", c.siteName(site))
+        assertEquals("blog.example.org", c.siteName(site.copy(profile = workedExample.copy(siteUrl = "https://blog.example.org:8443/path"))))
+        assertEquals("blog", c.siteName(site.copy(profile = workedExample.copy(siteUrl = "https://invalid host/path"))))
+        assertEquals("not a remote", c.siteName(site.copy(address = "not a remote")))
+    }
+}
