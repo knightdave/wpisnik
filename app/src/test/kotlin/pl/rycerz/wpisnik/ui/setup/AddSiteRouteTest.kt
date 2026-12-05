@@ -1,0 +1,314 @@
+package pl.rycerz.wpisnik.ui.setup
+
+import android.content.ClipboardManager
+import android.content.Intent
+import android.os.Looper
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.ComposeTestRule
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextClearance
+import androidx.compose.ui.test.performTextInput
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Job
+import androidx.test.core.app.ActivityScenario
+import androidx.test.core.app.ApplicationProvider
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import pl.rycerz.wpisnik.MainActivity
+import pl.rycerz.wpisnik.TestWpisnikApp
+import pl.rycerz.wpisnik.core.git.Auth
+import pl.rycerz.wpisnik.core.git.GitError
+import pl.rycerz.wpisnik.core.git.HostKeyOffer
+import pl.rycerz.wpisnik.core.git.RemoteAddress
+import pl.rycerz.wpisnik.data.ConnectOutcome
+import pl.rycerz.wpisnik.data.CredentialStore
+import pl.rycerz.wpisnik.data.HostKeyStore
+import pl.rycerz.wpisnik.data.SetupStage
+import pl.rycerz.wpisnik.data.Site
+import pl.rycerz.wpisnik.data.SiteSetup
+import pl.rycerz.wpisnik.data.SiteStore
+import pl.rycerz.wpisnik.ui.NavHolder
+import pl.rycerz.wpisnik.ui.Route
+import pl.rycerz.wpisnik.workedExample
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [37], qualifiers = "en-w360dp-h760dp-xhdpi", application = TestWpisnikApp::class)
+class AddSiteRouteTest {
+    @get:Rule val rule = createEmptyComposeRule()
+    private val address = "git@git.example.org:ola/blog.git"
+    private val offer = HostKeyOffer("git.example.org", 22, "ssh-ed25519", "SHA256:" + "A".repeat(43))
+    private val app get() = ApplicationProvider.getApplicationContext<TestWpisnikApp>()
+
+    private fun waitFor(matcher: SemanticsMatcher) = rule.waitUntil(10_000) {
+        rule.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty()
+    }
+
+    private fun enterSshAddress() {
+        waitFor(hasTestTag("address-field"))
+        rule.onNodeWithTag("address-field").performTextInput(address)
+        waitFor(hasTestTag("public-key"))
+    }
+
+    /** The one node with a click action whose text or content description is [label] (the activity owns the content here). */
+    private fun ComposeTestRule.target(label: String) = onNode(hasClickAction() and (hasText(label) or hasContentDescription(label)))
+
+    /**
+     * Waits for a view-model job to finish. The test thread is Robolectric's main thread: a cancelled attempt still resumes
+     * on Main to complete, so the main looper is run between checks (a plain condition does not run it).
+     */
+    private fun waitForCompletion(job: Job) = rule.waitUntil(10_000) {
+        shadowOf(Looper.getMainLooper()).idle()
+        job.isCompleted
+    }
+
+    private fun MainActivity.nav() = ViewModelProvider(this)[NavHolder::class.java].nav!!
+
+    @Test fun trustDialogSurvivesRecreationAndCancelPinsNothing() {
+        val app = app
+        app.setupFactory = { container ->
+            SiteSetup(container.siteStore, container.hostKeys) { _, _, trust ->
+                trust.accept(offer)
+                throw GitError.HostKeyRejected(offer)
+            }
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            enterSshAddress()
+            rule.target("Connect").performClick()
+            waitFor(hasText("Trust this server?"))
+            scenario.recreate()
+            rule.onNodeWithText("Trust this server?").assertIsDisplayed()
+            rule.onNodeWithText(offer.fingerprint).assertIsDisplayed()
+            rule.target("Cancel").performClick()
+            rule.onNodeWithText("Trust this server?").assertDoesNotExist()
+            assertEquals(HostKeyStore.Verdict.Unknown, app.container.hostKeys.verdict(offer))
+        }
+    }
+
+    @Test fun copyAndShareCarryOnlyThePublicLine() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            enterSshAddress()
+            val line = (app.container.credentials.sshKey() as CredentialStore.KeyRead.Present).key.publicLine
+            rule.target("Copy").performClick()
+            scenario.onActivity { activity ->
+                val clip = requireNotNull(activity.getSystemService(ClipboardManager::class.java)?.primaryClip)
+                assertEquals(1, clip.itemCount)
+                assertEquals(line, clip.getItemAt(0).text.toString())
+            }
+            rule.target("Share").performClick()
+            scenario.onActivity { activity ->
+                val chooser = requireNotNull(shadowOf(activity).nextStartedActivity)
+                assertEquals(Intent.ACTION_CHOOSER, chooser.action)
+                val send = chooser.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)!!
+                assertEquals(Intent.ACTION_SEND, send.action)
+                assertEquals("text/plain", send.type)
+                assertEquals(line, send.getStringExtra(Intent.EXTRA_TEXT))
+            }
+        }
+    }
+
+    @Test fun addSiteCarriesTheReadyToItsOwnFoldersEntryWithoutSavingIt() {
+        val ready = fakeReady(requestedBranch = null)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            enterSshAddress()
+            rule.target("Connect").performClick()
+            waitFor(hasTestTag("route-Folders"))
+            scenario.onActivity { activity -> assertSame(ready, (activity.nav().top as Route.Folders).ready) }
+            assertNull(app.container.siteStore.load())
+        }
+    }
+
+    @Test fun repairAdoptsOnlyGenerationAndResolvedBranchAndReturnsToNewHome() {
+        val app = app
+        val site = Site(address, "requested", workedExample)
+        assertTrue(app.container.siteStore.save(site))
+        val ready = fakeReady(requestedBranch = site.branch)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitFor(hasTestTag("route-Home"))
+            var oldHome = Any()
+            scenario.onActivity { activity ->
+                val nav = activity.nav()
+                oldHome = nav.topOwner
+                nav.go(Route.Repair)
+            }
+            waitFor(hasTestTag("public-key"))
+            rule.target("Connect").performClick()
+            waitFor(hasTestTag("route-Home"))
+            scenario.onActivity { activity ->
+                val nav = activity.nav()
+                assertNotSame(oldHome, nav.topOwner)
+                assertFalse(nav.back())
+            }
+            assertEquals(site.copy(generation = ready.generation, resolvedBranch = ready.branch), app.container.siteStore.load())
+        }
+    }
+
+    @Test fun backingOutOfRepairWhileReadingDoesNotAdoptItsGeneration() {
+        val app = app
+        val site = Site(address, null, workedExample)
+        assertTrue(app.container.siteStore.save(site))
+        val release = CountDownLatch(1)
+        val ready = fakeReady(requestedBranch = null) { check(release.await(15, TimeUnit.SECONDS)) }
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var repairWork: Job
+                lateinit var originalHome: ViewModelStoreOwner
+                try {
+                    waitFor(hasTestTag("route-Home"))
+                    scenario.onActivity {
+                        originalHome = it.nav().topOwner
+                        it.nav().go(Route.Repair)
+                    }
+                    waitFor(hasTestTag("public-key"))
+                    rule.target("Connect").performClick()
+                    waitFor(hasText("Reading your posts...") and hasClickAction())
+                    scenario.onActivity {
+                        val vm = ViewModelProvider(it.nav().topOwner)[AddSiteViewModel::class.java]
+                        repairWork = requireNotNull(vm.viewModelScope.coroutineContext[Job])
+                    }
+                    rule.target("Back").performClick()
+                    waitFor(hasTestTag("route-Home"))
+                } finally {
+                    release.countDown()
+                }
+                waitForCompletion(repairWork)
+                rule.waitForIdle()
+                scenario.onActivity { assertSame(originalHome, it.nav().topOwner) }
+                assertEquals(site, app.container.siteStore.load())
+                assertTrue(app.container.siteStore.generationDir(site.copy(generation = ready.generation)).isDirectory)
+            }
+        } finally {
+            release.countDown()
+        }
+    }
+
+    @Test fun connectingToACorrectedHostStartsWhileTheFirstHostIsStalled() {
+        val release = CountDownLatch(1)
+        val second = CountDownLatch(1)
+        val otherAddress = "git@other.example.org:ola/blog.git"
+        app.setupFactory = { container ->
+            object : SiteSetup(container.siteStore, container.hostKeys) {
+                override fun connect(address: RemoteAddress, auth: Auth, branch: String?, stage: (SetupStage) -> Unit): ConnectOutcome {
+                    if (address.host == "other.example.org") {
+                        second.countDown()
+                        return ConnectOutcome.NotFound
+                    }
+                    stage(SetupStage.READING)
+                    check(release.await(30, TimeUnit.SECONDS))
+                    return ConnectOutcome.Failed
+                }
+            }
+        }
+        ActivityScenario.launch(MainActivity::class.java).use {
+            try {
+                enterSshAddress()
+                rule.target("Connect").performClick()
+                waitFor(hasText("Reading your posts...") and hasClickAction())
+                rule.onNodeWithTag("address-field").performTextClearance()
+                rule.onNodeWithTag("address-field").performTextInput(otherAddress)
+                waitFor(hasTestTag("public-key"))
+                rule.target("Connect").performClick()
+                rule.waitUntil(10_000) { second.count == 0L }
+                waitFor(hasText("There is no repository at this address."))
+            } finally {
+                release.countDown()
+            }
+        }
+    }
+
+    @Test fun backWhileRepairIsWaitingForTheSiteStoreKeepsTheOldGeneration() {
+        val store = app.container.siteStore
+        val site = Site(address, null, workedExample)
+        assertTrue(store.save(site))
+        val returnReady = CountDownLatch(1)
+        fakeReady(requestedBranch = null) { check(returnReady.await(20, TimeUnit.SECONDS)) }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            try {
+                waitFor(hasTestTag("route-Home"))
+                scenario.onActivity { it.nav().go(Route.Repair) }
+                waitFor(hasTestTag("public-key"))
+                rule.target("Connect").performClick()
+                waitFor(hasText("Reading your posts...") and hasClickAction())
+                lateinit var work: Job
+                scenario.onActivity {
+                    val vm = ViewModelProvider(it.nav().topOwner)[AddSiteViewModel::class.java]
+                    work = requireNotNull(vm.viewModelScope.coroutineContext[Job])
+                }
+                val releaseStore = CountDownLatch(1)
+                val lockHolder = CompletableFuture.runAsync {
+                    synchronized(store) {
+                        returnReady.countDown()
+                        check(releaseStore.await(20, TimeUnit.SECONDS))
+                    }
+                }
+                try {
+                    var writer: Thread? = null
+                    rule.waitUntil(10_000) {
+                        shadowOf(Looper.getMainLooper()).idle()
+                        writer = Thread.getAllStackTraces().entries.firstOrNull { (thread, trace) ->
+                            thread.state == Thread.State.BLOCKED && trace.any {
+                                it.className == SiteStore::class.java.name && it.methodName == "update"
+                            }
+                        }?.key
+                        writer != null
+                    }
+                    assertNotSame("Repair must not block Main on the store", Looper.getMainLooper().thread, writer)
+                    scenario.onActivity { assertTrue(it.nav().back()) }
+                } finally {
+                    releaseStore.countDown()
+                    lockHolder.get(5, TimeUnit.SECONDS)
+                }
+                waitForCompletion(work)
+                waitFor(hasTestTag("route-Home"))
+                assertEquals(site, store.load())
+            } finally {
+                returnReady.countDown()
+            }
+        }
+    }
+
+    private fun fakeReady(requestedBranch: String?, afterReading: () -> Unit = {}): ConnectOutcome.Ready {
+        val app = app
+        val generation = app.container.siteStore.newGeneration().name
+        val ready = ConnectOutcome.Ready(RemoteAddress.parse(address)!!, "resolved", workedExample, emptyMap(), emptyList(), generation)
+        app.setupFactory = { container ->
+            object : SiteSetup(container.siteStore, container.hostKeys) {
+                override fun connect(
+                    address: RemoteAddress,
+                    auth: Auth,
+                    branch: String?,
+                    stage: (SetupStage) -> Unit,
+                ): ConnectOutcome {
+                    assertEquals(ready.address, address)
+                    assertEquals(requestedBranch, branch)
+                    stage(SetupStage.READING)
+                    afterReading()
+                    return ready
+                }
+            }
+        }
+        return ready
+    }
+}
