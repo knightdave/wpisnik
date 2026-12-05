@@ -721,6 +721,18 @@ private fun yamlImplicitTypeHazard(value: String): Boolean = when (value.lowerca
         yamlTimestampHazard.matches(value)
 }
 
+// For an existing plain scalar the syntax is already known. Keep ambiguous
+// numbers/dates separate, but a word with ordinary text after a date is a string.
+private val yamlTimestampSpelling = Regex(
+    """[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}(?:(?:[Tt]|[ \t]++)[0-9]{1,2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]*+)?(?:[ \t]*+(?:[Zz]|[+-][0-9]{1,2}(?::?[0-9]{2})?))?)?""",
+)
+
+internal fun yamlPlainString(value: String): Boolean = when {
+    value.all { it.isLetter() } -> value !in yamlTypedWords
+    yamlTimestampHazard.matches(value) -> !yamlTimestampSpelling.matches(value)
+    else -> !yamlImplicitTypeHazard(value)
+}
+
 // Positive evidence for retaining a plain typed scalar. Each case has a consistent
 // type profile in YAML 1.1 and YAML 1.2 Core and JSON. CORE_* are strings in JSON;
 // LEGACY_BOOLEAN, DATE and TIMESTAMP are typed only in 1.1.

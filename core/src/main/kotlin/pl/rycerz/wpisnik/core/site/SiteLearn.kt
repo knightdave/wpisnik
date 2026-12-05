@@ -5,6 +5,8 @@ import pl.rycerz.wpisnik.core.git.GitError
 import pl.rycerz.wpisnik.core.git.TreeEntry
 import pl.rycerz.wpisnik.core.post.FrontMatter
 import pl.rycerz.wpisnik.core.post.PostDate
+import pl.rycerz.wpisnik.core.post.yamlPlainSafe
+import pl.rycerz.wpisnik.core.post.yamlPlainString
 
 object PostKeys {
     val TITLE = listOf("title")
@@ -46,7 +48,7 @@ object SiteLearn {
         val teaching = if (detected) compatible else emptyList()
         val template = learnTemplate(preset, teaching)
         val language = learnLanguage(preset, template, teaching)
-        val fileName = if (sample.newest.isEmpty()) preset.fileName else learnFileName(preset, files)
+        val fileName = if (detected && sample.newest.isEmpty()) preset.fileName else learnFileName(preset, files)
         return Folder(
             path = path,
             listed = detected,
@@ -172,11 +174,14 @@ object SiteLearn {
         }
         if (kind == "draft") {
             val literals = voters.mapNotNull { it.literal(key) }
-            // Both quote styles vote for the same string, separately from a bare literal.
-            val (value, bare) = majority(literals.map { it.value to (it.style == "plain") })
-                ?: return Field(key, kind, fallback?.style ?: "plain")
-            val styles = literals.map { it.style }.filter { (it == "plain") == bare }
-            return Field(key, kind, checkNotNull(majority(styles)), value)
+            val yaml = voters.first().format == FrontMatter.Format.YAML
+            // A plain YAML word and its quoted spelling can represent the same string.
+            val (value, typed) = majority(literals.map {
+                it.value to (it.style == "plain" && (!yaml || !yamlPlainString(it.value)))
+            }) ?: return Field(key, kind, fallback?.style ?: "plain")
+            if (typed) return Field(key, kind, "plain", value)
+            val styles = literals.map { it.style }.filter { it != "plain" || (yaml && yamlPlainSafe(value)) }
+            return Field(key, kind, majority(styles) ?: "double", value)
         }
         val style = majority(voters.mapNotNull { quote(it.style(key)) }) ?: fallback?.style?.substringBefore(' ') ?: "plain"
         if (kind != "date") return Field(key, kind, style)
@@ -185,7 +190,7 @@ object SiteLearn {
         }
         val format = majority(dates.map { it.first })
             ?: fallback?.style?.substringAfter(' ', "iso-offset") ?: "iso-offset"
-        val dateStyle = if (style == "plain" && voters.first().format == FrontMatter.Format.TOML && format !in tomlBareDateFormats) {
+        val dateStyle = if (voters.first().format == FrontMatter.Format.TOML && format !in tomlBareDateFormats) {
             // English and Jekyll dates are TOML strings. Keep the winning format and its observed quote style.
             majority(dates.filter { it.first == format }.mapNotNull { it.second }.filter { it != "plain" }) ?: "double"
         } else style
