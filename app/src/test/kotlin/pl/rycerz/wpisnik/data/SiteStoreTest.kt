@@ -1,0 +1,279 @@
+package pl.rycerz.wpisnik.data
+
+import kotlinx.serialization.json.Json
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Assume.assumeTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import pl.rycerz.wpisnik.core.git.Identity
+import pl.rycerz.wpisnik.core.site.Field
+import pl.rycerz.wpisnik.core.site.Folder
+import pl.rycerz.wpisnik.core.site.MediaRule
+import pl.rycerz.wpisnik.core.site.SiteProfile
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.util.concurrent.Callable
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit.SECONDS
+
+class SiteStoreTest {
+    @get:Rule val tmp = TemporaryFolder()
+    private val profile = SiteProfile(
+        "astro",
+        listOf(Folder(
+            "src/content/post", true, "yaml", listOf(Field("author", "constant", "double", "Ola")),
+            "{slug}.md", false, 60, null, "language", listOf("en", "pl"), true, true,
+        )),
+        "src/content/post", MediaRule("public/media", "/media", "sha256-sharded"), null, "/blog/{slug}/",
+    )
+    private val site = Site("git@git.example.org:ola/blog.git", "main", profile, Identity("Ola", "ola@example.invalid"))
+    private val record get() = File(tmp.root, "site.json")
+    private val stage get() = File(tmp.root, "site.json.tmp")
+
+    @Test fun siteRoundTripsAsOneFile() {
+        val configured = site.copy(branch = null, resolvedBranch = "main")
+        assertTrue(SiteStore(tmp.root).save(configured))
+        assertEquals(configured, SiteStore(tmp.root).load())
+        assertEquals(listOf("site.json"), tmp.root.list()!!.toList())
+        assertTrue(record.readText().contains("\"sha256-sharded\""))
+        assertTrue(record.readText().contains("\"generation\":\"0\""))
+    }
+
+    @Test fun missingOrBrokenFileLoadsAsNoSite() {
+        val store = SiteStore(tmp.root)
+        stage.writeText(Json.encodeToString(site))
+        assertNull(store.load())
+        assertTrue(store.save(site))
+        record.writeText("{not json")
+        assertNull(store.load())
+    }
+
+    @Test fun interruptedOrFailedSaveKeepsTheOldSite() {
+        assertTrue(SiteStore(tmp.root).save(site))
+        stage.writeText("{\"address\":")
+        assertEquals(site, SiteStore(tmp.root).load())
+        // A nonempty stage directory deterministically prevents atomicWrite even as root.
+        assertTrue(stage.delete())
+        assertTrue(stage.mkdir())
+        File(stage, "blocker").writeText("x")
+        assertFalse(SiteStore(tmp.root).save(site.copy(branch = "preview")))
+        assertEquals(site, SiteStore(tmp.root).load())
+    }
+
+    @Test fun addressWithASecretIsNeverStored() {
+        assertFalse(SiteStore(tmp.root).save(site.copy(address = "https://SENTINEL@git.example.org/ola/blog.git")))
+        assertFalse(record.exists())
+        assertFalse(stage.exists())
+    }
+
+    @Test fun unknownKeysFromANewerVersionAreIgnored() {
+        assertTrue(SiteStore(tmp.root).save(site))
+        record.writeText(record.readText().replaceFirst("{", "{\"future\":1,"))
+        assertEquals(site, SiteStore(tmp.root).load())
+    }
+
+    @Test fun generationsSurviveInterruptionAtEveryStep() {
+        val store = SiteStore(tmp.root)
+        val g1 = store.newGeneration()
+        assertTrue(File(g1, "repo").mkdirs())
+        assertTrue(store.save(site.copy(generation = g1.name)))
+        val g2 = store.newGeneration()
+        assertTrue(File(g2, "repo").mkdirs())
+        // Restart before adoption was written.
+        SiteStore(tmp.root).sweep()
+        assertFalse(g2.exists())
+        assertTrue(g1.isDirectory)
+        assertEquals(g1.name, SiteStore(tmp.root).load()!!.generation)
+
+        // Restart after adoption was written, before the old generation was removed.
+        val g3 = store.newGeneration()
+        assertTrue(atomicWrite(record, Json.encodeToString(site.copy(generation = g3.name)).toByteArray()))
+        SiteStore(tmp.root).sweep()
+        assertFalse(g1.exists())
+        assertTrue(g3.isDirectory)
+
+        val g4 = store.newGeneration()
+        assertTrue(SiteStore(tmp.root).save(site.copy(generation = g4.name)))
+        assertFalse(g3.exists())
+        assertEquals(listOf(g4.name), File(tmp.root, "gen").list()!!.toList())
+        record.writeText("{")
+        val g5 = store.newGeneration()
+        SiteStore(tmp.root).sweep()
+        assertTrue(g4.isDirectory)
+        assertTrue(g5.isDirectory)
+    }
+
+    @Test fun failedAdoptionKeepsBothGenerations() {
+        val store = SiteStore(tmp.root)
+        val g1 = store.newGeneration()
+        assertTrue(store.save(site.copy(generation = g1.name)))
+        val g2 = store.newGeneration()
+        assertTrue(stage.mkdir())
+        File(stage, "blocker").writeText("x")
+        assertFalse(store.save(site.copy(generation = g2.name)))
+        assertEquals(g1.name, store.load()!!.generation)
+        assertTrue(g1.isDirectory)
+        assertTrue(g2.isDirectory)
+    }
+
+    @Test fun writersAreSerialized() {
+        val store = SiteStore(tmp.root)
+        assertTrue(store.save(site.copy(author = Identity("0", "e@example.invalid"))))
+        val pool = Executors.newFixedThreadPool(8)
+        try {
+            (1..40).map {
+                pool.submit(Callable {
+                    store.update { current ->
+                        val author = current.author!!
+                        current.copy(author = author.copy(name = (author.name.toInt() + 1).toString()))
+                    }
+                })
+            }.forEach { assertTrue(it.get(10, SECONDS)) }
+        } finally {
+            pool.shutdownNow()
+        }
+        assertEquals("40", SiteStore(tmp.root).load()!!.author!!.name)
+        assertFalse(SiteStore(tmp.newFolder()).update {
+            fail("missing site passed to update")
+            it
+        })
+        assertFalse(store.update { null })
+        assertEquals("40", store.load()!!.author!!.name)
+    }
+
+    @Test fun createAdoptsOnlyWhereNoRecordExists() {
+        val store = SiteStore(tmp.root)
+        val g1 = store.newGeneration()
+        val g2 = store.newGeneration()
+        val first = site.copy(generation = g1.name)
+        val second = site.copy(address = "git@git.example.org:ola/other.git", generation = g2.name)
+        assertTrue(store.create(first))
+        assertFalse(SiteStore(tmp.root).create(second))
+        assertEquals(first, store.load())
+        assertTrue(g1.isDirectory)
+        assertTrue(g2.isDirectory)
+        record.writeText("{")
+        assertFalse(store.create(second))
+        assertEquals("{", record.readText())
+        assertTrue(g1.isDirectory)
+    }
+
+    @Test fun competingCreatesOnlyAdoptOneSite() {
+        val store = SiteStore(tmp.root)
+        val candidates = (1..8).map { site.copy(generation = store.newGeneration().name) }
+        val pool = Executors.newFixedThreadPool(candidates.size)
+        val ready = CountDownLatch(candidates.size)
+        val start = CountDownLatch(1)
+        try {
+            val attempts = candidates.map { candidate ->
+                pool.submit(Callable {
+                    ready.countDown()
+                    check(start.await(10, SECONDS))
+                    store.create(candidate)
+                })
+            }
+            assertTrue(ready.await(10, SECONDS))
+            start.countDown()
+            val adopted = candidates.zip(attempts).filter { (_, result) -> result.get(10, SECONDS) }.map { it.first }
+            assertEquals(listOf(store.load()), adopted)
+            assertTrue(candidates.all { store.generationDir(it).isDirectory })
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    @Test fun invalidGenerationIdsAreRefusedOnSaveAndLoad() {
+        val dir = File(tmp.root, "site")
+        val store = SiteStore(dir)
+        val outside = tmp.newFolder("outside").also { File(it, "keep").writeText("x") }
+        for (id in listOf("../outside", "..", ".", "", "a/b", "0123456789ABCDEF", "0123456789abcde", "0123456789abcdef0")) {
+            assertFalse(id, store.save(site.copy(generation = id)))
+            assertThrows(IllegalArgumentException::class.java) { store.generationDir(site.copy(generation = id)) }
+        }
+        val storedRecord = File(dir, "site.json")
+        assertFalse(storedRecord.exists())
+        val gen = store.newGeneration()
+        assertTrue(gen.name.matches(Regex("[0-9a-f]{16}")))
+        assertTrue(store.save(site.copy(generation = gen.name)))
+        storedRecord.writeText(storedRecord.readText().replace(gen.name, "../../outside"))
+        assertNull(SiteStore(dir).load())
+        SiteStore(dir).sweep()
+        assertTrue(File(outside, "keep").isFile)
+        assertTrue(gen.isDirectory)
+    }
+
+    @Test fun failedReadIsNotTreatedAsAnAbsentRecord() {
+        val store = SiteStore(tmp.root)
+        val gen = store.newGeneration()
+        assertTrue(record.mkdir()) // read fails even for privileged test users
+        assertNull(store.load())
+        assertFalse(store.create(site))
+        store.sweep()
+        assertTrue(gen.isDirectory)
+        assertTrue(record.isDirectory)
+    }
+
+    @Test fun inaccessibleRecordDoesNotPermitAdoptionOrSweep() {
+        val store = SiteStore(tmp.root)
+        val gen = store.newGeneration()
+        assertTrue(store.save(site.copy(generation = gen.name)))
+        assertTrue(record.setReadable(false))
+        try {
+            assumeTrue(!record.canRead())
+            assertNull(store.load())
+            assertFalse(store.create(site))
+            store.sweep()
+            assertTrue(gen.isDirectory)
+        } finally {
+            assertTrue(record.setReadable(true))
+        }
+        assertEquals(gen.name, store.load()!!.generation)
+    }
+
+    @Test fun cleanupNeverFollowsGenerationLinksOrLinksInsideGenerations() {
+        val dir = File(tmp.root, SITE_DIR)
+        val outside = tmp.newFolder("outside")
+        val keep = File(outside, "keep").also { it.writeText("untouched") }
+        val store = SiteStore(dir)
+        val current = store.newGeneration()
+        val old = store.newGeneration()
+        val nestedLink = File(old, "link")
+        Files.createSymbolicLink(nestedLink.toPath(), outside.toPath())
+        assertTrue(store.save(site.copy(generation = old.name)))
+        assertTrue(store.save(site.copy(generation = current.name)))
+        assertFalse(old.exists())
+        assertTrue(current.isDirectory)
+        assertEquals("untouched", keep.readText())
+
+        assertTrue(store.update { it.copy(resolvedBranch = "main") })
+        assertTrue(current.isDirectory)
+
+        // Recreate the retired path as an orphan link, not as a directory.
+        Files.createSymbolicLink(old.toPath(), outside.toPath())
+        SiteStore(dir).sweep()
+        assertFalse(Files.exists(old.toPath(), NOFOLLOW_LINKS))
+        assertTrue(current.isDirectory)
+        assertEquals("untouched", keep.readText())
+    }
+
+    @Test fun sweepWithoutRecordRemovesOrphansAndClearIsIdempotent() {
+        val store = SiteStore(tmp.root)
+        val orphan = store.newGeneration()
+        store.sweep()
+        assertFalse(orphan.exists())
+        val gen = store.newGeneration()
+        assertTrue(store.save(site.copy(generation = gen.name)))
+        assertTrue(store.clear())
+        assertNull(SiteStore(tmp.root).load())
+        assertFalse(gen.exists())
+        assertTrue(store.clear())
+    }
+}
