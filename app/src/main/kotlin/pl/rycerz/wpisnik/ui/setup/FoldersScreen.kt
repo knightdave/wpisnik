@@ -39,6 +39,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -89,6 +90,8 @@ fun FoldersScreen(
     onMediaPrefix: (String) -> Unit,
     onListed: (String, Boolean) -> Unit,
     onDone: () -> Unit,
+    onDraftSwitch: (String, Boolean) -> Unit,
+    editingEnabled: Boolean = true,
 ) {
     val colors = MaterialTheme.colorScheme
     val profile = state.profile
@@ -114,7 +117,7 @@ fun FoldersScreen(
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
                     .padding(horizontal = 16.dp, vertical = 8.dp),
             ) {
-                Button(onClick = onDone, enabled = state.canFinish, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                Button(onClick = onDone, enabled = editingEnabled && state.canFinish, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                     Text(stringResource(R.string.folders_done))
                 }
             }
@@ -126,11 +129,12 @@ fun FoldersScreen(
         ) {
             ChoiceRow(
                 icon = FolderIcon,
+                enabled = editingEnabled,
                 headline = stringResource(R.string.folders_new_posts),
                 value = folderWithCount(profile.defaultFolder, state.counts[profile.defaultFolder], posts = true),
                 onClick = { dialog = FoldersDialog.DEFAULT },
             )
-            MediaRows(profile.media, onMedia = { dialog = FoldersDialog.MEDIA }, onAddress = { dialog = FoldersDialog.ADDRESS })
+            MediaRows(profile.media, editingEnabled, onMedia = { dialog = FoldersDialog.MEDIA }, onAddress = { dialog = FoldersDialog.ADDRESS })
             val others = profile.folders.filter { it.path != profile.defaultFolder }
             if (state.noneFound) {
                 Text(
@@ -141,7 +145,17 @@ fun FoldersScreen(
                 )
             } else if (others.isNotEmpty()) {
                 SectionHeader(R.string.folders_also_list)
-                others.forEach { folder -> ListedRow(folder, state.counts[folder.path], onListed) }
+                others.forEach { folder -> ListedRow(folder, state.counts[folder.path], editingEnabled, onListed) }
+            }
+            if (state.switchable.isNotEmpty()) {
+                SectionHeader(R.string.folders_drafts)
+                Text(
+                    stringResource(R.string.folders_drafts_help),
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 6.dp),
+                    color = colors.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                state.switchable.forEach { path -> DraftRow(profile.folders.first { it.path == path }, editingEnabled, onDraftSwitch) }
             }
             SectionHeader(R.string.folders_new_post)
             Preview(state)
@@ -206,13 +220,14 @@ private fun ChoiceRow(
     headline: String,
     value: String,
     onClick: () -> Unit,
+    enabled: Boolean,
     mono: Boolean = true,
     error: String? = null,
     valueIsError: Boolean = false,
 ) {
     val colors = MaterialTheme.colorScheme
     ListItem(
-        modifier = Modifier.clickable(role = Role.Button, onClick = onClick),
+        modifier = Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick),
         supportingContent = {
             Column {
                 Text(
@@ -233,21 +248,22 @@ private fun ChoiceRow(
 }
 
 @Composable
-private fun MediaRows(media: MediaRule, onMedia: () -> Unit, onAddress: () -> Unit) {
+private fun MediaRows(media: MediaRule, enabled: Boolean, onMedia: () -> Unit, onAddress: () -> Unit) {
     val photos = stringResource(R.string.folders_photos)
     when {
-        media.naming == BESIDE_POST -> ChoiceRow(PhotoIcon, photos, stringResource(R.string.folders_beside_post), onMedia, mono = false)
-        media.folder.isEmpty() -> ChoiceRow(PhotoIcon, photos, stringResource(R.string.folders_choose_folder), onMedia, mono = false, valueIsError = true)
+        media.naming == BESIDE_POST -> ChoiceRow(PhotoIcon, photos, stringResource(R.string.folders_beside_post), onMedia, enabled, mono = false)
+        media.folder.isEmpty() -> ChoiceRow(PhotoIcon, photos, stringResource(R.string.folders_choose_folder), onMedia, enabled, mono = false, valueIsError = true)
         else -> {
             // Check each half on its own, so the row at fault is the one that says so.
             val folderOk = MediaRule(media.folder, "/", media.naming).valid()
             val prefixOk = MediaRule("media", media.urlPrefix, media.naming).valid()
-            ChoiceRow(PhotoIcon, photos, media.folder, onMedia, error = if (folderOk) null else stringResource(R.string.folders_media_invalid))
+            ChoiceRow(PhotoIcon, photos, media.folder, onMedia, enabled, error = if (folderOk) null else stringResource(R.string.folders_media_invalid))
             ChoiceRow(
                 LinkIcon,
                 stringResource(R.string.folders_address),
                 media.urlPrefix.ifEmpty { " " },
                 onAddress,
+                enabled,
                 error = if (prefixOk) null else stringResource(R.string.folders_address_invalid),
             )
         }
@@ -255,10 +271,10 @@ private fun MediaRows(media: MediaRule, onMedia: () -> Unit, onAddress: () -> Un
 }
 
 @Composable
-private fun ListedRow(folder: Folder, count: Int?, onListed: (String, Boolean) -> Unit) {
+private fun ListedRow(folder: Folder, count: Int?, enabled: Boolean, onListed: (String, Boolean) -> Unit) {
     val colors = MaterialTheme.colorScheme
     ListItem(
-        modifier = Modifier.toggleable(value = folder.listed, role = Role.Checkbox) { onListed(folder.path, it) },
+        modifier = Modifier.toggleable(enabled = enabled, value = folder.listed, role = Role.Checkbox) { onListed(folder.path, it) },
         supportingContent = count?.let {
             {
                 Text(
@@ -267,7 +283,23 @@ private fun ListedRow(folder: Folder, count: Int?, onListed: (String, Boolean) -
                 )
             }
         },
-        leadingContent = { Checkbox(checked = folder.listed, onCheckedChange = null) },
+        leadingContent = { Checkbox(enabled = enabled, checked = folder.listed, onCheckedChange = null) },
+        colors = ListItemDefaults.colors(containerColor = colors.background),
+    ) { Text(shownPath(folder.path), style = MonoValue) }
+    HorizontalDivider(color = colors.outlineVariant)
+}
+
+@Composable
+private fun DraftRow(folder: Folder, enabled: Boolean, onDraftSwitch: (String, Boolean) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val on = folder.draftSwitch
+    ListItem(
+        // The whole row is the switch: one focus stop named by the path and its state line, and a row-sized target.
+        modifier = Modifier.toggleable(enabled = enabled, value = on, role = Role.Switch) { onDraftSwitch(folder.path, it) },
+        supportingContent = {
+            Text(stringResource(if (on) R.string.folders_draft_on else R.string.folders_draft_off), color = colors.onSurfaceVariant)
+        },
+        trailingContent = { Switch(enabled = enabled, checked = on, onCheckedChange = null) },
         colors = ListItemDefaults.colors(containerColor = colors.background),
     ) { Text(shownPath(folder.path), style = MonoValue) }
     HorizontalDivider(color = colors.outlineVariant)
@@ -287,6 +319,15 @@ private fun Preview(state: FoldersState) {
     ) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
             Text(text, modifier = Modifier.testTag("preview"), color = colors.onSurface, style = PreviewStyle)
+            if (state.previewDraft != null) {
+                Text(
+                    stringResource(R.string.folders_draft_also),
+                    modifier = Modifier.padding(top = 8.dp),
+                    color = colors.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                )
+                Text(state.previewDraft, modifier = Modifier.testTag("preview-draft"), color = colors.onSurface, style = PreviewStyle)
+            }
         }
     }
 }

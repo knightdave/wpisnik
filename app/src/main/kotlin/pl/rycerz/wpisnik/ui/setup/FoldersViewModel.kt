@@ -1,15 +1,20 @@
 package pl.rycerz.wpisnik.ui.setup
 
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import pl.rycerz.wpisnik.core.git.Publisher
 import pl.rycerz.wpisnik.core.git.TreeEntry
 import pl.rycerz.wpisnik.core.post.PostFile
 import pl.rycerz.wpisnik.core.site.Folder
 import pl.rycerz.wpisnik.core.site.MediaRule
 import pl.rycerz.wpisnik.core.site.PostFiles
+import pl.rycerz.wpisnik.core.site.Presets
 import pl.rycerz.wpisnik.core.site.SiteProfile
 import pl.rycerz.wpisnik.core.site.mediaUrlPrefix
 import pl.rycerz.wpisnik.core.site.valid
@@ -23,6 +28,10 @@ data class FoldersState(
     val previewNote: String?, // Set when the default folder has no posts yet.
     val noneFound: Boolean, // No folder in profile.folders is detected.
     val canFinish: Boolean, // profile.media.valid()
+    // Listed folders where the Draft switch is offered (draftSwitch || draft == null): the default folder first, then by path.
+    val switchable: List<String> = emptyList(),
+    // The front matter lines a Draft post of the default folder writes and a public one does not; null without a draft rule.
+    val previewDraft: String? = null,
 )
 
 /**
@@ -32,8 +41,8 @@ data class FoldersState(
 class FoldersViewModel(
     start: Site,
     counts: Map<String, Int>,
-    private val sample: (Folder) -> PostFile.NewPost,
-    private val note: (generator: String) -> String,
+    private var sample: (Folder) -> PostFile.NewPost,
+    private var note: (generator: String) -> String,
     private val save: (Site) -> Boolean,
 ) : ViewModel() {
     constructor(start: Site, counts: Map<String, Int>, sample: (Folder) -> PostFile.NewPost, save: (Site) -> Boolean) :
@@ -44,6 +53,29 @@ class FoldersViewModel(
     private val mutableState = MutableStateFlow(stateOf(start.profile))
     val state: StateFlow<FoldersState> = mutableState.asStateFlow()
 
+    private val mutableSaving = MutableStateFlow(false)
+    val saving = mutableSaving.asStateFlow()
+
+    fun bindPreview(sample: (Folder) -> PostFile.NewPost, note: (String) -> String) {
+        if (this.sample === sample && this.note === note) return
+        this.sample = sample
+        this.note = note
+        mutableState.value = stateOf(mutableState.value.profile)
+    }
+
+    /** Freeze edits before dispatching the write. A refused write leaves the form editable again. */
+    fun finish(saved: () -> Unit) {
+        if (saving.value || !state.value.canFinish) return
+        mutableSaving.value = true
+        viewModelScope.launch {
+            try {
+                if (withContext(Dispatchers.IO) { done() }) saved()
+            } finally {
+                mutableSaving.value = false
+            }
+        }
+    }
+
     /** Also marks the folder listed. */
     fun setDefault(path: String) = edit { profile ->
         if (profile.folders.none { it.path == path }) null
@@ -53,6 +85,7 @@ class FoldersViewModel(
     /** A folder in the repository; its public address follows it. Kept even when invalid: [FoldersState.canFinish] says. */
     fun setMedia(folder: String) = edit { profile ->
         val trimmed = folder.trim()
+        if (trimmed == profile.media.folder && profile.media.naming != BESIDE_POST) return@edit null
         val naming = profile.media.naming.takeUnless { it == BESIDE_POST } ?: "slug-n"
         profile.copy(media = MediaRule(trimmed, mediaUrlPrefix(trimmed), naming))
     }
@@ -68,6 +101,20 @@ class FoldersViewModel(
         else profile.copy(folders = profile.folders.map { if (it.path == path) it.copy(listed = listed) else it })
     }
 
+    /**
+     * The folder's own Draft switch, for a folder the site gives no draft rule. On: the preset's draft key and values.
+     * Off: no draft rule. Ignored for a folder whose rule comes from the site.
+     */
+    fun setDraftSwitch(path: String, on: Boolean) = edit { profile ->
+        if (path !in switchable(profile)) null
+        else {
+            val rule = (Presets.all.firstOrNull { it.generator == profile.generator } ?: Presets.all.last()).draft
+            profile.copy(folders = profile.folders.map {
+                if (it.path != path) it else if (on) it.copy(draftSwitch = true, draft = rule) else it.copy(draftSwitch = false, draft = null)
+            })
+        }
+    }
+
     /** False without saving while the screen cannot finish; else whether [save] wrote the site with the edited profile. */
     fun done(): Boolean {
         val current = mutableState.value
@@ -77,13 +124,19 @@ class FoldersViewModel(
 
     // Edits come from the main thread; done() may read the state from a worker.
     private fun edit(change: (SiteProfile) -> SiteProfile?) {
+        if (saving.value) return
         val changed = change(mutableState.value.profile) ?: return
         mutableState.value = stateOf(changed)
     }
 
     private fun stateOf(profile: SiteProfile): FoldersState {
         val folder = profile.folders.firstOrNull { it.path == profile.defaultFolder }
-        val rendered = folder?.let { previewOf(it) }
+        val post = try {
+            folder?.let(sample)?.copy(draft = false)
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+        val rendered = if (folder != null && post != null) previewOf(folder, post) else null
         return FoldersState(
             profile = profile,
             counts = counts,
@@ -92,18 +145,32 @@ class FoldersViewModel(
             previewNote = if (counts[profile.defaultFolder] == 0) note(profile.generator) else null,
             noneFound = profile.folders.none { it.detected },
             canFinish = profile.media.valid(),
+            switchable = switchable(profile),
+            previewDraft = if (folder?.draft != null && post != null) draftLines(folder, post, rendered) else null,
         )
     }
 
-    private fun previewOf(folder: Folder): PostFile.Rendered? = try {
-        // The preview always shows a public post.
-        PostFile.render(folder, sample(folder).copy(draft = false))
+    private fun draftLines(folder: Folder, post: PostFile.NewPost, public: PostFile.Rendered?): String? {
+        val draft = previewOf(folder, post.copy(draft = true)) ?: return null
+        val publicLines = public?.let { frontMatterLines(it.text) }.orEmpty().toSet()
+        return frontMatterLines(draft.text).filter { it !in publicLines }.joinToString("\n").ifEmpty { null }
+    }
+
+    // The preview shows a public post; the draft render only gives the lines a draft adds.
+    private fun previewOf(folder: Folder, post: PostFile.NewPost): PostFile.Rendered? = try {
+        PostFile.render(folder, post)
     } catch (_: IllegalArgumentException) {
         null
     }
 }
 
 const val BESIDE_POST = "beside-post"
+
+/** A rule the site gives (native, or learned from a hidden post) is never switchable; a switch the user turned on stays. */
+private fun switchable(profile: SiteProfile): List<String> = profile.folders
+    .filter { it.listed && (it.draftSwitch || it.draft == null) }
+    .sortedWith(compareBy<Folder> { it.path != profile.defaultFolder }.thenBy { it.path })
+    .map { it.path }
 
 /** The front matter lines of a rendered post, without its delimiter lines. */
 internal fun frontMatterLines(text: String): List<String> {

@@ -17,11 +17,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -37,7 +39,6 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -48,7 +49,9 @@ import pl.rycerz.wpisnik.AppContainer
 import pl.rycerz.wpisnik.R
 import pl.rycerz.wpisnik.data.ConnectOutcome
 import pl.rycerz.wpisnik.core.post.PostFile
+import pl.rycerz.wpisnik.core.site.Folder
 import pl.rycerz.wpisnik.data.Site
+import pl.rycerz.wpisnik.data.SiteStore
 import pl.rycerz.wpisnik.ui.setup.AddSiteScreen
 import pl.rycerz.wpisnik.ui.setup.AddSiteViewModel
 import pl.rycerz.wpisnik.ui.setup.FolderScan
@@ -57,6 +60,7 @@ import pl.rycerz.wpisnik.ui.setup.FoldersViewModel
 import pl.rycerz.wpisnik.ui.setup.generatorName
 import pl.rycerz.wpisnik.ui.setup.mediaChoices
 import pl.rycerz.wpisnik.ui.setup.scanFolders
+import java.util.concurrent.atomic.AtomicBoolean
 
 sealed interface Route {
     data object AddSite : Route
@@ -150,7 +154,7 @@ fun AppNav(container: AppContainer) {
     LaunchedEffect(nav, owner, allowed) {
         if (allowed != route && nav.isTop(owner)) nav.replaceAll(allowed)
     }
-    BackHandler(enabled = nav.canGoBack) { nav.back() }
+    BackHandler(enabled = nav.canGoBack && route !is Route.Folders) { nav.back() }
 
     Scaffold(
         modifier = Modifier.fillMaxSize().semantics { testTagsAsResourceId = true },
@@ -247,7 +251,7 @@ private class FoldersEntry(private val container: AppContainer, private val read
     val start: StateFlow<FoldersStart?> = loaded.asStateFlow()
     private val missing = MutableStateFlow(false)
     val siteMissing: StateFlow<Boolean> = missing.asStateFlow()
-    private var finishing: Job? = null
+    private val leaving = AtomicBoolean(false)
 
     init {
         if (ready == null) {
@@ -276,32 +280,31 @@ private class FoldersEntry(private val container: AppContainer, private val read
         return FoldersStart(site, scan.counts, mediaChoices(site.profile.media, scan.mediaDirs))
     }
 
-    /**
-     * Setup adopts the site: only while no site record exists and only while this entry is open, both checked under the
-     * store's lock (SiteStore's methods synchronize on the store), so Back during a write that waits for the lock adopts nothing.
-     */
-    fun adopt(site: Site): Boolean {
+    // Back and the writer compete for this entry. Back never waits for the store or disk.
+    fun back(pop: () -> Unit) {
+        if (leaving.compareAndSet(false, true)) pop()
+    }
+
+    private fun write(operation: (SiteStore) -> Boolean): Boolean {
         val store = container.siteStore
-        return synchronized(store) { viewModelScope.isActive && store.create(site) }
-    }
-
-    /** Settings keeps the stored generation and author and changes only the profile. */
-    fun update(site: Site): Boolean = container.siteStore.update { stored ->
-        if (viewModelScope.isActive) stored.copy(profile = site.profile) else null
-    }
-
-    /** Runs [done] on IO once at a time; [saved] runs on the main thread after a write, unless the entry closed meanwhile. */
-    fun finish(done: () -> Boolean, saved: () -> Unit) {
-        if (finishing?.isActive == true) return
-        finishing = viewModelScope.launch {
-            if (withContext(Dispatchers.IO) { done() }) saved()
+        return synchronized(store) {
+            if (!viewModelScope.isActive || !leaving.compareAndSet(false, true)) return false
+            operation(store).also { saved -> if (!saved) leaving.set(false) }
         }
+    }
+
+    fun adopt(site: Site): Boolean = write { it.create(site) }
+
+    fun update(site: Site): Boolean = write { store ->
+        store.update { stored -> stored.copy(profile = site.profile) }
     }
 }
 
 @Composable
 private fun FoldersRoute(container: AppContainer, nav: NavState, owner: ViewModelStoreOwner, ready: ConnectOutcome.Ready?) {
     val entry = viewModel { FoldersEntry(container, ready) }
+    val back: () -> Unit = { if (nav.isTop(owner) && nav.canGoBack) entry.back { nav.back() } }
+    BackHandler(enabled = nav.canGoBack, onBack = back)
     val missing by entry.siteMissing.collectAsState()
     LaunchedEffect(missing) {
         // The record went missing or unreadable after Settings opened: nothing to edit.
@@ -313,36 +316,43 @@ private fun FoldersRoute(container: AppContainer, nav: NavState, owner: ViewMode
     val text = stringResource(R.string.preview_sample_text)
     val tag = stringResource(R.string.preview_sample_tag)
     val plain = stringResource(R.string.folders_plain_markdown)
-    val notes = listOf("astro", "hugo", "jekyll", "zola", "plain")
-        .associateWith { stringResource(R.string.folders_preview_note, generatorName(it) ?: plain) }
+    val previewNote = stringResource(R.string.folders_preview_note, generatorName(start.site.profile.generator) ?: plain)
+    val sample: (Folder) -> PostFile.NewPost = remember(container, title, text, tag) {
+        { folder: Folder ->
+            PostFile.NewPost(title, text, listOf(tag), folder.languages.firstOrNull(), draft = false, time = container.clock(), body = text + "\n")
+        }
+    }
+    val note: (String) -> String = remember(previewNote) { { _: String -> previewNote } }
     val model = viewModel {
         FoldersViewModel(
             start = start.site,
             counts = start.counts,
-            sample = { folder ->
-                PostFile.NewPost(title, text, listOf(tag), folder.languages.firstOrNull(), draft = false, time = container.clock(), body = text + "\n")
-            },
-            note = { generator -> notes[generator] ?: notes.getValue("plain") },
+            sample = sample,
+            note = note,
             save = if (ready != null) entry::adopt else entry::update,
         )
     }
+    SideEffect { model.bindPreview(sample, note) }
     val state by model.state.collectAsState()
+    val saving by model.saving.collectAsState()
     FoldersScreen(
         state = state,
         mediaChoices = start.mediaChoices,
-        onBack = { if (nav.isTop(owner)) nav.back() },
+        onBack = back,
+        editingEnabled = !saving,
         onDefault = model::setDefault,
         onMedia = model::setMedia,
         onMediaPrefix = model::setMediaPrefix,
         onListed = model::setListed,
         onDone = {
-            entry.finish(model::done) {
+            model.finish {
                 if (nav.isTop(owner)) {
                     // Setup ends on Home, which reads the local repository first. Settings reloads when it returns.
                     if (ready != null) nav.replaceAll(Route.Home) else nav.back()
                 }
             }
         },
+        onDraftSwitch = model::setDraftSwitch,
     )
 }
 

@@ -7,8 +7,11 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
-import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
@@ -17,18 +20,25 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStoreOwner
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import pl.rycerz.wpisnik.MainActivity
@@ -38,9 +48,12 @@ import pl.rycerz.wpisnik.core.git.Identity
 import pl.rycerz.wpisnik.core.git.Publisher
 import pl.rycerz.wpisnik.core.git.RemoteAddress
 import pl.rycerz.wpisnik.core.git.TreeEntry
+import pl.rycerz.wpisnik.core.site.DraftRule
+import pl.rycerz.wpisnik.core.site.folder
 import pl.rycerz.wpisnik.data.ConnectOutcome
 import pl.rycerz.wpisnik.data.CredentialsUnreadable
 import pl.rycerz.wpisnik.data.Site
+import pl.rycerz.wpisnik.data.SiteStore
 import pl.rycerz.wpisnik.ui.NavHolder
 import pl.rycerz.wpisnik.ui.Route
 import pl.rycerz.wpisnik.workedExample
@@ -72,6 +85,100 @@ class FoldersRouteTest {
             assertEquals(Site(ready.address.url, null, workedExample.copy(folders = workedExample.folders.map { it.copy(listed = true) }),
                 resolvedBranch = "main", generation = "0123456789abcdef"), site)
             scenario.onActivity { assertFalse(ViewModelProvider(it)[NavHolder::class.java].nav!!.back()) }   // Home is the only entry
+        }
+    }
+
+    @Test fun systemBackAfterAdoptionStillReachesHome() = backAfterAdoption(toolbar = false)
+
+    @Test fun toolbarBackAfterAdoptionStillReachesHome() = backAfterAdoption(toolbar = true)
+
+    private fun backAfterAdoption(toolbar: Boolean) {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitFor(hasTestTag("route-AddSite"))
+            go(scenario, Route.Folders(ready))
+            waitFor(hasText("New posts go to"))
+            val store = app.container.siteStore
+            val persisted = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            // An unconfined collector resumes inline in SiteStore.save, after the rename and before Done returns.
+            val observer = CoroutineScope(Dispatchers.Unconfined).launch {
+                store.hasSite.first { it }
+                persisted.countDown()
+                check(release.await(20, TimeUnit.SECONDS))
+            }
+            try {
+                done()
+                rule.waitUntil(10_000) { persisted.count == 0L }
+                if (toolbar) rule.onNode(hasContentDescription("Back") and hasClickAction()).performClick()
+                else scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+            } finally {
+                release.countDown()
+                observer.cancel()
+            }
+            waitFor(hasTestTag("route-Home"))
+            scenario.onActivity { assertFalse(nav(it).canGoBack) }
+            assertEquals(ready.generation, SiteStore(app.container.siteDir).load()?.generation)
+        }
+    }
+
+    @Test fun confirmingTheCurrentPhotoFolderKeepsItsCustomAddressOnDisk() {
+        val media = workedExample.media.copy(folder = "public/images", urlPrefix = "/img")
+        val site = Site(address, "main", workedExample.copy(media = media))
+        assertTrue(app.container.siteStore.save(site))
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitFor(hasTestTag("route-Home"))
+            go(scenario, Route.Settings)
+            go(scenario, Route.Folders())
+            waitFor(hasText("/img"))
+            rule.onNode(hasText("Photos go to") and hasClickAction()).performClick()
+            rule.onNode(hasText("OK") and hasClickAction()).performClick()
+            done()
+            waitFor(hasTestTag("route-Settings"))
+            assertEquals(media, SiteStore(app.container.siteDir).load()!!.profile.media)
+        }
+    }
+
+    @Test @Config(qualifiers = "en")
+    fun changingLocaleRebuildsThePreviewAndKeepsUnsavedEdits() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitFor(hasTestTag("route-AddSite"))
+            go(scenario, Route.Folders(ready.copy(counts = ready.counts + (workedExample.defaultFolder to 0))))
+            waitFor(hasText("No posts in this folder yet. The preview uses the Astro defaults."))
+            val draftSwitch = rule.onAllNodes(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch))[0]
+            draftSwitch.performScrollTo().performClick()
+            rule.onNodeWithTag("preview-draft").assertTextEquals("draft: true")
+            rule.onNode(hasTestTag("preview") and hasText("A rainy day at the old bridge", substring = true)).assertExists()
+            lateinit var owner: ViewModelStoreOwner
+            scenario.onActivity { owner = nav(it).topOwner }
+            RuntimeEnvironment.setQualifiers("+pl")
+            scenario.recreate()
+            waitFor(hasTestTag("route-Folders"))
+            scenario.onActivity { assertSame(owner, nav(it).topOwner) }
+            rule.onNodeWithTag("preview-draft").assertTextEquals("draft: true")
+            rule.onNodeWithText("W tym folderze nie ma jeszcze wpisów. Podgląd używa ustawień domyślnych: Astro.").assertExists()
+            val preview = hasTestTag("preview") and hasText("Deszczowy dzień przy starym moście", substring = true) and
+                hasText("Plac był pusty, a kawa kosztowała dwie monety.", substring = true) and hasText("podróże", substring = true)
+            rule.onNode(preview).assertExists()
+            draftSwitch.performScrollTo().performClick()
+            rule.onNodeWithTag("preview-draft").assertDoesNotExist()
+            rule.onNode(preview).assertExists()
+        }
+    }
+
+    // R4-6: the shipped route, not a spy; a no-op binding leaves draftSwitch false and fails here
+    @Test fun theSwitchInTheRealRouteIsSavedByDone() {
+        val app = ApplicationProvider.getApplicationContext<TestWpisnikApp>()
+        val ready = ConnectOutcome.Ready(RemoteAddress.parse("git@git.example.org:ola/blog.git")!!, "main", workedExample,
+            mapOf("src/content/post" to 6, "src/content/pleroma" to 4, "src/content/tag" to 2), listOf("public/media"), "0123456789abcdef")
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitFor(hasTestTag("route-AddSite"))                                    // the container loads on IO before the stack exists
+            scenario.onActivity { (it as ComponentActivity).let { a -> ViewModelProvider(a)[NavHolder::class.java].nav!!.go(Route.Folders(ready)) } }
+            rule.onAllNodes(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch))[0].performScrollTo().assertIsOff().performClick()   // src/content/post
+            rule.onNodeWithTag("preview-draft").assertTextEquals("draft: true")
+            rule.onNode(hasText("Done") and hasClickAction()).performClick(); waitFor(hasTestTag("route-Home")); rule.onNodeWithTag("route-Home").assertExists()
+            val post = app.container.siteStore.load()!!.profile.folder("src/content/post")
+            assertTrue(post.draftSwitch); assertEquals(DraftRule("draft", "true", "false"), post.draft)
+            assertNull(app.container.siteStore.load()!!.profile.folder("src/content/pleroma").draft)
         }
     }
 
@@ -130,7 +237,15 @@ class FoldersRouteTest {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             waitFor(hasTestTag("route-AddSite")); go(scenario, Route.Folders(ready))
             waitFor(hasText("src/content/post, 6 posts"))
-            whileTheStoreIsLocked(writer = "adopt") { scenario.onActivity { assertTrue(nav(it).back()) } }
+            whileTheStoreIsLocked(writer = "adopt") {
+                rule.onNodeWithText("Done").assertIsNotEnabled()
+                rule.onNodeWithText("New posts go to").assertIsNotEnabled()
+                rule.onNodeWithText("Photos go to").assertIsNotEnabled()
+                rule.onNodeWithText("Address on the site").assertIsNotEnabled()
+                rule.onAllNodes(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Checkbox))[0].assertIsNotEnabled()
+                rule.onAllNodes(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch))[0].assertIsNotEnabled()
+                scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+            }
             waitFor(hasTestTag("route-AddSite"))
             assertNull(app.container.siteStore.load())
         }
