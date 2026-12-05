@@ -714,23 +714,23 @@ private val yamlNumberHazard = Regex(
 private val yamlSexagesimal = Regex("""[+-]?[0-9][0-9_]*+(?::[0-5]?[0-9])++(?:\.[0-9_]*+)?""")
 private val yamlTimestampHazard = Regex("""[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}(?:[Tt ][\s\S]*)?""")
 
-private fun yamlImplicitTypeHazard(value: String): Boolean = when (value.lowercase()) {
+private fun yamlNonDateTypeHazard(value: String): Boolean = when (value.lowercase()) {
     "true", "false", "yes", "no", "on", "off", "y", "n" -> true
     else -> value == "null" || value == "Null" || value == "NULL" || value == "~" || value == "<<" || value == "=" ||
-        yamlNumberHazard.matches(value) || yamlSpecialFloat.matches(value) || yamlSexagesimal.matches(value) ||
-        yamlTimestampHazard.matches(value)
+        yamlNumberHazard.matches(value) || yamlSpecialFloat.matches(value) || yamlSexagesimal.matches(value)
 }
+
+private fun yamlImplicitTypeHazard(value: String) = yamlNonDateTypeHazard(value) || yamlTimestampHazard.matches(value)
 
 // For an existing plain scalar the syntax is already known. Keep ambiguous
 // numbers/dates separate, but a word with ordinary text after a date is a string.
 private val yamlTimestampSpelling = Regex(
-    """[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}(?:(?:[Tt]|[ \t]++)[0-9]{1,2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]*+)?(?:[ \t]*+(?:[Zz]|[+-][0-9]{1,2}(?::?[0-9]{2})?))?)?""",
+    """[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}(?:(?:[Tt]|[ \t]++)[0-9]{1,2}:[0-9]{1,2}:[0-9]{1,2}(?:\.[0-9]*+)?(?:[ \t]*+(?:[Zz]|[+-][0-9]{1,2}(?::?[0-9]{2})?))?)?""",
 )
 
 internal fun yamlPlainString(value: String): Boolean = when {
     value.all { it.isLetter() } -> value !in yamlTypedWords
-    yamlTimestampHazard.matches(value) -> !yamlTimestampSpelling.matches(value)
-    else -> !yamlImplicitTypeHazard(value)
+    else -> !yamlNonDateTypeHazard(value) && !yamlTimestampSpelling.matches(value)
 }
 
 // Positive evidence for retaining a plain typed scalar. Each case has a consistent
