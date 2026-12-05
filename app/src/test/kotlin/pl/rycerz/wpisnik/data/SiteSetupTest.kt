@@ -22,6 +22,7 @@ import pl.rycerz.wpisnik.core.git.Publishers
 import pl.rycerz.wpisnik.core.git.RemoteAddress
 import pl.rycerz.wpisnik.core.git.SiteRepoBuilder
 import pl.rycerz.wpisnik.core.git.SshKeys
+import pl.rycerz.wpisnik.core.site.folder
 import pl.rycerz.wpisnik.core.site.PostFiles
 import java.io.File
 import java.io.IOException
