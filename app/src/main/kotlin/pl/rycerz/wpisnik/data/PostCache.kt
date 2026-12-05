@@ -55,6 +55,7 @@ class PostCache(private val file: File) {
     fun update(publisher: Publisher, profile: SiteProfile): List<PostMeta> {
         // Keep facts even when a path disappears: the same blob can return under a new path.
         val previous = snapshot()
+        if (!publisher.hasLocalTip()) return previous.posts
         val facts = previous.facts.toMutableMap()
         val folders = profile.folders.filter { it.listed }
         val folderPaths = folders.map { it.path }
@@ -71,6 +72,8 @@ class PostCache(private val file: File) {
             }
             rows += blob.project(entry, foldersByPath.getValue(owner))
         }
+        // A missing tracking ref makes list() return empty, even when the last readable revision had posts.
+        if (rows.isEmpty() && !publisher.hasLocalTip()) return previous.posts
         val posts = rows.sortedWith(compareByDescending<PostMeta> { it.date }.thenBy { it.path })
         val next = CacheSnapshot(facts, posts)
         // On write failure the previous file is still usable, but this instance serves fresh rows.
