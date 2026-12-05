@@ -829,6 +829,9 @@ setup_read_phase() {
     local phase=$1 nonce=$RUN_ID-scenario-$1 path=$OUT/$IMAGE-scenario-$1
     local app=pl.rycerz.wpisnik tester=pl.rycerz.wpisnik.devicetest
     local epoch t0 listing app_uid tester_uid result scan_rc=0 instrument_rc=0
+    # A freshly booted emulator can draw the activity behind its lock screen.
+    dadb shell 'input keyevent KEYCODE_WAKEUP && wm dismiss-keyguard' >/dev/null ||
+        { _gate_harness prepare-screen; return; }
     # shellcheck disable=SC2016 # Expanded by the device shell.
     epoch=$(dadb shell 'e=$(date +%%s); while [ "$(date +%%s)" = "$e" ]; do sleep 0.1; done; echo $e') &&
         [[ $epoch =~ ^[0-9]{1,18}$ ]] || { _gate_harness clock; return; }

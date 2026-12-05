@@ -281,6 +281,8 @@ elif args[0] == 'shell':
         remove('active')
         remove('stopped')
         print('12-03 14:15:16.000')
+    elif cmd == 'input keyevent KEYCODE_WAKEUP && wm dismiss-keyguard':
+        assert exists('scenario-fixture'), args
     elif cmd == 'getprop ro.boot.qemu.avd_name' and serial == 'emulator-5554':
         fault = (root / 'driver-fault').read_text().strip()
         print('other-guest' if fault == 'foreign-guest' else (root / 'emulator.name').read_text().strip())

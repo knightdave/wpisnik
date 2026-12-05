@@ -208,7 +208,8 @@ for phase, t0 in [('key', '1201.000'), ('read', '1211.000'), ('offline', '1221.0
              f'SetupAndReadScenario#{phase} -e nonce {run}-scenario-{phase} ' in c[1]]
     assert len(instr) == 1, instr
     logcat = ['logcat', '-d', '-v', 'threadtime', '-T', t0]
-    expected += [['shell', clock], ['shell', f'pm list packages -U {app}'],
+    expected += [['shell', 'input keyevent KEYCODE_WAKEUP && wm dismiss-keyguard'],
+                 ['shell', clock], ['shell', f'pm list packages -U {app}'],
                  ['shell', f'pm list packages -U {tester}'], *instr,
                  ['shell', f'am force-stop {app}'], [*logcat, '--uid=10125,10123'], logcat]
     if phase == 'read':
@@ -309,6 +310,7 @@ scenario_step_verdict() (
     _gate_authorize() { return 0; }
     dadb() {
         case $1:$2 in
+            shell:'input keyevent KEYCODE_WAKEUP && wm dismiss-keyguard') [[ $fault != locked-screen ]] ;;
             shell:'getprop ro.build.version.sdk') printf '%s\n' "$WANT_SDK" ;;
             shell:'e=$(date '*) printf '%s\n' 100 ;;
             shell:'pm list packages -U %s') printf 'package:%s uid:10123\n' "$3" ;;
@@ -344,12 +346,13 @@ scenario_step_verdict() (
     setup_read_steps
 )
 
-for fault in pass crash silent-scanner empty-verdict nul-verdict pass-nonzero failure-zero mismatch-harness multiple-verdicts \
+for fault in pass crash locked-screen silent-scanner empty-verdict nul-verdict pass-nonzero failure-zero mismatch-harness multiple-verdicts \
     trailing-blank explicit-harness silent-install silent-compile silent-recheck silent-phase; do
     status=2 step=offline result='HARNESS_ERROR scanner-verdict'
     case $fault in
         pass) status=0 result=PASS ;;
         crash) status=1 result='CHECK_FAILED crash' ;;
+        locked-screen) step=key result='HARNESS_ERROR prepare-screen' ;;
         explicit-harness) result='HARNESS_ERROR injected' ;;
         silent-install) step=install result='HARNESS_ERROR step-result' ;;
         silent-compile) step=compile result='HARNESS_ERROR step-result' ;;
