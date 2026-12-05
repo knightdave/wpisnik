@@ -1,4 +1,43 @@
 <resources>
     <string name="app_name">Wpisnik</string>
     <string name="new_post">New post</string>
+
+    <string name="setup_add_site">Add your site</string>
+    <string name="setup_sign_in">Sign-in</string>
+    <string name="setup_back">Back</string>
+    <string name="setup_repository_address">Repository address</string>
+    <string name="setup_clone_hint">Paste the address you use with git clone</string>
+    <string name="setup_https_later">Signing in with a user name and password comes in a later version.</string>
+    <string name="setup_public_key">This phone\'s public key</string>
+    <string name="setup_more_options">More options</string>
+    <string name="setup_own_key">Use my own key</string>
+    <string name="setup_later">Coming in a later version</string>
+    <string name="setup_key_unreadable">This phone\'s key could not be read. Make a new key, then add it to your server again.</string>
+    <string name="setup_new_key">Make a new key</string>
+    <string name="setup_copy">Copy</string>
+    <string name="setup_share">Share</string>
+    <string name="setup_connect">Connect</string>
+    <string name="setup_retry">Try again</string>
+    <string name="setup_connecting">Connecting to %1$s...</string>
+    <string name="setup_reading">Reading your posts...</string>
+    <string name="setup_trust_title">Trust this server?</string>
+    <string name="setup_trust_description">This phone has not connected to %1$s before. Check that this fingerprint matches the one your server shows.</string>
+    <string name="setup_cancel">Cancel</string>
+    <string name="setup_trust">Trust</string>
+    <string name="setup_key_not_on_server">The server does not know this key yet. Add it there, then connect again.</string>
+    <string name="setup_read_only">This key can read the site but not publish to it.</string>
+    <string name="setup_sign_in_refused">The server refused this user name or password.</string>
+    <string name="setup_key_changed">The server\'s key changed.</string>
+    <string name="setup_key_before">Before: %1$s</string>
+    <string name="setup_key_before_unreadable">Before: could not be read</string>
+    <string name="setup_key_now">Now: %1$s</string>
+    <string name="setup_trust_new">Trust the new key</string>
+    <string name="setup_check_in_settings">Check it and replace it in Settings.</string>
+    <string name="setup_settings">Settings</string>
+    <string name="setup_no_connection">Could not reach %1$s. Check the address and your connection.</string>
+    <string name="setup_not_found">There is no repository at this address.</string>
+    <string name="setup_no_filter">This server can only send all files of the current version. Support for that comes in a later version.</string>
+    <string name="setup_redirected_host">The server sent Wpisnik to another address (%1$s). Wpisnik only connects to the address you entered: use the one your forge shows for cloning.</string>
+    <string name="setup_redirected">The server sent Wpisnik to another address. Wpisnik only connects to the address you entered: use the one your forge shows for cloning.</string>
+    <string name="setup_failed">Something went wrong. Try again.</string>
 </resources>

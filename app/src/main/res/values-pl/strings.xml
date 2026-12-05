@@ -1,4 +1,43 @@
 <resources>
     <string name="app_name">Wpisnik</string>
     <string name="new_post">Nowy wpis</string>
+
+    <string name="setup_add_site">Dodaj swoją stronę</string>
+    <string name="setup_sign_in">Logowanie</string>
+    <string name="setup_back">Wstecz</string>
+    <string name="setup_repository_address">Adres repozytorium</string>
+    <string name="setup_clone_hint">Wklej adres używany w poleceniu git clone</string>
+    <string name="setup_https_later">Logowanie nazwą użytkownika i hasłem będzie dostępne w późniejszej wersji.</string>
+    <string name="setup_public_key">Klucz publiczny tego telefonu</string>
+    <string name="setup_more_options">Więcej opcji</string>
+    <string name="setup_own_key">Użyj mojego klucza</string>
+    <string name="setup_later">Dostępne w późniejszej wersji</string>
+    <string name="setup_key_unreadable">Nie udało się odczytać klucza tego telefonu. Utwórz nowy klucz i ponownie dodaj go na serwerze.</string>
+    <string name="setup_new_key">Utwórz nowy klucz</string>
+    <string name="setup_copy">Kopiuj</string>
+    <string name="setup_share">Udostępnij</string>
+    <string name="setup_connect">Połącz</string>
+    <string name="setup_retry">Spróbuj ponownie</string>
+    <string name="setup_connecting">Łączenie z %1$s...</string>
+    <string name="setup_reading">Odczytywanie wpisów...</string>
+    <string name="setup_trust_title">Zaufać temu serwerowi?</string>
+    <string name="setup_trust_description">Ten telefon nie łączył się wcześniej z serwerem %1$s. Sprawdź, czy ten odcisk klucza zgadza się z odciskiem wyświetlanym przez serwer.</string>
+    <string name="setup_cancel">Anuluj</string>
+    <string name="setup_trust">Zaufaj</string>
+    <string name="setup_key_not_on_server">Serwer nie zna jeszcze tego klucza. Dodaj go na serwerze i połącz się ponownie.</string>
+    <string name="setup_read_only">Ten klucz pozwala odczytywać stronę, ale nie pozwala na niej publikować.</string>
+    <string name="setup_sign_in_refused">Serwer odrzucił tę nazwę użytkownika lub hasło.</string>
+    <string name="setup_key_changed">Klucz serwera się zmienił.</string>
+    <string name="setup_key_before">Poprzedni: %1$s</string>
+    <string name="setup_key_before_unreadable">Poprzedni: nie udało się odczytać</string>
+    <string name="setup_key_now">Obecny: %1$s</string>
+    <string name="setup_trust_new">Zaufaj nowemu kluczowi</string>
+    <string name="setup_check_in_settings">Sprawdź klucz i zastąp go w ustawieniach.</string>
+    <string name="setup_settings">Ustawienia</string>
+    <string name="setup_no_connection">Nie udało się połączyć z %1$s. Sprawdź adres i połączenie.</string>
+    <string name="setup_not_found">Pod tym adresem nie ma repozytorium.</string>
+    <string name="setup_no_filter">Ten serwer może wysłać tylko wszystkie pliki bieżącej wersji. Obsługa takich serwerów będzie dostępna w późniejszej wersji.</string>
+    <string name="setup_redirected_host">Serwer przekierował Wpisnik na inny adres (%1$s). Wpisnik łączy się tylko z podanym adresem: użyj adresu do klonowania pokazanego przez serwis Git.</string>
+    <string name="setup_redirected">Serwer przekierował Wpisnik na inny adres. Wpisnik łączy się tylko z podanym adresem: użyj adresu do klonowania pokazanego przez serwis Git.</string>
+    <string name="setup_failed">Coś poszło nie tak. Spróbuj ponownie.</string>
 </resources>

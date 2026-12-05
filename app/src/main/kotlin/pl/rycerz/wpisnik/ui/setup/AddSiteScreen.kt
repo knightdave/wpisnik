@@ -1,0 +1,375 @@
+package pl.rycerz.wpisnik.ui.setup
+
+import androidx.annotation.StringRes
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import pl.rycerz.wpisnik.R
+import pl.rycerz.wpisnik.core.git.RemoteAddress
+import pl.rycerz.wpisnik.data.ConnectOutcome
+import pl.rycerz.wpisnik.data.HostKeyStore
+import pl.rycerz.wpisnik.data.SetupStage
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AddSiteScreen(
+    state: AddSiteState,
+    onBack: (() -> Unit)?,
+    onAddress: (String) -> Unit,
+    onConnect: () -> Unit,
+    onTrust: (HostKeyStore.Challenge) -> Unit,
+    onCancelTrust: () -> Unit,
+    onCopy: (String) -> Unit,
+    onShare: (String) -> Unit,
+    onNewKey: () -> Unit,
+    onRetryKey: () -> Unit,
+    onOpenSettings: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val focus = LocalFocusManager.current
+    val isSsh = state.parsed?.kind == RemoteAddress.Kind.SSH
+    Scaffold(
+        modifier = Modifier.fillMaxSize().imePadding(),
+        containerColor = colors.background,
+        contentWindowInsets = WindowInsets.safeDrawing,
+        topBar = {
+            TopAppBar(
+                title = { Text(stringResource(if (state.repair) R.string.setup_sign_in else R.string.setup_add_site)) },
+                navigationIcon = {
+                    if (onBack != null) {
+                        IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
+                            Icon(BackIcon, stringResource(R.string.setup_back))
+                        }
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.background),
+            )
+        },
+        bottomBar = {
+            Box(
+                Modifier.fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            ) {
+                ConnectButton(state, enabled = isSsh && state.publicKey != null && state.busy == null) {
+                    focus.clearFocus()
+                    onConnect()
+                }
+            }
+        },
+    ) { padding ->
+        Column(
+            Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)
+                .verticalScroll(rememberScrollState()).padding(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            OutlinedTextField(
+                value = state.address,
+                onValueChange = onAddress,
+                modifier = Modifier.fillMaxWidth().testTag("address-field"),
+                label = { Text(stringResource(R.string.setup_repository_address)) },
+                singleLine = true,
+                readOnly = state.repair,
+                textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = ImeAction.Done),
+                supportingText = when {
+                    state.parsed == null && state.address.isNotEmpty() -> ({ Text(stringResource(R.string.setup_clone_hint)) })
+                    else -> null
+                },
+            )
+            if (state.parsed?.kind == RemoteAddress.Kind.HTTPS) {
+                NoticeText(stringResource(R.string.setup_https_later))
+            }
+            SetupOutcome(state.outcome, state.parsed?.host.orEmpty(), state.repair, onTrust, onOpenSettings)
+            if (state.canRetryKey) {
+                TextButton(onClick = onRetryKey, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
+                    Text(stringResource(R.string.setup_retry))
+                }
+            }
+            if (isSsh && (state.publicKey != null || state.keyUnreadable)) {
+                PublicKeyCard(state.publicKey, state.keyUnreadable, onCopy, onShare, onNewKey)
+            }
+        }
+    }
+    val outcome = state.outcome
+    if (outcome is ConnectOutcome.TrustNeeded) {
+        TrustDialog(outcome.challenge, onCopy, onCancelTrust, onTrust)
+    }
+}
+
+@Composable
+private fun ConnectButton(state: AddSiteState, enabled: Boolean, onConnect: () -> Unit) {
+    val label = when (state.busy) {
+        SetupStage.CONNECTING -> stringResource(R.string.setup_connecting, state.parsed?.host.orEmpty())
+        SetupStage.READING -> stringResource(R.string.setup_reading)
+        null -> stringResource(R.string.setup_connect)
+    }
+    Button(onClick = onConnect, enabled = enabled, modifier = Modifier.fillMaxWidth().sizeIn(minHeight = 48.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (state.busy != null) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    strokeWidth = 2.dp,
+                )
+            }
+            Text(label, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PublicKeyCard(publicKey: String?, unreadable: Boolean, onCopy: (String) -> Unit, onShare: (String) -> Unit, onNewKey: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    OutlinedCard(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.outlinedCardColors(containerColor = colors.surfaceContainerLowest),
+    ) {
+        Column(Modifier.padding(start = 16.dp, top = 4.dp, end = 8.dp, bottom = 8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    stringResource(R.string.setup_public_key),
+                    modifier = Modifier.weight(1f).padding(vertical = 8.dp),
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                KeyMenu()
+            }
+            if (unreadable) {
+                Text(
+                    stringResource(R.string.setup_key_unreadable),
+                    modifier = Modifier.padding(end = 8.dp),
+                    color = colors.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                TextButton(onClick = onNewKey, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
+                    Text(stringResource(R.string.setup_new_key))
+                }
+            } else if (publicKey != null) {
+                SelectionContainer {
+                    Text(
+                        publicKey,
+                        modifier = Modifier.padding(end = 8.dp).testTag("public-key"),
+                        color = colors.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    )
+                }
+                FlowRow(
+                    Modifier.padding(top = 8.dp, end = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    KeyAction(R.string.setup_copy, CopyIcon) { onCopy(publicKey) }
+                    KeyAction(R.string.setup_share, ShareIcon) { onShare(publicKey) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun KeyMenu() {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { expanded = true }, modifier = Modifier.size(48.dp)) {
+            Icon(MoreIcon, stringResource(R.string.setup_more_options))
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            DropdownMenuItem(
+                text = {
+                    Column {
+                        Text(stringResource(R.string.setup_own_key))
+                        Text(stringResource(R.string.setup_later), style = MaterialTheme.typography.bodySmall)
+                    }
+                },
+                onClick = {},
+                enabled = false,
+            )
+        }
+    }
+}
+
+@Composable
+private fun KeyAction(@StringRes label: Int, icon: ImageVector, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    TextButton(
+        onClick = onClick,
+        modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
+        colors = ButtonDefaults.textButtonColors(containerColor = colors.surfaceContainerHigh, contentColor = colors.onSurface),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
+            Text(stringResource(label))
+        }
+    }
+}
+
+@Composable
+private fun SetupOutcome(
+    outcome: ConnectOutcome?,
+    host: String,
+    repair: Boolean,
+    onTrust: (HostKeyStore.Challenge) -> Unit,
+    onOpenSettings: () -> Unit,
+) {
+    when (outcome) {
+        null, is ConnectOutcome.Ready, is ConnectOutcome.TrustNeeded -> Unit
+        is ConnectOutcome.KeyChanged -> SetupNotice(error = true) {
+            KeyChangedOutcome(outcome, repair, onTrust, onOpenSettings)
+        }
+        ConnectOutcome.KeyNotOnServer -> NoticeText(stringResource(R.string.setup_key_not_on_server))
+        ConnectOutcome.ReadOnly -> NoticeText(stringResource(R.string.setup_read_only))
+        ConnectOutcome.NoConnection -> NoticeText(stringResource(R.string.setup_no_connection, host))
+        ConnectOutcome.NoFilter -> NoticeText(stringResource(R.string.setup_no_filter))
+        ConnectOutcome.SignInRefused -> NoticeText(stringResource(R.string.setup_sign_in_refused), error = true)
+        ConnectOutcome.NotFound -> NoticeText(stringResource(R.string.setup_not_found), error = true)
+        is ConnectOutcome.Redirected -> NoticeText(
+            outcome.host?.let { stringResource(R.string.setup_redirected_host, it) } ?: stringResource(R.string.setup_redirected),
+            error = true,
+        )
+        ConnectOutcome.Failed -> NoticeText(stringResource(R.string.setup_failed), error = true)
+    }
+}
+
+@Composable
+private fun SetupNotice(error: Boolean = false, content: @Composable () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Surface(color = if (error) Color.Transparent else colors.surfaceContainerHigh, shape = RoundedCornerShape(12.dp)) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = if (error) 0.dp else 14.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                if (error) WarningIcon else InfoIcon,
+                contentDescription = null,
+                tint = if (error) colors.error else colors.onSurfaceVariant,
+                modifier = Modifier.size(20.dp),
+            )
+            content()
+        }
+    }
+}
+
+@Composable
+private fun NoticeText(text: String, error: Boolean = false) {
+    SetupNotice(error) { OutcomeText(text, error) }
+}
+
+@Composable
+private fun OutcomeText(text: String, error: Boolean = false) {
+    val colors = MaterialTheme.colorScheme
+    Text(
+        text,
+        modifier = Modifier.testTag("outcome").semantics { liveRegion = LiveRegionMode.Polite },
+        color = if (error) colors.error else colors.onSurfaceVariant,
+        style = MaterialTheme.typography.bodyMedium,
+    )
+}
+
+@Composable
+private fun KeyChangedOutcome(
+    outcome: ConnectOutcome.KeyChanged,
+    repair: Boolean,
+    onTrust: (HostKeyStore.Challenge) -> Unit,
+    onOpenSettings: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        OutcomeText(stringResource(R.string.setup_key_changed), error = true)
+        val fingerprintStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+        Text(
+            outcome.pinned?.let { stringResource(R.string.setup_key_before, it.fingerprint) } ?: stringResource(R.string.setup_key_before_unreadable),
+            color = colors.error,
+            style = fingerprintStyle,
+        )
+        Text(stringResource(R.string.setup_key_now, outcome.offered.fingerprint), color = colors.error, style = fingerprintStyle)
+        if (repair) {
+            Text(stringResource(R.string.setup_check_in_settings), color = colors.error, style = MaterialTheme.typography.bodyMedium)
+            TextButton(onClick = onOpenSettings, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
+                Text(stringResource(R.string.setup_settings))
+            }
+        } else {
+            TextButton(onClick = { onTrust(outcome.challenge) }, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
+                Text(stringResource(R.string.setup_trust_new))
+            }
+        }
+    }
+}
+
+// The mockups' outline icons. Text labels name the paired Copy and Share icons.
+private fun setupIcon(name: String, path: String, autoMirror: Boolean = false): ImageVector =
+    ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f, autoMirror = autoMirror).addPath(
+        pathData = PathParser().parsePathString(path).toNodes(),
+        stroke = SolidColor(Color.Black),
+        strokeLineWidth = 1.8f,
+        strokeLineCap = StrokeCap.Round,
+        strokeLineJoin = StrokeJoin.Round,
+    ).build()
+
+private val BackIcon = setupIcon("Back", "M20 12H4M11 5l-7 7 7 7", autoMirror = true)
+private val MoreIcon = setupIcon("More", "M12 5.2v.6M12 11.7v.6M12 18.2v.6")
+private val CopyIcon = setupIcon("Copy", "M8 16H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v3M10 8h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2z")
+private val ShareIcon = setupIcon("Share", "M12 16V3m-5 5 5-5 5 5M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7")
+private val InfoIcon = setupIcon("Info", "M21 12a9 9 0 1 0-18 0 9 9 0 1 0 18 0M12 11v5.5m0-8.8v.2")
+private val WarningIcon = setupIcon("Warning", "M21 12a9 9 0 1 0-18 0 9 9 0 1 0 18 0M12 7.5V13M12 16.3v.2")

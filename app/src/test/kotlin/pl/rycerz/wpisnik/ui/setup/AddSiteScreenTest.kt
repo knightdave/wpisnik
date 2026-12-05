@@ -1,0 +1,266 @@
+package pl.rycerz.wpisnik.ui.setup
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsPropertiesAndroid
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import pl.rycerz.wpisnik.core.git.HostKeyOffer
+import pl.rycerz.wpisnik.core.git.RemoteAddress
+import pl.rycerz.wpisnik.data.ConnectOutcome
+import pl.rycerz.wpisnik.data.HostKeyStore
+import pl.rycerz.wpisnik.data.SetupStage
+import pl.rycerz.wpisnik.ui.assertTarget48
+import pl.rycerz.wpisnik.ui.shot
+import pl.rycerz.wpisnik.ui.target
+import pl.rycerz.wpisnik.ui.theme.WpisnikTheme
+import pl.rycerz.wpisnik.ui.windowShot
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [37], qualifiers = "en-w360dp-h760dp-xhdpi")
+class AddSiteScreenTest {
+    @get:Rule val rule = createComposeRule()
+    private val key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyForScreenshotsOnly0000000000000 wpisnik"
+    private val ssh = "git@git.example.org:ola/blog.git"
+    private val https = "https://git.example.org/ola/blog.git"
+    private val offer = HostKeyOffer("git.example.org", 22, "ssh-ed25519", "SHA256:Wpisnik0InventedHostKeyFingerprintForGolden")
+    private val old = offer.copy(fingerprint = "SHA256:" + "A".repeat(43))
+    private val trustNeeded = ConnectOutcome.TrustNeeded(HostKeyStore.Challenge(offer, HostKeyStore.Verdict.Unknown, 1))
+    private val base = AddSiteState(ssh, RemoteAddress.parse(ssh), publicKey = key)
+
+    private fun changed(pinned: HostKeyOffer?) =
+        ConnectOutcome.KeyChanged(HostKeyStore.Challenge(offer, HostKeyStore.Verdict.Changed(pinned), 2))
+
+    @Composable
+    private fun Screen(
+        state: AddSiteState,
+        calls: MutableList<String> = mutableListOf(),
+        onCancelTrust: () -> Unit = { calls += "cancel" },
+    ) {
+        AddSiteScreen(
+            state = state,
+            onBack = if (state.repair) ({ calls += "back" }) else null,
+            onAddress = {},
+            onConnect = { calls += "connect" },
+            onTrust = { calls += "trust:${it.offered.fingerprint}#${it.observation}" },
+            onCancelTrust = onCancelTrust,
+            onCopy = { calls += "copy:$it" },
+            onShare = { calls += "share:$it" },
+            onNewKey = { calls += "newkey" },
+            onRetryKey = { calls += "retrykey" },
+            onOpenSettings = { calls += "settings" },
+        )
+    }
+
+    @Test fun empty() = rule.shot("addsite-empty") { Screen(AddSiteState()) }
+    @Test fun sshKeyCard() = rule.shot("addsite-ssh") { Screen(base) }
+    @Test fun sshKeyCardDark() = rule.shot("addsite-ssh-dark", dark = true) { Screen(base) }
+    @Test fun reading() = rule.shot("addsite-reading") { Screen(base.copy(busy = SetupStage.READING)) }
+    @Test fun keyNotKnown() = rule.shot("addsite-key-not-known") { Screen(base.copy(outcome = ConnectOutcome.KeyNotOnServer)) }
+    @Test fun readOnly() = rule.shot("addsite-read-only") { Screen(base.copy(outcome = ConnectOutcome.ReadOnly)) }
+    @Test fun noConnection() = rule.shot("addsite-no-connection") { Screen(base.copy(outcome = ConnectOutcome.NoConnection)) }
+    @Test fun notFound() = rule.shot("addsite-not-found") { Screen(base.copy(outcome = ConnectOutcome.NotFound)) }
+    @Test fun failed() = rule.shot("addsite-failed") { Screen(base.copy(outcome = ConnectOutcome.Failed)) }
+    @Test fun keyChanged() = rule.shot("addsite-key-changed") { Screen(base.copy(outcome = changed(old))) }
+    @Test fun repairKeyChanged() = rule.shot("addsite-repair-key-changed") { Screen(base.copy(repair = true, outcome = changed(old))) }
+    @Test fun keyUnreadable() = rule.shot("addsite-key-unreadable") { Screen(base.copy(publicKey = null, keyUnreadable = true)) }
+    @Test fun httpsLater() = rule.shot("addsite-https-later") { Screen(AddSiteState(https, RemoteAddress.parse(https))) }
+    @Test fun trustDialog() = rule.windowShot("addsite-trust", hasText("Trust this server?")) { Screen(base.copy(outcome = trustNeeded)) }
+
+    @Test fun connectIsDisabledWithoutSshAndWhileBusy() {
+        var state by mutableStateOf(AddSiteState())
+        rule.setContent { WpisnikTheme { Screen(state) } }
+        rule.target("Connect").assertIsNotEnabled()
+        rule.onNodeWithContentDescription("Back").assertDoesNotExist()
+        rule.runOnIdle { state = AddSiteState("invalid") }
+        rule.onNodeWithText("Paste the address you use with git clone").assertIsDisplayed()
+        rule.runOnIdle { state = AddSiteState(https, RemoteAddress.parse(https)) }
+        rule.target("Connect").assertIsNotEnabled()
+        rule.onNodeWithTag("public-key").assertDoesNotExist()
+        rule.runOnIdle { state = base }
+        rule.target("Connect").assertIsEnabled()
+        rule.runOnIdle { state = state.copy(busy = SetupStage.CONNECTING) }
+        rule.target("Connecting to git.example.org...").assertIsNotEnabled()
+    }
+
+    @Test fun keyCardControlsAreNamedLargeEnoughAndShareOnlyThePublicLine() {
+        val calls = mutableListOf<String>()
+        rule.setContent { WpisnikTheme { Screen(base, calls) } }
+        rule.onNodeWithText("This phone's public key").assertIsDisplayed()
+        rule.onNodeWithTag("public-key").assertIsDisplayed()
+        rule.target("Copy").assertTarget48().performClick()
+        rule.target("Share").assertTarget48().performClick()
+        assertEquals(listOf("copy:$key", "share:$key"), calls)
+        rule.target("Connect").assertTarget48()
+        rule.target("More options").assertTarget48().performClick()
+        rule.onNode(hasText("Use my own key") and hasClickAction()).assertIsNotEnabled()
+        rule.onNodeWithText("Coming in a later version").assertIsDisplayed()
+    }
+
+    private fun inDialog(label: String) = rule.onNode(hasText(label) and hasClickAction() and hasAnyAncestor(isDialog()))
+
+    @OptIn(ExperimentalComposeUiApi::class)
+    @Test fun trustDialogButtonsDoWhatTheySay() {
+        val calls = mutableListOf<String>()
+        rule.setContent { WpisnikTheme { Screen(base.copy(outcome = trustNeeded), calls) } }
+        rule.onNodeWithText(offer.fingerprint).assertIsDisplayed()
+        val exportsTags = SemanticsMatcher.expectValue(SemanticsPropertiesAndroid.TestTagsAsResourceId, true)
+        rule.onNode(hasTestTag("fingerprint") and hasAnyAncestor(exportsTags), useUnmergedTree = true).assertExists()
+        inDialog("Copy").assertTarget48().performClick()
+        inDialog("Trust").assertTarget48().performClick()
+        assertEquals(listOf("copy:${offer.fingerprint}", "trust:${offer.fingerprint}#1"), calls)
+    }
+
+    @Test fun trustDialogCancelCallsOnlyCancel() {
+        val calls = mutableListOf<String>()
+        var state by mutableStateOf(base.copy(outcome = trustNeeded))
+        rule.setContent {
+            WpisnikTheme {
+                Screen(state, calls, onCancelTrust = {
+                    calls += "cancel"
+                    state = base
+                })
+            }
+        }
+        inDialog("Cancel").assertTarget48().performClick()
+        rule.onNodeWithText("Trust this server?").assertDoesNotExist()
+        assertEquals(listOf("cancel"), calls)
+    }
+
+    @Test fun redirectedNamesAtMostTheHost() {
+        var state by mutableStateOf(base.copy(outcome = ConnectOutcome.Redirected("other.example.org")))
+        rule.setContent { WpisnikTheme { Screen(state) } }
+        rule.onNode(hasTestTag("outcome") and hasText("The server sent Wpisnik to another address (other.example.org).", substring = true))
+            .assertIsDisplayed()
+        rule.runOnIdle { state = base.copy(outcome = ConnectOutcome.Redirected(null)) }
+        rule.onNodeWithText("The server sent Wpisnik to another address. Wpisnik only connects", substring = true).assertIsDisplayed()
+    }
+
+    @Test fun repairModeOffersSettingsNotTrustAndHasBack() {
+        val calls = mutableListOf<String>()
+        rule.setContent { WpisnikTheme { Screen(base.copy(repair = true, outcome = changed(null)), calls) } }
+        rule.onNodeWithTag("address-field").assert(SemanticsMatcher.keyNotDefined(SemanticsActions.SetText))
+        rule.onNodeWithText("Before: could not be read").assertIsDisplayed()
+        rule.onNodeWithText("Trust the new key").assertDoesNotExist()
+        rule.target("Settings").assertTarget48().performClick()
+        rule.target("Back").assertTarget48().performClick()
+        assertEquals(listOf("settings", "back"), calls)
+    }
+
+    @Test fun unreadableKeyOffersReplacementInsteadOfExposingCopyOrShare() {
+        val calls = mutableListOf<String>()
+        rule.setContent { WpisnikTheme { Screen(base.copy(publicKey = null, keyUnreadable = true), calls) } }
+        rule.onNodeWithTag("public-key").assertDoesNotExist()
+        rule.target("Connect").assertIsNotEnabled()
+        rule.target("Copy").assertDoesNotExist()
+        rule.target("Share").assertDoesNotExist()
+        rule.target("Make a new key").assertTarget48().performClick()
+        assertEquals(listOf("newkey"), calls)
+    }
+
+    @Test fun failedKeyCreationOffersRetryWithConnectDisabled() {
+        val calls = mutableListOf<String>()
+        rule.setContent {
+            WpisnikTheme { Screen(base.copy(repair = true, publicKey = null, outcome = ConnectOutcome.Failed), calls) }
+        }
+        rule.target("Connect").assertIsNotEnabled()
+        rule.target("Make a new key").assertDoesNotExist()
+        rule.target("Try again").assertTarget48().performClick()
+        assertEquals(listOf("retrykey"), calls)
+    }
+
+    @Test fun firstSetupTrustsExactlyTheChangedKeyItDisplays() {
+        val calls = mutableListOf<String>()
+        rule.setContent { WpisnikTheme { Screen(base.copy(outcome = changed(old)), calls) } }
+        rule.onNodeWithText("Before: ${old.fingerprint}").assertIsDisplayed()
+        rule.onNodeWithText("Now: ${offer.fingerprint}").assertIsDisplayed()
+        rule.target("Trust the new key").assertTarget48().performClick()
+        assertEquals(listOf("trust:${offer.fingerprint}#2"), calls)
+    }
+
+    @Test fun gutterTapsCancelOnceAndThePanelConsumesTouches() {
+        var cancels = 0
+        rule.setContent {
+            WpisnikTheme { TrustDialog(trustNeeded.challenge, {}, { cancels++ }, { error("unexpected trust") }) }
+        }
+        val dialog = rule.onNode(isDialog())
+        rule.onNodeWithTag("fingerprint").performTouchInput { click(center) }
+        rule.runOnIdle { assertEquals(0, cancels) }
+        dialog.performTouchInput { click(Offset(10f, center.y)) }
+        rule.runOnIdle { assertEquals(1, cancels) }
+        dialog.performTouchInput { click(Offset(width - 10f, center.y)) }
+        rule.runOnIdle { assertEquals(2, cancels) }
+    }
+
+    @Test
+    @Config(qualifiers = "pl-w320dp-h560dp-xhdpi")
+    fun largePolishDialogKeepsWrappedDecisionsAtTheTrailingEdge() {
+        RuntimeEnvironment.setFontScale(2f)
+        val calls = mutableListOf<String>()
+        rule.setContent {
+            WpisnikTheme {
+                TrustDialog(trustNeeded.challenge, { calls += it }, { calls += "cancel" }, { calls += "trust" })
+            }
+        }
+        val copy = rule.target("Kopiuj")
+        val cancel = rule.target("Anuluj")
+        val trust = rule.target("Zaufaj")
+        for (action in listOf(copy, cancel, trust)) action.performScrollTo().assertTarget48().performClick()
+        rule.runOnIdle { assertEquals(listOf(offer.fingerprint, "cancel", "trust"), calls) }
+        val copyBounds = copy.fetchSemanticsNode().boundsInRoot
+        val cancelBounds = cancel.fetchSemanticsNode().boundsInRoot
+        val trustBounds = trust.fetchSemanticsNode().boundsInRoot
+        val dialog = rule.onNode(isDialog()).fetchSemanticsNode()
+        val contentRight = dialog.boundsInRoot.right - with(dialog.layoutInfo.density) { 44.dp.toPx() }
+        assertTrue("decision group must wrap below Copy: $copyBounds, $cancelBounds, $trustBounds", cancelBounds.top >= copyBounds.bottom - 1f)
+        assertTrue("Cancel must come before Trust", cancelBounds.right <= trustBounds.left + 1f || cancelBounds.bottom <= trustBounds.top + 1f)
+        assertEquals("Trust aligns to end of the content", contentRight, trustBounds.right, 1f)
+    }
+
+    @Test
+    @Config(qualifiers = "en-w320dp-h360dp-xhdpi")
+    fun formScrollsAtLargeTextSizeAndKeepsConnectReachable() {
+        rule.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 1.8f)) {
+                WpisnikTheme { Screen(base.copy(outcome = changed(old))) }
+            }
+        }
+        rule.target("Connect").assertTarget48().assertIsDisplayed()
+        rule.target("Share").performScrollTo().assertTarget48().assertIsDisplayed()
+    }
+}

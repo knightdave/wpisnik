@@ -1,0 +1,216 @@
+package pl.rycerz.wpisnik.ui.setup
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import pl.rycerz.wpisnik.core.git.Auth
+import pl.rycerz.wpisnik.core.git.RemoteAddress
+import pl.rycerz.wpisnik.data.ConnectOutcome
+import pl.rycerz.wpisnik.data.CredentialStore
+import pl.rycerz.wpisnik.data.CredentialsUnreadable
+import pl.rycerz.wpisnik.data.HostKeyStore
+import pl.rycerz.wpisnik.data.SetupStage
+import pl.rycerz.wpisnik.data.Site
+import pl.rycerz.wpisnik.data.SiteSetup
+import java.io.IOException
+
+data class AddSiteState(
+    val address: String = "",
+    val parsed: RemoteAddress? = null,
+    val repair: Boolean = false,
+    val publicKey: String? = null,
+    val keyUnreadable: Boolean = false,
+    val busy: SetupStage? = null,
+    val outcome: ConnectOutcome? = null,
+) {
+    val canRetryKey: Boolean get() = parsed?.kind == RemoteAddress.Kind.SSH &&
+        publicKey == null && !keyUnreadable && outcome == ConnectOutcome.Failed
+
+    // The edit buffer may contain a pasted password or token which the parser refused.
+    override fun toString(): String = "AddSiteState(address=<${address.length} chars>, " +
+        "kind=${parsed?.kind}, repair=$repair, hasPublicKey=${publicKey != null}, " +
+        "keyUnreadable=$keyUnreadable, busy=$busy, outcome=${outcome?.javaClass?.simpleName})"
+}
+
+/** All event methods and state transitions run on Main. The credential store and transport run on [io]. */
+class AddSiteViewModel(
+    private val credentials: CredentialStore,
+    private val hostKeys: HostKeyStore,
+    private val setup: () -> SiteSetup,
+    private val onReady: (ConnectOutcome.Ready) -> Unit,
+    private val repairSite: Site? = null,
+    private val repaired: suspend (ready: ConnectOutcome.Ready, base: String) -> Boolean = { _, _ -> false },
+    private val io: CoroutineDispatcher = Dispatchers.IO,
+) : ViewModel() {
+    private val _state = MutableStateFlow(
+        AddSiteState(
+            address = repairSite?.address.orEmpty(),
+            parsed = repairSite?.let { RemoteAddress.parse(it.address) },
+            repair = repairSite != null,
+        ),
+    )
+    val state: StateFlow<AddSiteState> = _state.asStateFlow()
+
+    private var request = 0L
+    private var attempt: Job? = null
+    private var keyOperation: Job? = null
+
+    init {
+        if (_state.value.parsed?.kind == RemoteAddress.Kind.SSH) loadKey()
+    }
+
+    fun onAddress(text: String) {
+        val current = _state.value
+        if (current.repair || text == current.address) return
+        val parsed = RemoteAddress.parse(text)
+        val ssh = parsed?.kind == RemoteAddress.Kind.SSH
+        request++
+        attempt?.cancel()
+        _state.value = current.copy(
+            address = text,
+            parsed = parsed,
+            publicKey = current.publicKey.takeIf { ssh },
+            keyUnreadable = ssh && current.keyUnreadable,
+            busy = null,
+            outcome = null,
+        )
+        if (ssh && current.publicKey == null && !current.keyUnreadable) loadKey()
+    }
+
+    fun newKey() {
+        if (_state.value.keyUnreadable) loadKey(replace = true)
+    }
+
+    fun retryKey() {
+        if (_state.value.canRetryKey) loadKey()
+    }
+
+    private fun loadKey(replace: Boolean = false) {
+        if (keyOperation?.isActive == true) return
+        keyOperation = viewModelScope.launch {
+            val result = withContext(io) {
+                try {
+                    val key = if (replace) credentials.newSshKey() else credentials.ensureSshKey()
+                    KeyLoad.Available(key.publicLine).also { key.privateKey.fill(0) }
+                } catch (_: CredentialsUnreadable) {
+                    KeyLoad.Unreadable
+                } catch (_: IOException) {
+                    KeyLoad.Failed
+                }
+            }
+            val current = _state.value
+            if (current.parsed?.kind != RemoteAddress.Kind.SSH) return@launch
+            _state.value = when (result) {
+                is KeyLoad.Available -> current.copy(publicKey = result.line, keyUnreadable = false, outcome = null)
+                KeyLoad.Unreadable -> current.copy(publicKey = null, keyUnreadable = true, outcome = null)
+                KeyLoad.Failed -> current.copy(publicKey = null, outcome = ConnectOutcome.Failed)
+            }
+        }
+    }
+
+    fun connect() = startAttempt()
+
+    fun trust(shown: HostKeyStore.Challenge) {
+        val current = _state.value
+        if (current.repair && shown.previous != HostKeyStore.Verdict.Unknown) return
+        val offered = when (val outcome = current.outcome) {
+            is ConnectOutcome.TrustNeeded -> outcome.challenge
+            is ConnectOutcome.KeyChanged -> outcome.challenge
+            else -> null
+        }
+        // Do not approve a callback from a dismissed dialog or a different address. The store
+        // separately checks whether the still-displayed sighting is current at the time of pinning.
+        if (offered == shown) startAttempt(shown)
+    }
+
+    fun dismissTrust() {
+        val current = _state.value
+        if (current.outcome is ConnectOutcome.TrustNeeded) _state.value = current.copy(outcome = null)
+    }
+
+    private fun startAttempt(shown: HostKeyStore.Challenge? = null) {
+        val current = _state.value
+        val address = current.parsed ?: return
+        val line = current.publicKey ?: return
+        if (address.kind != RemoteAddress.Kind.SSH || current.busy != null) return
+        if (shown != null && (shown.offered.host != address.host || shown.offered.port != address.port)) return
+
+        val id = ++request
+        _state.value = current.copy(busy = SetupStage.CONNECTING, outcome = null)
+        attempt = viewModelScope.launch {
+            val attemptScope = this
+            val result = withContext(io) {
+                if (shown != null && hostKeys.pin(shown) == HostKeyStore.PinResult.WRITE_FAILED) {
+                    return@withContext Attempt.Answer(ConnectOutcome.Failed)
+                }
+                // SiteSetup isolates each attempt in its own generation. A previous host may
+                // still be unwinding when the next address starts its connection.
+                ensureActive()
+                connectWithShownKey(address, line) { stage ->
+                    attemptScope.launch {
+                        val latest = _state.value
+                        if (id == request && latest.busy == SetupStage.CONNECTING && stage == SetupStage.READING) {
+                            _state.value = latest.copy(busy = SetupStage.READING)
+                        }
+                    }
+                }
+            }
+            ensureActive()
+            if (id != request) return@launch
+            val latest = _state.value.copy(busy = null)
+            when (result) {
+                Attempt.KeyUnreadable -> _state.value = latest.copy(publicKey = null, keyUnreadable = true)
+                is Attempt.DifferentClientKey -> _state.value = latest.copy(publicKey = result.line)
+                is Attempt.Answer -> {
+                    val answer = result.outcome
+                    if (answer is ConnectOutcome.Ready) {
+                        if (repairSite == null) {
+                            _state.value = latest
+                            onReady(answer)
+                        } else {
+                            val saved = repaired(answer, repairSite.generation)
+                            ensureActive()
+                            _state.value = if (saved) latest else latest.copy(outcome = ConnectOutcome.Failed)
+                        }
+                    } else {
+                        _state.value = latest.copy(outcome = answer)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun connectWithShownKey(address: RemoteAddress, line: String, stage: (SetupStage) -> Unit): Attempt {
+        val read = credentials.sshKey() as? CredentialStore.KeyRead.Present ?: return Attempt.KeyUnreadable
+        val key = read.key
+        return try {
+            // Do not authenticate with a silently replaced identity. Show it and wait for Connect.
+            if (key.publicLine != line) Attempt.DifferentClientKey(key.publicLine)
+            else Attempt.Answer(setup().connect(address, Auth.SshKey(key.privateKey), repairSite?.branch, stage))
+        } catch (_: IOException) {
+            Attempt.Answer(ConnectOutcome.Failed)
+        } finally {
+            key.privateKey.fill(0)
+        }
+    }
+
+    private sealed interface KeyLoad {
+        data class Available(val line: String) : KeyLoad
+        data object Unreadable : KeyLoad
+        data object Failed : KeyLoad
+    }
+
+    private sealed interface Attempt {
+        data class Answer(val outcome: ConnectOutcome) : Attempt
+        data class DifferentClientKey(val line: String) : Attempt
+        data object KeyUnreadable : Attempt
+    }
+}

@@ -1,0 +1,394 @@
+package pl.rycerz.wpisnik.ui.setup
+
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.rules.Timeout
+import pl.rycerz.wpisnik.core.git.Auth
+import pl.rycerz.wpisnik.core.git.GitError
+import pl.rycerz.wpisnik.core.git.GitTestServer
+import pl.rycerz.wpisnik.core.git.HostKeyOffer
+import pl.rycerz.wpisnik.core.git.RemoteAddress
+import pl.rycerz.wpisnik.core.git.SiteRepoBuilder
+import pl.rycerz.wpisnik.data.ConnectOutcome
+import pl.rycerz.wpisnik.data.CredentialStore
+import pl.rycerz.wpisnik.data.HostKeyStore
+import pl.rycerz.wpisnik.data.SetupStage
+import pl.rycerz.wpisnik.data.Site
+import pl.rycerz.wpisnik.data.SiteSetup
+import pl.rycerz.wpisnik.data.SiteStore
+import pl.rycerz.wpisnik.data.trustForTest
+import pl.rycerz.wpisnik.workedExample
+import java.io.File
+import javax.crypto.KeyGenerator
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class AddSiteViewModelTest {
+    @get:Rule val tmp = TemporaryFolder()
+    @get:Rule val timeout: Timeout = Timeout.seconds(180)
+    private val aes = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+    private val address = "git@git.example.org:ola/blog.git"
+    private val offer = HostKeyOffer("git.example.org", 22, "ssh-ed25519", "SHA256:" + "A".repeat(43))
+    private val unknown = HostKeyStore.Verdict.Unknown
+    private val sites by lazy { SiteStore(File(tmp.root, "site")) }
+
+    @Before fun main() = Dispatchers.setMain(UnconfinedTestDispatcher())
+    @After fun resetMain() = Dispatchers.resetMain()
+
+    private fun keys() = HostKeyStore(File(tmp.root, "host-keys.json"))
+    private fun newCredentials(name: String = "credentials") = CredentialStore(tmp.newFolder(name)) { aes }
+
+    private fun refusing(keys: HostKeyStore, offer: HostKeyOffer) = SiteSetup(sites, keys) { _, _, trust ->
+        trust.accept(offer)
+        throw GitError.HostKeyRejected(offer)
+    }
+
+    private fun TestScope.vm(
+        keys: HostKeyStore,
+        setup: () -> SiteSetup,
+        credentials: CredentialStore = newCredentials(),
+        onReady: (ConnectOutcome.Ready) -> Unit = { error("unexpected Ready") },
+        site: Site? = null,
+        repaired: suspend (ConnectOutcome.Ready, String) -> Boolean = { _, _ -> error("unexpected repair") },
+        io: CoroutineDispatcher = UnconfinedTestDispatcher(testScheduler),
+    ) = AddSiteViewModel(credentials, keys, setup, onReady, site, repaired, io)
+
+    private fun adopt(result: ConnectOutcome.Ready, base: String) = sites.update {
+        if (it.generation != base) null else it.copy(generation = result.generation, resolvedBranch = result.branch)
+    }
+
+    @Test fun sshAddressShowsTheKeyAndTwoStepTrustReachesReady() = runTest {
+        GitTestServer(tmp.newFolder("srv")).use { server ->
+            SiteRepoBuilder.build(server.root, "site")
+            val credentials = newCredentials()
+            val keys = keys()
+            var ready: ConnectOutcome.Ready? = null
+            val model = vm(keys, { SiteSetup(sites, keys) }, credentials, onReady = { ready = it })
+            model.onAddress("not an address")
+            assertNull(model.state.value.parsed)
+            model.onAddress("https://ola:SENTINEL-pw@git.example.org/x.git")
+            assertNull(model.state.value.parsed)
+            assertFalse(model.state.value.toString().contains("SENTINEL"))
+
+            model.onAddress(server.sshUrl("site"))
+            advanceUntilIdle()
+            val publicKey = model.state.value.publicKey!!
+            assertEquals((credentials.sshKey() as CredentialStore.KeyRead.Present).key.publicLine, publicKey)
+            assertFalse(model.state.value.toString().contains("OPENSSH"))
+            model.connect()
+            advanceUntilIdle()
+            val shown = (model.state.value.outcome as ConnectOutcome.TrustNeeded).challenge
+            assertEquals(server.hostKeyFingerprint, shown.offered.fingerprint)
+            model.trust(shown)
+            advanceUntilIdle()
+            assertEquals(HostKeyStore.Verdict.Trusted, keys.verdict(shown.offered))
+            assertEquals(ConnectOutcome.KeyNotOnServer, model.state.value.outcome)
+
+            server.authorize(publicKey)
+            model.connect()
+            advanceUntilIdle()
+            assertEquals("astro", ready!!.profile.generator)
+            assertNull(model.state.value.busy)
+        }
+    }
+
+    @Test fun cancelledOrStaleTrustPinsNothingAcrossRestart() = runTest {
+        val keys = keys()
+        val model = vm(keys, { refusing(keys, offer) })
+        model.onAddress(address)
+        advanceUntilIdle()
+        model.connect()
+        advanceUntilIdle()
+        val first = (model.state.value.outcome as ConnectOutcome.TrustNeeded).challenge
+        assertEquals(offer, first.offered)
+        model.dismissTrust()
+        model.trust(first) // A callback from a dismissed dialog cannot authorize a pin.
+        advanceUntilIdle()
+        assertNull(model.state.value.outcome)
+        assertEquals(unknown, keys().verdict(offer))
+
+        model.connect()
+        advanceUntilIdle()
+        val shown = (model.state.value.outcome as ConnectOutcome.TrustNeeded).challenge
+        val other = offer.copy(fingerprint = "SHA256:" + "B".repeat(43))
+        keys.trustForTest(other) // A different observation supersedes the dialog still on screen.
+        model.trust(shown)
+        advanceUntilIdle()
+        assertEquals(HostKeyStore.Verdict.Changed(other), keys().verdict(offer))
+        val now = model.state.value.outcome as ConnectOutcome.KeyChanged
+        assertEquals(other, now.pinned)
+        assertEquals(offer, now.offered)
+        model.trust(first)
+        advanceUntilIdle()
+        assertEquals(HostKeyStore.Verdict.Changed(other), keys().verdict(offer))
+        assertEquals(now, model.state.value.outcome)
+    }
+
+    @Test fun firstSetupCanExplicitlyReplaceTheShownChangedKey() = runTest {
+        val keys = keys()
+        keys.trustForTest(offer.copy(fingerprint = "SHA256:" + "B".repeat(43)))
+        var connects = 0
+        val model = vm(keys, {
+            connects++
+            SiteSetup(sites, keys) { _, _, trust ->
+                if (!trust.accept(offer)) throw GitError.HostKeyRejected(offer)
+                throw GitError.AuthRefused(null)
+            }
+        })
+        model.onAddress(address)
+        advanceUntilIdle()
+        model.connect()
+        advanceUntilIdle()
+        val change = model.state.value.outcome as ConnectOutcome.KeyChanged
+        model.trust(change.challenge)
+        advanceUntilIdle()
+        assertEquals(HostKeyStore.Verdict.Trusted, keys().verdict(offer))
+        assertEquals(ConnectOutcome.KeyNotOnServer, model.state.value.outcome)
+        assertEquals(2, connects)
+    }
+
+    @Test fun aFailedTrustWriteIsFailedAndDoesNotConnect() = runTest {
+        val keys = keys()
+        var connects = 0
+        val model = vm(keys, { connects++; refusing(keys, offer) })
+        model.onAddress(address)
+        advanceUntilIdle()
+        model.connect()
+        advanceUntilIdle()
+        val shown = (model.state.value.outcome as ConnectOutcome.TrustNeeded).challenge
+        tmp.newFolder("host-keys.json.tmp").resolve("blocker").writeText("occupied")
+        model.trust(shown)
+        advanceUntilIdle()
+        assertEquals(ConnectOutcome.Failed, model.state.value.outcome)
+        assertEquals(1, connects)
+        assertEquals(unknown, keys().verdict(offer))
+    }
+
+    @Test fun readyFromAnAddressChangeOrClearedOwnerIsDropped() = runTest {
+        val keys = keys()
+        val io = StandardTestDispatcher(testScheduler)
+        val ready = ConnectOutcome.Ready(RemoteAddress.parse(address)!!, "main", workedExample, emptyMap(), emptyList(), sites.newGeneration().name)
+        val setup = {
+            object : SiteSetup(sites, keys) {
+                override fun connect(address: RemoteAddress, auth: Auth, branch: String?, stage: (SetupStage) -> Unit) = ready
+            }
+        }
+        var adopted = 0
+        val model = vm(keys, setup, onReady = { adopted++ }, io = io)
+        model.onAddress(address)
+        advanceUntilIdle()
+        model.connect()
+        model.onAddress("git@git.example.org:ola/other.git")
+        advanceUntilIdle()
+        assertEquals(0, adopted)
+        assertNull(model.state.value.busy)
+        assertNull(model.state.value.outcome)
+
+        val storage = ViewModelStore()
+        val gone = ViewModelProvider(storage, viewModelFactory {
+            initializer { vm(keys, setup, newCredentials("gone"), onReady = { adopted++ }, io = io) }
+        })[AddSiteViewModel::class.java]
+        gone.onAddress(address)
+        advanceUntilIdle()
+        gone.connect()
+        storage.clear()
+        advanceUntilIdle()
+        assertEquals(0, adopted)
+        assertTrue(sites.generationDir(Site(address, null, workedExample, generation = ready.generation)).isDirectory)
+    }
+
+    @Test fun newerConnectWinsWhenTheOldTransportAlreadyStarted() = runTest {
+        val keys = keys()
+        val io = StandardTestDispatcher(testScheduler)
+        val first = RemoteAddress.parse(address)!!
+        val second = RemoteAddress.parse("git@git.example.org:ola/other.git")!!
+        fun ready(remote: RemoteAddress) =
+            ConnectOutcome.Ready(remote, "main", workedExample, emptyMap(), emptyList(), sites.newGeneration().name)
+        val late = ready(first)
+        val newest = ready(second)
+        val adopted = mutableListOf<ConnectOutcome.Ready>()
+        lateinit var model: AddSiteViewModel
+        model = vm(keys, {
+            object : SiteSetup(sites, keys) {
+                override fun connect(address: RemoteAddress, auth: Auth, branch: String?, stage: (SetupStage) -> Unit): ConnectOutcome {
+                    if (address != first) return newest
+                    // Both test dispatchers run on this thread. Advance the UI while the old call is still on the stack.
+                    model.onAddress(second.url)
+                    model.connect()
+                    stage(SetupStage.READING)
+                    return late
+                }
+            }
+        }, onReady = { adopted += it }, io = io)
+        model.onAddress(first.url)
+        advanceUntilIdle()
+        model.connect()
+        advanceUntilIdle()
+        assertEquals(listOf(newest), adopted)
+        assertEquals(second, model.state.value.parsed)
+        assertNull(model.state.value.busy)
+        assertNull(model.state.value.outcome)
+    }
+
+    @Test fun repairModeRecoversAMissingPinAndNeverTrustsAChangedKey() = runTest {
+        GitTestServer(tmp.newFolder("srv")).use { server ->
+            SiteRepoBuilder.build(server.root, "site")
+            val credentials = newCredentials()
+            val keys = keys()
+            val site = Site(server.sshUrl("site"), "main", workedExample)
+            assertTrue(sites.save(site))
+            val model = vm(keys, { SiteSetup(sites, keys) }, credentials, site = site, repaired = ::adopt)
+            advanceUntilIdle()
+            assertTrue(model.state.value.repair)
+            model.onAddress(address)
+            assertEquals(site.address, model.state.value.address)
+
+            model.connect()
+            advanceUntilIdle()
+            val shown = (model.state.value.outcome as ConnectOutcome.TrustNeeded).challenge
+            model.trust(shown)
+            advanceUntilIdle()
+            assertEquals(HostKeyStore.Verdict.Trusted, keys.verdict(shown.offered))
+            assertEquals(ConnectOutcome.KeyNotOnServer, model.state.value.outcome)
+            server.authorize(model.state.value.publicKey!!)
+            model.connect()
+            advanceUntilIdle()
+            val stored = sites.load()!!
+            assertEquals("main", stored.branch)
+            assertEquals("main", stored.resolvedBranch)
+            assertTrue(File(sites.generationDir(stored), "repo").isDirectory)
+
+            val changed = shown.offered.copy(fingerprint = "SHA256:" + "B".repeat(43))
+            val next = vm(keys, { refusing(keys, changed) }, credentials, site = stored)
+            advanceUntilIdle()
+            next.connect()
+            advanceUntilIdle()
+            val change = next.state.value.outcome as ConnectOutcome.KeyChanged
+            assertEquals(shown.offered, change.pinned)
+            assertEquals(changed, change.offered)
+            next.trust(change.challenge)
+            advanceUntilIdle()
+            assertEquals(HostKeyStore.Verdict.Changed(shown.offered), keys.verdict(changed))
+            assertEquals(change, next.state.value.outcome)
+        }
+    }
+
+    @Test fun failedOrStaleRepairAdoptionShowsFailedAndKeepsTheSite() = runTest {
+        val keys = keys()
+        val io = StandardTestDispatcher(testScheduler)
+        val site = Site(address, "requested", workedExample, generation = sites.newGeneration().name)
+        assertTrue(sites.save(site))
+        val ready = ConnectOutcome.Ready(RemoteAddress.parse(address)!!, "resolved", workedExample, emptyMap(), emptyList(), sites.newGeneration().name)
+        val setup = {
+            object : SiteSetup(sites, keys) {
+                override fun connect(address: RemoteAddress, auth: Auth, branch: String?, stage: (SetupStage) -> Unit): ConnectOutcome {
+                    assertEquals(site.branch, branch)
+                    return ready
+                }
+            }
+        }
+        val model = vm(keys, setup, site = site, repaired = { _, _ -> false }, io = io)
+        advanceUntilIdle()
+        model.connect()
+        advanceUntilIdle()
+        assertEquals(ConnectOutcome.Failed, model.state.value.outcome)
+        assertEquals(site, sites.load())
+
+        val next = vm(keys, setup, newCredentials("next"), site = site, repaired = ::adopt, io = io)
+        advanceUntilIdle()
+        next.connect()
+        val winner = sites.newGeneration()
+        assertTrue(File(winner, "repo").mkdirs())
+        assertTrue(sites.update { it.copy(generation = winner.name) })
+        advanceUntilIdle()
+        assertEquals(ConnectOutcome.Failed, next.state.value.outcome)
+        assertEquals(winner.name, sites.load()!!.generation)
+        assertTrue(File(winner, "repo").isDirectory)
+    }
+
+    @Test fun unreadableKeyIsReplacedOnlyByTheButton() = runTest {
+        val credentials = newCredentials()
+        credentials.ensureSshKey()
+        val file = File(tmp.root, "credentials/ssh-key.enc")
+        val badBytes = ByteArray(5)
+        file.writeBytes(badBytes)
+        val model = vm(keys(), { error("must not connect") }, credentials)
+        model.onAddress(address)
+        advanceUntilIdle()
+        assertTrue(model.state.value.keyUnreadable)
+        assertNull(model.state.value.publicKey)
+        model.connect()
+        advanceUntilIdle()
+        assertArrayEquals(badBytes, file.readBytes())
+
+        val blockedStage = file.resolveSibling("ssh-key.enc.tmp")
+        assertTrue(blockedStage.mkdir())
+        blockedStage.resolve("blocker").writeText("occupied")
+        model.newKey()
+        advanceUntilIdle()
+        assertEquals(ConnectOutcome.Failed, model.state.value.outcome)
+        assertTrue(model.state.value.keyUnreadable)
+        assertArrayEquals(badBytes, file.readBytes())
+        assertTrue(blockedStage.deleteRecursively())
+
+        model.newKey()
+        advanceUntilIdle()
+        assertFalse(model.state.value.keyUnreadable)
+        assertNotNull(model.state.value.publicKey)
+    }
+
+    @Test fun repairCanRetryInitialKeyCreationWithoutReplacingAnExistingIdentity() = runTest {
+        val credentials = newCredentials()
+        val occupied = File(tmp.root, "credentials/ssh-key.enc.tmp")
+        assertTrue(occupied.mkdir())
+        val blocker = occupied.resolve("blocker").apply { writeText("busy") }
+        val model = vm(keys(), { error("must not connect before the key is shown") }, credentials,
+            site = Site(address, null, workedExample))
+        advanceUntilIdle()
+        assertTrue(model.state.value.canRetryKey)
+        assertTrue(blocker.delete())
+        assertTrue(occupied.delete())
+        // Another caller's successful creation must survive this retry.
+        val existing = credentials.ensureSshKey().let { key ->
+            key.privateKey.fill(0)
+            key.publicLine
+        }
+        model.retryKey()
+        advanceUntilIdle()
+        assertEquals(existing, model.state.value.publicKey)
+        assertNull(model.state.value.outcome)
+        assertFalse(model.state.value.canRetryKey)
+    }
+
+    @Test fun httpsAddressNeverConnects() = runTest {
+        val model = vm(keys(), { error("must not connect") })
+        model.onAddress("https://git.example.org/ola/blog.git")
+        model.connect()
+        advanceUntilIdle()
+        assertNull(model.state.value.publicKey)
+        assertNull(model.state.value.busy)
+        assertFalse(File(tmp.root, "credentials/ssh-key.enc").exists())
+    }
+}
