@@ -26,10 +26,11 @@ object PostRules {
     data class Hashtags(val body: String, val tags: List<String>)
 
     private const val ELLIPSIS = "..."
+    private const val MAX_TAG_LENGTH = 64
     private val markdown = Parser.builder().build()
     private val markdownWithLines = Parser.builder().includeSourceSpans(IncludeSourceSpans.BLOCKS).build()
     private val whitespace = Regex("[\\s\\p{Z}]+")
-    private val sentenceEnd = Regex("(?<![.!?\u2026])[.!?\u2026]++(?= |$)")
+    private val sentenceEnd = Regex("(?<![.!?\u2026])[.!?\u2026]++(?= |\\z)")
     // Same language as #[\p{L}\p{M}\p{Nd}_]*\p{L}[\p{L}\p{M}\p{Nd}_]*, written so that matching stays linear.
     private val hashtag = Regex("#[\\p{M}\\p{Nd}_]*+\\p{L}[\\p{L}\\p{M}\\p{Nd}_]*+")
     private val combiningMarks = Regex("\\p{M}+")
@@ -37,7 +38,7 @@ object PostRules {
 
     fun autoTitle(body: String, limit: Int): String {
         require(limit >= 4) { "title limit must be at least 4, got $limit" }
-        val block = proseBlocks(body).map(::collapse).firstOrNull { it.isNotEmpty() } ?: return ""
+        val block = firstProseBlock(body) ?: return ""
         val end = sentenceEnd.find(block)?.range?.last?.plus(1) ?: block.length
         var sentence = block.substring(0, end)
         if (sentence.endsWith('.') && !sentence.endsWith("..")) sentence = sentence.dropLast(1)
@@ -51,17 +52,15 @@ object PostRules {
 
     fun splitHashtags(body: String): Hashtags {
         val unchanged = Hashtags(body, emptyList())
+        // The tag block is the document's last top-level block, and Markdown decides that it is a paragraph.
+        val paragraph = markdownWithLines.parse(body).lastChild as? Paragraph ?: return unchanged
         val lines = lines(body)
-        var last = lines.lastIndex
-        while (last >= 0 && lines[last].blank) last--
-        if (last < 0) return unchanged
-        var first = last
-        while (first > 0 && !lines[first - 1].blank) first--
-        val block = lines.subList(first, last + 1)
-        if (block.any { it.text.startsWith('\t') || it.text.startsWith("    ") }) return unchanged
-        val tokens = block.flatMap { line -> line.text.split(whitespace).filter { it.isNotEmpty() } }
-        if (tokens.isEmpty() || !tokens.all { hashtag.matches(it) }) return unchanged
-        if (!isFinalParagraph(body, first..last)) return unchanged
+        val first = paragraph.sourceSpans.firstOrNull()?.lineIndex ?: return unchanged
+        val last = paragraph.sourceSpans.last().lineIndex
+        if (first < 0 || last > lines.lastIndex) return unchanged
+        if (first > 0 && !lines[first - 1].blank) return unchanged   // a paragraph right under a heading is not set apart
+        val tokens = (first..last).flatMap { line -> lines[line].text.split(whitespace).filter { it.isNotEmpty() } }
+        if (tokens.isEmpty() || !tokens.all { it.length <= MAX_TAG_LENGTH + 1 && hashtag.matches(it) }) return unchanged
         val tags = tokens.map { Normalizer.normalize(it.substring(1), Normalizer.Form.NFC).lowercase(Locale.ROOT) }.distinct()
         var kept = first - 1
         while (kept >= 0 && lines[kept].blank) kept--
@@ -89,20 +88,40 @@ object PostRules {
         return shortened.ifEmpty { "post" }
     }
 
-    /** Whether [lines] are exactly the source lines of a top-level Paragraph that is the document's last block. */
-    private fun isFinalParagraph(body: String, lines: IntRange): Boolean {
-        val paragraph = markdownWithLines.parse(body).lastChild as? Paragraph ?: return false
-        return paragraph.sourceSpans.map { it.lineIndex } == lines.toList()
-    }
-
     private fun collapse(text: String): String = whitespace.replace(text, " ").trim(' ')
 
     /** Longest prefix of at most [target] UTF-16 units ending on a grapheme boundary, without trailing whitespace, plus "...". */
     private fun cut(text: String, target: Int): String {
         val characters = BreakIterator.getCharacterInstance(Locale.ROOT)
         characters.setText(text)
-        val end = if (characters.isBoundary(target)) target else characters.preceding(target)
-        return text.substring(0, end).trimEnd(' ') + ELLIPSIS
+        var end = if (characters.isBoundary(target)) target else characters.preceding(target)
+        while (true) {
+            var trimmed = end
+            while (trimmed > 0 && text[trimmed - 1] == ' ') trimmed--
+            if (trimmed == end || characters.isBoundary(trimmed)) {
+                end = trimmed
+                break
+            }
+            end = characters.preceding(trimmed)   // the space was part of a cluster: the whole cluster goes
+        }
+        return text.substring(0, end) + ELLIPSIS
+    }
+
+    /** The first Paragraph or Heading with text, collapsed; later blocks are not rendered. */
+    private fun firstProseBlock(body: String): String? {
+        var found: String? = null
+        walk(markdown.parse(body)) { node ->
+            when {
+                found != null -> false
+                node is Paragraph || node is Heading -> {
+                    found = collapse(plainText(node)).ifEmpty { null }
+                    false
+                }
+                node is FencedCodeBlock || node is IndentedCodeBlock || node is HtmlBlock || node is ThematicBreak -> false
+                else -> true
+            }
+        }
+        return found
     }
 
     /** Plain text of every Paragraph and Heading in document order, block quotes and list items included. */
@@ -151,7 +170,8 @@ object PostRules {
     }
 
     private class Line(val text: String, val next: Int) {
-        val blank: Boolean get() = text.isEmpty() || whitespace.matches(text)
+        /** Blank as Markdown defines it: nothing but spaces and tabs. A line of other whitespace is content. */
+        val blank: Boolean get() = text.all { it == ' ' || it == '\t' }
     }
 
     /** Lines without their terminators (\r\n, \n or \r); [Line.next] is the offset after the terminator. */

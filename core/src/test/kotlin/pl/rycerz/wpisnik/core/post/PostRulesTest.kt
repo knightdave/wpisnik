@@ -178,6 +178,43 @@ class PostRulesTest {
         assertUnchanged("Text.\n\n- #van\n")
     }
 
+    @Test fun hashtagLineInsideAnHtmlCommentStaysText() {
+        assertUnchanged("Text.\n\n<!--\n\n#van\n")
+    }
+
+    @Test fun paragraphOfOnlyANonBreakingSpaceBeforeTheTagsIsKept() {
+        // A line holding only U+00A0 is not blank in Markdown: it is a paragraph of the body.
+        assertSplit("Text.\n\n\u00A0\n\n#van", "Text.\n\n\u00A0\n", listOf("van"))
+    }
+
+    @Test fun tagParagraphMayHoldALineOfOnlyANonBreakingSpace() {
+        assertSplit("#a\n\u00A0\n#b", "", listOf("a", "b"))
+    }
+
+    @Test fun indentedContinuationLinesBelongToTheTagParagraph() {
+        assertSplit("Text.\n\n#a\n    #b\n", "Text.\n", listOf("a", "b"))
+        assertSplit("Text.\n\n#a\n\t#b\n", "Text.\n", listOf("a", "b"))
+    }
+
+    @Test fun tagsDirectlyUnderAHeadingStayText() {
+        assertUnchanged("# Morning\n#van\n")
+    }
+
+    @Test fun tagOverTheLengthBoundIsText() {
+        assertSplit("Text.\n\n#${"a".repeat(64)}\n", "Text.\n", listOf("a".repeat(64)))
+        assertUnchanged("Text.\n\n#${"a".repeat(65)}\n")
+    }
+
+    @Test fun titleKeepsANextLineCharacterAfterAnEndMark() {
+        // U+0085 is neither whitespace for rule 3 nor the end of the text, so "!" does not end a sentence here.
+        assertEquals("Hi!\u0085", title("Hi!\u0085"))
+    }
+
+    @Test fun cutNeverLeavesHalfAClusterWhenItDropsASpace() {
+        // U+0600 joins the character after it into one cluster, here the space the cut would otherwise trim alone.
+        assertEquals("A...", title("A\u0600 bcdef", 6))
+    }
+
     @Test fun rulesNeverThrow() {
         for (text in listOf("a\uD800 b. #c", "\uDC00", "")) {
             PostRules.autoTitle(text, PostRules.DEFAULT_TITLE_LIMIT)
