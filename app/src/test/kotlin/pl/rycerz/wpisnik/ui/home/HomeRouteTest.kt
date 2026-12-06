@@ -314,6 +314,32 @@ class HomeRouteTest {
         }
     }
 
+    @Test fun reopeningSearchAfterBackAndImmediateRecreationStartsEmpty() {
+        val files = mapOf("src/content/post/a.md" to "---\ntitle: Ferry day\n---\n\nBoat.\n")
+        app.publisherFactory = { FakeSite(files, { true }, offer) }
+        assertTrue(app.container.siteStore.save(Site(address, null, workedExample)))
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitFor(hasText("Ferry day"))
+            rule.target("Search").performClick()
+            val field = rule.onNodeWithTag("home-query")
+            field.assertExists()
+            lateinit var previous: MainActivity
+            scenario.onActivity { activity ->
+                previous = activity
+                val input = checkNotNull(activity.window.decorView.findFocus()?.onCreateInputConnection(EditorInfo()))
+                assertTrue(input.commitText("x", 1))
+                activity.onBackPressedDispatcher.onBackPressed()
+                activity.recreate()
+            }
+            waitFor(hasText("Ferry day"))
+            scenario.onActivity { assertNotSame(previous, it) }
+            field.assertDoesNotExist()
+            rule.target("Search").performClick()
+            assertEquals("", field.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+            rule.onNodeWithText("Ferry day").assertExists()
+        }
+    }
+
     @Test fun typingAfterRecreationContinuesTheRestoredQuery() {
         val c = app.container
         val files = mapOf(

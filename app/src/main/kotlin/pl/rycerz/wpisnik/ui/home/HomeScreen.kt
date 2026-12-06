@@ -183,7 +183,7 @@ private fun HomeBar(
     TopAppBar(
         title = {
             if (state.searching) {
-                HomeQueryField(state.query, onQuery)
+                HomeQueryField(state.query, state.searchSessionId, onQuery)
             } else {
                 Text(state.siteName, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
@@ -219,17 +219,20 @@ private fun HomeBar(
 }
 
 @Composable
-private fun HomeQueryField(query: String, onQuery: (String) -> Unit) {
+private fun HomeQueryField(query: String, sessionId: String, onQuery: (String) -> Unit) {
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val label = stringResource(R.string.home_search_posts)
-    var previousQuery by remember { mutableStateOf(query) }
-    var lastReported by remember { mutableStateOf(query) }
+    var previousQuery by remember(sessionId) { mutableStateOf(query) }
+    var lastReported by remember(sessionId) { mutableStateOf(query) }
     // Rotation can save the screen between an IME commit and its next frame.
-    // Restore that pending text only if the owner still holds the query it was editing.
-    val editor = rememberSaveable(saver = listSaver<TextFieldState, String>(
-        save = { listOf(lastReported, it.text.toString()) },
-        restore = { (reported, pending) -> TextFieldState(if (query == reported) pending else query) },
+    // Both the open search and its model query must still match the edit.
+    val editor = rememberSaveable(sessionId, saver = listSaver<TextFieldState, String>(
+        save = { listOf(sessionId, lastReported, it.text.toString()) },
+        restore = { saved ->
+            val matches = saved.size == 3 && saved[0] == sessionId && saved[1] == query
+            TextFieldState(if (matches) saved[2] else query)
+        },
     )) { TextFieldState(query) }
     val text = editor.text.toString()
     SideEffect {
