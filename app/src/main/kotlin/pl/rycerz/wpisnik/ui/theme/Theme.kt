@@ -26,5 +26,6 @@ fun wpisnikColors(dark: Boolean, dynamic: ColorScheme?): ColorScheme {
 fun WpisnikTheme(dark: Boolean = isSystemInDarkTheme(), dynamicColor: Boolean = false, content: @Composable () -> Unit) {
     val context = LocalContext.current
     val dynamic = if (!dynamicColor) null else if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-    MaterialTheme(colorScheme = wpisnikColors(dark, dynamic), content = content)
+    // Only the colours follow the wallpaper: type and shapes are the same with Dynamic color on.
+    MaterialTheme(colorScheme = wpisnikColors(dark, dynamic), shapes = WpisnikShapes, typography = WpisnikTypography, content = content)
 }

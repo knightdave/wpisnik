@@ -22,7 +22,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -64,19 +63,18 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import pl.rycerz.wpisnik.R
 import pl.rycerz.wpisnik.core.site.Folder
 import pl.rycerz.wpisnik.core.site.MediaRule
 import pl.rycerz.wpisnik.core.site.valid
 import pl.rycerz.wpisnik.ui.theme.AppBarHeight
+import pl.rycerz.wpisnik.ui.theme.PostType
 
 private enum class FoldersDialog { DEFAULT, MEDIA, ADDRESS }
 
@@ -317,24 +315,22 @@ private fun Preview(state: FoldersState) {
     Surface(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
         color = colors.surfaceContainerHigh,
-        shape = RoundedCornerShape(12.dp),
+        shape = MaterialTheme.shapes.medium,
     ) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
-            Text(text, modifier = Modifier.testTag("preview"), color = colors.onSurface, style = PreviewStyle)
+            Text(text, modifier = Modifier.testTag("preview"), color = colors.onSurface, style = PostType.codeSmall)
             if (state.previewDraft != null) {
                 Text(
                     stringResource(R.string.folders_draft_also),
                     modifier = Modifier.padding(top = 8.dp),
                     color = colors.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                    style = PostType.codeSmall,
                 )
-                Text(state.previewDraft, modifier = Modifier.testTag("preview-draft"), color = colors.onSurface, style = PreviewStyle)
+                Text(state.previewDraft, modifier = Modifier.testTag("preview-draft"), color = colors.onSurface, style = PostType.codeSmall)
             }
         }
     }
 }
-
-private val PreviewStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 19.sp)
 
 @Composable
 private fun DefaultFolderDialog(
