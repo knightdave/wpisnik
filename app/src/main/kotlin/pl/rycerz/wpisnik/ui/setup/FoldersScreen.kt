@@ -324,7 +324,7 @@ private fun Preview(state: FoldersState) {
                     stringResource(R.string.folders_draft_also),
                     modifier = Modifier.padding(top = 8.dp),
                     color = colors.onSurfaceVariant,
-                    style = PostType.codeSmall,
+                    style = MaterialTheme.typography.bodySmall,
                 )
                 Text(state.previewDraft, modifier = Modifier.testTag("preview-draft"), color = colors.onSurface, style = PostType.codeSmall)
             }
