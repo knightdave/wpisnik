@@ -58,12 +58,14 @@ class HomeViewModel(
     val state: StateFlow<HomeState> = mutableState.asStateFlow()
     private var allPosts = emptyList<PostMeta>()
     private var allPostsChange = -1L // The cache change allPosts came from.
+    @Volatile private var queryChanges = 0L // Search text changes and closes. Written on the main thread.
     private var searchJob: Job? = null
 
     // Serialize writes to this generation's cache. A return during sync still queues one reload.
     private val refreshRequests = Channel<Unit>(Channel.CONFLATED)
 
-    // The newest cache change whose rows for the current query are in the state. Only the collector below publishes cached rows.
+    // The count of the rows in the state: their cache change plus the query changes they were filtered for. It grows with
+    // every cache change and every query change. Only the collector below publishes cached rows.
     private val shown = MutableStateFlow(-1L)
 
     init {
@@ -92,34 +94,37 @@ class HomeViewModel(
 
     fun closeSearch() {
         searchJob?.cancel()
+        queryChanges++
         mutableState.update { it.copy(searching = false, query = "", posts = allPosts, searchSessionId = "") }
-        committed(allPostsChange)
+        committed(allPostsChange + queryChanges)
     }
 
     fun onQuery(text: String) {
         if (!state.value.searching) return
+        queryChanges++
         mutableState.update { it.copy(query = text) }
         filterCurrentPosts()
     }
 
+    // A filter replaced by a newer one is cancelled before it commits; the newer one commits a higher count.
     private fun filterCurrentPosts() {
         searchJob?.cancel()
         val snapshot = state.value
-        val change = allPostsChange
+        val count = allPostsChange + queryChanges
         if (!snapshot.searching || snapshot.query.isBlank()) {
             mutableState.update { it.copy(posts = allPosts) }
-            committed(change)
+            committed(count)
         } else {
             searchJob = viewModelScope.launch {
                 val matches = withContext(io) { cache.search(snapshot.query) }
                 mutableState.update { it.copy(posts = matches) }
-                committed(change)
+                committed(count)
             }
         }
     }
 
-    private fun committed(change: Long) {
-        shown.update { maxOf(it, change) }
+    private fun committed(count: Long) {
+        shown.update { maxOf(it, count) }
     }
 
     private suspend fun showPosts(posts: List<PostMeta>, change: Long) = withContext(Dispatchers.Main.immediate) {
@@ -128,11 +133,11 @@ class HomeViewModel(
         filterCurrentPosts()
     }
 
-    // Local rows reach the screen before any network: wait until the state holds the current query's rows of the cache's
-    // current snapshot.
+    // Local rows for the current query reach the screen before the repository opens and before any network. The cache's
+    // current change counts even before the collector has seen it, so a refresh's own local update is waited for too.
     private suspend fun awaitShown() {
-        val change = cache.changes.value
-        shown.first { it >= change }
+        val count = cache.changes.value + queryChanges
+        shown.first { it >= count }
     }
 
     private suspend fun refreshOnce() {

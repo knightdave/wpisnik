@@ -322,6 +322,76 @@ class HomeViewModelTest {
         assertEquals(listOf(added, "src/content/post/b.md"), atOpen.last())
     }
 
+    private val lighthouse = files + ("src/content/post/c.md" to
+        "---\ntitle: \"Lighthouse walk\"\npublishDate: \"2026-04-05\"\n---\n\nWind.\n")
+
+    // A refresh started while the query's filter runs opens the repository only with that query's rows on the screen.
+    @Test fun refreshWaitsForTheRowsOfTheCurrentQuery() = runTest {
+        cache.update(Fake(lighthouse), workedExample)
+        val io = Holding(StandardTestDispatcher(testScheduler))
+        val atOpen = mutableListOf<List<String>>()
+        // No local tip: the refresh changes nothing in the cache, so the revision stays the one on the screen.
+        val local = object : Publisher by Fake(lighthouse, GitError.NoConnection(null)) {
+            override fun hasLocalTip() = false
+        }
+        vm(Fake(lighthouse), io) {
+            atOpen += m.state.value.posts.map { it.path }
+            local
+        }
+        advanceUntilIdle()
+        m.openSearch()
+        m.onQuery("ferry")
+        advanceUntilIdle()
+        assertEquals(listOf("src/content/post/b.md"), m.state.value.posts.map { it.path })
+        io.holdNext()
+        m.onQuery("wind")
+        assertTrue(io.holding)
+        val opensBefore = opens
+        val changesBefore = cache.changes.value
+        m.refresh()
+        advanceUntilIdle()
+        assertEquals(opensBefore, opens)
+        assertEquals(listOf("src/content/post/b.md"), m.state.value.posts.map { it.path })
+        io.release()
+        advanceUntilIdle()
+        assertEquals(opensBefore + 1, opens)
+        assertEquals(listOf("src/content/post/c.md"), atOpen.last())
+        assertEquals(changesBefore, cache.changes.value)
+    }
+
+    @Test fun closingTheSearchReleasesAWaitingRefreshWithAllRows() = runTest {
+        cache.update(Fake(lighthouse), workedExample)
+        val io = Holding(StandardTestDispatcher(testScheduler))
+        val atOpen = mutableListOf<List<String>>()
+        // No local tip: the refresh changes nothing in the cache, so the revision stays the one on the screen.
+        val local = object : Publisher by Fake(lighthouse, GitError.NoConnection(null)) {
+            override fun hasLocalTip() = false
+        }
+        vm(Fake(lighthouse), io) {
+            atOpen += m.state.value.posts.map { it.path }
+            local
+        }
+        advanceUntilIdle()
+        m.openSearch()
+        m.onQuery("ferry")
+        advanceUntilIdle()
+        io.holdNext()
+        m.onQuery("wind")
+        val opensBefore = opens
+        m.refresh()
+        advanceUntilIdle()
+        assertEquals(opensBefore, opens)
+        m.closeSearch()
+        advanceUntilIdle()
+        assertEquals(opensBefore + 1, opens)
+        assertEquals(cache.posts().map { it.path }, atOpen.last())
+        assertEquals(3, atOpen.last().size)
+        // The filter that closing replaced never puts its rows on the screen.
+        io.release()
+        advanceUntilIdle()
+        assertEquals(cache.posts(), m.state.value.posts)
+    }
+
     @Test fun aHomeClearedWhileWaitingForTheRepositoryLeavesTheCacheAlone() = runTest {
         cache.update(Fake(files), workedExample)
         val before = cache.changes.value
