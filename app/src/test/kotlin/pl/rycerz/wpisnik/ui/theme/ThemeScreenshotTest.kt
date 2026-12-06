@@ -92,6 +92,9 @@ class ThemeScreenshotTest {
     @Test fun accentsDark() = rule.shot("theme-accents-dark", dark = true) { Swatches(accents) }
     @Test fun linesLight() = lines(dark = false)
     @Test fun linesDark() = lines(dark = true)
+    @Test fun typeLight() = rule.shot("theme-type-light") { TypeScale() }
+    @Test fun typeDark() = rule.shot("theme-type-dark", dark = true) { TypeScale() }
+    @Test fun shapesLight() = rule.shot("theme-shapes-light") { ShapeScale() }
 
     @Test fun touchTargetRequiresAllocatedWidthAndHeight() {
         rule.setContent {
@@ -160,6 +163,43 @@ class ThemeScreenshotTest {
             )
             Text(name, Modifier.weight(1f).padding(horizontal = 8.dp), style = MaterialTheme.typography.bodyLarge)
             Text(hex(color), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+
+    /** Every style of the type scale, its name set in that style: the ten Material roles, then the post styles. */
+    @Composable
+    private fun TypeScale() {
+        val t = MaterialTheme.typography
+        val styles = listOf(
+            "headlineSmall" to t.headlineSmall, "titleLarge" to t.titleLarge, "titleMedium" to t.titleMedium,
+            "titleSmall" to t.titleSmall, "bodyLarge" to t.bodyLarge, "bodyMedium" to t.bodyMedium, "bodySmall" to t.bodySmall,
+            "labelLarge" to t.labelLarge, "labelMedium" to t.labelMedium, "labelSmall" to t.labelSmall,
+            "PostType.title" to PostType.title, "PostType.text" to PostType.text, "PostType.note" to PostType.note,
+            "PostType.excerpt" to PostType.excerpt, "PostType.code" to PostType.code, "PostType.codeSmall" to PostType.codeSmall,
+        )
+        val scheme = MaterialTheme.colorScheme
+        Surface(Modifier.fillMaxWidth(), color = scheme.background, contentColor = scheme.onBackground) {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                for ((name, style) in styles) Text(name, style = style)
+            }
+        }
+    }
+
+    /** One outlined box per corner of the shape scale, each with its token and corner. */
+    @Composable
+    private fun ShapeScale() {
+        val s = MaterialTheme.shapes
+        val shapes = listOf("extraSmall, 8 dp" to s.extraSmall, "small, 16 dp" to s.small, "medium, 16 dp" to s.medium, "extraLarge, 28 dp" to s.extraLarge)
+        val scheme = MaterialTheme.colorScheme
+        Surface(Modifier.fillMaxWidth(), color = scheme.background, contentColor = scheme.onBackground) {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                for ((name, shape) in shapes) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.width(120.dp).height(80.dp).background(scheme.surfaceContainerLowest, shape).border(1.dp, scheme.outline, shape))
+                        Text(name, Modifier.padding(start = 16.dp), style = MaterialTheme.typography.bodyLarge)
+                    }
+                }
+            }
         }
     }
 

@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -58,7 +57,7 @@ fun TrustDialog(challenge: HostKeyStore.Challenge, onCopy: (String) -> Unit, onC
         )
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(10.dp),
+            shape = MaterialTheme.shapes.medium,
             color = colors.surfaceContainerHigh,
             contentColor = colors.onSurface,
         ) {
@@ -91,7 +90,7 @@ internal fun WpisnikDialog(onDismiss: () -> Unit, content: @Composable () -> Uni
                 // A Dialog is its own window, so the activity's tag export does not reach it.
                 modifier = Modifier.padding(horizontal = 20.dp).widthIn(max = 560.dp).fillMaxWidth()
                     .semantics { testTagsAsResourceId = true },
-                shape = RoundedCornerShape(28.dp),
+                shape = MaterialTheme.shapes.extraLarge,
                 color = colors.surfaceContainerLowest,
                 contentColor = colors.onSurface,
             ) {
