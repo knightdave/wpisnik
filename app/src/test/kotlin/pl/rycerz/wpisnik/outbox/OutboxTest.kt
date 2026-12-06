@@ -25,6 +25,7 @@ import pl.rycerz.wpisnik.outbox.OutboxState.Unfinished
 import pl.rycerz.wpisnik.outbox.OutboxState.Waiting
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
 import java.nio.file.Path
 import java.time.OffsetDateTime
 import java.util.Collections
@@ -147,7 +148,7 @@ class OutboxTest {
         assertNotNull(o.markAttempt(run, id, Attempt(base, p, goldenBlob)))
         val marked = fixture.replace("\"attempt\":null", "\"attempt\":{\"base\":\"$base\",\"path\":\"$p\",\"blob\":\"$goldenBlob\"}")
         assertEquals(marked, record(id).readText())
-        assertTrue(o.attention(run, id, Attention.PushRefused("Posts are closed today")))
+        assertTrue(o.attention(run, id, Attention.PushRefused("Posts are closed today"), clearMark = true))
         // A refused push proves nothing was pushed: the same write clears the mark.
         val refused = fixture.replace("\"attention\":null}", "\"attention\":{\"type\":\"push-refused\",\"message\":\"Posts are closed today\"}}")
         assertEquals(refused, record(id).readText())
@@ -166,7 +167,7 @@ class OutboxTest {
         assertEquals(listOf(waiting, marked, attention), claims.map { it.id })
         val mark = Attempt("2".repeat(40), claims[1].path, claims[1].blob)
         val markedClaim = o.markAttempt(run, marked, mark)!!
-        assertTrue(o.attention(run, attention, Attention.KeyChanged("git.example.org", 22)))
+        assertTrue(o.attention(run, attention, Attention.KeyChanged("git.example.org", 22), clearMark = false))
         o.release(run, waiting)
         o.release(run, marked)
         o.endRun(run)
@@ -404,7 +405,7 @@ class OutboxTest {
         val refused = listOf<() -> Unit>(
             { o.release(a, id) },
             { o.sent(a, id) },
-            { o.attention(a, id, Attention.Failed) },
+            { o.attention(a, id, Attention.Failed, clearMark = false) },
             { o.repath(a, id, p2) },
             { o.markAttempt(a, id, Attempt("5".repeat(40), p, goldenBlob)) },
             { o.clearAttempt(a, id) },
@@ -540,15 +541,15 @@ class OutboxTest {
         val claims = o.claim(run, 20, all)
         assertEquals(1, o.countFailure(run, a))
         assertEquals(2, o.countFailure(run, a))
-        assertTrue(o.attention(run, a, Attention.KeyNotOnServer))
-        assertTrue(o.attention(run, b, Attention.KeyNotOnServer))
+        assertTrue(o.attention(run, a, Attention.KeyNotOnServer, clearMark = false))
+        assertTrue(o.attention(run, b, Attention.KeyNotOnServer, clearMark = false))
         // Attention ends the claim: release lets go of nothing, other members refuse the item.
         o.release(run, a)
         assertThrows(IllegalStateException::class.java) { o.countFailure(run, a) }
         assertEquals(NeedsAttention(Attention.KeyNotOnServer), o.item(a).state)
         val mark = Attempt("4".repeat(40), claims[2].path, claims[2].blob)
         assertNotNull(o.markAttempt(run, u, mark))
-        assertTrue(o.attention(run, u, Attention.Uncertain(claims[2].path)))
+        assertTrue(o.attention(run, u, Attention.Uncertain(claims[2].path), clearMark = false))
         o.endRun(run)
 
         assertFalse(o.sendAgain(a))
@@ -593,7 +594,7 @@ class OutboxTest {
             assertNull(o.repath(run, q, p2))
             assertNull(o.markAttempt(run, q, Attempt("6".repeat(40), p, goldenBlob)))
             assertNull(o.countFailure(run, q))
-            assertFalse(o.attention(run, q, Attention.Failed))
+            assertFalse(o.attention(run, q, Attention.Failed, clearMark = false))
             assertFalse(o.sent(run, q))
             assertFalse(o.discard(d))
             assertEquals(items, o.items.value)
@@ -817,55 +818,45 @@ class OutboxTest {
     }
 
     @Test fun stopsAreSyncedBeforeCleanupAndPublish() {
-        val f = FaultyFiles()
-        val o = open(files = f)
-        val discarded = o.queued()
-        val sent = o.queued()
-        val stopped = o.queued()
-        now += 5 * second
-        val undone = o.queued()
-        val seen = Collections.synchronizedList(mutableListOf<List<String>>())
-        val observer = CoroutineScope(Dispatchers.Unconfined).launch { o.items.drop(1).collect { seen += f.log.toList() } }
-        // Every state published by the operation was published after all of its file operations.
-        fun publishedLast(from: Int) = assertTrue(seen.size > from && seen.drop(from).all { it == f.log.toList() })
-        try {
-            for (syncFails in listOf(false, true)) {
-                f.fail = { syncFails && it == "sync" }
-                f.log.clear()
-                val from = seen.size
-                if (!syncFails) {
-                    assertEquals(draft, o.undo(undone))
-                    assertEquals(listOf(rec(undone), "sync") + gone(undone), f.log)
-                } else {
-                    assertTrue(o.discard(discarded))
-                    assertEquals(listOf("delete outbox/$discarded.json", "sync") + gone(discarded), f.log)
-                }
-                publishedLast(from)
-            }
+        for (operation in listOf("undo", "discard", "sent", "attention", "damaged")) for (syncFails in listOf(false, true)) {
+            val label = "$operation, sync fails: $syncFails"
+            val f = FaultyFiles()
+            val where = File(File(tmp.root, "sync-$operation-$syncFails"), "outbox")
+            val o = open(where, files = f)
+            val id = o.queued()
+            if (operation != "undo") now += 5 * second
             val run = o.beginRun()!!
-            o.claim(run, 20, all)
-            for (syncFails in listOf(false, true)) {
+            if (operation == "sent" || operation == "attention") o.claim(run, 20, all).single()
+            if (operation == "damaged") assertTrue(File(payloadDir(id, where), goldenBlob).delete())
+            val seen = Collections.synchronizedList(mutableListOf<List<String>>())
+            val observer = CoroutineScope(Dispatchers.Unconfined).launch { o.items.drop(1).collect { seen += f.log.toList() } }
+            try {
                 f.fail = { syncFails && it == "sync" }
                 f.log.clear()
-                val from = seen.size
-                if (!syncFails) {
-                    assertTrue(o.sent(run, sent))
-                    assertEquals(listOf("delete outbox/$sent.json", "sync") + gone(sent), f.log)
-                } else {
-                    assertTrue(o.attention(run, stopped, Attention.KeyNotOnServer))
-                    assertEquals(listOf(rec(stopped), "sync"), f.log)
+                val expected = when (operation) {
+                    "undo" -> listOf(rec(id), "sync") + gone(id) to (o.undo(id) == draft)
+                    "discard" -> listOf("delete outbox/$id.json", "sync") + gone(id) to o.discard(id)
+                    "sent" -> listOf("delete outbox/$id.json", "sync") + gone(id) to o.sent(run, id)
+                    "attention" -> listOf(rec(id), "sync") to o.attention(run, id, Attention.KeyNotOnServer, clearMark = false)
+                    else -> listOf(rec(id), "sync") to o.claim(run, 20, all).isEmpty()
                 }
-                publishedLast(from)
+                assertTrue(label, expected.second)
+                assertEquals(label, expected.first, f.log)
+                // Every state the operation published came after all of its file operations, the sync included.
+                assertTrue(label, seen.isNotEmpty() && seen.all { it == expected.first })
+            } finally {
+                observer.cancel()
             }
             o.endRun(run)
-        } finally {
-            observer.cancel()
+            val states = when (operation) {
+                "undo" -> listOf(Unfinished)
+                "discard", "sent" -> emptyList()
+                "attention" -> listOf(NeedsAttention(Attention.KeyNotOnServer))
+                else -> listOf(NeedsAttention(Attention.Damaged))
+            }
+            assertEquals(label, states, fresh(where).items.value.map { it.state })
         }
-        val again = fresh()
-        assertEquals(listOf(stopped, undone), again.items.value.map { it.id })
-        assertEquals(listOf(NeedsAttention(Attention.KeyNotOnServer), Unfinished), again.items.value.map { it.state })
     }
-
     @Test fun eachBoundaryReadsBackConsistently() {
         var case = 0
         fun store(files: FaultyFiles): Pair<Outbox, File> {
@@ -934,7 +925,7 @@ class OutboxTest {
             val claim = o.claim(run, 20, all).single()
             val mark = Attempt("d".repeat(40), claim.path, claim.blob)
             f.dieAfter = { it == rec(id) }
-            dies { if (viaAttention) o.attention(run, id, Attention.NoAuthor) else o.markAttempt(run, id, mark) }
+            dies { if (viaAttention) o.attention(run, id, Attention.NoAuthor, clearMark = false) else o.markAttempt(run, id, mark) }
             val again = fresh(where)
             if (viaAttention) {
                 assertEquals(NeedsAttention(Attention.NoAuthor), again.item(id).state)
@@ -1028,25 +1019,145 @@ class OutboxTest {
         assertTrue(again.sent(next, id))
     }
 
-    @Test fun attentionKeepsOrClearsTheMarkInOneWrite() {
+    @Test fun attentionStoresTheReasonAndTheSendersMarkChoiceInOneWrite() {
         val f = FaultyFiles()
         val o = open(files = f)
-        val reasons = listOf(Attention.Uncertain(p) to true, Attention.PushRefused("Posts are closed today") to false,
-            Attention.Stale(p, null) to false, Attention.ReadOnly to false, Attention.KeyNotOnServer to true,
-            Attention.OtherDestination to true, Attention.Failed to true)
-        for ((reason, keeps) in reasons) {
+        val reasons = listOf(Attention.Uncertain(p), Attention.PushRefused("Posts are closed today"), Attention.Stale(p, null),
+            Attention.ReadOnly, Attention.KeyNotOnServer, Attention.OtherDestination, Attention.Failed)
+        for (reason in reasons) for (clearMark in listOf(false, true)) {
+            val label = "$reason, clearMark = $clearMark"
             val id = o.queued()
             now += 5 * second
             val run = o.beginRun()!!
             val claim = o.claim(run, 20, all).single()
             assertNotNull(o.markAttempt(run, id, Attempt("b".repeat(40), claim.path, claim.blob)))
             f.log.clear()
-            assertTrue(o.attention(run, id, reason))
-            assertEquals(listOf(rec(id), "sync"), f.log)
-            assertEquals(reason.toString(), keeps, record(id).readText().contains("\"attempt\":{\"base\""))
+            if (reason is Attention.Uncertain && clearMark) {
+                // Uncertain is a mark that could not be reconciled: clearing it is refused and changes nothing.
+                val bytes = record(id).readBytes()
+                assertThrows(label, IllegalArgumentException::class.java) { o.attention(run, id, reason, clearMark = true) }
+                assertEquals(label, emptyList<String>(), f.log)
+                assertArrayEquals(label, bytes, record(id).readBytes())
+                assertEquals(label, Sending, o.item(id).state)
+            } else {
+                assertTrue(label, o.attention(run, id, reason, clearMark))
+                assertEquals(label, listOf(rec(id), "sync"), f.log)
+                assertEquals(label, !clearMark, record(id).readText().contains("\"attempt\":{\"base\""))
+                assertEquals(label, NeedsAttention(reason), o.item(id).state)
+            }
             o.endRun(run)
             assertTrue(o.discard(id))
         }
+    }
+
+    @Test fun markStaysUnlessTheSenderClearsIt() {
+        val o = open()
+        val kept = o.queued()
+        val cleared = o.queued()
+        now += 5 * second
+        val run = o.beginRun()!!
+        val claims = o.claim(run, 20, all)
+        val marks = claims.map { Attempt("e".repeat(40), it.path, it.blob) }
+        for ((claim, mark) in claims.zip(marks)) assertNotNull(o.markAttempt(run, claim.id, mark))
+        // Read-only after an answer that was lost: the push may have landed, so the sender keeps the mark.
+        assertTrue(o.attention(run, kept, Attention.ReadOnly, clearMark = false))
+        assertTrue(o.attention(run, cleared, Attention.ReadOnly, clearMark = true))
+        o.endRun(run)
+
+        val again = fresh()
+        assertEquals(listOf(NeedsAttention(Attention.ReadOnly), NeedsAttention(Attention.ReadOnly)), again.items.value.map { it.state })
+        assertTrue(again.retry(kept))
+        assertTrue(again.retry(cleared))
+        val next = again.beginRun()!!
+        val back = again.claim(next, 20, all)
+        assertEquals(listOf(kept, cleared), back.map { it.id })
+        assertEquals(marks[0], back[0].attempt)
+        assertNull(back[1].attempt)
+    }
+
+    @Test fun queuedRecordsLeaveRoomForTheMark() {
+        val limit = (1 shl 20) - 64 * 1024
+        val id = "0123456789abcdef"
+        fun at(name: String) = File(File(tmp.root, name), "outbox")
+        fun store(name: String) = open(at(name), newId = { id })
+        fun text(length: Int) = draft.copy(text = "a".repeat(length))
+        // Each letter of the text adds one byte to the record, drafted or queued.
+        val probe = store("probe")
+        assertEquals(id, probe.saveDraft(null, text(10)))
+        val largestDraft = 10 + limit - record(id, at("probe")).length().toInt()
+        assertEquals(QueueResult.Queued(p), probe.queue(id, text(10), prepared(), sentAt, destination, emptyList()))
+        val largestQueued = 10 + limit - record(id, at("probe")).length().toInt()
+
+        // The largest record queue accepts is marked, read back and stopped with a long refusal that needs escaping.
+        val big = store("big")
+        assertEquals(id, big.saveDraft(null, text(largestQueued)))
+        assertEquals(QueueResult.Queued(p), big.queue(id, text(largestQueued), prepared(), sentAt, destination, emptyList()))
+        assertEquals(limit.toLong(), record(id, at("big")).length())
+        now += 5 * second
+        val run = big.beginRun()!!
+        val claim = big.claim(run, 20, all).single()
+        val mark = Attempt("f".repeat(40), claim.path, claim.blob)
+        assertEquals(mark, big.markAttempt(run, id, mark)!!.attempt)
+        big.endRun(run)
+        val again = open(at("big"))
+        assertEquals(0, again.unreadable.value)
+        val next = again.beginRun()!!
+        assertEquals(mark, again.claim(next, 20, all).single().attempt)
+        val refusal = "\"\\\u0001\n".repeat(500)
+        assertEquals(2000, refusal.length)
+        assertTrue(again.attention(next, id, Attention.PushRefused(refusal), clearMark = false))
+        assertTrue(record(id, at("big")).length() > limit + 6000)
+        assertEquals(NeedsAttention(Attention.PushRefused(refusal)), open(at("big")).item(id).state)
+
+        // One byte more: queue refuses, the item stays Unfinished, no payload folder.
+        val over = store("over")
+        assertEquals(id, over.saveDraft(null, text(largestQueued + 1)))
+        assertEquals(QueueResult.WriteFailed, over.queue(id, text(largestQueued + 1), prepared(), sentAt, destination, emptyList()))
+        assertEquals(Unfinished, over.item(id).state)
+        assertEquals(listOf("$id.json"), names(at("over")))
+        assertEquals(Unfinished, open(at("over")).item(id).state)
+
+        // The same boundary for saveDraft, creating and rewriting.
+        val drafts = store("drafts")
+        assertEquals(id, drafts.saveDraft(null, text(largestDraft)))
+        assertEquals(limit.toLong(), record(id, at("drafts")).length())
+        assertNull(drafts.saveDraft(id, text(largestDraft + 1)))
+        assertEquals(limit.toLong(), record(id, at("drafts")).length())
+        assertNull(store("drafts-over").saveDraft(null, text(largestDraft + 1)))
+        assertEquals(emptyList<String>(), names(at("drafts-over")))
+    }
+
+    @Test fun queueWritesOnlyIntoARealPayloadFolder() {
+        val o = open()
+        // A link to a folder elsewhere, where the payload folder belongs.
+        val linked = o.saveDraft(null, draft)!!
+        val elsewhere = tmp.newFolder("elsewhere")
+        Files.createSymbolicLink(payloadDir(linked).toPath(), elsewhere.toPath())
+        assertEquals(QueueResult.WriteFailed, o.queueDraft(linked))
+        assertEquals(Unfinished, o.item(linked).state)
+        assertEquals(emptyList<String>(), names(elsewhere))
+        // A regular file where the payload folder belongs.
+        val blocked = o.saveDraft(null, draft)!!
+        payloadDir(blocked).writeText("not a folder")
+        assertEquals(QueueResult.WriteFailed, o.queueDraft(blocked))
+        assertEquals("not a folder", payloadDir(blocked).readText())
+        // A folder at the blob name.
+        val odd = o.saveDraft(null, draft)!!
+        assertTrue(File(payloadDir(odd), goldenBlob).mkdirs())
+        assertEquals(QueueResult.WriteFailed, o.queueDraft(odd))
+        assertTrue(File(payloadDir(odd), goldenBlob).isDirectory)
+        // A regular file at the blob name is replaced through the atomic write.
+        val replaced = o.saveDraft(null, draft)!!
+        File(payloadDir(replaced), goldenBlob).create("older bytes")
+        assertEquals(QueueResult.Queued(p), o.queueDraft(replaced))
+        assertArrayEquals(golden.encodeToByteArray(), File(payloadDir(replaced), goldenBlob).readBytes())
+
+        val again = fresh()
+        assertEquals(listOf(Unfinished, Unfinished, Unfinished, Waiting(null)),
+            listOf(linked, blocked, odd, replaced).map { again.item(it).state })
+        assertTrue(Files.isSymbolicLink(payloadDir(linked).toPath()))
+        assertEquals(emptyList<String>(), names(elsewhere))
+        assertEquals("not a folder", payloadDir(blocked).readText())
     }
 
     @Test fun failedQueueRemovesOnlyWhatItCreated() {

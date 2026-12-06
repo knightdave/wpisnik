@@ -98,8 +98,11 @@ internal class Claim(val id: String, val layout: PostFile.Layout, val renderedPa
  * Every change finishes on disk and in memory before [items] emits, so an observer that calls back sees a settled store.
  *
  * Durability: an attempt mark is followed by a sync of [dir] that must succeed before anything is published. Discard,
- * Undo, sent and attention sync [dir] before the payload is removed and the change is shown; a failed sync is ignored
- * there. Drafts and queuing are not synced: a power cut within seconds may undo them.
+ * Undo, sent, attention and Damaged sync [dir] before the payload is removed and the change is shown; a failed sync is
+ * ignored there. Drafts and queuing are not synced: a power cut within seconds may undo them.
+ *
+ * Size: a record is read and rewritten up to 1 MiB, but created or queued only up to 64 KiB less, so that every later
+ * transition (the mark, a refusal message) still fits.
  *
  * One instance per process (it keeps the Undo grace periods and the claims); call it off the main thread.
  */
@@ -148,7 +151,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         } else {
             records[id]?.takeIf { it.queued == null }?.copy(draft = draft) ?: return null
         }
-        if (!writeRecord(record)) return null
+        if (!writeRecord(record, NEW_RECORD_LIMIT)) return null
         records[record.id] = record
         publish()
         return record.id
@@ -169,17 +172,27 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         val queued = QueuedRecord(prepared.title, prepared.layout, prepared.renderedPath, path, ISO_OFFSET_DATE_TIME.format(sentAt),
             prepared.message, destination, prepared.draftRule, listOf(FileRecord(path, blob)), attempt = null, failures = 0)
         val record = current.copy(seq = nextSeq(except = id), draft = draft, queued = queued, attention = null)
-        val bytes = encode(record) ?: return QueueResult.WriteFailed
+        val bytes = encode(record, NEW_RECORD_LIMIT) ?: return QueueResult.WriteFailed
         val payloadDir = payloadDir(id)
         val payloadFile = payloadDir.resolve(blob)
         var madeDir = false
         var madeFile = false
         val stored = try {
-            if (Files.notExists(payloadDir, NOFOLLOW_LINKS)) {
-                Files.createDirectory(payloadDir)
-                madeDir = true
+            // Read without following links: the payload folder must be absent or a real folder, the blob name absent
+            // or a regular file (replaced through the atomic write). Anything else fails before anything is written.
+            when (attributesOf(payloadDir)?.isDirectory) {
+                null -> {
+                    Files.createDirectory(payloadDir)
+                    madeDir = true
+                }
+                false -> return QueueResult.WriteFailed
+                true -> Unit
             }
-            madeFile = Files.notExists(payloadFile, NOFOLLOW_LINKS)
+            when (attributesOf(payloadFile)?.isRegularFile) {
+                null -> madeFile = true
+                false -> return QueueResult.WriteFailed
+                true -> Unit
+            }
             files.write(payloadFile.toFile(), prepared.bytes) && files.write(recordFile(id), bytes)
         } catch (_: IOException) {
             false
@@ -289,6 +302,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
                 if (size == null) {
                     val damaged = record.copy(attention = Attention.Damaged)
                     if (!writeRecord(damaged)) throw IOException("A damaged item could not be marked")
+                    files.sync(dir)
                     records[record.id] = damaged
                     continue
                 }
@@ -403,16 +417,17 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     }
 
     /**
-     * Stores [reason] and ends the claim, in one write together with what happens to the attempt mark: PushRefused,
-     * Stale and ReadOnly prove nothing was pushed and clear it; every other reason keeps it (Uncertain until Send
-     * again). False: the record could not be written and the claim stays.
+     * Stores [reason] and ends the claim, in one record write: the reason, and the attempt mark removed only when
+     * [clearMark] is true. The sender decides, never the reason alone: it clears only when it has proof that this
+     * attempt pushed nothing. Uncertain with [clearMark] is an IllegalArgumentException, because Uncertain is a mark
+     * that could not be reconciled. False: the record could not be written and the claim stays.
      */
     @Synchronized
-    internal fun attention(run: Run, id: String, reason: Attention): Boolean {
+    internal fun attention(run: Run, id: String, reason: Attention, clearMark: Boolean): Boolean {
         val (current, _) = held(run, id)
+        require(!clearMark || reason !is Attention.Uncertain) { "Uncertain keeps its mark until Send again" }
         val queued = current.queued!!
-        val clears = reason is Attention.PushRefused || reason is Attention.Stale || reason == Attention.ReadOnly
-        val record = current.copy(queued = if (clears) queued.copy(attempt = null) else queued, attention = reason)
+        val record = current.copy(queued = if (clearMark) queued.copy(attempt = null) else queued, attention = reason)
         if (!writeRecord(record)) return false
         files.sync(dir)
         records[id] = record
@@ -449,8 +464,8 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         return true
     }
 
-    private fun writeRecord(record: OutboxRecord): Boolean {
-        val bytes = encode(record) ?: return false
+    private fun writeRecord(record: OutboxRecord, limit: Long = MAX_RECORD_BYTES): Boolean {
+        val bytes = encode(record, limit) ?: return false
         return try {
             files.write(recordFile(record.id), bytes)
         } catch (_: IOException) {
@@ -534,10 +549,11 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     }
 
     /**
-     * Lists [dir] and reads every entry named like a record, of any type. Then it takes the inventory of every readable
-     * record's payload folder. Only when every listing succeeded does it delete stage files, payload folders (named
-     * like an id) with no record entry, and payload files a readable record does not list. False, having deleted
-     * nothing, when [dir] cannot be listed; a failed folder listing skips the whole cleanup until a later open.
+     * Reads every entry of [dir] named like a record, of any type, then removes stage files, payload folders (named
+     * like an id) with no record entry, and payload files a readable record does not list. Listings: the root listing
+     * gates the store (false, having deleted nothing, when it fails); the inventory of every readable record's payload
+     * folder gates the cleanup (one failed listing skips all of it until a later open); listings inside trees already
+     * known to be garbage happen while they are deleted.
      */
     private fun open(): Boolean {
         val root = dir.toPath()
@@ -663,6 +679,9 @@ private const val RECORD = ".json"
 private const val STAGE = ".tmp"
 private const val MAX_DRAWS = 32
 private const val MAX_RECORD_BYTES = 1L shl 20
+/** Room a record keeps when it is created or queued, so that the mark and a long refusal still fit later. */
+private const val RECORD_HEADROOM_BYTES = 64L * 1024
+private const val NEW_RECORD_LIMIT = MAX_RECORD_BYTES - RECORD_HEADROOM_BYTES
 private val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
 private val idPattern = Regex("[0-9a-f]{16}")
 private val blobPattern = Regex("[0-9a-f]{40}")
@@ -672,15 +691,18 @@ private fun randomId(): String = ByteArray(8).also(idRandom::nextBytes).toHexStr
 
 private fun parseSentAt(text: String): OffsetDateTime = OffsetDateTime.parse(text, ISO_OFFSET_DATE_TIME)
 
-/** The bytes of [record], or null when it would not read back: it breaks rule 3, is not valid text or is over 1 MiB. */
-private fun encode(record: OutboxRecord): ByteArray? {
+/**
+ * The bytes of [record], or null when it would not read back (it breaks rule 3 or is not valid text) or is longer than
+ * [limit]: 1 MiB, or [NEW_RECORD_LIMIT] when it is created or queued.
+ */
+private fun encode(record: OutboxRecord, limit: Long): ByteArray? {
     if (!record.isReadable()) return null
     val bytes = try {
         json.encodeToString(record).encodeToByteArray(throwOnInvalidSequence = true)
     } catch (_: IOException) {
         return null
     }
-    return bytes.takeIf { it.size <= MAX_RECORD_BYTES }
+    return bytes.takeIf { it.size <= limit }
 }
 
 /**
