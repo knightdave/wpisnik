@@ -2,7 +2,7 @@
 # Without a shard, run the complete secret-free check locally in one checkout.
 set -euo pipefail
 if (( $# < 1 || $# > 2 )); then
-    echo "usage: $0 <build-tools dir> [android|core-read|core-rest]" >&2
+    echo "usage: $0 <build-tools dir> [android|app-outbox|core-read|core-rest]" >&2
     exit 2
 fi
 # Keep local checks unsigned even when invoked from a signing shell.
@@ -16,7 +16,8 @@ android=(:devicetest:testDebugUnitTest :app:lintDebug :app:testDebugUnitTest :ap
     :app:assembleDebug :devicetest:assembleDebug :app:assembleRelease)
 case ${2-all} in
     core-read|core-rest) exec ./gradlew "-PwpisnikCoreShard=$2" :core:test ;;
-    android) ./gradlew "${android[@]}" ;;
+    app-outbox) exec ./gradlew -PwpisnikAppShard=outbox :app:testDebugUnitTest ;;
+    android) ./gradlew -PwpisnikAppShard=rest "${android[@]}" ;;
     all) ./gradlew -PwpisnikCoreShard=all :core:test "${android[@]}" ;;
     *) echo "Unknown check shard: $2" >&2; exit 2 ;;
 esac
