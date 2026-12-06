@@ -195,6 +195,7 @@ class HomeScreenTest {
     @Test fun aRestoredQueryTakesTypingAtItsEndAndThenEditsNormally() {
         val held = searchFrom("bre")
         query.performTextInput("a")
+        rule.waitForIdle()
         assertEquals("brea", held.value)
         query.assertCaret("brea", TextRange(4))
 
@@ -207,12 +208,15 @@ class HomeScreenTest {
 
         val input = rule.runOnIdle { checkNotNull(view.onCreateInputConnection(EditorInfo())) { "the focused field takes no input" } }
         rule.runOnIdle { input.setComposingText("ść", 1) }
+        rule.waitForIdle()
         assertEquals("bxośća", held.value)
         query.assertCaret("bxośća", TextRange(5))
         rule.runOnIdle { input.setComposingText("śćx", 1) }
+        rule.waitForIdle()
         assertEquals("the composing word is replaced, not added to", "bxośćxa", held.value)
         rule.runOnIdle { input.finishComposingText() }
         query.performTextInput("!")
+        rule.waitForIdle()
         assertEquals("bxośćx!a", held.value)
         query.assertCaret("bxośćx!a", TextRange(7))
     }
@@ -221,15 +225,58 @@ class HomeScreenTest {
         val held = searchFrom("bread")
         query.performTextInputSelection(TextRange(2))
         rule.target("Clear").performClick()
+        rule.waitForIdle()
         assertEquals("", held.value)
         query.assertCaret("", TextRange(0))
         query.performTextInput("z")
+        rule.waitForIdle()
         assertEquals("z", held.value)
 
         held.value = "ferry"
         query.assertCaret("ferry", TextRange(5))
         query.performTextInput("!")
+        rule.waitForIdle()
         assertEquals("ferry!", held.value)
+    }
+
+    @Test fun deletingTheJustInsertedCharacterBeforeAFrameUpdatesTheFieldAndSearch() {
+        val held = searchFrom("bread")
+        val input = rule.runOnIdle { checkNotNull(view.onCreateInputConnection(EditorInfo())) }
+        for (selection in listOf(TextRange(5), TextRange(0, 5))) {
+            query.performTextInputSelection(selection)
+            rule.runOnIdle {
+                input.commitText(if (selection.collapsed) "x" else "breadx", 1)
+                input.deleteSurroundingText(1, 0)
+            }
+            rule.waitForIdle()
+            query.assertCaret("bread", TextRange(5))
+            assertEquals("bread", held.value)
+        }
+    }
+
+    @Test fun clearingTheQueryBeforeAnEditIsRenderedKeepsItEmpty() {
+        val held = searchFrom("bread")
+        val input = rule.runOnIdle { checkNotNull(view.onCreateInputConnection(EditorInfo())) }
+        rule.runOnIdle {
+            input.commitText("x", 1)
+            held.value = ""
+        }
+        rule.waitForIdle()
+        assertEquals("", held.value)
+        query.assertCaret("", TextRange(0))
+    }
+
+    @Test fun returningToAnEarlierQueryDoesNotRestoreItsOldSelection() {
+        val held = searchFrom("bread")
+        query.performTextInputSelection(TextRange(1, 3))
+        rule.runOnIdle { held.value = "ferry" }
+        query.assertCaret("ferry", TextRange(5))
+        rule.runOnIdle { held.value = "bread" }
+        query.assertCaret("bread", TextRange(5))
+        query.performTextInput("!")
+        rule.waitForIdle()
+        assertEquals("bread!", held.value)
+        query.assertCaret("bread!", TextRange(6))
     }
 
     /** Polish at 320 dp and twice the font size: the action moves under a message that keeps whole words. */

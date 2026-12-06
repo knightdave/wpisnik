@@ -233,6 +233,16 @@ class AddSiteScreenTest {
         assertEquals(listOf("trust:${offer.fingerprint}#2"), calls)
     }
 
+    @Test fun fittingDialogHasNoScrollCueOnItsFirstFrame() {
+        rule.mainClock.autoAdvance = false
+        rule.setContent { WpisnikTheme { TrustDialog(trustNeeded.challenge, {}, {}, {}) } }
+        rule.onNodeWithText(offer.fingerprint).assertExists()
+        val cue = rule.onNodeWithTag("dialog-scroll-cue", useUnmergedTree = true)
+        cue.assertDoesNotExist()
+        rule.mainClock.advanceTimeByFrame()
+        cue.assertDoesNotExist()
+    }
+
     @Test fun gutterTapsCancelOnceAndThePanelConsumesTouches() {
         var cancels = 0
         rule.setContent {
@@ -256,6 +266,10 @@ class AddSiteScreenTest {
         }
         val cue = rule.onNodeWithTag("dialog-scroll-cue", useUnmergedTree = true)
         cue.assertIsDisplayed()
+        inDialog("Zaufaj").performScrollTo().assertIsDisplayed()
+        cue.assertIsDisplayed()
+        // The faded decision labels occupy less than one percent of this capture.
+        rule.captureWindows("addsite-trust-pl-large-decisions", changeThreshold = 0.001f)
         rule.onNode(hasScrollAction() and hasAnyAncestor(isDialog()))
             .performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 10_000f) }
         rule.waitForIdle()

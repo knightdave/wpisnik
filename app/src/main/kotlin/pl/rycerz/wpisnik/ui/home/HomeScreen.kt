@@ -21,8 +21,11 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
@@ -30,7 +33,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -40,9 +42,12 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,10 +71,8 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -220,28 +223,45 @@ private fun HomeQueryField(query: String, onQuery: (String) -> Unit) {
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val label = stringResource(R.string.home_search_posts)
-    // Typing keeps the field's own selection and composition. A query the field did not type (restored with the
-    // screen, cleared or replaced) is shown with the caret at its end, so the next letter goes after it.
-    var typed by remember { mutableStateOf(TextFieldValue(query, TextRange(query.length))) }
-    val value = if (typed.text == query) typed else TextFieldValue(query, TextRange(query.length))
+    var previousQuery by remember { mutableStateOf(query) }
+    var lastReported by remember { mutableStateOf(query) }
+    // Rotation can save the screen between an IME commit and its next frame.
+    // Restore that pending text only if the owner still holds the query it was editing.
+    val editor = rememberSaveable(saver = listSaver<TextFieldState, String>(
+        save = { listOf(lastReported, it.text.toString()) },
+        restore = { (reported, pending) -> TextFieldState(if (query == reported) pending else query) },
+    )) { TextFieldState(query) }
+    val text = editor.text.toString()
+    SideEffect {
+        if (previousQuery != query) {
+            previousQuery = query
+            if (query != lastReported) {
+                // A replacement from the owner resets selection and composition. An echo of our
+                // own edit must leave both untouched, even if the IME has already continued typing.
+                editor.setTextAndPlaceCursorAtEnd(query)
+                lastReported = query
+                return@SideEffect
+            }
+        }
+        if (text != lastReported) {
+            lastReported = text
+            onQuery(text)
+        }
+    }
     BasicTextField(
-        value = value,
-        onValueChange = {
-            typed = it
-            if (it.text != value.text) onQuery(it.text)
-        },
+        state = editor,
         modifier = Modifier.fillMaxWidth().focusRequester(focusRequester).testTag("home-query")
             .semantics { contentDescription = label },
-        singleLine = true,
+        lineLimits = TextFieldLineLimits.SingleLine,
         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-        decorationBox = { input ->
+        decorator = { input ->
             Box(Modifier.fillMaxWidth().heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
-                if (query.isEmpty()) Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (editor.text.isEmpty()) Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 input()
             }
         },
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-        keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
+        onKeyboardAction = { keyboard?.hide() },
         textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
     )
     LaunchedEffect(focusRequester) {

@@ -26,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -102,10 +103,15 @@ internal fun WpisnikDialog(onDismiss: () -> Unit, content: @Composable () -> Uni
                     ) {
                         content()
                     }
-                    if (scroll.canScrollForward) {
+                    if (scroll.viewportSize > 0 && scroll.canScrollForward) {
                         val surface = colors.surfaceContainerLowest
                         Spacer(
                             Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(48.dp)
+                                .graphicsLayer {
+                                    // Let the decision labels reach full contrast as the last row comes into view.
+                                    val fractionLeft = ((scroll.maxValue - scroll.value) / size.height).coerceIn(0f, 1f)
+                                    alpha = fractionLeft * fractionLeft
+                                }
                                 .background(Brush.verticalGradient(listOf(surface.copy(alpha = 0f), surface)))
                                 .testTag("dialog-scroll-cue"),
                         )

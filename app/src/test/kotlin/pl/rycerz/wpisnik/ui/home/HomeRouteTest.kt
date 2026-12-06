@@ -1,5 +1,6 @@
 package pl.rycerz.wpisnik.ui.home
 
+import android.view.inputmethod.EditorInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
@@ -324,10 +325,17 @@ class HomeRouteTest {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             waitFor(hasText("Harbour ferry"))
             rule.target("Search").performClick()
-            rule.onNodeWithTag("home-query").performTextInput("harbour f")
-
-            scenario.recreate()
+            rule.onNodeWithTag("home-query").performTextInput("harbour ")
+            lateinit var oldActivity: MainActivity
+            scenario.onActivity { activity ->
+                oldActivity = activity
+                // Robolectric reports no Activity.currentFocus here; the focused view is found from the decor view.
+                val input = checkNotNull(activity.window.decorView.findFocus()?.onCreateInputConnection(EditorInfo()))
+                assertTrue(input.commitText("f", 1))
+                activity.recreate()
+            }
             waitFor(hasTestTag("home-query"))
+            scenario.onActivity { assertNotSame(oldActivity, it) }
             val field = rule.onNodeWithTag("home-query")
             field.performTextInput("e")
             assertEquals("harbour fe", field.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
