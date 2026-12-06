@@ -15,14 +15,12 @@ cd "$(dirname "$0")/.."
 # The hosted android shard leaves the screen tests and their screenshots to app-screens.
 android=(:devicetest:testDebugUnitTest :app:lintDebug :app:testDebugUnitTest
     :app:assembleDebug :devicetest:assembleDebug :app:assembleRelease)
-full=(:devicetest:testDebugUnitTest :app:lintDebug :app:testDebugUnitTest :app:verifyRoborazziDebug
-    :app:assembleDebug :devicetest:assembleDebug :app:assembleRelease)
 case ${2-all} in
     core-read|core-rest) exec ./gradlew "-PwpisnikCoreShard=$2" :core:test ;;
     app-outbox) exec ./gradlew -PwpisnikAppShard=outbox :app:testDebugUnitTest ;;
     app-screens) exec ./gradlew -PwpisnikAppShard=screens :app:verifyRoborazziDebug ;;
     android) ./gradlew -PwpisnikAppShard=rest "${android[@]}" ;;
-    all) ./gradlew -PwpisnikCoreShard=all :core:test "${full[@]}" ;;
+    all) ./gradlew -PwpisnikCoreShard=all :core:test "${android[@]}" :app:verifyRoborazziDebug ;;
     *) echo "Unknown check shard: $2" >&2; exit 2 ;;
 esac
 bash scripts/readme-test.sh
