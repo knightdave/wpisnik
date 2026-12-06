@@ -7,6 +7,9 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+
+internal val AppBarHeight = 56.dp
 
 /** The static palette, or [dynamic] with the four error roles put back: errors never follow the wallpaper. */
 fun wpisnikColors(dark: Boolean, dynamic: ColorScheme?): ColorScheme {

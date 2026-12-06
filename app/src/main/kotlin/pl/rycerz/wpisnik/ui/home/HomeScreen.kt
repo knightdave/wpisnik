@@ -40,7 +40,10 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -51,6 +54,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
@@ -62,8 +66,10 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -75,6 +81,7 @@ import java.time.format.DateTimeFormatter
 import pl.rycerz.wpisnik.R
 import pl.rycerz.wpisnik.data.PostMeta
 import pl.rycerz.wpisnik.data.rowText
+import pl.rycerz.wpisnik.ui.theme.AppBarHeight
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -203,7 +210,7 @@ private fun HomeBar(
                 }
             }
         },
-        expandedHeight = 56.dp,
+        expandedHeight = AppBarHeight,
         colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
     )
 }
@@ -213,9 +220,16 @@ private fun HomeQueryField(query: String, onQuery: (String) -> Unit) {
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val label = stringResource(R.string.home_search_posts)
+    // Typing keeps the field's own selection and composition. A query the field did not type (restored with the
+    // screen, cleared or replaced) is shown with the caret at its end, so the next letter goes after it.
+    var typed by remember { mutableStateOf(TextFieldValue(query, TextRange(query.length))) }
+    val value = if (typed.text == query) typed else TextFieldValue(query, TextRange(query.length))
     BasicTextField(
-        value = query,
-        onValueChange = onQuery,
+        value = value,
+        onValueChange = {
+            typed = it
+            if (it.text != value.text) onQuery(it.text)
+        },
         modifier = Modifier.fillMaxWidth().focusRequester(focusRequester).testTag("home-query")
             .semantics { contentDescription = label },
         singleLine = true,
@@ -345,20 +359,19 @@ private fun ProblemBanner(problem: HomeProblem, onRefresh: () -> Unit, onSetting
         contentColor = colors.onErrorContainer,
     ) {
         Column(Modifier.padding(start = 12.dp, end = 8.dp, top = 4.dp, bottom = 4.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(ProblemIcon, contentDescription = null, modifier = Modifier.size(20.dp))
-                Text(message, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                TextButton(
-                    onClick = callback,
-                    modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
-                    colors = ButtonDefaults.textButtonColors(contentColor = colors.onErrorContainer),
-                ) {
-                    Text(stringResource(action))
-                }
-            }
+            BannerLine(
+                icon = { Icon(ProblemIcon, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                message = { Text(message, style = MaterialTheme.typography.bodyMedium) },
+                action = {
+                    TextButton(
+                        onClick = callback,
+                        modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
+                        colors = ButtonDefaults.textButtonColors(contentColor = colors.onErrorContainer),
+                    ) {
+                        Text(stringResource(action))
+                    }
+                },
+            )
             if (problem is HomeProblem.KeyChanged) {
                 val style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
                 Column(Modifier.padding(start = 28.dp, end = 4.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -369,6 +382,45 @@ private fun ProblemBanner(problem: HomeProblem, onRefresh: () -> Unit, onSetting
                     )
                     Text(stringResource(R.string.setup_key_now, problem.offered.fingerprint), style = style)
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Icon, message and action in one row while the message keeps at least half the row and its longest word whole.
+ * Otherwise (large text on a narrow screen) the action moves under the message, at the end.
+ */
+@Composable
+private fun BannerLine(icon: @Composable () -> Unit, message: @Composable () -> Unit, action: @Composable () -> Unit) {
+    val lineHeight = MaterialTheme.typography.bodyMedium.lineHeight
+    Layout(contents = listOf(icon, message, action)) { (iconPart, messagePart, actionPart), constraints ->
+        val width = constraints.maxWidth
+        val gap = 8.dp.roundToPx()
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val iconPlaceable = iconPart.single().measure(loose)
+        val actionPlaceable = actionPart.single().measure(loose.copy(maxWidth = (width - iconPlaceable.width - gap).coerceAtLeast(0)))
+        val messageItem = messagePart.single()
+        val inlineWidth = (width - iconPlaceable.width - actionPlaceable.width - 2 * gap).coerceAtLeast(0)
+        val wordWidth = messageItem.minIntrinsicWidth(constraints.maxHeight)
+        if (inlineWidth >= width / 2 && inlineWidth >= wordWidth) {
+            val text = messageItem.measure(loose.copy(minWidth = inlineWidth, maxWidth = inlineWidth))
+            val height = maxOf(iconPlaceable.height, text.height, actionPlaceable.height)
+            layout(width, height) {
+                iconPlaceable.placeRelative(0, Alignment.CenterVertically.align(iconPlaceable.height, height))
+                text.placeRelative(iconPlaceable.width + gap, Alignment.CenterVertically.align(text.height, height))
+                actionPlaceable.placeRelative(width - actionPlaceable.width, Alignment.CenterVertically.align(actionPlaceable.height, height))
+            }
+        } else {
+            val textWidth = (width - iconPlaceable.width - gap).coerceAtLeast(0)
+            val text = messageItem.measure(loose.copy(minWidth = textWidth, maxWidth = textWidth))
+            // The first line sits where a one-line message would sit beside the 48 dp action, the icon centred on it.
+            val line = lineHeight.roundToPx()
+            val top = ((48.dp.roundToPx() - line) / 2).coerceAtLeast(0)
+            layout(width, top + text.height + actionPlaceable.height) {
+                iconPlaceable.placeRelative(0, top + ((line - iconPlaceable.height) / 2).coerceAtLeast(0))
+                text.placeRelative(iconPlaceable.width + gap, top)
+                actionPlaceable.placeRelative(width - actionPlaceable.width, top + text.height)
             }
         }
     }

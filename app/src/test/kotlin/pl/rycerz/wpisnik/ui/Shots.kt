@@ -53,6 +53,11 @@ fun ComposeContentTestRule.windowShot(name: String, shown: SemanticsMatcher, dar
     setContent { GoldenTheme(dark, content = content) }
     waitForIdle()
     onNode(shown).assertIsDisplayed()
+    captureWindows(name)
+}
+
+fun ComposeContentTestRule.captureWindows(name: String) {
+    waitForIdle()
     val roots = onAllNodes(isRoot())
     roots.fetchSemanticsNodes().forEachIndexed { i, root ->
         if (root.size.width > 0 && root.size.height > 0) roots[i].captureToImage() // every window drawn before the capture

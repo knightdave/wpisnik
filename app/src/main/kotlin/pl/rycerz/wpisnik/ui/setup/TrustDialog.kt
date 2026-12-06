@@ -1,6 +1,7 @@
 package pl.rycerz.wpisnik.ui.setup
 
 import androidx.annotation.StringRes
+import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.widthIn
@@ -23,6 +25,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -91,11 +94,22 @@ internal fun WpisnikDialog(onDismiss: () -> Unit, content: @Composable () -> Uni
                 color = colors.surfaceContainerLowest,
                 contentColor = colors.onSurface,
             ) {
-                Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()).padding(start = 24.dp, top = 24.dp, end = 24.dp, bottom = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    content()
+                val scroll = rememberScrollState()
+                Box {
+                    Column(
+                        modifier = Modifier.verticalScroll(scroll).padding(start = 24.dp, top = 24.dp, end = 24.dp, bottom = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        content()
+                    }
+                    if (scroll.canScrollForward) {
+                        val surface = colors.surfaceContainerLowest
+                        Spacer(
+                            Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(48.dp)
+                                .background(Brush.verticalGradient(listOf(surface.copy(alpha = 0f), surface)))
+                                .testTag("dialog-scroll-cue"),
+                        )
+                    }
                 }
             }
         }

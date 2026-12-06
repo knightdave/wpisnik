@@ -12,6 +12,7 @@ import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.text.TextRange
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
@@ -309,6 +310,30 @@ class HomeRouteTest {
             scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
             waitFor(hasText("Ferry day"))
             rule.onNodeWithTag("home-query").assertDoesNotExist()
+        }
+    }
+
+    @Test fun typingAfterRecreationContinuesTheRestoredQuery() {
+        val c = app.container
+        val files = mapOf(
+            "src/content/post/a.md" to "---\ntitle: Harbour notes\n---\n\nRain.\n",
+            "src/content/post/b.md" to "---\ntitle: Harbour ferry\n---\n\nBoat.\n",
+        )
+        app.publisherFactory = { FakeSite(files, { true }, offer) }
+        assertTrue(c.siteStore.save(Site(address, null, workedExample)))
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitFor(hasText("Harbour ferry"))
+            rule.target("Search").performClick()
+            rule.onNodeWithTag("home-query").performTextInput("harbour f")
+
+            scenario.recreate()
+            waitFor(hasTestTag("home-query"))
+            val field = rule.onNodeWithTag("home-query")
+            field.performTextInput("e")
+            assertEquals("harbour fe", field.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+            assertEquals(TextRange(10), field.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
+            rule.waitUntil(10_000) { rule.onAllNodes(hasText("Harbour notes")).fetchSemanticsNodes().isEmpty() }
+            rule.onNodeWithText("Harbour ferry").assertExists()
         }
     }
 }

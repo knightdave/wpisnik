@@ -76,6 +76,7 @@ import pl.rycerz.wpisnik.R
 import pl.rycerz.wpisnik.core.site.Folder
 import pl.rycerz.wpisnik.core.site.MediaRule
 import pl.rycerz.wpisnik.core.site.valid
+import pl.rycerz.wpisnik.ui.theme.AppBarHeight
 
 private enum class FoldersDialog { DEFAULT, MEDIA, ADDRESS }
 
@@ -108,6 +109,7 @@ fun FoldersScreen(
                         Icon(FoldersBackIcon, stringResource(R.string.setup_back))
                     }
                 },
+                expandedHeight = AppBarHeight,
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.background),
             )
         },

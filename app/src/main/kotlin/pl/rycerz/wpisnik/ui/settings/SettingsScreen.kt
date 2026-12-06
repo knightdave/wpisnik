@@ -58,10 +58,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import pl.rycerz.wpisnik.ui.setup.WpisnikDialog
 import pl.rycerz.wpisnik.R
 import pl.rycerz.wpisnik.data.HostKeyStore
 import pl.rycerz.wpisnik.data.PHOTO_SIZES
+import pl.rycerz.wpisnik.ui.setup.WpisnikDialog
+import pl.rycerz.wpisnik.ui.theme.AppBarHeight
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -99,7 +100,7 @@ fun SettingsScreen(
                         Icon(BackIcon, stringResource(R.string.setup_back))
                     }
                 },
-                expandedHeight = 56.dp,
+                expandedHeight = AppBarHeight,
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.background),
             )
         },
@@ -144,6 +145,7 @@ fun SettingsScreen(
                     title = stringResource(R.string.settings_key_changed),
                     detail = if (state.trustFailed) stringResource(R.string.settings_trust_failed) else null,
                     modifier = Modifier.clickable(role = Role.Button) { keyDialog = state.keyDialogSnapshot() },
+                    trailing = { Icon(ChevronIcon, contentDescription = null, tint = colors.onSurfaceVariant) },
                     error = true,
                 )
             }

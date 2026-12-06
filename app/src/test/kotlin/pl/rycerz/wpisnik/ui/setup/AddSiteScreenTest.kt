@@ -18,6 +18,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
@@ -26,8 +27,10 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
@@ -44,6 +47,7 @@ import pl.rycerz.wpisnik.core.git.RemoteAddress
 import pl.rycerz.wpisnik.data.ConnectOutcome
 import pl.rycerz.wpisnik.data.HostKeyStore
 import pl.rycerz.wpisnik.data.SetupStage
+import pl.rycerz.wpisnik.ui.captureWindows
 import pl.rycerz.wpisnik.ui.assertTarget48
 import pl.rycerz.wpisnik.ui.shot
 import pl.rycerz.wpisnik.ui.target
@@ -102,6 +106,21 @@ class AddSiteScreenTest {
     @Test fun httpsLater() = rule.shot("addsite-https-later") { Screen(AddSiteState(https, RemoteAddress.parse(https))) }
     @Test fun trustDialog() = rule.windowShot("addsite-trust", hasText("Trust this server?")) { Screen(base.copy(outcome = trustNeeded)) }
 
+    @Test fun repairShowsTheEntireRepositoryAddress() {
+        val address = "git@git.example.org:publications/field-notes/woodland-journal.git"
+        val state = base.copy(address = address, parsed = RemoteAddress.parse(address), repair = true)
+        rule.shot("addsite-repair-long-address") { Screen(state) }
+        val layouts = mutableListOf<TextLayoutResult>()
+        rule.onNodeWithTag("address-field").performSemanticsAction(SemanticsActions.GetTextLayoutResult) {
+            it(layouts)
+        }
+        val layout = layouts.single { it.layoutInput.text.text == address }
+        val lastLine = layout.getLineForOffset(address.lastIndex)
+        assertTrue(lastLine > 0)
+        assertEquals(address.length, layout.getLineEnd(lastLine, visibleEnd = true))
+        assertTrue(!layout.hasVisualOverflow)
+    }
+
     @Test fun connectIsDisabledWithoutSshAndWhileBusy() {
         var state by mutableStateOf(AddSiteState())
         rule.setContent { WpisnikTheme { Screen(state) } }
@@ -139,6 +158,7 @@ class AddSiteScreenTest {
         val calls = mutableListOf<String>()
         rule.setContent { WpisnikTheme { Screen(base.copy(outcome = trustNeeded), calls) } }
         rule.onNodeWithText(offer.fingerprint).assertIsDisplayed()
+        rule.onNodeWithTag("dialog-scroll-cue", useUnmergedTree = true).assertDoesNotExist()
         val exportsTags = SemanticsMatcher.expectValue(SemanticsPropertiesAndroid.TestTagsAsResourceId, true)
         rule.onNode(hasTestTag("fingerprint") and hasAnyAncestor(exportsTags), useUnmergedTree = true).assertExists()
         inDialog("Copy").assertTarget48().performClick()
@@ -225,6 +245,34 @@ class AddSiteScreenTest {
         rule.runOnIdle { assertEquals(1, cancels) }
         dialog.performTouchInput { click(Offset(width - 10f, center.y)) }
         rule.runOnIdle { assertEquals(2, cancels) }
+    }
+
+    @Test
+    @Config(qualifiers = "pl-w320dp-h560dp-xhdpi")
+    fun dialogShowsScrollCueOnlyWhileContentRemainsBelow() {
+        RuntimeEnvironment.setFontScale(2f)
+        rule.windowShot("addsite-trust-pl-large", hasText("Zaufać temu serwerowi?")) {
+            Screen(base.copy(outcome = trustNeeded))
+        }
+        val cue = rule.onNodeWithTag("dialog-scroll-cue", useUnmergedTree = true)
+        cue.assertIsDisplayed()
+        rule.onNode(hasScrollAction() and hasAnyAncestor(isDialog()))
+            .performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 10_000f) }
+        rule.waitForIdle()
+        cue.assertDoesNotExist()
+        inDialog("Zaufaj").assertIsDisplayed()
+        rule.captureWindows("addsite-trust-pl-large-end")
+    }
+
+    @Test
+    @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun wrappedKeyActionsHaveVerticalSpacing() {
+        RuntimeEnvironment.setFontScale(2f)
+        rule.setContent { WpisnikTheme { Screen(base.copy(repair = true)) } }
+        val share = rule.target("Udostępnij").performScrollTo().fetchSemanticsNode()
+        val copy = rule.target("Kopiuj").fetchSemanticsNode()
+        val gap = share.positionInRoot.y - copy.positionInRoot.y - copy.size.height
+        assertTrue("wrapped actions have an 8dp gap", gap >= with(copy.layoutInfo.density) { 8.dp.roundToPx() } - 1)
     }
 
     @Test
