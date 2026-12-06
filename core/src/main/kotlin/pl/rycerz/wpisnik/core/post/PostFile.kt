@@ -1,9 +1,13 @@
 package pl.rycerz.wpisnik.core.post
 
+import java.nio.charset.CharacterCodingException
+import java.time.DateTimeException
 import java.time.OffsetDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.serialization.Serializable
+import pl.rycerz.wpisnik.core.git.Change
+import pl.rycerz.wpisnik.core.git.validateWritePaths
 import pl.rycerz.wpisnik.core.site.DraftRule
 import pl.rycerz.wpisnik.core.site.Field
 import pl.rycerz.wpisnik.core.site.Folder
@@ -59,10 +63,30 @@ object PostFile {
     }
 
     /** What the site would reject, in a fixed order; empty when the post can be prepared. Never throws. */
-    fun validate(profile: SiteProfile, draft: PostDraft, time: OffsetDateTime): List<Problem> {
-        val folder = profile.folders.firstOrNull { it.path == draft.folder } ?: return listOf(Problem.UnknownFolder)
+    fun validate(profile: SiteProfile, draft: PostDraft, time: OffsetDateTime): List<Problem> = when (val c = check(profile, draft, time)) {
+        is Checked.Refused -> c.problems
+        is Checked.Valid -> emptyList()
+    }
+
+    /** Throws IllegalArgumentException when [validate] reports a problem. */
+    fun prepare(profile: SiteProfile, draft: PostDraft, time: OffsetDateTime): Prepared {
+        val c = check(profile, draft, time)
+        require(c is Checked.Valid) { "Post cannot be prepared: ${(c as Checked.Refused).problems}" }
+        val layout = Layout(c.folder.path, c.folder.fileName, c.folder.bundle)
+        return Prepared(layout, c.path, c.bytes, message("post", c.post.title, layout, c.path), c.post.title,
+            if (draft.draft) c.folder.draft else null)
+    }
+
+    private sealed interface Checked {
+        class Refused(val problems: List<Problem>) : Checked
+        class Valid(val folder: Folder, val post: NewPost, val path: String, val bytes: ByteArray) : Checked
+    }
+
+    /** The one gate of [validate] and [prepare]: a valid post is derived, rendered and encoded once. */
+    private fun check(profile: SiteProfile, draft: PostDraft, time: OffsetDateTime): Checked {
+        val folder = profile.folders.firstOrNull { it.path == draft.folder } ?: return Checked.Refused(listOf(Problem.UnknownFolder))
         val limit = folder.titleLimit
-        if (limit != null && limit < MIN_TITLE_LIMIT) return listOf(Problem.BadTitleLimit)
+        if (limit != null && limit < MIN_TITLE_LIMIT) return Checked.Refused(listOf(Problem.BadTitleLimit))
         val post = newPost(folder, draft, time)
         val problems = mutableListOf<Problem>()
         if (post.body.isBlank()) problems += Problem.Empty
@@ -76,37 +100,34 @@ object PostFile {
         }
         if (limit != null && post.title.length > limit) problems += Problem.TitleTooLong(limit, post.title.length)
         if (draft.draft && folder.draft == null) problems += Problem.DraftNotOffered
-        if (problems.isNotEmpty()) return problems
+        if (problems.isNotEmpty()) return Checked.Refused(problems)
+        val unrenderable = Checked.Refused(listOf(Problem.Unrenderable))
         return try {
-            render(folder, post)
-            emptyList()
+            val rendered = render(folder, post)
+            val bytes = rendered.text.encodeToByteArray(throwOnInvalidSequence = true)
+            // The publisher's own path rules, so a prepared post is never refused for its name when it is committed.
+            validateWritePaths(Change("", mapOf(rendered.path to bytes), emptySet(), mapOf(rendered.path to null), time))
+            Checked.Valid(folder, post, rendered.path, bytes)
         } catch (_: IllegalArgumentException) {
-            listOf(Problem.Unrenderable)
+            unrenderable
+        } catch (_: DateTimeException) {
+            unrenderable                    // a time the folder's date format cannot write
+        } catch (_: CharacterCodingException) {
+            unrenderable                    // an unpaired surrogate the renderer passed through, as in a field key
         }
-    }
-
-    /** Throws IllegalArgumentException when [validate] reports a problem. */
-    fun prepare(profile: SiteProfile, draft: PostDraft, time: OffsetDateTime): Prepared {
-        val problems = validate(profile, draft, time)
-        require(problems.isEmpty()) { "Post cannot be prepared: $problems" }
-        val folder = profile.folders.first { it.path == draft.folder }
-        val post = newPost(folder, draft, time)
-        val rendered = render(folder, post)
-        return Prepared(Layout(folder.path, folder.fileName, folder.bundle), rendered.path, rendered.text.encodeToByteArray(),
-            message("post", post.title, rendered.path), post.title, if (draft.draft) folder.draft else null)
     }
 
     /**
      * The first free name for [renderedPath]: itself, then with -2, -3, ... up to -999 added to the part [layout] makes
-     * changeable. A candidate is taken when [taken] holds exactly it, holds one of its ancestor directories as a path, or,
-     * for a bundle, holds anything under its bundle directory. Null when nothing is free.
+     * changeable. A candidate is taken when [taken] holds exactly it, holds one of its ancestor directories as a path, holds
+     * a path under it, or, for a bundle, holds anything under its bundle directory. Null when nothing is free.
      */
     fun freePath(layout: Layout, renderedPath: String, taken: Collection<String>): String? {
         val exact = taken.toHashSet()
-        val occupiedDirectories = if (layout.bundle) taken.flatMapTo(HashSet()) { ancestors(it) } else emptySet()
+        val occupiedDirectories = taken.flatMapTo(HashSet()) { ancestors(it) }
         val at = suffixOffset(layout, renderedPath)
         fun free(candidate: String): Boolean =
-            candidate !in exact && ancestors(candidate).none { it in exact } &&
+            candidate !in exact && candidate !in occupiedDirectories && ancestors(candidate).none { it in exact } &&
                 (!layout.bundle || candidate.substringBeforeLast('/', "") !in occupiedDirectories)
         if (free(renderedPath)) return renderedPath
         for (n in 2..MAX_SUFFIX) {
@@ -116,13 +137,22 @@ object PostFile {
         return null
     }
 
-    /** "verb: title" on one line; a blank title falls back to the post's name taken from [path]. */
-    fun message(verb: String, title: String, path: String): String {
-        val words = buildString {
-            for (c in title) append(if (c.isISOControl() || c.isWhitespace()) ' ' else c)
-        }.split(' ').filter { it.isNotEmpty() }.joinToString(" ")
-        return "$verb: ${words.ifEmpty { postName(path) }}"
+    /**
+     * "verb: title" on one line. A blank title falls back to the bundle directory's name (bundle [layout]) or the file name
+     * without its extension (flat), cleaned the same way, and to "post" when that is blank too.
+     */
+    fun message(verb: String, title: String, layout: Layout, path: String): String {
+        val directory = path.substringBeforeLast('/', "")
+        val name = if (layout.bundle) directory.substringAfterLast('/') else path.substringAfterLast('/').let {
+            if ('.' in it) it.substringBeforeLast('.') else it
+        }
+        return "$verb: ${oneLine(title).ifEmpty { oneLine(name) }.ifEmpty { "post" }}"
     }
+
+    /** Control characters become spaces, whitespace runs one space, trimmed. */
+    private fun oneLine(text: String): String = buildString {
+        for (c in text) append(if (c.isISOControl() || c.isWhitespace()) ' ' else c)
+    }.split(' ').filter { it.isNotEmpty() }.joinToString(" ")
 
     /** The directories above [path], outermost first: "a/b/c.md" gives "a" and "a/b". */
     private fun ancestors(path: String): List<String> =
@@ -139,14 +169,6 @@ object PostFile {
         if (layout.bundle) return slash.coerceAtLeast(0)
         val dot = renderedPath.lastIndexOf('.')
         return if (dot > slash) dot else renderedPath.length
-    }
-
-    /** The file name of [path] without its extension, or a bundle's directory name. */
-    private fun postName(path: String): String {
-        val segments = path.split('/')
-        val name = segments.last()
-        val stem = if ('.' in name) name.substringBeforeLast('.') else name
-        return if (stem == "index" && segments.size > 1) segments[segments.size - 2] else stem
     }
 
     private enum class Kind { TITLE, DESCRIPTION, DATE, TAGS, LANGUAGE, CONSTANT, DRAFT }

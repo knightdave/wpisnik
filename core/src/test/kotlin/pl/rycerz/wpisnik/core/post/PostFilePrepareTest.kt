@@ -10,6 +10,7 @@ import pl.rycerz.wpisnik.core.git.Publishers
 import pl.rycerz.wpisnik.core.post.PostFile.Layout
 import pl.rycerz.wpisnik.core.post.PostFile.Problem
 import pl.rycerz.wpisnik.core.site.DraftRule
+import pl.rycerz.wpisnik.core.site.Field
 import pl.rycerz.wpisnik.core.site.FixtureTree
 import pl.rycerz.wpisnik.core.site.Folder
 import pl.rycerz.wpisnik.core.site.SiteDetect
@@ -153,9 +154,63 @@ class PostFilePrepareTest {
     }
 
     @Test fun messageIsOneLine() {
-        assertEquals("post: Rain over the bridge", PostFile.message("post", "Rain\nover  the\u0007bridge", "src/content/post/rain.md"))
+        val flat = Layout("src/content/post", "{slug}.md", false)
+        assertEquals("post: Rain over the bridge", PostFile.message("post", "Rain\nover  the\u0007bridge", flat, "src/content/post/rain.md"))
         for (blank in listOf("", " \n\t\u0007 ")) {
-            assertEquals("post: rain-over-the-old-bridge", PostFile.message("post", blank, "src/content/post/rain-over-the-old-bridge.md"))
+            assertEquals("post: rain-over-the-old-bridge", PostFile.message("post", blank, flat, "src/content/post/rain-over-the-old-bridge.md"))
         }
+    }
+
+    @Test fun messageFallbackFollowsTheLayout() {
+        val path = "posts/rain/index.md"
+        assertEquals("post: index", PostFile.message("post", "", Layout("posts/rain", "{slug}.md", false), path))
+        assertEquals("post: rain", PostFile.message("post", "", Layout("posts", "{slug}/index.md", true), path))
+        val notes = Layout("notes", "{slug}.md", false)
+        assertEquals("post: a b", PostFile.message("post", " ", notes, "notes/a\nb.md"))
+        assertEquals("post: c d", PostFile.message("post", "", Layout("notes", "{slug}/index.md", true), "notes/c\r\u0085d/index.md"))
+        assertEquals("post: post", PostFile.message("post", "", notes, "notes/\u0007 \n.md"))
+        assertEquals("post: post", PostFile.message("post", "", notes, "notes/.md"))
+    }
+
+    @Test fun unrepresentableTimeIsUnrenderable() {
+        assertEquals(listOf(Problem.Unrenderable), PostFile.validate(profile, draft(), OffsetDateTime.MAX))
+        assertThrows(IllegalArgumentException::class.java) { PostFile.prepare(profile, draft(), OffsetDateTime.MAX) }
+    }
+
+    @Test fun pathTheRepositoryRefusesIsUnrenderable() {
+        for (path in listOf("src/content/p\uD800st", "src/.git/post")) {
+            val site = profile.copy(folders = profile.folders + post.copy(path = path))
+            assertEquals(path, listOf(Problem.Unrenderable), PostFile.validate(site, draft(folder = path), time))
+            assertThrows(IllegalArgumentException::class.java) { PostFile.prepare(site, draft(folder = path), time) }
+        }
+        val unusual = "src/content/notatki z \u0141odzi"
+        val site = profile.copy(folders = profile.folders + post.copy(path = unusual))
+        assertEquals("$unusual/rain-over-the-old-bridge.md", PostFile.prepare(site, draft(folder = unusual), time).renderedPath)
+    }
+
+    @Test fun textThatIsNotStrictUtf8IsUnrenderable() {
+        val site = with(post.copy(template = post.template + Field("x\uD800", "constant", "double", "v")))
+        assertEquals(listOf(Problem.Unrenderable), PostFile.validate(site, draft(), time))
+        assertThrows(IllegalArgumentException::class.java) { PostFile.prepare(site, draft(), time) }
+    }
+
+    @Test fun everyProblemInOrderWithRepeatedKinds() {
+        val repeated = post.copy(template = post.template + Field("headline", "title", "double") +
+            Field("summary", "description", "double") + Field("lang", "language", "double"))
+        assertEquals(listOf(Problem.Empty, Problem.Missing("description"), Problem.Missing("language"), Problem.TitleTooLong(60, 61),
+            Problem.DraftNotOffered), PostFile.validate(with(repeated), draft(text = "  \n", title = "a".repeat(61), language = null, draft = true), time))
+    }
+
+    @Test fun freePathRefusesAFileWhereTheCandidateMustBeADirectory() {
+        assertEquals("posts/rain-2.md", PostFile.freePath(Layout("posts", "{slug}.md", false), "posts/rain.md", listOf("posts/rain.md/x")))
+        assertEquals("posts/rain-2/index.md",
+            PostFile.freePath(Layout("posts", "{slug}/index.md", true), "posts/rain/index.md", listOf("posts/rain/index.md/x")))
+    }
+
+    @Test fun freePathReachesTheLastSuffixAndNoFurther() {
+        val flat = Layout("posts", "{slug}.md", false)
+        val taken = listOf("posts/rain.md") + (2..998).map { "posts/rain-$it.md" }
+        assertEquals("posts/rain-999.md", PostFile.freePath(flat, "posts/rain.md", taken))
+        assertNull(PostFile.freePath(flat, "posts/rain.md", taken + "posts/rain-999.md"))
     }
 }
