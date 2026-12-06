@@ -1,11 +1,18 @@
 package pl.rycerz.wpisnik.core.post
 
+import java.nio.charset.CharacterCodingException
+import java.time.DateTimeException
 import java.time.OffsetDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlinx.serialization.Serializable
+import pl.rycerz.wpisnik.core.git.Change
+import pl.rycerz.wpisnik.core.git.validateWritePaths
+import pl.rycerz.wpisnik.core.site.DraftRule
 import pl.rycerz.wpisnik.core.site.Field
 import pl.rycerz.wpisnik.core.site.Folder
 import pl.rycerz.wpisnik.core.site.PostFiles
+import pl.rycerz.wpisnik.core.site.SiteProfile
 
 object PostFile {
     data class NewPost(
@@ -19,6 +26,150 @@ object PostFile {
     )
 
     data class Rendered(val path: String, val text: String)
+
+    sealed interface Problem {
+        data object Empty : Problem
+        data class Missing(val kind: String) : Problem                       // "title", "description" or "language"
+        data class TitleTooLong(val limit: Int, val length: Int) : Problem   // UTF-16 units
+        data object BadTitleLimit : Problem                                  // stored titleLimit below 4
+        data object DraftNotOffered : Problem
+        data object UnknownFolder : Problem
+        data object Unrenderable : Problem
+    }
+
+    /** The part of a folder that decides file names; carried with a queued post so its name never depends on later profile edits. */
+    @Serializable
+    data class Layout(val folder: String, val fileName: String, val bundle: Boolean)
+
+    /** Plain class: the bytes compare by identity. draftRule: the folder's rule when the post is a Draft, else null. */
+    class Prepared(val layout: Layout, val renderedPath: String, val bytes: ByteArray, val message: String,
+        val title: String, val draftRule: DraftRule?)
+
+    private const val MIN_TITLE_LIMIT = 4
+    private const val MAX_SUFFIX = 999
+    private val requiredKinds = setOf("title", "description", "language")
+    private val placeholders = listOf("{slug}", "{yyyy}", "{mm}", "{dd}")
+
+    /** Throws IllegalArgumentException when the folder's stored title limit is below 4. */
+    fun newPost(folder: Folder, draft: PostDraft, time: OffsetDateTime): NewPost {
+        val limit = folder.titleLimit
+        require(limit == null || limit >= MIN_TITLE_LIMIT) { "title limit must be at least $MIN_TITLE_LIMIT, got $limit" }
+        val split = PostRules.splitHashtags(draft.text)
+        val title = draft.title?.takeIf { it.isNotBlank() }?.trim()
+            ?: PostRules.autoTitle(split.body, limit ?: PostRules.DEFAULT_TITLE_LIMIT)
+        val description = draft.description?.takeIf { it.isNotBlank() }?.trim() ?: PostRules.autoDescription(split.body)
+        val language = draft.language?.takeIf { it.isNotBlank() }
+        return NewPost(title, description, split.tags, language, draft.draft, time, split.body)
+    }
+
+    /** What the site would reject, in a fixed order; empty when the post can be prepared. Never throws. */
+    fun validate(profile: SiteProfile, draft: PostDraft, time: OffsetDateTime): List<Problem> = when (val c = check(profile, draft, time)) {
+        is Checked.Refused -> c.problems
+        is Checked.Valid -> emptyList()
+    }
+
+    /** Throws IllegalArgumentException when [validate] reports a problem. */
+    fun prepare(profile: SiteProfile, draft: PostDraft, time: OffsetDateTime): Prepared {
+        val c = check(profile, draft, time)
+        require(c is Checked.Valid) { "Post cannot be prepared: ${(c as Checked.Refused).problems}" }
+        val layout = Layout(c.folder.path, c.folder.fileName, c.folder.bundle)
+        return Prepared(layout, c.path, c.bytes, message("post", c.post.title, layout, c.path), c.post.title,
+            if (draft.draft) c.folder.draft else null)
+    }
+
+    private sealed interface Checked {
+        class Refused(val problems: List<Problem>) : Checked
+        class Valid(val folder: Folder, val post: NewPost, val path: String, val bytes: ByteArray) : Checked
+    }
+
+    /** The one gate of [validate] and [prepare]: a valid post is derived, rendered and encoded once. */
+    private fun check(profile: SiteProfile, draft: PostDraft, time: OffsetDateTime): Checked {
+        val folder = profile.folders.firstOrNull { it.path == draft.folder } ?: return Checked.Refused(listOf(Problem.UnknownFolder))
+        val limit = folder.titleLimit
+        if (limit != null && limit < MIN_TITLE_LIMIT) return Checked.Refused(listOf(Problem.BadTitleLimit))
+        val post = newPost(folder, draft, time)
+        val problems = mutableListOf<Problem>()
+        if (post.body.isBlank()) problems += Problem.Empty
+        for (kind in folder.template.map { it.kind }.filter { it in requiredKinds }.distinct()) {
+            val value = when (kind) {
+                "title" -> post.title
+                "description" -> post.description
+                else -> post.language
+            }
+            if (value.isNullOrBlank()) problems += Problem.Missing(kind)
+        }
+        if (limit != null && post.title.length > limit) problems += Problem.TitleTooLong(limit, post.title.length)
+        if (draft.draft && folder.draft == null) problems += Problem.DraftNotOffered
+        if (problems.isNotEmpty()) return Checked.Refused(problems)
+        val unrenderable = Checked.Refused(listOf(Problem.Unrenderable))
+        return try {
+            val rendered = render(folder, post)
+            val bytes = rendered.text.encodeToByteArray(throwOnInvalidSequence = true)
+            // The publisher's own path rules, so a prepared post is never refused for its name when it is committed.
+            validateWritePaths(Change("", mapOf(rendered.path to bytes), emptySet(), mapOf(rendered.path to null), time))
+            Checked.Valid(folder, post, rendered.path, bytes)
+        } catch (_: IllegalArgumentException) {
+            unrenderable
+        } catch (_: DateTimeException) {
+            unrenderable                    // a time the folder's date format cannot write
+        } catch (_: CharacterCodingException) {
+            unrenderable                    // an unpaired surrogate the renderer passed through, as in a field key
+        }
+    }
+
+    /**
+     * The first free name for [renderedPath]: itself, then with -2, -3, ... up to -999 added to the part [layout] makes
+     * changeable. A candidate is taken when [taken] holds exactly it, holds one of its ancestor directories as a path, holds
+     * a path under it, or, for a bundle, holds anything under its bundle directory. Null when nothing is free.
+     */
+    fun freePath(layout: Layout, renderedPath: String, taken: Collection<String>): String? {
+        val exact = taken.toHashSet()
+        val occupiedDirectories = taken.flatMapTo(HashSet()) { ancestors(it) }
+        val at = suffixOffset(layout, renderedPath)
+        fun free(candidate: String): Boolean =
+            candidate !in exact && candidate !in occupiedDirectories && ancestors(candidate).none { it in exact } &&
+                (!layout.bundle || candidate.substringBeforeLast('/', "") !in occupiedDirectories)
+        if (free(renderedPath)) return renderedPath
+        for (n in 2..MAX_SUFFIX) {
+            val candidate = renderedPath.substring(0, at) + "-" + n + renderedPath.substring(at)
+            if (free(candidate)) return candidate
+        }
+        return null
+    }
+
+    /**
+     * "verb: title" on one line. A blank title falls back to the bundle directory's name (bundle [layout]) or the file name
+     * without its extension (flat), cleaned the same way, and to "post" when that is blank too.
+     */
+    fun message(verb: String, title: String, layout: Layout, path: String): String {
+        val directory = path.substringBeforeLast('/', "")
+        val name = if (layout.bundle) directory.substringAfterLast('/') else path.substringAfterLast('/').let {
+            if ('.' in it) it.substringBeforeLast('.') else it
+        }
+        return "$verb: ${oneLine(title).ifEmpty { oneLine(name) }.ifEmpty { "post" }}"
+    }
+
+    /** Control characters become spaces, whitespace runs one space, trimmed. */
+    private fun oneLine(text: String): String = buildString {
+        for (c in text) append(if (c.isISOControl() || c.isWhitespace()) ' ' else c)
+    }.split(' ').filter { it.isNotEmpty() }.joinToString(" ")
+
+    /** The directories above [path], outermost first: "a/b/c.md" gives "a" and "a/b". */
+    private fun ancestors(path: String): List<String> =
+        path.indices.filter { path[it] == '/' }.map { path.substring(0, it) }
+
+    /** Where -n goes in [renderedPath]: right after the text {slug} produced, else after the bundle directory or before the extension. */
+    private fun suffixOffset(layout: Layout, renderedPath: String): Int {
+        val slug = layout.fileName.indexOf("{slug}")
+        if (slug >= 0) {
+            val tail = layout.fileName.substring(slug + "{slug}".length)
+            if (placeholders.none { it in tail } && renderedPath.endsWith(tail)) return renderedPath.length - tail.length
+        }
+        val slash = renderedPath.lastIndexOf('/')
+        if (layout.bundle) return slash.coerceAtLeast(0)
+        val dot = renderedPath.lastIndexOf('.')
+        return if (dot > slash) dot else renderedPath.length
+    }
 
     private enum class Kind { TITLE, DESCRIPTION, DATE, TAGS, LANGUAGE, CONSTANT, DRAFT }
     private val kinds = Kind.entries.associateBy { it.name.lowercase() }
