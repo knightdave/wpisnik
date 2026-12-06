@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -187,7 +186,7 @@ private fun PublicKeyCard(publicKey: String?, unreadable: Boolean, onCopy: (Stri
     val colors = MaterialTheme.colorScheme
     OutlinedCard(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
+        shape = MaterialTheme.shapes.medium,
         colors = CardDefaults.outlinedCardColors(containerColor = colors.surfaceContainerLowest),
     ) {
         Column(Modifier.padding(start = 16.dp, top = 4.dp, end = 8.dp, bottom = 8.dp)) {
@@ -298,7 +297,7 @@ private fun SetupOutcome(
 @Composable
 private fun SetupNotice(error: Boolean = false, content: @Composable () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    Surface(color = if (error) Color.Transparent else colors.surfaceContainerHigh, shape = RoundedCornerShape(12.dp)) {
+    Surface(color = if (error) Color.Transparent else colors.surfaceContainerHigh, shape = MaterialTheme.shapes.medium) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = if (error) 0.dp else 14.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
