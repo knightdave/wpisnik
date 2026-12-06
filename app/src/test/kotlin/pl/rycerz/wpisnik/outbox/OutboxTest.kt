@@ -1287,7 +1287,7 @@ class OutboxTest {
 
     @Test fun longPathsLeaveRoomForEveryLaterWrite() = roomForLaterWrites(1024, '\u96e8')
 
-    @Test fun queueAdmitsHalfThePathBound() {
+    @Test fun queueBoundsRenderedPathAndFolderBeforeNaming() {
         val o = open()
         fun refused(prepared: PostFile.Prepared, taken: Collection<String> = emptyList()): String {
             val id = o.saveDraft(null, draft)!!
@@ -1297,17 +1297,47 @@ class OutboxTest {
             return id
         }
         val ids = listOf(
-            refused(longPrepared(named(1025))),                                // rendered and chosen path of 1 025 units
-            refused(longPrepared(named(1023)), taken = listOf(named(1023))),   // the free name ("-2") has 1 025 units
-            refused(longPrepared(p, folder = "f".repeat(1025))),               // the folder alone has 1 025 units
+            refused(longPrepared(named(1025))),                                            // a rendered path of 1 025 units
+            refused(longPrepared(named(1025)), taken = listOf("p")),                      // the same with every name blocked
+            refused(longPrepared(p, folder = "f".repeat(1025))),                           // a folder of 1 025 units
+            refused(longPrepared(p, folder = "f".repeat(1025)), taken = listOf("src")),   // the same with every name blocked
         )
         val accepted = o.saveDraft(null, draft)!!
         assertEquals(QueueResult.Queued(named(1024)), o.queue(accepted, draft, longPrepared(named(1024)), sentAt, destination, emptyList()))
 
         val again = fresh()
-        assertEquals(List(3) { Unfinished }, ids.map { again.item(it).state })
+        assertEquals(List(4) { Unfinished }, ids.map { again.item(it).state })
         assertEquals(Waiting(null), again.item(accepted).state)
         assertEquals((ids + accepted).map { "$it.json" }.toSet() + accepted, names().toSet())
+    }
+
+    @Test fun takenNameAtTheBoundIsQueuedWithItsSuffix() {
+        val o = open()
+        val id = o.saveDraft(null, draft)!!
+        val rendered = named(1024)
+        val suffixed = rendered.removeSuffix(".md") + "-2.md"
+        val next = rendered.removeSuffix(".md") + "-3.md"
+        assertEquals(1026, suffixed.length)
+        assertEquals(QueueResult.Queued(suffixed), o.queue(id, draft, longPrepared(rendered), sentAt, destination, listOf(rendered)))
+
+        val again = fresh()
+        assertEquals(0, again.unreadable.value)
+        assertEquals(suffixed, again.item(id).queued!!.path)
+        now += 5 * second
+        val run = again.beginRun()!!
+        val claim = again.claim(run, 20, all).single()
+        assertEquals(rendered, claim.renderedPath)
+        assertEquals(next, again.repath(run, id, next)!!.path)
+        val mark = Attempt("3".repeat(40), next, claim.blob)
+        assertEquals(mark, again.markAttempt(run, id, mark)!!.attempt)
+        again.endRun(run)
+
+        val last = fresh()
+        assertEquals(0, last.unreadable.value)
+        val later = last.beginRun()!!
+        val back = last.claim(later, 20, all).single()
+        assertEquals(next, back.path)
+        assertEquals(mark, back.attempt)
     }
 
     @Test fun overlongPathsAreUnreadable() {
@@ -1316,9 +1346,11 @@ class OutboxTest {
         val cases = listOf(
             Triple("path and file entry of 2 048 units", fixture.replace("\"path\":\"$p\"", "\"path\":\"${inFolder(2048)}\""), true),
             Triple("path and file entry of 2 049 units", fixture.replace("\"path\":\"$p\"", "\"path\":\"${inFolder(2049)}\""), false),
-            Triple("rendered path of 2 049 units", fixture.replace("\"renderedPath\":\"$p\"", "\"renderedPath\":\"${inFolder(2049)}\""), false),
-            Triple("folder of 2 049 units", fixture.replace("\"folder\":\"src/content/post\",\"fileName\"",
-                "\"folder\":\"${"f".repeat(2049)}\",\"fileName\""), false),
+            Triple("rendered path and folder of 1 024 units", fixture.replace("\"renderedPath\":\"$p\"", "\"renderedPath\":\"${inFolder(1024)}\"")
+                .replace("\"folder\":\"src/content/post\",\"fileName\"", "\"folder\":\"${"f".repeat(1024)}\",\"fileName\""), true),
+            Triple("rendered path of 1 025 units", fixture.replace("\"renderedPath\":\"$p\"", "\"renderedPath\":\"${inFolder(1025)}\""), false),
+            Triple("folder of 1 025 units", fixture.replace("\"folder\":\"src/content/post\",\"fileName\"",
+                "\"folder\":\"${"f".repeat(1025)}\",\"fileName\""), false),
         )
         for ((index, case) in cases.withIndex()) {
             val (name, json, readable) = case

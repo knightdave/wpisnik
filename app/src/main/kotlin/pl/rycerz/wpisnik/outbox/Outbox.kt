@@ -166,10 +166,12 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         destination: Destination, taken: Collection<String>): QueueResult {
         if (!ensureListed()) return QueueResult.WriteFailed
         val current = records[id]?.takeIf { it.queued == null && id !in claims } ?: return QueueResult.NotADraft
+        // Rule 3 bounds what names are made from, whatever taken holds; the chosen name adds only a suffix.
+        if (prepared.renderedPath.length > MAX_RENDERED_UNITS || prepared.layout.folder.length > MAX_RENDERED_UNITS) {
+            return QueueResult.WriteFailed
+        }
         val path = PostFile.freePath(prepared.layout, prepared.renderedPath, taken + reservedPaths(id))
             ?: return QueueResult.NoFreeName
-        // Half of the record's path bound, so that a later rename (a short suffix) still fits.
-        if (listOf(path, prepared.renderedPath, prepared.layout.folder).any { it.length > NEW_PATH_UNITS }) return QueueResult.WriteFailed
         val blob = Publishers.blobId(prepared.bytes)
         val queued = QueuedRecord(prepared.title, prepared.layout, prepared.renderedPath, path, ISO_OFFSET_DATE_TIME.format(sentAt),
             prepared.message, destination, prepared.draftRule, listOf(FileRecord(path, blob)), attempt = null, failures = 0)
@@ -358,7 +360,9 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
 
     /**
      * Writes [path] as the item's path; the payload does not move. Throws IllegalStateException while the item has an
-     * attempt mark. Null: the record could not be written.
+     * attempt mark, and IllegalArgumentException for a path that is not a safe relative path of at most 2 048 units.
+     * A name from `PostFile.freePath` never reaches that: it is the claim's rendered path, at most 1 024 units in every
+     * readable record (rule 3), with a suffix of at most four units. Null: the record could not be written.
      */
     @Synchronized
     internal fun repath(run: Run, id: String, path: String): Claim? {
@@ -685,10 +689,10 @@ private const val MAX_RECORD_BYTES = 1L shl 20
 // Enough: a path copy is at most 6 KiB, so the mark, an attention with a path or a 12 KiB refusal, and a rename fit together.
 private const val RECORD_HEADROOM_BYTES = 64L * 1024
 private const val NEW_RECORD_LIMIT = MAX_RECORD_BYTES - RECORD_HEADROOM_BYTES
-/** The longest path a record may hold, in UTF-16 units. */
+/** The longest path, file path or mark path a record may hold, in UTF-16 units. */
 private const val MAX_PATH_UNITS = 2048
-/** The longest path, rendered path or folder queue admits. */
-private const val NEW_PATH_UNITS = MAX_PATH_UNITS / 2
+/** The longest rendered path or folder a record may hold: a name allocated from it stays far below [MAX_PATH_UNITS]. */
+private const val MAX_RENDERED_UNITS = MAX_PATH_UNITS / 2
 private val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
 private val idPattern = Regex("[0-9a-f]{16}")
 private val blobPattern = Regex("[0-9a-f]{40}")
@@ -713,9 +717,9 @@ private fun encode(record: OutboxRecord, limit: Long): ByteArray? {
 }
 
 /**
- * Rule 3, with the repository root allowed as layout folder (an empty `layout.folder`) and every path (`path`,
- * `renderedPath`, `files[].path`, `attempt.path`, `layout.folder`) at most [MAX_PATH_UNITS] units. A draft has no
- * attention; an attempt mark names a 40 hex base and the item's path and first blob.
+ * Rule 3, with the repository root allowed as layout folder (an empty `layout.folder`). `renderedPath` and
+ * `layout.folder` are at most [MAX_RENDERED_UNITS] units; `path`, `files[].path` and `attempt.path` at most
+ * [MAX_PATH_UNITS]. A draft has no attention; an attempt mark names a 40 hex base and the item's path and first blob.
  */
 private fun OutboxRecord.isReadable(): Boolean {
     if (version != VERSION || !idPattern.matches(id) || seq < 1) return false
@@ -725,6 +729,7 @@ private fun OutboxRecord.isReadable(): Boolean {
     if (q.attempt != null && !q.attempt.fits(q)) return false
     val paths = listOf(q.path, q.renderedPath) + q.files.map { it.path }
     if (!paths.all(::isSafePath) || (q.layout.folder.isNotEmpty() && !isSafePath(q.layout.folder))) return false
+    if (q.renderedPath.length > MAX_RENDERED_UNITS || q.layout.folder.length > MAX_RENDERED_UNITS) return false
     return try {
         parseSentAt(q.sentAt)
         true
