@@ -58,7 +58,10 @@ open class SiteSetup(
     private val hostKeys: HostKeyStore,
     private val open: (File, RemoteSpec, HostKeyTrust) -> Publisher = Publishers::open,
 ) {
-    /** Call off the main thread. The caller adopts a current [ConnectOutcome.Ready] by saving its generation. */
+    /**
+     * Call off the main thread. The caller adopts a current [ConnectOutcome.Ready] by saving its generation. Holds the site's
+     * repository permit from the allocation of its generation through its publisher's close, so a clear waits for it.
+     */
     @OptIn(ExperimentalPathApi::class)
     open fun connect(
         address: RemoteAddress,
@@ -69,27 +72,34 @@ open class SiteSetup(
         val trust = SetupTrust(hostKeys)
         return try {
             stage(SetupStage.CONNECTING)
-            val dir = sites.newGeneration()
-            var keepGeneration = false
+            val lease = sites.lease()
             try {
-                open(repoDir(dir), RemoteSpec(address.url, branch, auth), trust).use { publisher ->
-                    val check = publisher.check()
-                    when {
-                        !check.filterSupported -> ConnectOutcome.NoFilter
-                        !check.canPush -> ConnectOutcome.ReadOnly
-                        else -> {
-                            stage(SetupStage.READING)
-                            val entries = publisher.list("")
-                            val preset = SiteDetect.detect(entries.mapTo(mutableSetOf()) { it.path })
-                            val profile = SiteLearn.learn(preset, entries, publisher::read)
-                            val counts = profile.folders.associate { it.path to PostFiles.of(entries, it.path).size }
-                            ConnectOutcome.Ready(address, branch ?: check.headBranch, profile, counts, mediaDirs(entries), dir.name)
+                val dir = sites.newGeneration()
+                var keepGeneration = false
+                try {
+                    open(repoDir(dir), RemoteSpec(address.url, branch, auth), trust).use { publisher ->
+                        val check = publisher.check()
+                        when {
+                            !check.filterSupported -> ConnectOutcome.NoFilter
+                            !check.canPush -> ConnectOutcome.ReadOnly
+                            else -> {
+                                stage(SetupStage.READING)
+                                val entries = publisher.list("")
+                                val preset = SiteDetect.detect(entries.mapTo(mutableSetOf()) { it.path })
+                                val profile = SiteLearn.learn(preset, entries, publisher::read)
+                                val counts = profile.folders.associate { it.path to PostFiles.of(entries, it.path).size }
+                                ConnectOutcome.Ready(
+                                    address, branch ?: check.headBranch, profile, counts, mediaDirs(entries), dir.name,
+                                )
+                            }
                         }
-                    }
-                }.also { keepGeneration = it is ConnectOutcome.Ready }
+                    }.also { keepGeneration = it is ConnectOutcome.Ready }
+                } finally {
+                    // Retain a ready cache only after the publisher has closed. Path deletion does not follow symlinks.
+                    if (!keepGeneration) dir.toPath().deleteRecursively()
+                }
             } finally {
-                // Retain a ready cache only after the publisher has closed. Path deletion does not follow symlinks.
-                if (!keepGeneration) dir.toPath().deleteRecursively()
+                lease.release()
             }
         } catch (error: GitError) {
             runCatching { outcomeFor(error, address.kind, trust) }.getOrDefault(ConnectOutcome.Failed)

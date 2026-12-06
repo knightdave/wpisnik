@@ -14,6 +14,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.rules.Timeout
 import pl.rycerz.wpisnik.core.git.Auth
+import pl.rycerz.wpisnik.core.git.CheckResult
 import pl.rycerz.wpisnik.core.git.GitError
 import pl.rycerz.wpisnik.core.git.GitTestServer
 import pl.rycerz.wpisnik.core.git.HostKeyOffer
@@ -28,7 +29,11 @@ import java.io.File
 import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.util.concurrent.Callable
 import java.util.concurrent.CancellationException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit.SECONDS
 
 class SiteSetupTest {
     @get:Rule val tmp = TemporaryFolder()
@@ -131,6 +136,43 @@ class SiteSetupTest {
         assertTrue(sites.create(site(r)))
         sites.open(site(r), auth, keys).use {
             assertThrows(GitError.NotLocal::class.java) { it.read("src/content/post/huge.md") }
+        }
+    }
+
+    @Test fun clearWaitsForARunningSetupAndItsReadyCannotBeAdoptedAfterward() {
+        pinServer()
+        val checking = CountDownLatch(1)
+        val proceed = CountDownLatch(1)
+        val latched = SiteSetup(sites, keys) { dir, remote, trust ->
+            val publisher = Publishers.open(dir, remote, trust)
+            object : Publisher by publisher {
+                override fun check(): CheckResult {
+                    checking.countDown()
+                    if (!proceed.await(10, SECONDS)) error("the test never released the check")
+                    return publisher.check()
+                }
+            }
+        }
+        val pool = Executors.newCachedThreadPool()
+        try {
+            val attempt = pool.submit(Callable { latched.connect(ssh(), auth) })
+            assertTrue(checking.await(10, SECONDS))
+            val generation = File(tmp.root, "site/gen").listFiles()!!.single()
+            val cleared = pool.waitingForThePermit { sites.clear() }
+            assertTrue(File(generation, "repo").isDirectory)
+            proceed.countDown()
+            val ready = attempt.get(60, SECONDS) as ConnectOutcome.Ready
+            assertEquals(generation.name, ready.generation)
+            assertTrue(cleared.get(10, SECONDS))
+            assertFalse(generation.exists())
+            assertFalse(sites.create(site(ready)))
+            assertNull(sites.load())
+            // A setup made after the clear is adopted as usual.
+            val fresh = setup().connect(ssh(), auth) as ConnectOutcome.Ready
+            assertTrue(sites.create(site(fresh)))
+        } finally {
+            proceed.countDown()
+            pool.shutdownNow()
         }
     }
 

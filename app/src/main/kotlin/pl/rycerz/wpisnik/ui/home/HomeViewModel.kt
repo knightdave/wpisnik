@@ -13,6 +13,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -61,13 +62,19 @@ class HomeViewModel(
     // Serialize writes to this generation's cache. A return during sync still queues one reload.
     private val refreshRequests = Channel<Unit>(Channel.CONFLATED)
 
+    // The newest cache change on the screen. Only the collector below publishes cached rows.
+    private val shown = MutableStateFlow(-1L)
+
     init {
         viewModelScope.launch {
             for (request in refreshRequests) refreshOnce()
         }
         viewModelScope.launch {
-            // Other writers share this cache. Each new snapshot reaches the list and an active search.
-            cache.changes.collect { showPosts(withContext(io) { cache.posts() }) }
+            // Other writers share this cache. Each new snapshot, the first included, reaches the list and an active search.
+            cache.changes.collect { change ->
+                showPosts(withContext(io) { cache.posts() })
+                shown.value = change
+            }
         }
         refresh()
     }
@@ -114,20 +121,29 @@ class HomeViewModel(
         filterCurrentPosts()
     }
 
+    // Local rows reach the screen before any network: wait until the collector shows the cache's current snapshot.
+    private suspend fun awaitShown() {
+        val change = cache.changes.value
+        shown.first { it >= change }
+    }
+
     private suspend fun refreshOnce() {
         mutableState.update { it.copy(refreshing = true) }
         try {
             val problem = withContext(io) {
                 try {
-                    showPosts(cache.posts())
+                    awaitShown()
                     val publisher = open() ?: return@withContext state.value.problem
                     publisher.use { p ->
+                        // A Home cleared while it waited for the repository leaves the cache alone.
+                        currentCoroutineContext().ensureActive()
                         val current = profile() ?: return@withContext state.value.problem
-                        showPosts(cache.update(p, current))
+                        cache.update(p, current)
+                        awaitShown()
                         p.sync()
                         // The sync call may finish after this navigation entry has been discarded.
                         currentCoroutineContext().ensureActive()
-                        profile()?.let { showPosts(cache.update(p, it)) }
+                        profile()?.let { cache.update(p, it) }
                     }
                     null
                 } catch (cancelled: CancellationException) {

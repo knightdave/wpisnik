@@ -32,24 +32,26 @@ open class AppContainer(
     internal val settingsStorage = SettingsStorageQueue()
     val siteDir = File(context.filesDir, SITE_DIR)
     val credentials = CredentialStore(File(siteDir, "credentials"), keystoreKey)
-    val siteStore = SiteStore(siteDir)
-    val hostKeys = HostKeyStore(File(siteDir, "host-keys.json"))
 
-    // At most one generation's cache, shared so that every writer's update reaches Home.
+    // One shared cache per generation, so that every writer's update reaches Home. Dropped only when the generation retires.
     private val postCaches = HashMap<String, PostCache>()
+    val siteStore = SiteStore(siteDir, retired = ::forgetPostCaches)
+    val hostKeys = HostKeyStore(File(siteDir, "host-keys.json"))
 
     init {
         siteStore.sweep()
     }
 
-    /** One shared instance per generation. Asking for another generation drops the others. */
+    /** One shared instance per generation, kept until adoption or clear retires that generation. */
     fun postCache(site: Site): PostCache {
         val file = File(siteStore.generationDir(site), "post-cache.json")
-        return synchronized(postCaches) {
-            postCaches[site.generation] ?: PostCache(file).also {
-                postCaches.clear()
-                postCaches[site.generation] = it
-            }
+        return synchronized(postCaches) { postCaches.getOrPut(site.generation) { PostCache(file) } }
+    }
+
+    // A null generation: clear retired every generation.
+    private fun forgetPostCaches(generation: String?) {
+        synchronized(postCaches) {
+            if (generation == null) postCaches.clear() else postCaches.remove(generation)
         }
     }
 

@@ -1,7 +1,9 @@
 package pl.rycerz.wpisnik.ui.home
 
+import androidx.lifecycle.viewModelScope
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -237,6 +239,40 @@ class HomeViewModelTest {
         assertEquals("lighthouse", m.state.value.query)
         m.closeSearch()
         assertEquals(3, m.state.value.posts.size)
+    }
+    // Only the cache's collector puts rows on the screen: an update that lands while a refresh is on its way to the
+    // repository is what Home shows afterwards, also when the repository then cannot be opened.
+    @Test fun anUpdateWhileRefreshWaitsForTheRepositoryIsWhatHomeShows() = runTest {
+        cache.update(Fake(files), workedExample)
+        val added = "src/content/post/c.md"
+        vm(Fake(files)) {
+            cache.update(Fake(files + (added to "---\ntitle: Lighthouse walk\n---\n\nWind.\n")), workedExample)
+            throw GitError.NoConnection(null)
+        }
+        advanceUntilIdle()
+        assertEquals(listOf("src/content/post/b.md", "src/content/post/a.md", added), m.state.value.posts.map { it.path })
+        assertEquals(cache.posts(), m.state.value.posts)
+        assertNull(m.state.value.problem)
+    }
+
+    @Test fun aHomeClearedWhileWaitingForTheRepositoryLeavesTheCacheAlone() = runTest {
+        cache.update(Fake(files), workedExample)
+        val before = cache.changes.value
+        val newer = Fake(files + ("src/content/post/c.md" to "---\ntitle: Lighthouse walk\n---\n\nWind.\n"))
+        var closed = false
+        vm(newer) {
+            // Home was cleared while this refresh waited for the repository permit.
+            m.viewModelScope.cancel()
+            object : Publisher by newer {
+                override fun close() {
+                    closed = true
+                }
+            }
+        }
+        advanceUntilIdle()
+        assertTrue(closed)
+        assertEquals(before, cache.changes.value)
+        assertEquals(2, cache.posts().size)
     }
     // An unusable key is not "no site": the cached list stays and Fix is offered
     @Test fun unreadableKeyKeepsTheListAndAsksForFix() = runTest {

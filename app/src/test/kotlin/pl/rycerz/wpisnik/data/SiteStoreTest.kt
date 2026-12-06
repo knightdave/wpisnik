@@ -39,8 +39,8 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.Semaphore
-import java.util.concurrent.TimeUnit.MILLISECONDS
 import java.util.concurrent.TimeUnit.SECONDS
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.locks.LockSupport
@@ -123,7 +123,7 @@ class SiteStoreTest {
         val second = pool.waitingForThePermit {
             store.use(site).also { secondOpened.countDown() }
         }
-        assertFalse(secondOpened.await(200, MILLISECONDS))
+        assertEquals(1L, secondOpened.count)
         assertEquals(0, inner.closes.get())
         closeNow.countDown()
         assertTrue(secondOpened.await(10, SECONDS))
@@ -190,6 +190,26 @@ class SiteStoreTest {
         // Nothing kept the permit.
         pool.submit(Callable { store.attempt(site) }).get(10, SECONDS).close()
         assertEquals(1, factoryCalls.get())
+    }
+
+    @Test fun anUnreadableRecordDoesNotLetAWriteSkipThePermit() {
+        val failNextRead = AtomicBoolean(false)
+        val store = SiteStore(tmp.root, retired = {}, readRecord = { path ->
+            if (failNextRead.getAndSet(false)) throw IOException("SENTINEL") else Files.readAllBytes(path)
+        })
+        val a = store.newGeneration()
+        val b = store.newGeneration()
+        assertTrue(store.save(site.copy(generation = a.name)))
+        val user = store.use(store.load()!!)
+        // The first read fails, the next one succeeds: the write must not decide from the failure.
+        failNextRead.set(true)
+        val adoption = pool.waitingForThePermit { store.save(site.copy(generation = b.name)) }
+        assertTrue(a.isDirectory)
+        user.close()
+        assertTrue(adoption.get(10, SECONDS))
+        assertEquals(b.name, store.load()!!.generation)
+        assertFalse(a.exists())
+        assertTrue(b.isDirectory)
     }
 
     @Test fun generationChangeAndClearWaitForTheUser() {
