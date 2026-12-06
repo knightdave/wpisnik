@@ -88,6 +88,14 @@ tasks.withType<Test>().configureEach {
     inputs.dir(robolectricJars)
     systemProperty("robolectric.offline", "true")
     systemProperty("robolectric.dependency.dir", robolectricJars.get().asFile.absolutePath)
+    // Complementary filters, so new outbox tests join their shard without a class list.
+    val outboxTests = "pl.rycerz.wpisnik.outbox.*"
+    when (val shard = providers.gradleProperty("wpisnikAppShard").getOrElse("all")) {
+        "all" -> Unit
+        "outbox" -> filter { includeTestsMatching(outboxTests) }
+        "rest" -> filter { excludeTestsMatching(outboxTests) }
+        else -> error("Unknown app test shard: $shard")
+    }
 }
 
 dependencies {

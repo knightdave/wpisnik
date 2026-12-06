@@ -10,8 +10,8 @@ bash scripts/check.sh "$ANDROID_HOME/build-tools/$bt"
 ```
 
 CI splits the core tests into the publisher read suite and its complement. The
-`android` shard runs the remaining Gradle tasks, APK checks and release guard
-self-tests. The four device self-test shards each get a fresh loopback-only
+`app-outbox` shard runs the app's outbox tests. The `android` shard runs the
+remaining Gradle tasks, APK checks and release guard self-tests. The four device self-test shards each get a fresh loopback-only
 Docker container. Locally the default runs all 26 groups in a private network
 namespace; set `WPISNIK_TEST_NETWORK=docker` to use the container instead.
 

@@ -1,0 +1,795 @@
+package pl.rycerz.wpisnik.outbox
+
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import pl.rycerz.wpisnik.core.git.Publishers
+import pl.rycerz.wpisnik.core.post.PostDraft
+import pl.rycerz.wpisnik.core.post.PostFile
+import pl.rycerz.wpisnik.core.site.DraftRule
+import pl.rycerz.wpisnik.data.atomicWrite
+import java.io.File
+import java.io.IOException
+import java.nio.channels.FileChannel
+import java.nio.file.DirectoryIteratorException
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.NoSuchFileException
+import java.nio.file.Path
+import java.nio.file.StandardOpenOption
+import java.nio.file.attribute.BasicFileAttributes
+import java.security.SecureRandom
+import java.time.DateTimeException
+import java.time.Duration
+import java.time.OffsetDateTime
+import java.time.format.DateTimeFormatter.ISO_OFFSET_DATE_TIME
+
+/** Where a queued post goes: the remote address and the effective branch at Send. */
+@Serializable
+data class Destination(val address: String, val branch: String)
+
+sealed interface QueueResult {
+    data class Queued(val path: String) : QueueResult
+    data object NotADraft : QueueResult
+    data object NoFreeName : QueueResult
+    data object WriteFailed : QueueResult
+}
+
+data class OutboxItem(val id: String, val seq: Long, val draft: PostDraft, val queued: Queued?, val state: OutboxState)
+
+data class Queued(val title: String, val path: String, val sentAt: OffsetDateTime, val message: String,
+    val destination: Destination)
+
+sealed interface OutboxState {
+    data object Unfinished : OutboxState
+    /**
+     * [undoUntil] is the Undo deadline on [Outbox.elapsed]. The store does not emit when it passes: the screen compares
+     * it with [Outbox.elapsed] and redraws at that moment. [Outbox.undo] refuses from the deadline on.
+     */
+    data class Waiting(val undoUntil: Long?) : OutboxState           // on Outbox.elapsed(); null: Undo is not offered
+    data object Sending : OutboxState
+    data class NeedsAttention(val reason: Attention) : OutboxState
+}
+
+@Serializable
+sealed interface Attention {                  // @SerialName values are the persisted "type"
+    @Serializable @SerialName("key-not-on-server") data object KeyNotOnServer : Attention
+    @Serializable @SerialName("sign-in-refused") data object SignInRefused : Attention
+    @Serializable @SerialName("read-only") data object ReadOnly : Attention
+    @Serializable @SerialName("key-changed") data class KeyChanged(val host: String, val port: Int) : Attention
+        // HostKeyStore.mismatch(host, port) may be null or carry a null pinned key; the screen never pins implicitly
+    @Serializable @SerialName("server-not-trusted") data object ServerNotTrusted : Attention
+    @Serializable @SerialName("redirected") data class Redirected(val host: String?) : Attention
+    @Serializable @SerialName("push-refused") data class PushRefused(val message: String) : Attention
+    @Serializable @SerialName("stale") data class Stale(val path: String, val actualBlobId: String?) : Attention
+    @Serializable @SerialName("uncertain") data class Uncertain(val path: String) : Attention
+    @Serializable @SerialName("other-destination") data object OtherDestination : Attention
+    @Serializable @SerialName("draft-rule-changed") data object DraftRuleChanged : Attention
+    @Serializable @SerialName("no-free-name") data object NoFreeName : Attention
+    @Serializable @SerialName("no-filter") data object NoFilter : Attention
+    @Serializable @SerialName("not-found") data object NotFound : Attention
+    @Serializable @SerialName("key-unreadable") data object KeyUnreadable : Attention
+    @Serializable @SerialName("no-author") data object NoAuthor : Attention
+    @Serializable @SerialName("damaged") data object Damaged : Attention
+    @Serializable @SerialName("failed") data object Failed : Attention
+}
+
+/** A run's token: only the active run may claim, change or release items. */
+internal class Run
+
+/** Written before a push: the tip it was built on ([base], 40 hex), and the item's path and first blob. */
+@Serializable
+internal data class Attempt(val base: String, val path: String, val blob: String)
+
+internal class Payload(val path: String, val bytes: ByteArray, val blobId: String)
+
+/** A queued item held by one run. [size] is the payload length measured when it was claimed. */
+internal class Claim(val id: String, val layout: PostFile.Layout, val renderedPath: String, val path: String,
+    val message: String, val sentAt: OffsetDateTime, val destination: Destination, val draftRule: DraftRule?,
+    val attempt: Attempt?, val blob: String, val size: Long)
+
+/**
+ * Drafts and queued posts on disk: one record `<id>.json` per item and its payload files `<id>/<blobId>` in [dir].
+ * Payloads are written before their record and removed after it, both through [atomicWrite]. A failed write leaves the
+ * disk and [items] as they were. Records that cannot be read are kept with their payload directory and never touched.
+ * Every change finishes on disk and in memory before [items] emits, so an observer that calls back sees a settled store.
+ *
+ * Durability: an attempt mark is followed by a sync of [dir] that must succeed before anything is published. Discard,
+ * Undo, sent, attention and Damaged sync [dir] before the payload is removed and the change is shown; a failed sync is
+ * ignored there. Drafts and queuing are not synced: a power cut within seconds may undo them.
+ *
+ * Size: a record is read and rewritten up to 1 MiB, but created or queued only up to 64 KiB less, so that every later
+ * transition (the mark, a refusal message) still fits.
+ *
+ * One instance per process (it keeps the Undo grace periods and the claims); call it off the main thread.
+ */
+class Outbox internal constructor(private val dir: File, private val clock: () -> Long, private val newId: () -> String,
+    private val files: OutboxFiles = DiskFiles) {
+    /** [elapsed] is a monotonic clock in nanoseconds; the Undo grace period runs on it, never on wall-clock time. */
+    constructor(dir: File, elapsed: () -> Long) : this(dir, elapsed, ::randomId)
+
+    companion object {
+        val UNDO_WINDOW: Duration = Duration.ofSeconds(5)
+    }
+
+    private class Held(val run: Run, val size: Long)
+
+    private val shown = MutableStateFlow<List<OutboxItem>>(emptyList())
+    /**
+     * Every readable item, ascending seq, emitted after every change. Nothing is emitted when an Undo deadline passes:
+     * see [OutboxState.Waiting].
+     */
+    val items: StateFlow<List<OutboxItem>> = shown.asStateFlow()
+    private val unreadableCount = MutableStateFlow(0)
+    /** Entries named like a record that could not be read; they are kept with their payload folder. */
+    val unreadable: StateFlow<Int> = unreadableCount.asStateFlow()
+
+    private val records = HashMap<String, OutboxRecord>()
+    private val deadlines = HashMap<String, Long>()          // grace periods, in memory only
+    private val claims = HashMap<String, Held>()
+    private var activeRun: Run? = null
+    private var listed = false
+
+    init {
+        synchronized(this) {
+            listed = open()
+            publish()
+        }
+    }
+
+    fun elapsed(): Long = clock()
+
+    /** A null [id] creates an Unfinished item; otherwise only an existing Unfinished item is rewritten. Null: not saved. */
+    @Synchronized
+    fun saveDraft(id: String?, draft: PostDraft): String? {
+        val record = if (id == null) {
+            if (!ensureListed()) return null
+            OutboxRecord(VERSION, drawId() ?: return null, nextSeq(except = null), draft, queued = null, attention = null)
+        } else {
+            records[id]?.takeIf { it.queued == null }?.copy(draft = draft) ?: return null
+        }
+        if (!writeRecord(record, NEW_RECORD_LIMIT)) return null
+        records[record.id] = record
+        publish()
+        return record.id
+    }
+
+    /**
+     * Moves the Unfinished item [id] to queued exactly once, at the first name free of [taken] and of the other items.
+     * The grace period starts only after the record was written.
+     */
+    @Synchronized
+    fun queue(id: String, draft: PostDraft, prepared: PostFile.Prepared, sentAt: OffsetDateTime,
+        destination: Destination, taken: Collection<String>): QueueResult {
+        if (!ensureListed()) return QueueResult.WriteFailed
+        val current = records[id]?.takeIf { it.queued == null && id !in claims } ?: return QueueResult.NotADraft
+        // Rule 3 bounds what names are made from, whatever taken holds; the chosen name adds only a suffix.
+        if (prepared.renderedPath.length > MAX_RENDERED_UNITS || prepared.layout.folder.length > MAX_RENDERED_UNITS) {
+            return QueueResult.WriteFailed
+        }
+        val path = PostFile.freePath(prepared.layout, prepared.renderedPath, taken + reservedPaths(id))
+            ?: return QueueResult.NoFreeName
+        val blob = Publishers.blobId(prepared.bytes)
+        val queued = QueuedRecord(prepared.title, prepared.layout, prepared.renderedPath, path, ISO_OFFSET_DATE_TIME.format(sentAt),
+            prepared.message, destination, prepared.draftRule, listOf(FileRecord(path, blob)), attempt = null, failures = 0)
+        val record = current.copy(seq = nextSeq(except = id), draft = draft, queued = queued, attention = null)
+        val bytes = encode(record, NEW_RECORD_LIMIT) ?: return QueueResult.WriteFailed
+        val payloadDir = payloadDir(id)
+        val payloadFile = payloadDir.resolve(blob)
+        var madeDir = false
+        var madeFile = false
+        val stored = try {
+            // Read without following links: the payload folder must be absent or a real folder, the blob name absent
+            // or a regular file (replaced through the atomic write). Anything else fails before anything is written.
+            when (attributesOf(payloadDir)?.isDirectory) {
+                null -> {
+                    Files.createDirectory(payloadDir)
+                    madeDir = true
+                }
+                false -> return QueueResult.WriteFailed
+                true -> Unit
+            }
+            when (attributesOf(payloadFile)?.isRegularFile) {
+                null -> madeFile = true
+                false -> return QueueResult.WriteFailed
+                true -> Unit
+            }
+            files.write(payloadFile.toFile(), prepared.bytes) && files.write(recordFile(id), bytes)
+        } catch (_: IOException) {
+            false
+        } catch (_: SecurityException) {
+            false
+        }
+        if (!stored) {
+            // The record still says Unfinished. Remove only what this attempt created; the next open prunes the rest.
+            if (madeFile) files.delete(payloadFile)
+            if (madeDir) files.delete(payloadDir)
+            return QueueResult.WriteFailed
+        }
+        records[id] = record
+        deadlines[id] = clock() + UNDO_WINDOW.toNanos()
+        publish()
+        return QueueResult.Queued(path)
+    }
+
+    /** Before the deadline of a Waiting item: back to Unfinished with the same id. Null: not undone. */
+    @Synchronized
+    fun undo(id: String): PostDraft? {
+        val current = records[id] ?: return null
+        val deadline = deadlines[id]
+        if (!isWaiting(current) || deadline == null || deadline - clock() <= 0) return null
+        val record = current.copy(queued = null)
+        if (!writeRecord(record)) return null
+        files.sync(dir)
+        records[id] = record
+        deadlines.remove(id)
+        // A payload left behind is removed at the next open.
+        deleteTree(payloadDir(id))
+        publish()
+        return current.draft
+    }
+
+    /** Clears an attention other than Uncertain of this item only and resets its failure count; the mark stays. */
+    @Synchronized
+    fun retry(id: String): Boolean {
+        val current = records[id] ?: return false
+        val queued = current.queued ?: return false
+        val attention = current.attention
+        if (attention == null || attention is Attention.Uncertain || id in claims) return false
+        return rewrite(current.copy(queued = queued.copy(failures = 0), attention = null))
+    }
+
+    /** For Uncertain only: clears the attempt mark and the attention, so the item is sent as new. */
+    @Synchronized
+    fun sendAgain(id: String): Boolean {
+        val current = records[id] ?: return false
+        val queued = current.queued ?: return false
+        if (current.attention !is Attention.Uncertain || id in claims) return false
+        return rewrite(current.copy(queued = queued.copy(attempt = null), attention = null))
+    }
+
+    /** Deletes an unclaimed item in any state: the record first, then its payload. */
+    @Synchronized
+    fun discard(id: String): Boolean {
+        if (id !in records || id in claims) return false
+        if (!files.delete(recordFile(id).toPath())) return false
+        files.sync(dir)
+        records.remove(id)
+        deadlines.remove(id)
+        deleteTree(payloadDir(id))
+        publish()
+        return true
+    }
+
+    /** True when an item waits to be sent, and also while the outbox could not be listed yet, so a run finds out. */
+    @Synchronized
+    fun hasWaiting(): Boolean = !ensureListed() || records.values.any(::isWaiting)
+
+    /** Null while another run is active. */
+    @Synchronized
+    internal fun beginRun(): Run? {
+        if (activeRun != null) return null
+        return Run().also { activeRun = it }
+    }
+
+    /** Releases the run's remaining claims. */
+    @Synchronized
+    internal fun endRun(run: Run) {
+        checkActive(run)
+        claims.values.removeIf { it.run === run }
+        activeRun = null
+        publish()
+    }
+
+    /**
+     * Claims Waiting items outside their grace period in ascending seq, at most [maxItems] and within [maxBytes] of
+     * payload, but always at least one. An item without a mark whose payload file is missing gets attention Damaged
+     * instead; a marked one is claimed without its bytes (size 0), so the run can reconcile it. Throws IOException,
+     * having claimed nothing, when Damaged cannot be written or the outbox cannot be listed.
+     */
+    @Synchronized
+    internal fun claim(run: Run, maxItems: Int, maxBytes: Long): List<Claim> {
+        checkActive(run)
+        require(maxItems >= 1) { "maxItems must be at least 1" }
+        if (!ensureListed()) throw IOException("The outbox could not be listed")
+        val now = clock()
+        val taken = mutableListOf<Claim>()
+        var total = 0L
+        try {
+            for (record in ordered()) {
+                if (taken.size >= maxItems) break
+                if (!isWaiting(record) || inGrace(record.id, now)) continue
+                val size = payloadSize(record) ?: if (record.queued!!.attempt != null) 0L else null
+                if (size == null) {
+                    val damaged = record.copy(attention = Attention.Damaged)
+                    if (!writeRecord(damaged)) throw IOException("A damaged item could not be marked")
+                    files.sync(dir)
+                    records[record.id] = damaged
+                    continue
+                }
+                if (taken.isNotEmpty() && total + size > maxBytes) break
+                claims[record.id] = Held(run, size)
+                taken += claimOf(record, size)
+                total += size
+            }
+        } catch (e: IOException) {
+            for (claim in taken) claims.remove(claim.id)
+            publish()
+            throw e
+        }
+        publish()
+        return taken
+    }
+
+    /**
+     * The payload files of a claim of [run], read without holding the store's lock. Null when a file is missing or
+     * does not hold its blob; IOException on any other read failure.
+     */
+    internal fun payload(run: Run, claim: Claim): List<Payload>? {
+        val (id, listed) = synchronized(this) {
+            val record = held(run, claim.id).first
+            record.id to record.queued!!.files
+        }
+        return listed.map { file ->
+            val bytes = try {
+                payloadAttributes(id, file.blob) ?: return null
+                files.read(payloadDir(id).resolve(file.blob))
+            } catch (_: NoSuchFileException) {
+                return null
+            }
+            val blobId = Publishers.blobId(bytes)
+            if (blobId != file.blob) return null
+            Payload(file.path, bytes, blobId)
+        }
+    }
+
+    /** The shortest remaining grace period of a Waiting item; null when none runs. */
+    @Synchronized
+    internal fun nanosUntilClaimable(): Long? {
+        val now = clock()
+        return records.values.filter(::isWaiting).mapNotNull { r -> deadlines[r.id]?.let { it - now }?.takeIf { it > 0 } }.minOrNull()
+    }
+
+    /** Every path the queued items other than [exceptId] will write. */
+    @Synchronized
+    internal fun reservedPaths(exceptId: String): Set<String> =
+        records.values.filter { it.id != exceptId }.flatMapTo(HashSet()) { r -> r.queued?.files.orEmpty().map { it.path } }
+
+    /**
+     * Writes [path] as the item's path; the payload does not move. Throws IllegalStateException while the item has an
+     * attempt mark, and IllegalArgumentException for a path that is not a safe relative path of at most 2 048 units.
+     * A name from `PostFile.freePath` never reaches that: it is the claim's rendered path, at most 1 024 units in every
+     * readable record (rule 3), with a suffix of at most four units. Null: the record could not be written.
+     */
+    @Synchronized
+    internal fun repath(run: Run, id: String, path: String): Claim? {
+        val (current, held) = held(run, id)
+        val queued = current.queued!!
+        check(queued.attempt == null) { "A marked item keeps its path until the mark is cleared" }
+        require(isSafePath(path)) { "Not a relative repository path" }
+        val files = listOf(queued.files[0].copy(path = path)) + queued.files.drop(1)
+        return update(current.copy(queued = queued.copy(path = path, files = files)), held)
+    }
+
+    /**
+     * Writes [attempt] and syncs the outbox folder, which also makes the item's earlier changes durable. The mark must
+     * name the item's path and first blob and a 40 hex base (else IllegalArgumentException). Null: a storage failure,
+     * and nothing may be published; when only the sync failed, the mark is on disk and in memory all the same.
+     */
+    @Synchronized
+    internal fun markAttempt(run: Run, id: String, attempt: Attempt): Claim? {
+        val (current, held) = held(run, id)
+        val queued = current.queued!!
+        require(attempt.fits(queued)) { "The mark must name the item's path, its blob and a commit" }
+        val record = current.copy(queued = queued.copy(attempt = attempt))
+        if (!writeRecord(record)) return null
+        records[id] = record
+        val durable = files.sync(dir)
+        publish()
+        return if (durable) claimOf(record, held.size) else null
+    }
+
+    @Synchronized
+    internal fun clearAttempt(run: Run, id: String): Claim? {
+        val (current, held) = held(run, id)
+        return update(current.copy(queued = current.queued!!.copy(attempt = null)), held)
+    }
+
+    /** The new failure count; null: the record could not be written. The claim stays. */
+    @Synchronized
+    internal fun countFailure(run: Run, id: String): Int? {
+        val (current, _) = held(run, id)
+        val queued = current.queued!!
+        val count = queued.failures + 1
+        return if (rewrite(current.copy(queued = queued.copy(failures = count)))) count else null
+    }
+
+    /** Deletes the record, the commit point of sending, then the payload. False: the record is still there. */
+    @Synchronized
+    internal fun sent(run: Run, id: String): Boolean {
+        held(run, id)
+        if (!files.delete(recordFile(id).toPath())) return false
+        files.sync(dir)
+        records.remove(id)
+        claims.remove(id)
+        deadlines.remove(id)
+        // A payload left behind is removed at the next open.
+        deleteTree(payloadDir(id))
+        publish()
+        return true
+    }
+
+    /**
+     * Stores [reason] and ends the claim, in one record write: the reason, and the attempt mark removed only when
+     * [clearMark] is true. The sender decides, never the reason alone: it clears only when it has proof that this
+     * attempt pushed nothing. Uncertain with [clearMark] is an IllegalArgumentException, because Uncertain is a mark
+     * that could not be reconciled. False: the record could not be written and the claim stays.
+     */
+    @Synchronized
+    internal fun attention(run: Run, id: String, reason: Attention, clearMark: Boolean): Boolean {
+        val (current, _) = held(run, id)
+        require(!clearMark || reason !is Attention.Uncertain) { "Uncertain keeps its mark until Send again" }
+        val queued = current.queued!!
+        val record = current.copy(queued = if (clearMark) queued.copy(attempt = null) else queued, attention = reason)
+        if (!writeRecord(record)) return false
+        files.sync(dir)
+        records[id] = record
+        claims.remove(id)
+        publish()
+        return true
+    }
+
+    /** Lets the claim go; does nothing for an item this run does not hold (any more). */
+    @Synchronized
+    internal fun release(run: Run, id: String) {
+        checkActive(run)
+        if (claims[id]?.run !== run) return
+        claims.remove(id)
+        publish()
+    }
+
+    private fun checkActive(run: Run) = check(run === activeRun) { "The token is not the active run" }
+
+    /** Every run member: the token must be the active run and hold a claim on [id]. */
+    private fun held(run: Run, id: String): Pair<OutboxRecord, Held> {
+        checkActive(run)
+        val held = claims[id]
+        check(held != null && held.run === run) { "The item is not claimed by this run" }
+        return records.getValue(id) to held
+    }
+
+    private fun update(record: OutboxRecord, held: Held): Claim? = if (rewrite(record)) claimOf(record, held.size) else null
+
+    private fun rewrite(record: OutboxRecord): Boolean {
+        if (!writeRecord(record)) return false
+        records[record.id] = record
+        publish()
+        return true
+    }
+
+    private fun writeRecord(record: OutboxRecord, limit: Long = MAX_RECORD_BYTES): Boolean {
+        val bytes = encode(record, limit) ?: return false
+        return try {
+            files.write(recordFile(record.id), bytes)
+        } catch (_: IOException) {
+            false
+        } catch (_: SecurityException) {
+            false
+        }
+    }
+
+    private fun recordFile(id: String) = File(dir, "$id$RECORD")
+
+    private fun payloadDir(id: String): Path = File(dir, id).toPath()
+
+    private fun ordered(): List<OutboxRecord> = records.values.sortedWith(compareBy({ it.seq }, { it.id }))
+
+    private fun nextSeq(except: String?): Long = (records.values.filter { it.id != except }.maxOfOrNull { it.seq } ?: 0) + 1
+
+    private fun isWaiting(record: OutboxRecord) = record.queued != null && record.attention == null && record.id !in claims
+
+    private fun inGrace(id: String, now: Long) = deadlines[id]?.let { it - now > 0 } == true
+
+    /** Shows the settled state; always the last step of a change. */
+    private fun publish() {
+        val now = clock()
+        deadlines.values.removeIf { it - now <= 0 }
+        shown.value = ordered().map { record ->
+            val queued = record.queued
+            val state = when {
+                queued == null -> OutboxState.Unfinished
+                record.attention != null -> OutboxState.NeedsAttention(record.attention)
+                record.id in claims -> OutboxState.Sending
+                else -> OutboxState.Waiting(deadlines[record.id])
+            }
+            OutboxItem(record.id, record.seq, record.draft,
+                queued?.let { Queued(it.title, it.path, parseSentAt(it.sentAt), it.message, it.destination) }, state)
+        }
+    }
+
+    private fun claimOf(record: OutboxRecord, size: Long): Claim {
+        val q = record.queued!!
+        return Claim(record.id, q.layout, q.renderedPath, q.path, q.message, parseSentAt(q.sentAt), q.destination, q.draftRule,
+            q.attempt, q.files[0].blob, size)
+    }
+
+    /** The total length of the item's payload files; null when one is missing. */
+    private fun payloadSize(record: OutboxRecord): Long? {
+        var total = 0L
+        for (file in record.queued!!.files) total += (payloadAttributes(record.id, file.blob) ?: return null).size()
+        return total
+    }
+
+    /** Null when the payload file or its directory is missing or of another kind; IOException when it cannot be told. */
+    private fun payloadAttributes(id: String, blob: String): BasicFileAttributes? {
+        val directory = attributesOf(payloadDir(id)) ?: return null
+        if (!directory.isDirectory) return null
+        return attributesOf(payloadDir(id).resolve(blob))?.takeIf { it.isRegularFile }
+    }
+
+    private fun ensureListed(): Boolean {
+        if (!listed) {
+            listed = open()
+            if (listed) publish()
+        }
+        return listed
+    }
+
+    /** A fresh id that no record, readable or not, payload directory or stage file uses. Null after too many collisions. */
+    private fun drawId(): String? {
+        repeat(MAX_DRAWS) {
+            val id = newId()
+            if (idPattern.matches(id) && id !in records && listOf("$id$RECORD", id, "$id$RECORD$STAGE").all(::isAbsent)) return id
+        }
+        return null
+    }
+
+    // Unlike !exists, notExists is false when existence cannot be determined.
+    private fun isAbsent(name: String): Boolean = try {
+        Files.notExists(dir.toPath().resolve(name), NOFOLLOW_LINKS)
+    } catch (_: SecurityException) {
+        false
+    }
+
+    /**
+     * Reads every entry of [dir] named like a record, of any type, then removes stage files, payload folders (named
+     * like an id) with no record entry, and payload files a readable record does not list. Listings: the root listing
+     * gates the store (false, having deleted nothing, when it fails); the inventory of every readable record's payload
+     * folder gates the cleanup (one failed listing skips all of it until a later open); listings inside trees already
+     * known to be garbage happen while they are deleted.
+     */
+    private fun open(): Boolean {
+        val root = dir.toPath()
+        val entries = try {
+            Files.createDirectories(root)
+            files.list(root)
+        } catch (_: IOException) {
+            return false
+        } catch (_: SecurityException) {
+            return false
+        }
+        val names = entries.mapTo(HashSet()) { it.fileName.toString() }
+        val found = HashMap<String, OutboxRecord>()
+        var unreadableEntries = 0
+        for (entry in entries) {
+            val name = entry.fileName.toString()
+            if (!name.endsWith(RECORD)) continue
+            val record = readRecord(entry, name.removeSuffix(RECORD))
+            if (record == null) unreadableEntries++ else found[record.id] = record
+        }
+        val contents = HashMap<String, List<Path>>()
+        var complete = true
+        for (entry in entries) {
+            val name = entry.fileName.toString()
+            if (name !in found || !Files.isDirectory(entry, NOFOLLOW_LINKS)) continue
+            try {
+                contents[name] = files.list(entry)
+            } catch (_: IOException) {
+                complete = false
+            } catch (_: SecurityException) {
+                complete = false
+            }
+        }
+        if (complete) {
+            for (entry in entries) {
+                val name = entry.fileName.toString()
+                val directory = Files.isDirectory(entry, NOFOLLOW_LINKS)
+                val record = found[name]
+                when {
+                    directory && record != null -> prune(entry, record, contents.getValue(name))
+                    directory && idPattern.matches(name) && "$name$RECORD" !in names -> deleteTree(entry)
+                    !directory && name.endsWith(STAGE) -> files.delete(entry)
+                }
+            }
+        }
+        records.clear()
+        records.putAll(found)
+        unreadableCount.value = unreadableEntries
+        return true
+    }
+
+    private fun prune(payloadDir: Path, record: OutboxRecord, children: List<Path>) {
+        val listed = record.queued?.files.orEmpty().mapTo(HashSet()) { it.blob }
+        for (child in children) {
+            if (child.fileName.toString() !in listed) deleteTree(child)
+        }
+        if (listed.isEmpty()) files.delete(payloadDir)
+    }
+
+    /** Deletes [path] and everything under it, without following links. False when something stays. */
+    private fun deleteTree(path: Path): Boolean {
+        if (Files.isDirectory(path, NOFOLLOW_LINKS)) {
+            val children = try {
+                files.list(path)
+            } catch (_: IOException) {
+                return false
+            } catch (_: SecurityException) {
+                return false
+            }
+            var all = true
+            for (child in children) if (!deleteTree(child)) all = false
+            if (!all) return false
+        }
+        return files.delete(path)
+    }
+
+    /** Null for anything but a regular file of at most 1 MiB holding a record that meets rule 3. */
+    private fun readRecord(path: Path, fileId: String): OutboxRecord? = try {
+        val attributes = attributesOf(path)
+        if (attributes == null || !attributes.isRegularFile || attributes.size() > MAX_RECORD_BYTES) null
+        else files.read(path).takeIf { it.size <= MAX_RECORD_BYTES }
+            ?.let { json.decodeFromString<OutboxRecord>(it.decodeToString(throwOnInvalidSequence = true)) }
+            ?.takeIf { it.id == fileId && it.isReadable() }
+    } catch (_: IOException) {
+        null
+    } catch (_: IllegalArgumentException) {
+        null
+    } catch (_: SecurityException) {
+        null
+    }
+}
+
+@Serializable
+private data class OutboxRecord(
+    val version: Int,
+    val id: String,
+    val seq: Long,
+    val draft: PostDraft,
+    val queued: QueuedRecord?,
+    val attention: Attention?,
+)
+
+@Serializable
+private data class QueuedRecord(
+    val title: String,
+    val layout: PostFile.Layout,
+    val renderedPath: String,
+    val path: String,
+    val sentAt: String,
+    val message: String,
+    val destination: Destination,
+    val draftRule: DraftRule?,
+    val files: List<FileRecord>,
+    val attempt: Attempt?,
+    val failures: Int,
+)
+
+@Serializable
+private data class FileRecord(val path: String, val blob: String)
+
+private const val VERSION = 1
+private const val RECORD = ".json"
+private const val STAGE = ".tmp"
+private const val MAX_DRAWS = 32
+private const val MAX_RECORD_BYTES = 1L shl 20
+/** Room a record keeps when it is created or queued, so that every later transition still fits. */
+// Enough: a path copy is at most 6 KiB, so the mark, an attention with a path or a 12 KiB refusal, and a rename fit together.
+private const val RECORD_HEADROOM_BYTES = 64L * 1024
+private const val NEW_RECORD_LIMIT = MAX_RECORD_BYTES - RECORD_HEADROOM_BYTES
+/** The longest path, file path or mark path a record may hold, in UTF-16 units. */
+private const val MAX_PATH_UNITS = 2048
+/** The longest rendered path or folder a record may hold: a name allocated from it stays far below [MAX_PATH_UNITS]. */
+private const val MAX_RENDERED_UNITS = MAX_PATH_UNITS / 2
+private val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
+private val idPattern = Regex("[0-9a-f]{16}")
+private val blobPattern = Regex("[0-9a-f]{40}")
+private val idRandom = SecureRandom()
+
+private fun randomId(): String = ByteArray(8).also(idRandom::nextBytes).toHexString()
+
+private fun parseSentAt(text: String): OffsetDateTime = OffsetDateTime.parse(text, ISO_OFFSET_DATE_TIME)
+
+/**
+ * The bytes of [record], or null when it would not read back (it breaks rule 3 or is not valid text) or is longer than
+ * [limit]: 1 MiB, or [NEW_RECORD_LIMIT] when it is created or queued.
+ */
+private fun encode(record: OutboxRecord, limit: Long): ByteArray? {
+    if (!record.isReadable()) return null
+    val bytes = try {
+        json.encodeToString(record).encodeToByteArray(throwOnInvalidSequence = true)
+    } catch (_: IOException) {
+        return null
+    }
+    return bytes.takeIf { it.size <= limit }
+}
+
+/**
+ * Rule 3, with the repository root allowed as layout folder (an empty `layout.folder`). `renderedPath` and
+ * `layout.folder` are at most [MAX_RENDERED_UNITS] units; `path`, `files[].path` and `attempt.path` at most
+ * [MAX_PATH_UNITS]. A draft has no attention; an attempt mark names a 40 hex base and the item's path and first blob.
+ */
+private fun OutboxRecord.isReadable(): Boolean {
+    if (version != VERSION || !idPattern.matches(id) || seq < 1) return false
+    val q = queued ?: return attention == null
+    if (q.files.isEmpty() || q.files[0].path != q.path) return false
+    if (q.files.any { !blobPattern.matches(it.blob) }) return false
+    if (q.attempt != null && !q.attempt.fits(q)) return false
+    val paths = listOf(q.path, q.renderedPath) + q.files.map { it.path }
+    if (!paths.all(::isSafePath) || (q.layout.folder.isNotEmpty() && !isSafePath(q.layout.folder))) return false
+    if (q.renderedPath.length > MAX_RENDERED_UNITS || q.layout.folder.length > MAX_RENDERED_UNITS) return false
+    return try {
+        parseSentAt(q.sentAt)
+        true
+    } catch (_: DateTimeException) {
+        false
+    }
+}
+
+private fun Attempt.fits(queued: QueuedRecord): Boolean =
+    blobPattern.matches(base) && path == queued.path && blob == queued.files[0].blob
+
+/** At most [MAX_PATH_UNITS] units, relative, without empty, "." or ".." segments, backslashes or control characters. */
+private fun isSafePath(path: String): Boolean = path.length <= MAX_PATH_UNITS &&
+    path.none { it == '\\' || it.isISOControl() } && path.split('/').none { it.isEmpty() || it == "." || it == ".." }
+
+private fun attributesOf(path: Path): BasicFileAttributes? = try {
+    Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+} catch (_: NoSuchFileException) {
+    null
+}
+
+/** The store's file operations; tests replace them to fail at exact points. */
+internal interface OutboxFiles {
+    /** The entries of [dir]; IOException when it cannot be listed. */
+    fun list(dir: Path): List<Path>
+    fun read(file: Path): ByteArray
+    /** [atomicWrite]: stage, sync, then the final rename. False leaves [file] as it was. */
+    fun write(file: File, bytes: ByteArray): Boolean
+    /** Deletes one file or empty directory; true when it is gone. */
+    fun delete(path: Path): Boolean
+    /** Makes the entries of [dir] (renames and deletions) durable; false when that failed. */
+    fun sync(dir: File): Boolean
+}
+
+internal object DiskFiles : OutboxFiles {
+    override fun list(dir: Path): List<Path> = try {
+        Files.newDirectoryStream(dir).use { it.toList() }
+    } catch (e: DirectoryIteratorException) {
+        throw e.cause ?: IOException(e)
+    }
+
+    override fun read(file: Path): ByteArray = Files.readAllBytes(file)
+
+    override fun write(file: File, bytes: ByteArray): Boolean = atomicWrite(file, bytes)
+
+    override fun delete(path: Path): Boolean = try {
+        Files.deleteIfExists(path)
+        true
+    } catch (_: IOException) {
+        false
+    } catch (_: SecurityException) {
+        false
+    }
+
+    override fun sync(dir: File): Boolean = try {
+        FileChannel.open(dir.toPath(), StandardOpenOption.READ).use { it.force(true) }
+        true
+    } catch (_: IOException) {
+        false
+    } catch (_: SecurityException) {
+        false
+    }
+}
