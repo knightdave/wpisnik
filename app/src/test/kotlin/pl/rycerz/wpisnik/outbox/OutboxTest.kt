@@ -1227,4 +1227,112 @@ class OutboxTest {
         assertEquals("rain-over-the-old-bridge.md", claim.path)
         assertArrayEquals(golden.encodeToByteArray(), again.payload(run, claim)!!.single().bytes)
     }
+
+    // Fix round 3: bounded paths
+
+    /** A path of exactly [units] UTF-16 units in folder "p", made of [letter]. */
+    private fun named(units: Int, letter: Char = '\u96e8') = "p/" + letter.toString().repeat(units - 5) + ".md"
+
+    private fun longPrepared(renderedPath: String, folder: String = "p") = PostFile.Prepared(Layout(folder, "{slug}.md", false),
+        renderedPath, golden.encodeToByteArray(), "post: Rain over the old bridge", "Rain over the old bridge", null)
+
+    /**
+     * The largest record queue accepts with a path of [units] units of [letter] takes a rename, the mark, a reopen and
+     * either a Stale attention that clears the mark or a long refusal that keeps it.
+     */
+    private fun roomForLaterWrites(units: Int, letter: Char) {
+        val limit = (1 shl 20) - 64 * 1024
+        val id = "0123456789abcdef"
+        val rendered = named(units, letter)
+        assertEquals(units, rendered.length)
+        val renamed = rendered.removeSuffix(".md") + "-2.md"
+        val prepared = longPrepared(rendered)
+        fun at(name: String) = File(File(tmp.root, name), "outbox")
+        fun store(name: String) = open(at(name), newId = { id })
+        fun text(length: Int) = draft.copy(text = "a".repeat(length), folder = "p")
+        val probe = store("long-probe")
+        assertEquals(id, probe.saveDraft(null, text(10)))
+        assertEquals(QueueResult.Queued(rendered), probe.queue(id, text(10), prepared, sentAt, destination, emptyList()))
+        val largest = 10 + limit - record(id, at("long-probe")).length().toInt()
+
+        fun largestItem(name: String): Outbox {
+            val o = store(name)
+            assertEquals(id, o.saveDraft(null, text(largest)))
+            assertEquals(QueueResult.Queued(rendered), o.queue(id, text(largest), prepared, sentAt, destination, emptyList()))
+            assertEquals(limit.toLong(), record(id, at(name)).length())
+            now += 5 * second
+            val run = o.beginRun()!!
+            val claim = o.claim(run, 20, all).single()
+            assertEquals(renamed, o.repath(run, id, renamed)?.path)
+            assertNotNull("markAttempt", o.markAttempt(run, id, Attempt("1".repeat(40), renamed, claim.blob)))
+            o.endRun(run)
+            return open(at(name)).also { assertEquals(0, it.unreadable.value) }
+        }
+
+        val stale = largestItem("long-stale")
+        val run = stale.beginRun()!!
+        assertEquals(renamed, stale.claim(run, 20, all).single().attempt!!.path)
+        val conflict = Attention.Stale(renamed, "2".repeat(40))
+        assertTrue(stale.attention(run, id, conflict, clearMark = true))
+        assertEquals(NeedsAttention(conflict), open(at("long-stale")).item(id).state)
+
+        val refused = largestItem("long-refused")
+        val next = refused.beginRun()!!
+        refused.claim(next, 20, all).single()
+        val refusal = Attention.PushRefused("\"\\\u0001\n".repeat(500))
+        assertEquals(2000, refusal.message.length)
+        assertTrue(refused.attention(next, id, refusal, clearMark = false))
+        assertEquals(NeedsAttention(refusal), open(at("long-refused")).item(id).state)
+    }
+
+    @Test fun longPathsLeaveRoomForEveryLaterWrite() = roomForLaterWrites(1024, '\u96e8')
+
+    @Test fun queueAdmitsHalfThePathBound() {
+        val o = open()
+        fun refused(prepared: PostFile.Prepared, taken: Collection<String> = emptyList()): String {
+            val id = o.saveDraft(null, draft)!!
+            assertEquals(QueueResult.WriteFailed, o.queue(id, draft, prepared, sentAt, destination, taken))
+            assertEquals(Unfinished, o.item(id).state)
+            assertFalse(payloadDir(id).exists())
+            return id
+        }
+        val ids = listOf(
+            refused(longPrepared(named(1025))),                                // rendered and chosen path of 1 025 units
+            refused(longPrepared(named(1023)), taken = listOf(named(1023))),   // the free name ("-2") has 1 025 units
+            refused(longPrepared(p, folder = "f".repeat(1025))),               // the folder alone has 1 025 units
+        )
+        val accepted = o.saveDraft(null, draft)!!
+        assertEquals(QueueResult.Queued(named(1024)), o.queue(accepted, draft, longPrepared(named(1024)), sentAt, destination, emptyList()))
+
+        val again = fresh()
+        assertEquals(List(3) { Unfinished }, ids.map { again.item(it).state })
+        assertEquals(Waiting(null), again.item(accepted).state)
+        assertEquals((ids + accepted).map { "$it.json" }.toSet() + accepted, names().toSet())
+    }
+
+    @Test fun overlongPathsAreUnreadable() {
+        val id = "0123456789abcdef"
+        fun inFolder(units: Int) = "src/content/post/" + "a".repeat(units - 20) + ".md"
+        val cases = listOf(
+            Triple("path and file entry of 2 048 units", fixture.replace("\"path\":\"$p\"", "\"path\":\"${inFolder(2048)}\""), true),
+            Triple("path and file entry of 2 049 units", fixture.replace("\"path\":\"$p\"", "\"path\":\"${inFolder(2049)}\""), false),
+            Triple("rendered path of 2 049 units", fixture.replace("\"renderedPath\":\"$p\"", "\"renderedPath\":\"${inFolder(2049)}\""), false),
+            Triple("folder of 2 049 units", fixture.replace("\"folder\":\"src/content/post\",\"fileName\"",
+                "\"folder\":\"${"f".repeat(2049)}\",\"fileName\""), false),
+        )
+        for ((index, case) in cases.withIndex()) {
+            val (name, json, readable) = case
+            assertTrue(name, json != fixture)
+            val where = File(File(tmp.root, "paths-$index"), "outbox")
+            record(id, where).create(json)
+            File(payloadDir(id, where), goldenBlob).create(golden)
+            val before = tree(where)
+            val o = open(where)
+            assertEquals(name, if (readable) 0 else 1, o.unreadable.value)
+            val run = o.beginRun()!!
+            assertEquals(name, if (readable) listOf(id) else emptyList<String>(), o.claim(run, 20, all).map { it.id })
+            o.endRun(run)
+            if (!readable) assertEquals(name, before, tree(where))
+        }
+    }
 }

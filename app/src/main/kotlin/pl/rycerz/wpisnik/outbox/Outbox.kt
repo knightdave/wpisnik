@@ -168,6 +168,8 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         val current = records[id]?.takeIf { it.queued == null && id !in claims } ?: return QueueResult.NotADraft
         val path = PostFile.freePath(prepared.layout, prepared.renderedPath, taken + reservedPaths(id))
             ?: return QueueResult.NoFreeName
+        // Half of the record's path bound, so that a later rename (a short suffix) still fits.
+        if (listOf(path, prepared.renderedPath, prepared.layout.folder).any { it.length > NEW_PATH_UNITS }) return QueueResult.WriteFailed
         val blob = Publishers.blobId(prepared.bytes)
         val queued = QueuedRecord(prepared.title, prepared.layout, prepared.renderedPath, path, ISO_OFFSET_DATE_TIME.format(sentAt),
             prepared.message, destination, prepared.draftRule, listOf(FileRecord(path, blob)), attempt = null, failures = 0)
@@ -679,9 +681,14 @@ private const val RECORD = ".json"
 private const val STAGE = ".tmp"
 private const val MAX_DRAWS = 32
 private const val MAX_RECORD_BYTES = 1L shl 20
-/** Room a record keeps when it is created or queued, so that the mark and a long refusal still fit later. */
+/** Room a record keeps when it is created or queued, so that every later transition still fits. */
+// Enough: a path copy is at most 6 KiB, so the mark, an attention with a path or a 12 KiB refusal, and a rename fit together.
 private const val RECORD_HEADROOM_BYTES = 64L * 1024
 private const val NEW_RECORD_LIMIT = MAX_RECORD_BYTES - RECORD_HEADROOM_BYTES
+/** The longest path a record may hold, in UTF-16 units. */
+private const val MAX_PATH_UNITS = 2048
+/** The longest path, rendered path or folder queue admits. */
+private const val NEW_PATH_UNITS = MAX_PATH_UNITS / 2
 private val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
 private val idPattern = Regex("[0-9a-f]{16}")
 private val blobPattern = Regex("[0-9a-f]{40}")
@@ -706,8 +713,9 @@ private fun encode(record: OutboxRecord, limit: Long): ByteArray? {
 }
 
 /**
- * Rule 3, with the repository root allowed as layout folder (an empty `layout.folder`). A draft has no attention; an
- * attempt mark names a 40 hex base and the item's path and first blob.
+ * Rule 3, with the repository root allowed as layout folder (an empty `layout.folder`) and every path (`path`,
+ * `renderedPath`, `files[].path`, `attempt.path`, `layout.folder`) at most [MAX_PATH_UNITS] units. A draft has no
+ * attention; an attempt mark names a 40 hex base and the item's path and first blob.
  */
 private fun OutboxRecord.isReadable(): Boolean {
     if (version != VERSION || !idPattern.matches(id) || seq < 1) return false
@@ -728,8 +736,8 @@ private fun OutboxRecord.isReadable(): Boolean {
 private fun Attempt.fits(queued: QueuedRecord): Boolean =
     blobPattern.matches(base) && path == queued.path && blob == queued.files[0].blob
 
-/** Relative, without empty, "." or ".." segments, backslashes or control characters. */
-private fun isSafePath(path: String): Boolean =
+/** At most [MAX_PATH_UNITS] units, relative, without empty, "." or ".." segments, backslashes or control characters. */
+private fun isSafePath(path: String): Boolean = path.length <= MAX_PATH_UNITS &&
     path.none { it == '\\' || it.isISOControl() } && path.split('/').none { it.isEmpty() || it == "." || it == ".." }
 
 private fun attributesOf(path: Path): BasicFileAttributes? = try {
