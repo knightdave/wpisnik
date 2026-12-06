@@ -24,7 +24,9 @@ import pl.rycerz.wpisnik.ui.theme.WpisnikTheme
 
 // Goldens are recorded on one fixed SDK and device (the test class's @Config) so they are byte-stable; change both
 // only together with a re-record. The small threshold absorbs antialiasing noise between machines, not layout changes.
-private val options = RoborazziOptions(compareOptions = RoborazziOptions.CompareOptions(changeThreshold = 0.01f))
+private const val DEFAULT_CHANGE_THRESHOLD = 0.01f
+private fun options(changeThreshold: Float = DEFAULT_CHANGE_THRESHOLD) =
+    RoborazziOptions(compareOptions = RoborazziOptions.CompareOptions(changeThreshold = changeThreshold))
 
 /** The static palette, never the wallpaper: goldens do not depend on the machine that records them. */
 @Composable
@@ -39,7 +41,7 @@ fun ComposeContentTestRule.shot(name: String, dark: Boolean = false, content: @C
     waitForIdle()
     // Roborazzi's own view capture sometimes read nothing Compose had drawn (a page-colored golden, in long runs);
     // Compose's capture waits for a drawn frame, so the golden is that bitmap.
-    onNodeWithTag(GOLDEN).captureToImage().asAndroidBitmap().captureRoboImage("src/test/screenshots/$name.png", options)
+    onNodeWithTag(GOLDEN).captureToImage().asAndroidBitmap().captureRoboImage("src/test/screenshots/$name.png", options())
 }
 
 private const val GOLDEN = "golden"
@@ -53,11 +55,16 @@ fun ComposeContentTestRule.windowShot(name: String, shown: SemanticsMatcher, dar
     setContent { GoldenTheme(dark, content = content) }
     waitForIdle()
     onNode(shown).assertIsDisplayed()
+    captureWindows(name)
+}
+
+fun ComposeContentTestRule.captureWindows(name: String, changeThreshold: Float = DEFAULT_CHANGE_THRESHOLD) {
+    waitForIdle()
     val roots = onAllNodes(isRoot())
     roots.fetchSemanticsNodes().forEachIndexed { i, root ->
         if (root.size.width > 0 && root.size.height > 0) roots[i].captureToImage() // every window drawn before the capture
     }
-    captureScreenRoboImage("src/test/screenshots/$name.png", options)
+    captureScreenRoboImage("src/test/screenshots/$name.png", options(changeThreshold))
 }
 
 /** The one node with a click action whose text or content description is [label]. */
