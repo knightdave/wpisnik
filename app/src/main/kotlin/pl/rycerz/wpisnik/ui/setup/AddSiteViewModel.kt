@@ -164,6 +164,8 @@ class AddSiteViewModel(
                 // still be unwinding when the next address starts its connection.
                 ensureActive()
                 connectWithShownKey(address, line) { stage ->
+                    // An attempt cancelled while it waited for the site's repository ends before it connects.
+                    attemptScope.ensureActive()
                     attemptScope.launch {
                         val latest = _state.value
                         if (id == request && latest.busy == SetupStage.CONNECTING && stage == SetupStage.READING) {

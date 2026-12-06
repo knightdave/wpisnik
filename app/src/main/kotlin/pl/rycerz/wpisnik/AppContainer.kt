@@ -32,14 +32,28 @@ open class AppContainer(
     internal val settingsStorage = SettingsStorageQueue()
     val siteDir = File(context.filesDir, SITE_DIR)
     val credentials = CredentialStore(File(siteDir, "credentials"), keystoreKey)
-    val siteStore = SiteStore(siteDir)
+
+    // One shared cache per generation, so that every writer's update reaches Home. Dropped only when the generation retires.
+    private val postCaches = HashMap<String, PostCache>()
+    val siteStore = SiteStore(siteDir, retired = ::forgetPostCaches)
     val hostKeys = HostKeyStore(File(siteDir, "host-keys.json"))
 
     init {
         siteStore.sweep()
     }
 
-    fun postCache(site: Site): PostCache = PostCache(File(siteStore.generationDir(site), "post-cache.json"))
+    /** One shared instance per generation, kept until adoption or clear retires that generation. */
+    fun postCache(site: Site): PostCache {
+        val file = File(siteStore.generationDir(site), "post-cache.json")
+        return synchronized(postCaches) { postCaches.getOrPut(site.generation) { PostCache(file) } }
+    }
+
+    // A null generation: clear retired every generation.
+    private fun forgetPostCaches(generation: String?) {
+        synchronized(postCaches) {
+            if (generation == null) postCaches.clear() else postCaches.remove(generation)
+        }
+    }
 
     open fun siteSetup(): SiteSetup = SiteSetup(siteStore, hostKeys)
 
@@ -49,7 +63,13 @@ open class AppContainer(
             CredentialStore.KeyRead.Missing, CredentialStore.KeyRead.Unreadable -> throw CredentialsUnreadable()
             is CredentialStore.KeyRead.Present -> read.key
         }
-        return siteStore.open(site, Auth.SshKey(key.privateKey), hostKeys)
+        val auth = Auth.SshKey(key.privateKey)
+        return try {
+            siteStore.open(site, auth, hostKeys)
+        } catch (_: SiteStore.StaleGeneration) {
+            // Repair adopted another generation while this caller waited. A second change propagates.
+            siteStore.open(siteStore.load() ?: return null, auth, hostKeys)
+        }
     }
 
     fun siteName(site: Site): String {
