@@ -11,6 +11,10 @@ import org.junit.Assume.assumeFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.launch
 import pl.rycerz.wpisnik.core.git.Publishers
 import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.core.post.PostFile
@@ -21,10 +25,52 @@ import pl.rycerz.wpisnik.outbox.OutboxState.Unfinished
 import pl.rycerz.wpisnik.outbox.OutboxState.Waiting
 import java.io.File
 import java.io.IOException
+import java.nio.file.Path
 import java.time.OffsetDateTime
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit.SECONDS
 import kotlin.concurrent.thread
+
+/** Thrown by [FaultyFiles] where a test lets the process end: the store runs no further step. */
+private class Death : Error("the process ends here")
+
+/**
+ * The real file operations with exact failure points, named like "write outbox/<id>.json", "write <id>/<blob>",
+ * "delete outbox/<id>.json", "delete <id>/<blob>", "delete outbox/<id>" and "sync". A failed write is atomicWrite's
+ * false: the final rename did not happen and the target is as it was.
+ */
+private class FaultyFiles : OutboxFiles {
+    val log: MutableList<String> = Collections.synchronizedList(mutableListOf())
+    @Volatile var fail: (String) -> Boolean = { false }
+    @Volatile var dieBefore: (String) -> Boolean = { false }
+    @Volatile var dieAfter: (String) -> Boolean = { false }
+    @Volatile var failList: (Path) -> Boolean = { false }
+    @Volatile var onRead: (Path) -> Unit = {}
+
+    private fun op(name: String, action: () -> Boolean): Boolean {
+        log += name
+        if (dieBefore(name)) throw Death()
+        if (fail(name)) return false
+        return action().also { if (dieAfter(name)) throw Death() }
+    }
+
+    private fun name(path: Path) = "${path.parent.fileName}/${path.fileName}"
+
+    override fun list(dir: Path): List<Path> {
+        if (failList(dir)) throw IOException("the test refuses this listing")
+        return DiskFiles.list(dir)
+    }
+
+    override fun read(file: Path): ByteArray {
+        onRead(file)
+        return DiskFiles.read(file)
+    }
+
+    override fun write(file: File, bytes: ByteArray) = op("write ${name(file.toPath())}") { DiskFiles.write(file, bytes) }
+    override fun delete(path: Path) = op("delete ${name(path)}") { DiskFiles.delete(path) }
+    override fun sync(dir: File) = op("sync") { DiskFiles.sync(dir) }
+}
 
 class OutboxTest {
     @get:Rule val tmp = TemporaryFolder()
@@ -48,8 +94,11 @@ class OutboxTest {
     private val fixture = """{"version":1,"id":"0123456789abcdef","seq":1,"draft":{"text":"Rain over the old bridge. The square was empty.\n\n#Bridge\n","folder":"src/content/post","title":null,"description":null,"language":"en","draft":false},"queued":{"title":"Rain over the old bridge","layout":{"folder":"src/content/post","fileName":"{slug}.md","bundle":false},"renderedPath":"src/content/post/rain-over-the-old-bridge.md","path":"src/content/post/rain-over-the-old-bridge.md","sentAt":"2026-12-02T14:05:12+01:00","message":"post: Rain over the old bridge","destination":{"address":"git@git.example.org:ola/blog.git","branch":"main"},"draftRule":null,"files":[{"path":"src/content/post/rain-over-the-old-bridge.md","blob":"0fa3e2d08ae6822a5b8979ff89757196e7fb8c29"}],"attempt":null,"failures":0},"attention":null}"""
     private val all = Long.MAX_VALUE
 
-    private fun open(at: File = dir, newId: (() -> String)? = null): Outbox =
-        if (newId == null) Outbox(at) { now } else Outbox(at, { now }, newId)
+    private var nextId = 0x1000L
+    private fun open(at: File = dir, newId: (() -> String)? = null, files: OutboxFiles? = null): Outbox = when {
+        newId == null && files == null -> Outbox(at) { now }
+        else -> Outbox(at, { now }, newId ?: { "%016x".format(nextId++) }, files ?: DiskFiles)
+    }
 
     private fun prepared(renderedPath: String = p) =
         PostFile.Prepared(layout, renderedPath, golden.encodeToByteArray(), "post: Rain over the old bridge", "Rain over the old bridge", null)
@@ -83,7 +132,7 @@ class OutboxTest {
 
     @Test fun recordMatchesTheFixture() {
         assertEquals(goldenBlob, Publishers.blobId(golden.encodeToByteArray()))
-        val o = open { "0123456789abcdef" }
+        val o = open(newId = { "0123456789abcdef" })
         val id = o.saveDraft(null, draft)
         assertEquals("0123456789abcdef", id)
         assertEquals(QueueResult.Queued(p), o.queueDraft(id!!))
@@ -99,7 +148,8 @@ class OutboxTest {
         val marked = fixture.replace("\"attempt\":null", "\"attempt\":{\"base\":\"$base\",\"path\":\"$p\",\"blob\":\"$goldenBlob\"}")
         assertEquals(marked, record(id).readText())
         assertTrue(o.attention(run, id, Attention.PushRefused("Posts are closed today")))
-        val refused = marked.replace("\"attention\":null}", "\"attention\":{\"type\":\"push-refused\",\"message\":\"Posts are closed today\"}}")
+        // A refused push proves nothing was pushed: the same write clears the mark.
+        val refused = fixture.replace("\"attention\":null}", "\"attention\":{\"type\":\"push-refused\",\"message\":\"Posts are closed today\"}}")
         assertEquals(refused, record(id).readText())
         assertTrue(refused.endsWith("\"attention\":{\"type\":\"push-refused\",\"message\":\"Posts are closed today\"}}"))
     }
@@ -212,7 +262,7 @@ class OutboxTest {
         dir.mkdirs()
         record(unreadable).writeText("{\"version\":2}")
         val ids = ArrayDeque(listOf(leftover, unreadable, staged, fresh))
-        val o = open { ids.removeFirst() }
+        val o = open(newId = { ids.removeFirst() })
         assertEquals(1, o.unreadable.value)
         // Created after opening, which would remove a payload directory without a record.
         File(payloadDir(leftover), "x").create("kept")
@@ -614,5 +664,456 @@ class OutboxTest {
         val id = o.saveDraft(null, draft)!!
         assertEquals(listOf("$id.json"), names())
         assertFalse(o.hasWaiting())
+    }
+
+    // Fix round 1
+
+    private fun rec(id: String) = "write outbox/$id.json"
+    private fun gone(id: String) = listOf("delete $id/$goldenBlob", "delete outbox/$id")
+    private fun fresh(at: File = dir) = open(at)
+
+    @Test fun inlineObserverRequeueKeepsItsPayload() {
+        val o = open()
+        val id = o.queued()
+        var requeued: QueueResult? = null
+        val observer = CoroutineScope(Dispatchers.Unconfined).launch {
+            o.items.collect { items ->
+                if (requeued == null && items.single { it.id == id }.state == Unfinished) requeued = o.queueDraft(id)
+            }
+        }
+        try {
+            now += second
+            assertEquals(draft, o.undo(id))
+        } finally {
+            observer.cancel()
+        }
+        assertEquals(QueueResult.Queued(p), requeued)
+        assertEquals(Waiting(now + 5 * second), o.item(id).state)
+        val again = fresh()
+        val run = again.beginRun()!!
+        val claim = again.claim(run, 20, all).single()
+        assertArrayEquals(golden.encodeToByteArray(), again.payload(run, claim)!!.single().bytes)
+    }
+
+    @Test fun marksMustFitTheirItem() {
+        val o = open()
+        val id = o.queued()
+        now += 5 * second
+        val run = o.beginRun()!!
+        val claim = o.claim(run, 20, all).single()
+        val base = "7".repeat(40)
+        for (bad in listOf(Attempt("not a commit", p, goldenBlob), Attempt("A".repeat(40), p, goldenBlob), Attempt(base, p2, goldenBlob),
+            Attempt(base, p, "1".repeat(40)))) {
+            assertThrows(bad.toString(), IllegalArgumentException::class.java) { o.markAttempt(run, id, bad) }
+        }
+        assertTrue(record(id).readText().contains("\"attempt\":null"))
+        val mark = Attempt(base, claim.path, claim.blob)
+        assertEquals(mark, o.markAttempt(run, id, mark)!!.attempt)
+        assertThrows(IllegalStateException::class.java) { o.repath(run, id, p2) }
+        assertEquals(p, o.item(id).queued!!.path)
+        assertNull(o.clearAttempt(run, id)!!.attempt)
+        assertEquals(p2, o.repath(run, id, p2)!!.path)
+        assertThrows(IllegalArgumentException::class.java) { o.markAttempt(run, id, mark) }
+        assertEquals(p2, o.markAttempt(run, id, Attempt(base, p2, goldenBlob))!!.attempt!!.path)
+    }
+
+    @Test fun eachRecordRuleIsCheckedAlone() {
+        val id = "0123456789abcdef"
+        val files = "\"files\":[{\"path\":\"$p\",\"blob\":\"$goldenBlob\"}]"
+        val base = "8".repeat(40)
+        val mark = "\"attempt\":{\"base\":\"$base\",\"path\":\"$p\",\"blob\":\"$goldenBlob\"}"
+        val marked = fixture.replace("\"attempt\":null", mark)
+        val draftOnly = fixture.substringBefore(",\"queued\":")
+        val cases = listOf(
+            Triple("the fixture", fixture, true),
+            Triple("a valid mark", marked, true),
+            Triple("the repository root as folder", fixture.replace("\"layout\":{\"folder\":\"src/content/post\"", "\"layout\":{\"folder\":\"\""), true),
+            Triple("a draft", "$draftOnly,\"queued\":null,\"attention\":null}", true),
+            Triple("an invalid path alone", fixture.replace(files,
+                "\"files\":[{\"path\":\"$p\",\"blob\":\"$goldenBlob\"},{\"path\":\"../x\",\"blob\":\"$goldenBlob\"}]"), false),
+            Triple("an invalid blob alone", fixture.replace(files,
+                "\"files\":[{\"path\":\"$p\",\"blob\":\"$goldenBlob\"},{\"path\":\"src/content/post/cover.webp\",\"blob\":\"zz\"}]"), false),
+            Triple("an empty folder segment", fixture.replace("\"layout\":{\"folder\":\"src/content/post\"", "\"layout\":{\"folder\":\"src//post\""), false),
+            Triple("a mark with a short base", marked.replace(base, base.drop(1)), false),
+            Triple("a mark on another path", marked.replace(mark, mark.replace(p, p2)), false),
+            Triple("a mark with another blob", marked.replace(mark, mark.replace(goldenBlob, "1".repeat(40))), false),
+            Triple("attention on a draft", "$draftOnly,\"queued\":null,\"attention\":{\"type\":\"failed\"}}", false),
+            Triple("a record over 1 MiB", fixture + " ".repeat(1 shl 20), false),
+        )
+        for ((index, case) in cases.withIndex()) {
+            val (name, json, readable) = case
+            val where = File(tmp.root, "case-$index")
+            record(id, where).create(json)
+            File(payloadDir(id, where), goldenBlob).create(golden)
+            val before = tree(where)
+            val o = open(where)
+            assertEquals(name, if (readable) 0 else 1, o.unreadable.value)
+            assertEquals(name, if (readable) listOf(id) else emptyList<String>(), o.items.value.map { it.id })
+            if (!readable) {
+                assertEquals(name, before, tree(where))
+                assertEquals(name, 1, open(where).unreadable.value)
+                assertEquals(name, before, tree(where))
+            }
+        }
+    }
+
+    @Test fun oversizedRecordsAreNotWritten() {
+        val o = open()
+        assertNull(o.saveDraft(null, draft.copy(text = "a".repeat(1 shl 20))))
+        assertEquals(emptyList<String>(), names())
+        val id = o.saveDraft(null, draft)!!
+        assertNull(o.saveDraft(id, draft.copy(text = "a".repeat(1 shl 20))))
+        assertEquals(draft, fresh().item(id).draft)
+    }
+
+    @Test fun directoriesNamedLikeRecordsAreKept() {
+        val id = "0123456789abcdef"
+        File(File(dir, "$id.json"), "inside").create("kept")
+        File(payloadDir(id), goldenBlob).create(golden)
+        File(File(dir, "notes"), "x").create("not a payload folder")
+        File(payloadDir("3333333333333333"), "x").create("orphan")
+        val kept = tree(dir).filterKeys { !it.startsWith("3333333333333333") }
+        repeat(2) {
+            val o = open()
+            assertEquals(1, o.unreadable.value)
+            assertTrue(o.items.value.isEmpty())
+            assertEquals(kept, tree(dir))
+        }
+    }
+
+    @Test fun marksAreDurableBeforePublish() {
+        val f = FaultyFiles()
+        val o = open(files = f)
+        val id = o.queued()
+        now += 5 * second
+        val run = o.beginRun()!!
+        val claim = o.claim(run, 20, all).single()
+        val mark = Attempt("9".repeat(40), claim.path, claim.blob)
+        f.log.clear()
+        assertEquals(mark, o.markAttempt(run, id, mark)!!.attempt)
+        assertEquals(listOf(rec(id), "sync"), f.log)
+        assertNull(o.clearAttempt(run, id)!!.attempt)
+
+        // The rename happened, the sync did not: a storage failure, and memory says what the disk says.
+        f.fail = { it == "sync" }
+        assertNull(o.markAttempt(run, id, mark))
+        f.fail = { false }
+        o.endRun(run)
+        val next = o.beginRun()!!
+        assertEquals(mark, o.claim(next, 20, all).single().attempt)
+        o.endRun(next)
+        val again = fresh()
+        val back = again.beginRun()!!
+        assertEquals(mark, again.claim(back, 20, all).single().attempt)
+
+        // A failed write changes nothing.
+        f.fail = { it == rec(id) }
+        val third = o.beginRun()!!
+        o.claim(third, 20, all).single()
+        assertNull(o.markAttempt(third, id, Attempt("c".repeat(40), claim.path, claim.blob)))
+        o.endRun(third)
+        val fourth = o.beginRun()!!
+        assertEquals(mark, o.claim(fourth, 20, all).single().attempt)
+    }
+
+    @Test fun stopsAreSyncedBeforeCleanupAndPublish() {
+        val f = FaultyFiles()
+        val o = open(files = f)
+        val discarded = o.queued()
+        val sent = o.queued()
+        val stopped = o.queued()
+        now += 5 * second
+        val undone = o.queued()
+        val seen = Collections.synchronizedList(mutableListOf<List<String>>())
+        val observer = CoroutineScope(Dispatchers.Unconfined).launch { o.items.drop(1).collect { seen += f.log.toList() } }
+        // Every state published by the operation was published after all of its file operations.
+        fun publishedLast(from: Int) = assertTrue(seen.size > from && seen.drop(from).all { it == f.log.toList() })
+        try {
+            for (syncFails in listOf(false, true)) {
+                f.fail = { syncFails && it == "sync" }
+                f.log.clear()
+                val from = seen.size
+                if (!syncFails) {
+                    assertEquals(draft, o.undo(undone))
+                    assertEquals(listOf(rec(undone), "sync") + gone(undone), f.log)
+                } else {
+                    assertTrue(o.discard(discarded))
+                    assertEquals(listOf("delete outbox/$discarded.json", "sync") + gone(discarded), f.log)
+                }
+                publishedLast(from)
+            }
+            val run = o.beginRun()!!
+            o.claim(run, 20, all)
+            for (syncFails in listOf(false, true)) {
+                f.fail = { syncFails && it == "sync" }
+                f.log.clear()
+                val from = seen.size
+                if (!syncFails) {
+                    assertTrue(o.sent(run, sent))
+                    assertEquals(listOf("delete outbox/$sent.json", "sync") + gone(sent), f.log)
+                } else {
+                    assertTrue(o.attention(run, stopped, Attention.KeyNotOnServer))
+                    assertEquals(listOf(rec(stopped), "sync"), f.log)
+                }
+                publishedLast(from)
+            }
+            o.endRun(run)
+        } finally {
+            observer.cancel()
+        }
+        val again = fresh()
+        assertEquals(listOf(stopped, undone), again.items.value.map { it.id })
+        assertEquals(listOf(NeedsAttention(Attention.KeyNotOnServer), Unfinished), again.items.value.map { it.state })
+    }
+
+    @Test fun eachBoundaryReadsBackConsistently() {
+        var case = 0
+        fun store(files: FaultyFiles): Pair<Outbox, File> {
+            val where = File(File(tmp.root, "boundary-${case++}"), "outbox")
+            return open(where, files = files) to where
+        }
+        fun dies(block: () -> Unit) = assertThrows(Death::class.java) { block() }
+
+        // Queue: the payload is written, the record is not.
+        FaultyFiles().let { f ->
+            val (o, where) = store(f)
+            val id = o.saveDraft(null, draft)!!
+            f.dieBefore = { it == rec(id) }
+            dies { o.queueDraft(id) }
+            val again = fresh(where)
+            assertEquals(Unfinished, again.item(id).state)
+            assertEquals(listOf("$id.json"), names(where))
+        }
+        // Queue: the record is written; the new store has no grace period.
+        FaultyFiles().let { f ->
+            val (o, where) = store(f)
+            val id = o.saveDraft(null, draft)!!
+            f.dieAfter = { it == rec(id) }
+            dies { o.queueDraft(id) }
+            assertEquals(Waiting(null), fresh(where).item(id).state)
+        }
+        // Undo: a failed write keeps it queued, here and after a restart.
+        FaultyFiles().let { f ->
+            val (o, where) = store(f)
+            val id = o.queued()
+            f.fail = { it == rec(id) }
+            assertNull(o.undo(id))
+            assertEquals(Waiting(now + 5 * second), o.item(id).state)
+            assertEquals(Waiting(null), fresh(where).item(id).state)
+            assertEquals(listOf(goldenBlob), names(payloadDir(id, where)))
+            f.fail = { false }
+            assertEquals(draft, o.undo(id))
+        }
+        // Undo: the record is Unfinished and synced, the payload is not yet removed.
+        FaultyFiles().let { f ->
+            val (o, where) = store(f)
+            val id = o.queued()
+            f.dieBefore = { it == "delete $id/$goldenBlob" }
+            dies { o.undo(id) }
+            assertEquals(Unfinished, fresh(where).item(id).state)
+            assertEquals(listOf("$id.json"), names(where))
+        }
+        // Discard and sent: the record is deleted, the payload is not yet removed.
+        for (viaSent in listOf(false, true)) FaultyFiles().let { f ->
+            val (o, where) = store(f)
+            val id = o.queued()
+            now += 5 * second
+            val run = o.beginRun()!!
+            if (viaSent) o.claim(run, 20, all)
+            f.dieBefore = { it == "delete $id/$goldenBlob" }
+            dies { if (viaSent) o.sent(run, id) else o.discard(id) }
+            assertTrue(fresh(where).items.value.isEmpty())
+            assertEquals(emptyList<String>(), names(where))
+        }
+        // Mark and attention: written before the process ended.
+        for (viaAttention in listOf(false, true)) FaultyFiles().let { f ->
+            val (o, where) = store(f)
+            val id = o.queued()
+            now += 5 * second
+            val run = o.beginRun()!!
+            val claim = o.claim(run, 20, all).single()
+            val mark = Attempt("d".repeat(40), claim.path, claim.blob)
+            f.dieAfter = { it == rec(id) }
+            dies { if (viaAttention) o.attention(run, id, Attention.NoAuthor) else o.markAttempt(run, id, mark) }
+            val again = fresh(where)
+            if (viaAttention) {
+                assertEquals(NeedsAttention(Attention.NoAuthor), again.item(id).state)
+            } else {
+                val back = again.beginRun()!!
+                assertEquals(mark, again.claim(back, 20, all).single().attempt)
+            }
+        }
+        // A failed Damaged marking after an earlier claim gives that claim back.
+        FaultyFiles().let { f ->
+            val (o, where) = store(f)
+            val first = o.queued()
+            val broken = o.queued()
+            now += 5 * second
+            assertTrue(File(payloadDir(broken, where), goldenBlob).delete())
+            f.fail = { it == rec(broken) }
+            val run = o.beginRun()!!
+            assertThrows(IOException::class.java) { o.claim(run, 20, all) }
+            assertEquals(listOf(Waiting(null), Waiting(null)), o.items.value.map { it.state })
+            assertEquals(listOf(Waiting(null), Waiting(null)), fresh(where).items.value.map { it.state })
+            f.fail = { false }
+            assertEquals(listOf(first), o.claim(run, 20, all).map { it.id })
+            assertEquals(NeedsAttention(Attention.Damaged), fresh(where).item(broken).state)
+        }
+        // Repath and failure counts: a failed write keeps the old record.
+        FaultyFiles().let { f ->
+            val (o, where) = store(f)
+            val id = o.queued()
+            now += 5 * second
+            val run = o.beginRun()!!
+            o.claim(run, 20, all)
+            f.fail = { it == rec(id) }
+            assertNull(o.repath(run, id, p2))
+            assertNull(o.countFailure(run, id))
+            f.fail = { false }
+            assertEquals(p, fresh(where).item(id).queued!!.path)
+            assertEquals(1, o.countFailure(run, id))
+        }
+    }
+
+    @Test fun payloadReadDoesNotHoldTheLock() {
+        val f = FaultyFiles()
+        val o = open(files = f)
+        val id = o.queued()
+        val other = o.saveDraft(null, draft)!!
+        now += 5 * second
+        val run = o.beginRun()!!
+        val claim = o.claim(run, 20, all).single()
+        val reading = CountDownLatch(1)
+        val proceed = CountDownLatch(1)
+        f.onRead = { if (it.fileName.toString() == goldenBlob) { reading.countDown(); proceed.await(60, SECONDS) } }
+        var payload: List<Payload>? = null
+        val reader = thread { payload = o.payload(run, claim) }
+        try {
+            assertTrue(reading.await(60, SECONDS))
+            val done = CountDownLatch(1)
+            thread {
+                o.saveDraft(other, draft.copy(text = "Fog over the harbour.\n"))
+                o.discard(other)
+                o.saveDraft(null, draft)
+                o.hasWaiting()
+                done.countDown()
+            }
+            assertTrue("other operations wait for the payload read", done.await(10, SECONDS))
+        } finally {
+            proceed.countDown()
+            reader.join(60_000)
+        }
+        assertArrayEquals(golden.encodeToByteArray(), payload!!.single().bytes)
+        assertEquals(id, claim.id)
+    }
+
+    @Test fun markedItemWithoutItsPayloadIsStillClaimed() {
+        val o = open()
+        val id = o.queued()
+        now += 5 * second
+        val run = o.beginRun()!!
+        val claim = o.claim(run, 20, all).single()
+        val mark = Attempt("a".repeat(40), claim.path, claim.blob)
+        assertNotNull(o.markAttempt(run, id, mark))
+        o.endRun(run)
+        assertTrue(payloadDir(id).deleteRecursively())
+
+        val again = fresh()
+        val next = again.beginRun()!!
+        val back = again.claim(next, 20, all).single()
+        assertEquals(mark, back.attempt)
+        assertEquals(0L, back.size)
+        assertEquals(Sending, again.item(id).state)
+        assertNull(again.payload(next, back))
+        assertTrue(again.sent(next, id))
+    }
+
+    @Test fun attentionKeepsOrClearsTheMarkInOneWrite() {
+        val f = FaultyFiles()
+        val o = open(files = f)
+        val reasons = listOf(Attention.Uncertain(p) to true, Attention.PushRefused("Posts are closed today") to false,
+            Attention.Stale(p, null) to false, Attention.ReadOnly to false, Attention.KeyNotOnServer to true,
+            Attention.OtherDestination to true, Attention.Failed to true)
+        for ((reason, keeps) in reasons) {
+            val id = o.queued()
+            now += 5 * second
+            val run = o.beginRun()!!
+            val claim = o.claim(run, 20, all).single()
+            assertNotNull(o.markAttempt(run, id, Attempt("b".repeat(40), claim.path, claim.blob)))
+            f.log.clear()
+            assertTrue(o.attention(run, id, reason))
+            assertEquals(listOf(rec(id), "sync"), f.log)
+            assertEquals(reason.toString(), keeps, record(id).readText().contains("\"attempt\":{\"base\""))
+            o.endRun(run)
+            assertTrue(o.discard(id))
+        }
+    }
+
+    @Test fun failedQueueRemovesOnlyWhatItCreated() {
+        val f = FaultyFiles()
+        val o = open(files = f)
+        val id = o.saveDraft(null, draft)!!
+        f.fail = { it == "write $id/$goldenBlob" }
+        assertEquals(QueueResult.WriteFailed, o.queueDraft(id))
+        assertFalse(payloadDir(id).exists())
+        f.fail = { it == rec(id) }
+        assertEquals(QueueResult.WriteFailed, o.queueDraft(id))
+        assertFalse(payloadDir(id).exists())
+
+        File(payloadDir(id), "earlier").create("left by an earlier attempt")
+        assertEquals(QueueResult.WriteFailed, o.queueDraft(id))
+        assertEquals(listOf("earlier"), names(payloadDir(id)))
+        File(payloadDir(id), goldenBlob).writeText(golden)
+        assertEquals(QueueResult.WriteFailed, o.queueDraft(id))
+        assertEquals(listOf(goldenBlob, "earlier"), names(payloadDir(id)))
+        assertEquals(Unfinished, o.item(id).state)
+        f.fail = { false }
+        fresh()
+        assertFalse(payloadDir(id).exists())
+    }
+
+    @Test fun childListingFailureDeletesNothing() {
+        val id = open().queued()
+        File(payloadDir(id), "unlisted").writeText("old")
+        File(payloadDir("3333333333333333"), "x").create("orphan")
+        File(dir, "4444444444444444.json.tmp").writeText("stage")
+        val before = tree(dir)
+        val f = FaultyFiles()
+        f.failList = { it.fileName.toString() == id }
+        val o = open(files = f)
+        assertEquals(listOf(id), o.items.value.map { it.id })
+        assertEquals(before, tree(dir))
+        fresh()
+        assertEquals(setOf("$id.json", id, "$id/$goldenBlob"), tree(dir).keys)
+    }
+
+    @Test fun undoIsRefusedAfterTheDeadlineWithoutAnyWrite() {
+        val o = open()
+        val id = o.queued()
+        val deadline = now + 5 * second
+        now = deadline - 1
+        assertEquals(Waiting(deadline), o.item(id).state)
+        now = deadline
+        // The store does not emit at expiry: the screen compares undoUntil with elapsed() and redraws then.
+        assertEquals(Waiting(deadline), o.item(id).state)
+        assertNull(o.undo(id))
+        assertEquals(Waiting(deadline), o.item(id).state)
+    }
+
+    @Test fun rootFolderPostsQueueReopenAndClaim() {
+        val root = Layout("", "{slug}.md", false)
+        val atRoot = draft.copy(folder = "")
+        val o = open()
+        val id = o.saveDraft(null, atRoot)!!
+        val prepared = PostFile.Prepared(root, "rain-over-the-old-bridge.md", golden.encodeToByteArray(), "post: Rain over the old bridge",
+            "Rain over the old bridge", null)
+        assertEquals(QueueResult.Queued("rain-over-the-old-bridge.md"), o.queue(id, atRoot, prepared, sentAt, destination, emptyList()))
+        val again = fresh()
+        assertEquals(0, again.unreadable.value)
+        val run = again.beginRun()!!
+        val claim = again.claim(run, 20, all).single()
+        assertEquals(root, claim.layout)
+        assertEquals("rain-over-the-old-bridge.md", claim.path)
+        assertArrayEquals(golden.encodeToByteArray(), again.payload(run, claim)!!.single().bytes)
     }
 }

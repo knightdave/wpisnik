@@ -13,14 +13,13 @@ import pl.rycerz.wpisnik.core.site.DraftRule
 import pl.rycerz.wpisnik.data.atomicWrite
 import java.io.File
 import java.io.IOException
+import java.nio.channels.FileChannel
 import java.nio.file.DirectoryIteratorException
-import java.nio.file.FileVisitResult
-import java.nio.file.FileVisitResult.CONTINUE
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.NoSuchFileException
 import java.nio.file.Path
-import java.nio.file.SimpleFileVisitor
+import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributes
 import java.security.SecureRandom
 import java.time.DateTimeException
@@ -46,6 +45,10 @@ data class Queued(val title: String, val path: String, val sentAt: OffsetDateTim
 
 sealed interface OutboxState {
     data object Unfinished : OutboxState
+    /**
+     * [undoUntil] is the Undo deadline on [Outbox.elapsed]. The store does not emit when it passes: the screen compares
+     * it with [Outbox.elapsed] and redraws at that moment. [Outbox.undo] refuses from the deadline on.
+     */
     data class Waiting(val undoUntil: Long?) : OutboxState           // on Outbox.elapsed(); null: Undo is not offered
     data object Sending : OutboxState
     data class NeedsAttention(val reason: Attention) : OutboxState
@@ -77,7 +80,7 @@ sealed interface Attention {                  // @SerialName values are the pers
 /** A run's token: only the active run may claim, change or release items. */
 internal class Run
 
-/** Written before a push: the tip it was built on, and the path and blob it adds. */
+/** Written before a push: the tip it was built on ([base], 40 hex), and the item's path and first blob. */
 @Serializable
 internal data class Attempt(val base: String, val path: String, val blob: String)
 
@@ -92,9 +95,16 @@ internal class Claim(val id: String, val layout: PostFile.Layout, val renderedPa
  * Drafts and queued posts on disk: one record `<id>.json` per item and its payload files `<id>/<blobId>` in [dir].
  * Payloads are written before their record and removed after it, both through [atomicWrite]. A failed write leaves the
  * disk and [items] as they were. Records that cannot be read are kept with their payload directory and never touched.
+ * Every change finishes on disk and in memory before [items] emits, so an observer that calls back sees a settled store.
+ *
+ * Durability: an attempt mark is followed by a sync of [dir] that must succeed before anything is published. Discard,
+ * Undo, sent and attention sync [dir] before the payload is removed and the change is shown; a failed sync is ignored
+ * there. Drafts and queuing are not synced: a power cut within seconds may undo them.
+ *
  * One instance per process (it keeps the Undo grace periods and the claims); call it off the main thread.
  */
-class Outbox internal constructor(private val dir: File, private val clock: () -> Long, private val newId: () -> String) {
+class Outbox internal constructor(private val dir: File, private val clock: () -> Long, private val newId: () -> String,
+    private val files: OutboxFiles = DiskFiles) {
     /** [elapsed] is a monotonic clock in nanoseconds; the Undo grace period runs on it, never on wall-clock time. */
     constructor(dir: File, elapsed: () -> Long) : this(dir, elapsed, ::randomId)
 
@@ -105,9 +115,13 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     private class Held(val run: Run, val size: Long)
 
     private val shown = MutableStateFlow<List<OutboxItem>>(emptyList())
-    /** Every readable item, ascending seq. A Waiting item's undoUntil is compared with [elapsed]. */
+    /**
+     * Every readable item, ascending seq, emitted after every change. Nothing is emitted when an Undo deadline passes:
+     * see [OutboxState.Waiting].
+     */
     val items: StateFlow<List<OutboxItem>> = shown.asStateFlow()
     private val unreadableCount = MutableStateFlow(0)
+    /** Entries named like a record that could not be read; they are kept with their payload folder. */
     val unreadable: StateFlow<Int> = unreadableCount.asStateFlow()
 
     private val records = HashMap<String, OutboxRecord>()
@@ -128,14 +142,16 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     /** A null [id] creates an Unfinished item; otherwise only an existing Unfinished item is rewritten. Null: not saved. */
     @Synchronized
     fun saveDraft(id: String?, draft: PostDraft): String? {
-        if (id == null) {
+        val record = if (id == null) {
             if (!ensureListed()) return null
-            val created = drawId() ?: return null
-            val record = OutboxRecord(VERSION, created, nextSeq(except = null), draft, queued = null, attention = null)
-            return if (rewrite(record)) created else null
+            OutboxRecord(VERSION, drawId() ?: return null, nextSeq(except = null), draft, queued = null, attention = null)
+        } else {
+            records[id]?.takeIf { it.queued == null }?.copy(draft = draft) ?: return null
         }
-        val current = records[id]?.takeIf { it.queued == null } ?: return null
-        return if (rewrite(current.copy(draft = draft))) id else null
+        if (!writeRecord(record)) return null
+        records[record.id] = record
+        publish()
+        return record.id
     }
 
     /**
@@ -153,20 +169,27 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         val queued = QueuedRecord(prepared.title, prepared.layout, prepared.renderedPath, path, ISO_OFFSET_DATE_TIME.format(sentAt),
             prepared.message, destination, prepared.draftRule, listOf(FileRecord(path, blob)), attempt = null, failures = 0)
         val record = current.copy(seq = nextSeq(except = id), draft = draft, queued = queued, attention = null)
-        // Never write a record that would not read back.
-        if (!record.isReadable()) return QueueResult.WriteFailed
-        val payloadDir = File(dir, id)
-        val payloadWritten = try {
-            Files.createDirectories(payloadDir.toPath())
-            atomicWrite(File(payloadDir, blob), prepared.bytes)
+        val bytes = encode(record) ?: return QueueResult.WriteFailed
+        val payloadDir = payloadDir(id)
+        val payloadFile = payloadDir.resolve(blob)
+        var madeDir = false
+        var madeFile = false
+        val stored = try {
+            if (Files.notExists(payloadDir, NOFOLLOW_LINKS)) {
+                Files.createDirectory(payloadDir)
+                madeDir = true
+            }
+            madeFile = Files.notExists(payloadFile, NOFOLLOW_LINKS)
+            files.write(payloadFile.toFile(), prepared.bytes) && files.write(recordFile(id), bytes)
         } catch (_: IOException) {
             false
         } catch (_: SecurityException) {
             false
         }
-        if (!payloadWritten || !writeRecord(record)) {
-            // The record still says Unfinished, so nothing refers to the payload; the next open removes what stays.
-            deleteTree(payloadDir.toPath())
+        if (!stored) {
+            // The record still says Unfinished. Remove only what this attempt created; the next open prunes the rest.
+            if (madeFile) files.delete(payloadFile)
+            if (madeDir) files.delete(payloadDir)
             return QueueResult.WriteFailed
         }
         records[id] = record
@@ -175,20 +198,24 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         return QueueResult.Queued(path)
     }
 
-    /** Within the grace period of a Waiting item: back to Unfinished with the same id. Null: not undone. */
+    /** Before the deadline of a Waiting item: back to Unfinished with the same id. Null: not undone. */
     @Synchronized
     fun undo(id: String): PostDraft? {
         val current = records[id] ?: return null
         val deadline = deadlines[id]
         if (!isWaiting(current) || deadline == null || deadline - clock() <= 0) return null
-        if (!rewrite(current.copy(queued = null))) return null
+        val record = current.copy(queued = null)
+        if (!writeRecord(record)) return null
+        files.sync(dir)
+        records[id] = record
         deadlines.remove(id)
         // A payload left behind is removed at the next open.
-        deleteTree(File(dir, id).toPath())
+        deleteTree(payloadDir(id))
+        publish()
         return current.draft
     }
 
-    /** Clears an attention other than Uncertain of this item only and resets its failure count. */
+    /** Clears an attention other than Uncertain of this item only and resets its failure count; the mark stays. */
     @Synchronized
     fun retry(id: String): Boolean {
         val current = records[id] ?: return false
@@ -211,11 +238,12 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     @Synchronized
     fun discard(id: String): Boolean {
         if (id !in records || id in claims) return false
-        if (!deletePath(recordFile(id).toPath())) return false
+        if (!files.delete(recordFile(id).toPath())) return false
+        files.sync(dir)
         records.remove(id)
         deadlines.remove(id)
+        deleteTree(payloadDir(id))
         publish()
-        deleteTree(File(dir, id).toPath())
         return true
     }
 
@@ -241,8 +269,9 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
 
     /**
      * Claims Waiting items outside their grace period in ascending seq, at most [maxItems] and within [maxBytes] of
-     * payload, but always at least one. An item whose payload file is missing gets attention Damaged instead.
-     * Throws IOException when that cannot be written or the outbox cannot be listed.
+     * payload, but always at least one. An item without a mark whose payload file is missing gets attention Damaged
+     * instead; a marked one is claimed without its bytes (size 0), so the run can reconcile it. Throws IOException,
+     * having claimed nothing, when Damaged cannot be written or the outbox cannot be listed.
      */
     @Synchronized
     internal fun claim(run: Run, maxItems: Int, maxBytes: Long): List<Claim> {
@@ -256,7 +285,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
             for (record in ordered()) {
                 if (taken.size >= maxItems) break
                 if (!isWaiting(record) || inGrace(record.id, now)) continue
-                val size = payloadSize(record)
+                val size = payloadSize(record) ?: if (record.queued!!.attempt != null) 0L else null
                 if (size == null) {
                     val damaged = record.copy(attention = Attention.Damaged)
                     if (!writeRecord(damaged)) throw IOException("A damaged item could not be marked")
@@ -282,14 +311,14 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
      * does not hold its blob; IOException on any other read failure.
      */
     internal fun payload(run: Run, claim: Claim): List<Payload>? {
-        val (id, files) = synchronized(this) {
+        val (id, listed) = synchronized(this) {
             val record = held(run, claim.id).first
             record.id to record.queued!!.files
         }
-        return files.map { file ->
+        return listed.map { file ->
             val bytes = try {
                 payloadAttributes(id, file.blob) ?: return null
-                Files.readAllBytes(payloadPath(id, file.blob))
+                files.read(payloadDir(id).resolve(file.blob))
             } catch (_: NoSuchFileException) {
                 return null
             }
@@ -311,21 +340,36 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     internal fun reservedPaths(exceptId: String): Set<String> =
         records.values.filter { it.id != exceptId }.flatMapTo(HashSet()) { r -> r.queued?.files.orEmpty().map { it.path } }
 
-    /** Writes [path] as the item's path; the payload does not move. Null: the record could not be written. */
+    /**
+     * Writes [path] as the item's path; the payload does not move. Throws IllegalStateException while the item has an
+     * attempt mark. Null: the record could not be written.
+     */
     @Synchronized
     internal fun repath(run: Run, id: String, path: String): Claim? {
         val (current, held) = held(run, id)
-        require(isSafePath(path)) { "Not a relative repository path" }
         val queued = current.queued!!
+        check(queued.attempt == null) { "A marked item keeps its path until the mark is cleared" }
+        require(isSafePath(path)) { "Not a relative repository path" }
         val files = listOf(queued.files[0].copy(path = path)) + queued.files.drop(1)
         return update(current.copy(queued = queued.copy(path = path, files = files)), held)
     }
 
+    /**
+     * Writes [attempt] and syncs the outbox folder, which also makes the item's earlier changes durable. The mark must
+     * name the item's path and first blob and a 40 hex base (else IllegalArgumentException). Null: a storage failure,
+     * and nothing may be published; when only the sync failed, the mark is on disk and in memory all the same.
+     */
     @Synchronized
     internal fun markAttempt(run: Run, id: String, attempt: Attempt): Claim? {
         val (current, held) = held(run, id)
-        require(isSafePath(attempt.path) && blobPattern.matches(attempt.blob)) { "Not a valid attempt mark" }
-        return update(current.copy(queued = current.queued!!.copy(attempt = attempt)), held)
+        val queued = current.queued!!
+        require(attempt.fits(queued)) { "The mark must name the item's path, its blob and a commit" }
+        val record = current.copy(queued = queued.copy(attempt = attempt))
+        if (!writeRecord(record)) return null
+        records[id] = record
+        val durable = files.sync(dir)
+        publish()
+        return if (durable) claimOf(record, held.size) else null
     }
 
     @Synchronized
@@ -347,22 +391,30 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     @Synchronized
     internal fun sent(run: Run, id: String): Boolean {
         held(run, id)
-        if (!deletePath(recordFile(id).toPath())) return false
+        if (!files.delete(recordFile(id).toPath())) return false
+        files.sync(dir)
         records.remove(id)
         claims.remove(id)
         deadlines.remove(id)
-        publish()
         // A payload left behind is removed at the next open.
-        deleteTree(File(dir, id).toPath())
+        deleteTree(payloadDir(id))
+        publish()
         return true
     }
 
-    /** Stores [reason] and ends the claim. False: the record could not be written and the claim stays. */
+    /**
+     * Stores [reason] and ends the claim, in one write together with what happens to the attempt mark: PushRefused,
+     * Stale and ReadOnly prove nothing was pushed and clear it; every other reason keeps it (Uncertain until Send
+     * again). False: the record could not be written and the claim stays.
+     */
     @Synchronized
     internal fun attention(run: Run, id: String, reason: Attention): Boolean {
         val (current, _) = held(run, id)
-        val record = current.copy(attention = reason)
+        val queued = current.queued!!
+        val clears = reason is Attention.PushRefused || reason is Attention.Stale || reason == Attention.ReadOnly
+        val record = current.copy(queued = if (clears) queued.copy(attempt = null) else queued, attention = reason)
         if (!writeRecord(record)) return false
+        files.sync(dir)
         records[id] = record
         claims.remove(id)
         publish()
@@ -398,9 +450,9 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     }
 
     private fun writeRecord(record: OutboxRecord): Boolean {
-        if (!record.isReadable()) return false
+        val bytes = encode(record) ?: return false
         return try {
-            atomicWrite(recordFile(record.id), json.encodeToString(record).encodeToByteArray(throwOnInvalidSequence = true))
+            files.write(recordFile(record.id), bytes)
         } catch (_: IOException) {
             false
         } catch (_: SecurityException) {
@@ -410,6 +462,8 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
 
     private fun recordFile(id: String) = File(dir, "$id$RECORD")
 
+    private fun payloadDir(id: String): Path = File(dir, id).toPath()
+
     private fun ordered(): List<OutboxRecord> = records.values.sortedWith(compareBy({ it.seq }, { it.id }))
 
     private fun nextSeq(except: String?): Long = (records.values.filter { it.id != except }.maxOfOrNull { it.seq } ?: 0) + 1
@@ -418,6 +472,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
 
     private fun inGrace(id: String, now: Long) = deadlines[id]?.let { it - now > 0 } == true
 
+    /** Shows the settled state; always the last step of a change. */
     private fun publish() {
         val now = clock()
         deadlines.values.removeIf { it - now <= 0 }
@@ -447,13 +502,11 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         return total
     }
 
-    private fun payloadPath(id: String, blob: String): Path = File(File(dir, id), blob).toPath()
-
     /** Null when the payload file or its directory is missing or of another kind; IOException when it cannot be told. */
     private fun payloadAttributes(id: String, blob: String): BasicFileAttributes? {
-        val directory = attributesOf(File(dir, id).toPath()) ?: return null
+        val directory = attributesOf(payloadDir(id)) ?: return null
         if (!directory.isDirectory) return null
-        return attributesOf(payloadPath(id, blob))?.takeIf { it.isRegularFile }
+        return attributesOf(payloadDir(id).resolve(blob))?.takeIf { it.isRegularFile }
     }
 
     private fun ensureListed(): Boolean {
@@ -468,7 +521,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     private fun drawId(): String? {
         repeat(MAX_DRAWS) {
             val id = newId()
-            if (idPattern.matches(id) && id !in records && listOf("$id$RECORD", id, "$id$RECORD.tmp").all(::isAbsent)) return id
+            if (idPattern.matches(id) && id !in records && listOf("$id$RECORD", id, "$id$RECORD$STAGE").all(::isAbsent)) return id
         }
         return null
     }
@@ -481,71 +534,93 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     }
 
     /**
-     * Lists [dir] and reads every record, then removes stage files, payload directories without a record file and
-     * payload files a readable record does not list. False, having deleted nothing, when the listing fails.
+     * Lists [dir] and reads every entry named like a record, of any type. Then it takes the inventory of every readable
+     * record's payload folder. Only when every listing succeeded does it delete stage files, payload folders (named
+     * like an id) with no record entry, and payload files a readable record does not list. False, having deleted
+     * nothing, when [dir] cannot be listed; a failed folder listing skips the whole cleanup until a later open.
      */
     private fun open(): Boolean {
         val root = dir.toPath()
         val entries = try {
             Files.createDirectories(root)
-            Files.newDirectoryStream(root).use { it.toList() }
+            files.list(root)
         } catch (_: IOException) {
-            return false
-        } catch (_: DirectoryIteratorException) {
             return false
         } catch (_: SecurityException) {
             return false
         }
         val names = entries.mapTo(HashSet()) { it.fileName.toString() }
         val found = HashMap<String, OutboxRecord>()
-        var unreadableRecords = 0
+        var unreadableEntries = 0
         for (entry in entries) {
             val name = entry.fileName.toString()
-            if (!name.endsWith(RECORD) || Files.isDirectory(entry, NOFOLLOW_LINKS)) continue
-            val id = name.removeSuffix(RECORD)
-            val record = readRecord(entry, id)
-            if (record == null) unreadableRecords++ else found[id] = record
+            if (!name.endsWith(RECORD)) continue
+            val record = readRecord(entry, name.removeSuffix(RECORD))
+            if (record == null) unreadableEntries++ else found[record.id] = record
         }
-        // Everything is known; only now remove leftovers. A failed removal is tried again at the next open.
+        val contents = HashMap<String, List<Path>>()
+        var complete = true
         for (entry in entries) {
             val name = entry.fileName.toString()
-            if (Files.isDirectory(entry, NOFOLLOW_LINKS)) {
+            if (name !in found || !Files.isDirectory(entry, NOFOLLOW_LINKS)) continue
+            try {
+                contents[name] = files.list(entry)
+            } catch (_: IOException) {
+                complete = false
+            } catch (_: SecurityException) {
+                complete = false
+            }
+        }
+        if (complete) {
+            for (entry in entries) {
+                val name = entry.fileName.toString()
+                val directory = Files.isDirectory(entry, NOFOLLOW_LINKS)
                 val record = found[name]
                 when {
-                    "$name$RECORD" !in names -> deleteTree(entry)
-                    record != null -> prune(entry, record)
+                    directory && record != null -> prune(entry, record, contents.getValue(name))
+                    directory && idPattern.matches(name) && "$name$RECORD" !in names -> deleteTree(entry)
+                    !directory && name.endsWith(STAGE) -> files.delete(entry)
                 }
-            } else if (name.endsWith(".tmp")) {
-                deletePath(entry)
             }
         }
         records.clear()
         records.putAll(found)
-        unreadableCount.value = unreadableRecords
+        unreadableCount.value = unreadableEntries
         return true
     }
 
-    private fun prune(payloadDir: Path, record: OutboxRecord) {
+    private fun prune(payloadDir: Path, record: OutboxRecord, children: List<Path>) {
         val listed = record.queued?.files.orEmpty().mapTo(HashSet()) { it.blob }
-        val children = try {
-            Files.newDirectoryStream(payloadDir).use { it.toList() }
-        } catch (_: IOException) {
-            return
-        } catch (_: DirectoryIteratorException) {
-            return
-        } catch (_: SecurityException) {
-            return
-        }
         for (child in children) {
             if (child.fileName.toString() !in listed) deleteTree(child)
         }
-        if (listed.isEmpty()) deletePath(payloadDir)
+        if (listed.isEmpty()) files.delete(payloadDir)
     }
 
+    /** Deletes [path] and everything under it, without following links. False when something stays. */
+    private fun deleteTree(path: Path): Boolean {
+        if (Files.isDirectory(path, NOFOLLOW_LINKS)) {
+            val children = try {
+                files.list(path)
+            } catch (_: IOException) {
+                return false
+            } catch (_: SecurityException) {
+                return false
+            }
+            var all = true
+            for (child in children) if (!deleteTree(child)) all = false
+            if (!all) return false
+        }
+        return files.delete(path)
+    }
+
+    /** Null for anything but a regular file of at most 1 MiB holding a record that meets rule 3. */
     private fun readRecord(path: Path, fileId: String): OutboxRecord? = try {
-        if (!Files.isRegularFile(path, NOFOLLOW_LINKS)) null
-        else json.decodeFromString<OutboxRecord>(Files.readAllBytes(path).decodeToString(throwOnInvalidSequence = true))
-            .takeIf { it.id == fileId && it.isReadable() }
+        val attributes = attributesOf(path)
+        if (attributes == null || !attributes.isRegularFile || attributes.size() > MAX_RECORD_BYTES) null
+        else files.read(path).takeIf { it.size <= MAX_RECORD_BYTES }
+            ?.let { json.decodeFromString<OutboxRecord>(it.decodeToString(throwOnInvalidSequence = true)) }
+            ?.takeIf { it.id == fileId && it.isReadable() }
     } catch (_: IOException) {
         null
     } catch (_: IllegalArgumentException) {
@@ -585,7 +660,9 @@ private data class FileRecord(val path: String, val blob: String)
 
 private const val VERSION = 1
 private const val RECORD = ".json"
+private const val STAGE = ".tmp"
 private const val MAX_DRAWS = 32
+private const val MAX_RECORD_BYTES = 1L shl 20
 private val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
 private val idPattern = Regex("[0-9a-f]{16}")
 private val blobPattern = Regex("[0-9a-f]{40}")
@@ -595,15 +672,28 @@ private fun randomId(): String = ByteArray(8).also(idRandom::nextBytes).toHexStr
 
 private fun parseSentAt(text: String): OffsetDateTime = OffsetDateTime.parse(text, ISO_OFFSET_DATE_TIME)
 
-/** The rules a record must meet to be read; one that fails them is kept on disk untouched. */
+/** The bytes of [record], or null when it would not read back: it breaks rule 3, is not valid text or is over 1 MiB. */
+private fun encode(record: OutboxRecord): ByteArray? {
+    if (!record.isReadable()) return null
+    val bytes = try {
+        json.encodeToString(record).encodeToByteArray(throwOnInvalidSequence = true)
+    } catch (_: IOException) {
+        return null
+    }
+    return bytes.takeIf { it.size <= MAX_RECORD_BYTES }
+}
+
+/**
+ * Rule 3, with the repository root allowed as layout folder (an empty `layout.folder`). A draft has no attention; an
+ * attempt mark names a 40 hex base and the item's path and first blob.
+ */
 private fun OutboxRecord.isReadable(): Boolean {
     if (version != VERSION || !idPattern.matches(id) || seq < 1) return false
-    val q = queued ?: return true
+    val q = queued ?: return attention == null
     if (q.files.isEmpty() || q.files[0].path != q.path) return false
-    val attempt = q.attempt
-    if (q.files.any { !blobPattern.matches(it.blob) } || (attempt != null && !blobPattern.matches(attempt.blob))) return false
-    val paths = listOf(q.path, q.renderedPath) + q.files.map { it.path } + listOfNotNull(attempt?.path)
-    // The repository root is a valid folder of a profile; every other path must be a proper relative path.
+    if (q.files.any { !blobPattern.matches(it.blob) }) return false
+    if (q.attempt != null && !q.attempt.fits(q)) return false
+    val paths = listOf(q.path, q.renderedPath) + q.files.map { it.path }
     if (!paths.all(::isSafePath) || (q.layout.folder.isNotEmpty() && !isSafePath(q.layout.folder))) return false
     return try {
         parseSentAt(q.sentAt)
@@ -612,6 +702,9 @@ private fun OutboxRecord.isReadable(): Boolean {
         false
     }
 }
+
+private fun Attempt.fits(queued: QueuedRecord): Boolean =
+    blobPattern.matches(base) && path == queued.path && blob == queued.files[0].blob
 
 /** Relative, without empty, "." or ".." segments, backslashes or control characters. */
 private fun isSafePath(path: String): Boolean =
@@ -623,34 +716,45 @@ private fun attributesOf(path: Path): BasicFileAttributes? = try {
     null
 }
 
-private fun deletePath(path: Path): Boolean = try {
-    Files.deleteIfExists(path)
-    true
-} catch (_: IOException) {
-    false
-} catch (_: SecurityException) {
-    false
+/** The store's file operations; tests replace them to fail at exact points. */
+internal interface OutboxFiles {
+    /** The entries of [dir]; IOException when it cannot be listed. */
+    fun list(dir: Path): List<Path>
+    fun read(file: Path): ByteArray
+    /** [atomicWrite]: stage, sync, then the final rename. False leaves [file] as it was. */
+    fun write(file: File, bytes: ByteArray): Boolean
+    /** Deletes one file or empty directory; true when it is gone. */
+    fun delete(path: Path): Boolean
+    /** Makes the entries of [dir] (renames and deletions) durable; false when that failed. */
+    fun sync(dir: File): Boolean
 }
 
-private fun deleteTree(path: Path): Boolean = try {
-    if (!Files.notExists(path, NOFOLLOW_LINKS)) {
-        // walkFileTree does not follow links by default, including at the tree root.
-        Files.walkFileTree(path, object : SimpleFileVisitor<Path>() {
-            override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
-                Files.delete(file)
-                return CONTINUE
-            }
-
-            override fun postVisitDirectory(dir: Path, exc: IOException?): FileVisitResult {
-                if (exc != null) throw exc
-                Files.delete(dir)
-                return CONTINUE
-            }
-        })
+internal object DiskFiles : OutboxFiles {
+    override fun list(dir: Path): List<Path> = try {
+        Files.newDirectoryStream(dir).use { it.toList() }
+    } catch (e: DirectoryIteratorException) {
+        throw e.cause ?: IOException(e)
     }
-    true
-} catch (_: IOException) {
-    false
-} catch (_: SecurityException) {
-    false
+
+    override fun read(file: Path): ByteArray = Files.readAllBytes(file)
+
+    override fun write(file: File, bytes: ByteArray): Boolean = atomicWrite(file, bytes)
+
+    override fun delete(path: Path): Boolean = try {
+        Files.deleteIfExists(path)
+        true
+    } catch (_: IOException) {
+        false
+    } catch (_: SecurityException) {
+        false
+    }
+
+    override fun sync(dir: File): Boolean = try {
+        FileChannel.open(dir.toPath(), StandardOpenOption.READ).use { it.force(true) }
+        true
+    } catch (_: IOException) {
+        false
+    } catch (_: SecurityException) {
+        false
+    }
 }
