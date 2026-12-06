@@ -1,10 +1,72 @@
 package pl.rycerz.wpisnik.core.post
 
+import java.text.BreakIterator
 import java.text.Normalizer
+import java.util.Locale
+import org.commonmark.node.Code
+import org.commonmark.node.FencedCodeBlock
+import org.commonmark.node.HardLineBreak
+import org.commonmark.node.Heading
+import org.commonmark.node.HtmlBlock
+import org.commonmark.node.HtmlInline
+import org.commonmark.node.Image
+import org.commonmark.node.IndentedCodeBlock
+import org.commonmark.node.Node
+import org.commonmark.node.Paragraph
+import org.commonmark.node.SoftLineBreak
+import org.commonmark.node.Text
+import org.commonmark.node.ThematicBreak
+import org.commonmark.parser.IncludeSourceSpans
+import org.commonmark.parser.Parser
 
 object PostRules {
+    const val DEFAULT_TITLE_LIMIT = 60
+    const val DESCRIPTION_LIMIT = 160
+
+    data class Hashtags(val body: String, val tags: List<String>)
+
+    private const val ELLIPSIS = "..."
+    private val markdown = Parser.builder().build()
+    private val markdownWithLines = Parser.builder().includeSourceSpans(IncludeSourceSpans.BLOCKS).build()
+    private val whitespace = Regex("[\\s\\p{Z}]+")
+    private val sentenceEnd = Regex("(?<![.!?\u2026])[.!?\u2026]++(?= |$)")
+    // Same language as #[\p{L}\p{M}\p{Nd}_]*\p{L}[\p{L}\p{M}\p{Nd}_]*, written so that matching stays linear.
+    private val hashtag = Regex("#[\\p{M}\\p{Nd}_]*+\\p{L}[\\p{L}\\p{M}\\p{Nd}_]*+")
     private val combiningMarks = Regex("\\p{M}+")
     private val separators = Regex("[^a-z0-9]+")
+
+    fun autoTitle(body: String, limit: Int): String {
+        require(limit >= 4) { "title limit must be at least 4, got $limit" }
+        val block = proseBlocks(body).map(::collapse).firstOrNull { it.isNotEmpty() } ?: return ""
+        val end = sentenceEnd.find(block)?.range?.last?.plus(1) ?: block.length
+        var sentence = block.substring(0, end)
+        if (sentence.endsWith('.') && !sentence.endsWith("..")) sentence = sentence.dropLast(1)
+        return if (sentence.length <= limit) sentence else cut(sentence, limit - ELLIPSIS.length)
+    }
+
+    fun autoDescription(body: String): String {
+        val text = collapse(proseBlocks(body).joinToString(" "))
+        return if (text.length <= DESCRIPTION_LIMIT) text else cut(text, DESCRIPTION_LIMIT)
+    }
+
+    fun splitHashtags(body: String): Hashtags {
+        val unchanged = Hashtags(body, emptyList())
+        val lines = lines(body)
+        var last = lines.lastIndex
+        while (last >= 0 && lines[last].blank) last--
+        if (last < 0) return unchanged
+        var first = last
+        while (first > 0 && !lines[first - 1].blank) first--
+        val block = lines.subList(first, last + 1)
+        if (block.any { it.text.startsWith('\t') || it.text.startsWith("    ") }) return unchanged
+        val tokens = block.flatMap { line -> line.text.split(whitespace).filter { it.isNotEmpty() } }
+        if (tokens.isEmpty() || !tokens.all { hashtag.matches(it) }) return unchanged
+        if (!isFinalParagraph(body, first..last)) return unchanged
+        val tags = tokens.map { Normalizer.normalize(it.substring(1), Normalizer.Form.NFC).lowercase(Locale.ROOT) }.distinct()
+        var kept = first - 1
+        while (kept >= 0 && lines[kept].blank) kept--
+        return Hashtags(if (kept < 0) "" else body.substring(0, lines[kept].next), tags)
+    }
 
     fun slug(title: String, max: Int = 60): String {
         val lower = combiningMarks.replace(Normalizer.normalize(title, Normalizer.Form.NFD), "").lowercase()
@@ -25,5 +87,86 @@ object PostRules {
             words.take(if (boundary < 0) limit else boundary)
         }
         return shortened.ifEmpty { "post" }
+    }
+
+    /** Whether [lines] are exactly the source lines of a top-level Paragraph that is the document's last block. */
+    private fun isFinalParagraph(body: String, lines: IntRange): Boolean {
+        val paragraph = markdownWithLines.parse(body).lastChild as? Paragraph ?: return false
+        return paragraph.sourceSpans.map { it.lineIndex } == lines.toList()
+    }
+
+    private fun collapse(text: String): String = whitespace.replace(text, " ").trim(' ')
+
+    /** Longest prefix of at most [target] UTF-16 units ending on a grapheme boundary, without trailing whitespace, plus "...". */
+    private fun cut(text: String, target: Int): String {
+        val characters = BreakIterator.getCharacterInstance(Locale.ROOT)
+        characters.setText(text)
+        val end = if (characters.isBoundary(target)) target else characters.preceding(target)
+        return text.substring(0, end).trimEnd(' ') + ELLIPSIS
+    }
+
+    /** Plain text of every Paragraph and Heading in document order, block quotes and list items included. */
+    private fun proseBlocks(body: String): List<String> = buildList {
+        walk(markdown.parse(body)) { node ->
+            when (node) {
+                is Paragraph, is Heading -> {
+                    add(plainText(node))
+                    false
+                }
+                is FencedCodeBlock, is IndentedCodeBlock, is HtmlBlock, is ThematicBreak -> false
+                else -> true
+            }
+        }
+    }
+
+    private fun plainText(block: Node): String = buildString {
+        walk(block) { node ->
+            when (node) {
+                is Text -> append(node.literal)
+                is Code -> append(node.literal)
+                is SoftLineBreak, is HardLineBreak -> append(' ')
+                is Image, is HtmlInline -> Unit
+                else -> return@walk true
+            }
+            false
+        }
+    }
+
+    /** Pre-order walk below [root] without recursion; [enter] returns whether to visit a node's children. */
+    private inline fun walk(root: Node, enter: (Node) -> Boolean) {
+        var node: Node = root.firstChild ?: return
+        while (true) {
+            val child = if (enter(node)) node.firstChild else null
+            if (child != null) {
+                node = child
+                continue
+            }
+            var up: Node = node
+            while (up.next == null) {
+                up = up.parent ?: return
+                if (up === root) return
+            }
+            node = up.next
+        }
+    }
+
+    private class Line(val text: String, val next: Int) {
+        val blank: Boolean get() = text.isEmpty() || whitespace.matches(text)
+    }
+
+    /** Lines without their terminators (\r\n, \n or \r); [Line.next] is the offset after the terminator. */
+    private fun lines(text: String): List<Line> = buildList {
+        var start = 0
+        while (start < text.length) {
+            var end = start
+            while (end < text.length && text[end] != '\n' && text[end] != '\r') end++
+            val next = when {
+                end >= text.length -> end
+                text[end] == '\r' && end + 1 < text.length && text[end + 1] == '\n' -> end + 2
+                else -> end + 1
+            }
+            add(Line(text.substring(start, end), next))
+            start = next
+        }
     }
 }

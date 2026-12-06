@@ -1,0 +1,188 @@
+package pl.rycerz.wpisnik.core.post
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
+import org.junit.Test
+
+class PostRulesTest {
+    private fun title(body: String, limit: Int = PostRules.DEFAULT_TITLE_LIMIT) = PostRules.autoTitle(body, limit)
+
+    private fun assertUnchanged(text: String) = assertEquals(PostRules.Hashtags(text, emptyList()), PostRules.splitHashtags(text))
+
+    private fun assertSplit(text: String, body: String, tags: List<String>) =
+        assertEquals(PostRules.Hashtags(body, tags), PostRules.splitHashtags(text))
+
+    @Test fun titleIsTheFirstSentenceWithoutItsFullStop() {
+        assertEquals("Ferry day at last", title("Ferry day at last. We waited two hours."))
+    }
+
+    @Test fun titleKeepsOtherEndMarks() {
+        assertEquals("Is the ferry late?", title("Is the ferry late? Probably."))
+        assertEquals("Wait...", title("Wait... then it came."))
+    }
+
+    @Test fun titleDropsMarkdownMarks() {
+        assertEquals(
+            "Rain again in Bergen, says the forecast",
+            title("**Rain** again in _Bergen_, says [the forecast](https://example.org/f). More later."),
+        )
+    }
+
+    @Test fun titleIgnoresDotsInsideWords() {
+        assertEquals("Version 2.5 of the map is out", title("Version 2.5 of the map is out. Yes."))
+    }
+
+    @Test fun titleJoinsSoftLineBreaks() {
+        assertEquals("First line continues here", title("First line\ncontinues here. Next."))
+    }
+
+    @Test fun titleEndsWithTheFirstBlock() {
+        assertEquals("Morning swim", title("# Morning swim\n\nThe lake was cold."))
+        assertEquals("Just a line without a stop", title("Just a line without a stop\n\nSecond paragraph."))
+        assertEquals("Quoted first", title("> Quoted first. Then more."))
+    }
+
+    @Test fun titleSkipsImagesCodeAndHtml() {
+        assertEquals("The pier was empty", title("![A pier](/media/p.webp)\n\nThe pier was empty. Cold."))
+        assertEquals("After the code", title("```\nls\n```\n\nAfter the code. More."))
+        assertEquals("Use git push today", title("Use `git push` today. Then rest."))
+        assertEquals("Hello world", title("Hello <b>world</b>. Bye."))
+        assertEquals("2 * 3 = 6", title("2 \\* 3 = 6. Done."))
+    }
+
+    @Test fun titleOfTextWithoutProseIsEmpty() {
+        assertEquals("", title(""))
+        assertEquals("", title("![x](/a.webp)\n"))
+    }
+
+    @Test fun titleAtTheLimitIsKept() {
+        val text = "Wieczorem rozbiliśmy namiot nad samym morzem, patrząc w dal!"
+        assertEquals(60, text.length)
+        assertEquals(text, title(text, 60))
+    }
+
+    @Test fun titleOverTheLimitIsCut() {
+        assertEquals(
+            "Wieczorem rozbiliśmy namiot nad samym morzem, patrząc w f...",
+            title("Wieczorem rozbiliśmy namiot nad samym morzem, patrząc w fale!"),
+        )
+        assertEquals(
+            "Rano wyruszyliśmy z Gdańska w stronę Helu, ale korek na o...",
+            title("Rano wyruszyliśmy z Gdańska w stronę Helu, ale korek na obwodnicy trwał prawie dwie godziny. Potem było lepiej."),
+        )
+    }
+
+    @Test fun titleCutNeverSplitsASurrogatePair() {
+        val text = "We packed the van and drove north along the coast roads \uD83D\uDE90 to the old pier."
+        assertEquals(56, text.indexOf("\uD83D\uDE90"))
+        assertEquals("We packed the van and drove north along the coast roads...", title(text))
+    }
+
+    @Test fun titleCutNeverSplitsACombiningSequence() {
+        val text = "Kawiarnia przy plaży była zamknięta, więc piliśmy tu kawe\u0301 z termosu."
+        assertEquals(57, text.indexOf('\u0301'))
+        assertEquals("Kawiarnia przy plaży była zamknięta, więc piliśmy tu kaw...", title(text))
+    }
+
+    @Test fun titleHonoursOtherLimits() {
+        assertEquals("Ferry day at the...", title("Ferry day at the old harbour. Rain.", 20))
+        for (limit in listOf(3, 0, -1)) {
+            assertThrows(IllegalArgumentException::class.java) { title("Ferry day at the old harbour. Rain.", limit) }
+        }
+    }
+
+    @Test fun descriptionCollapsesWhitespaceAndJoinsBlocks() {
+        assertEquals("Line one Line two. three four", PostRules.autoDescription("Line one\n\nLine   two.\n\n- three\n- four\n"))
+    }
+
+    @Test fun descriptionOverTheLimitIsCut() {
+        assertEquals(
+            "Rano wyruszyliśmy z Gdańska w stronę Helu. Korek na obwodnicy trwał prawie dwie godziny, więc zatrzymaliśmy się " +
+                "na kawę w małej wsi. Potem droga była pusta aż d...",
+            PostRules.autoDescription(
+                "Rano wyruszyliśmy z Gdańska w stronę **Helu**.\nKorek na obwodnicy trwał prawie dwie godziny, więc zatrzymaliśmy " +
+                    "się na kawę w [małej wsi](https://example.org/wies).\n\nPotem droga była pusta aż do samego końca półwyspu.",
+            ),
+        )
+    }
+
+    @Test fun descriptionCutNeverSplitsASurrogatePair() {
+        val text = "Na promie było tłoczno, ale znaleźliśmy miejsce przy oknie i przez całą drogę patrzyliśmy na mewy, które " +
+            "leciały tuż obok burty, czekając na okruchy od dzieci \uD83D\uDC26 i dorosłych."
+        assertEquals(159, text.indexOf("\uD83D\uDC26"))
+        val end = text.indexOf("od dzieci") + "od dzieci".length
+        assertEquals(text.substring(0, end) + "...", PostRules.autoDescription(text))
+    }
+
+    @Test fun descriptionAtExactlyTheLimitIsKept() {
+        assertEquals("a".repeat(160), PostRules.autoDescription("a".repeat(160)))
+        assertEquals("a".repeat(160) + "...", PostRules.autoDescription("a".repeat(161)))
+    }
+
+    @Test fun hashtagsComeFromAnOnlyHashtagLastParagraph() {
+        assertSplit("Ferry day.\n\n#Travel #van #travel\n", "Ferry day.\n", listOf("travel", "van"))
+    }
+
+    @Test fun hashtagsSpanTheLinesOfTheLastParagraph() {
+        assertSplit("Text.\n\n#a #b\n#c\n", "Text.\n", listOf("a", "b", "c"))
+    }
+
+    @Test fun inlineHashtagStaysText() {
+        assertUnchanged("Back in #Gdańsk today.\n")
+    }
+
+    @Test fun mixedLastParagraphStaysText() {
+        assertUnchanged("Text.\n\n#van and more\n")
+        assertUnchanged("Text.\n#van\n")
+    }
+
+    @Test fun tokensThatAreNotHashtags() {
+        for (token in listOf("#2026", "#van,", "##van", "#", "#\uD83D\uDE90")) assertUnchanged("Text.\n\n$token\n")
+    }
+
+    @Test fun unicodeHashtagsAreComposedAndLowerCased() {
+        assertSplit("Rano.\n\n#Zażółć #GĘŚLĄ #zaz\u0307o\u0301\u0142c\u0301\n", "Rano.\n", listOf("zażółć", "gęślą"))
+    }
+
+    @Test fun onlyHashtagsLeaveAnEmptyBody() {
+        assertSplit("#van\n", "", listOf("van"))
+        assertSplit("  #van  \n\n", "", listOf("van"))
+    }
+
+    @Test fun bodyIsKeptByteForByte() {
+        assertSplit("Text.\r\n\r\n#van\r\n", "Text.\r\n", listOf("van"))
+        assertSplit("Text.\n\n#van", "Text.\n", listOf("van"))
+        assertSplit("Zdanie *pierwsze*  \n\n\n#van\n\n\n", "Zdanie *pierwsze*  \n", listOf("van"))
+    }
+
+    @Test fun indentedLinesAreCode() {
+        assertUnchanged("Text.\n\n    #van\n")
+        assertUnchanged("Text.\n\n\t#van\n")
+    }
+
+    @Test fun hashtagLineInsideAnUnclosedFenceStaysText() {
+        assertUnchanged("Text.\n\n```\nls\n\n#van\n")
+    }
+
+    @Test fun hashtagLineInsideAClosedFenceStaysText() {
+        assertUnchanged("Text.\n\n```\n#van\n```\n")
+    }
+
+    @Test fun hashtagLineInsideAnHtmlBlockStaysText() {
+        // "<div>" and "</div>" are HTML blocks; the last block is "</div>", not the "#van" paragraph.
+        assertUnchanged("Text.\n\n<div>\n\n#van\n\n</div>\n")
+    }
+
+    @Test fun hashtagLineInAQuoteOrListStaysText() {
+        assertUnchanged("Text.\n\n> #van\n")
+        assertUnchanged("Text.\n\n- #van\n")
+    }
+
+    @Test fun rulesNeverThrow() {
+        for (text in listOf("a\uD800 b. #c", "\uDC00", "")) {
+            PostRules.autoTitle(text, PostRules.DEFAULT_TITLE_LIMIT)
+            PostRules.autoDescription(text)
+            PostRules.splitHashtags(text)
+        }
+    }
+}
