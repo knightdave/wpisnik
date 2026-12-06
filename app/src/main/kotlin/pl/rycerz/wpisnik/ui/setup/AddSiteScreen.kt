@@ -70,6 +70,7 @@ import pl.rycerz.wpisnik.core.git.RemoteAddress
 import pl.rycerz.wpisnik.data.ConnectOutcome
 import pl.rycerz.wpisnik.data.HostKeyStore
 import pl.rycerz.wpisnik.data.SetupStage
+import pl.rycerz.wpisnik.ui.theme.AppBarHeight
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -103,6 +104,7 @@ fun AddSiteScreen(
                         }
                     }
                 },
+                expandedHeight = AppBarHeight,
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.background),
             )
         },
@@ -129,7 +131,7 @@ fun AddSiteScreen(
                 onValueChange = onAddress,
                 modifier = Modifier.fillMaxWidth().testTag("address-field"),
                 label = { Text(stringResource(R.string.setup_repository_address)) },
-                singleLine = true,
+                singleLine = !state.repair,
                 readOnly = state.repair,
                 textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = ImeAction.Done),
@@ -219,6 +221,7 @@ private fun PublicKeyCard(publicKey: String?, unreadable: Boolean, onCopy: (Stri
                 FlowRow(
                     Modifier.padding(top = 8.dp, end = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     KeyAction(R.string.setup_copy, CopyIcon) { onCopy(publicKey) }
                     KeyAction(R.string.setup_share, ShareIcon) { onShare(publicKey) }
@@ -370,6 +373,12 @@ private fun setupIcon(name: String, path: String, autoMirror: Boolean = false): 
 private val BackIcon = setupIcon("Back", "M20 12H4M11 5l-7 7 7 7", autoMirror = true)
 private val MoreIcon = setupIcon("More", "M12 5.2v.6M12 11.7v.6M12 18.2v.6")
 private val CopyIcon = setupIcon("Copy", "M8 16H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v3M10 8h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2z")
-private val ShareIcon = setupIcon("Share", "M12 16V3m-5 5 5-5 5 5M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7")
+private val ShareIcon = setupIcon(
+    "Share",
+    "M20.5 5.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0Z " +
+        "M8.5 12a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0Z " +
+        "M20.5 18.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0Z " +
+        "M8.2 10.8l7.6-4.1M8.2 13.2l7.6 4.1",
+)
 private val InfoIcon = setupIcon("Info", "M21 12a9 9 0 1 0-18 0 9 9 0 1 0 18 0M12 11v5.5m0-8.8v.2")
 private val WarningIcon = setupIcon("Warning", "M21 12a9 9 0 1 0-18 0 9 9 0 1 0 18 0M12 7.5V13M12 16.3v.2")

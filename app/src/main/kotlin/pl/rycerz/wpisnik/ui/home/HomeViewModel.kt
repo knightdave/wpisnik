@@ -2,6 +2,7 @@ package pl.rycerz.wpisnik.ui.home
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -41,6 +42,7 @@ data class HomeState(
     val query: String = "",
     val refreshing: Boolean = false,
     val problem: HomeProblem? = null,
+    val searchSessionId: String = "",
 )
 
 class HomeViewModel(
@@ -73,12 +75,15 @@ class HomeViewModel(
     fun reload() = refresh()
 
     fun openSearch() {
-        mutableState.update { it.copy(searching = true) }
+        mutableState.update { current ->
+            if (current.searching) current
+            else current.copy(searching = true, searchSessionId = UUID.randomUUID().toString())
+        }
     }
 
     fun closeSearch() {
         searchJob?.cancel()
-        mutableState.update { it.copy(searching = false, query = "", posts = allPosts) }
+        mutableState.update { it.copy(searching = false, query = "", posts = allPosts, searchSessionId = "") }
     }
 
     fun onQuery(text: String) {

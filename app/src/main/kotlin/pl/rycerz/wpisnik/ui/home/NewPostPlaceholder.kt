@@ -19,6 +19,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import pl.rycerz.wpisnik.R
+import pl.rycerz.wpisnik.ui.theme.AppBarHeight
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -35,6 +36,7 @@ fun NewPostPlaceholder(onClose: () -> Unit) {
                         Icon(HomeCloseIcon, contentDescription = stringResource(R.string.new_post_close))
                     }
                 },
+                expandedHeight = AppBarHeight,
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.background),
             )
         },

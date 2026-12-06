@@ -1,5 +1,6 @@
 package pl.rycerz.wpisnik.ui.home
 
+import android.view.inputmethod.EditorInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
@@ -12,6 +13,7 @@ import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.text.TextRange
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
@@ -309,6 +311,63 @@ class HomeRouteTest {
             scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
             waitFor(hasText("Ferry day"))
             rule.onNodeWithTag("home-query").assertDoesNotExist()
+        }
+    }
+
+    @Test fun reopeningSearchAfterBackAndImmediateRecreationStartsEmpty() {
+        val files = mapOf("src/content/post/a.md" to "---\ntitle: Ferry day\n---\n\nBoat.\n")
+        app.publisherFactory = { FakeSite(files, { true }, offer) }
+        assertTrue(app.container.siteStore.save(Site(address, null, workedExample)))
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitFor(hasText("Ferry day"))
+            rule.target("Search").performClick()
+            val field = rule.onNodeWithTag("home-query")
+            field.assertExists()
+            lateinit var previous: MainActivity
+            scenario.onActivity { activity ->
+                previous = activity
+                val input = checkNotNull(activity.window.decorView.findFocus()?.onCreateInputConnection(EditorInfo()))
+                assertTrue(input.commitText("x", 1))
+                activity.onBackPressedDispatcher.onBackPressed()
+                activity.recreate()
+            }
+            waitFor(hasText("Ferry day"))
+            scenario.onActivity { assertNotSame(previous, it) }
+            field.assertDoesNotExist()
+            rule.target("Search").performClick()
+            assertEquals("", field.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+            rule.onNodeWithText("Ferry day").assertExists()
+        }
+    }
+
+    @Test fun typingAfterRecreationContinuesTheRestoredQuery() {
+        val c = app.container
+        val files = mapOf(
+            "src/content/post/a.md" to "---\ntitle: Harbour notes\n---\n\nRain.\n",
+            "src/content/post/b.md" to "---\ntitle: Harbour ferry\n---\n\nBoat.\n",
+        )
+        app.publisherFactory = { FakeSite(files, { true }, offer) }
+        assertTrue(c.siteStore.save(Site(address, null, workedExample)))
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitFor(hasText("Harbour ferry"))
+            rule.target("Search").performClick()
+            rule.onNodeWithTag("home-query").performTextInput("harbour ")
+            lateinit var oldActivity: MainActivity
+            scenario.onActivity { activity ->
+                oldActivity = activity
+                // Robolectric reports no Activity.currentFocus here; the focused view is found from the decor view.
+                val input = checkNotNull(activity.window.decorView.findFocus()?.onCreateInputConnection(EditorInfo()))
+                assertTrue(input.commitText("f", 1))
+                activity.recreate()
+            }
+            waitFor(hasTestTag("home-query"))
+            scenario.onActivity { assertNotSame(oldActivity, it) }
+            val field = rule.onNodeWithTag("home-query")
+            field.performTextInput("e")
+            assertEquals("harbour fe", field.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+            assertEquals(TextRange(10), field.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
+            rule.waitUntil(10_000) { rule.onAllNodes(hasText("Harbour notes")).fetchSemanticsNodes().isEmpty() }
+            rule.onNodeWithText("Harbour ferry").assertExists()
         }
     }
 }
