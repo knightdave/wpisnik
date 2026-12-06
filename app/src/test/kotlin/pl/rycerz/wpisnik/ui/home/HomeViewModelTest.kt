@@ -392,6 +392,37 @@ class HomeViewModelTest {
         assertEquals(cache.posts(), m.state.value.posts)
     }
 
+    // Rows of the older snapshot committed for a newer query do not stand in for the newer snapshot's rows.
+    @Test fun refreshSyncsOnlyAfterTheRowsOfItsOwnLocalUpdate() = runTest {
+        cache.update(Fake(files), workedExample)
+        val io = Holding(StandardTestDispatcher(testScheduler))
+        val atSync = mutableListOf<List<String>>()
+        val local = Fake(files, onSync = { atSync += m.state.value.posts.map { it.path } })
+        vm(local, io)
+        advanceUntilIdle()
+        m.openSearch()
+        m.onQuery("ferry")
+        advanceUntilIdle()
+        assertEquals(listOf("src/content/post/b.md"), m.state.value.posts.map { it.path })
+        // The local tip now holds a new post: the refresh's local update installs a new snapshot.
+        local.files = lighthouse
+        val syncsBefore = atSync.size
+        m.refresh()
+        io.holdNext() // The collector's read of that new snapshot.
+        advanceUntilIdle()
+        assertTrue(io.holding)
+        assertEquals(syncsBefore, atSync.size)
+        // Closing the search commits the rows of the older snapshot for the new query.
+        m.closeSearch()
+        advanceUntilIdle()
+        assertEquals(syncsBefore, atSync.size)
+        assertEquals(listOf("src/content/post/b.md", "src/content/post/a.md"), m.state.value.posts.map { it.path })
+        io.release()
+        advanceUntilIdle()
+        assertEquals(syncsBefore + 1, atSync.size)
+        assertEquals(listOf("src/content/post/c.md", "src/content/post/b.md", "src/content/post/a.md"), atSync.last())
+    }
+
     @Test fun aHomeClearedWhileWaitingForTheRepositoryLeavesTheCacheAlone() = runTest {
         cache.update(Fake(files), workedExample)
         val before = cache.changes.value
