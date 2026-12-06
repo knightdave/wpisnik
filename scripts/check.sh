@@ -2,7 +2,7 @@
 # Without a shard, run the complete secret-free check locally in one checkout.
 set -euo pipefail
 if (( $# < 1 || $# > 2 )); then
-    echo "usage: $0 <build-tools dir> [android|app-outbox|core-read|core-rest]" >&2
+    echo "usage: $0 <build-tools dir> [android|app-outbox|app-screens|core-read|core-rest]" >&2
     exit 2
 fi
 # Keep local checks unsigned even when invoked from a signing shell.
@@ -12,13 +12,17 @@ bt=$1
 case $bt in /*) ;; *) bt=$PWD/$bt ;; esac
 cd "$(dirname "$0")/.."
 
-android=(:devicetest:testDebugUnitTest :app:lintDebug :app:testDebugUnitTest :app:verifyRoborazziDebug
+# The hosted android shard leaves the screen tests and their screenshots to app-screens.
+android=(:devicetest:testDebugUnitTest :app:lintDebug :app:testDebugUnitTest
+    :app:assembleDebug :devicetest:assembleDebug :app:assembleRelease)
+full=(:devicetest:testDebugUnitTest :app:lintDebug :app:testDebugUnitTest :app:verifyRoborazziDebug
     :app:assembleDebug :devicetest:assembleDebug :app:assembleRelease)
 case ${2-all} in
     core-read|core-rest) exec ./gradlew "-PwpisnikCoreShard=$2" :core:test ;;
     app-outbox) exec ./gradlew -PwpisnikAppShard=outbox :app:testDebugUnitTest ;;
+    app-screens) exec ./gradlew -PwpisnikAppShard=screens :app:verifyRoborazziDebug ;;
     android) ./gradlew -PwpisnikAppShard=rest "${android[@]}" ;;
-    all) ./gradlew -PwpisnikCoreShard=all :core:test "${android[@]}" ;;
+    all) ./gradlew -PwpisnikCoreShard=all :core:test "${full[@]}" ;;
     *) echo "Unknown check shard: $2" >&2; exit 2 ;;
 esac
 bash scripts/readme-test.sh
