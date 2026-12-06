@@ -258,6 +258,27 @@ class PostCacheTest {
         assertEquals(1, p.reads)
     }
 
+    @Test fun changesFollowNewSnapshots() {
+        val cache = PostCache(File(tmp.root, "changes.json"))
+        val start = cache.changes.value
+        val first = cache.update(pub, profile)
+        val afterFirst = cache.changes.value
+        assertTrue(afterFirst > start)
+        val noTip = object : Publisher by pub {
+            override fun hasLocalTip() = false
+        }
+        assertEquals(first, cache.update(noTip, profile))
+        assertEquals(afterFirst, cache.changes.value)
+        files["src/content/post/b.md"] = post("Ferry night", "2 Apr 2026")
+        val raced = object : Publisher by pub {
+            override fun read(path: String) = post("Other blob", "2026-01-03").toByteArray()
+        }
+        assertEquals(first, cache.update(raced, profile))
+        assertEquals(afterFirst, cache.changes.value)
+        assertEquals("Ferry night", cache.update(pub, profile).first().title)
+        assertTrue(cache.changes.value > afterFirst)
+    }
+
     @Test fun failedWriteLeavesDiskUnchangedButSearchUsesNewMemoryProjection() {
         val dir = tmp.newFolder("blocked-stage")
         val file = File(dir, "post-cache.json")
