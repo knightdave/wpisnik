@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
@@ -27,8 +28,11 @@ import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteSetup
 import pl.rycerz.wpisnik.data.open
 import pl.rycerz.wpisnik.data.trustForTest
+import pl.rycerz.wpisnik.data.waitingForThePermit
 import java.io.File
 import java.time.OffsetDateTime
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit.SECONDS
 import javax.crypto.KeyGenerator
 
 @RunWith(RobolectricTestRunner::class)
@@ -100,11 +104,33 @@ class AppContainerTest {
         val generation = c.siteStore.newGeneration()
         val stored = site.copy(generation = generation.name)
         val auth = Auth.SshKey(c.credentials.ensureSshKey().privateKey)
-        c.siteStore.open(stored, auth, c.hostKeys).close() // Initialize the bare local repository without a fetch.
         assertTrue(c.siteStore.save(stored))
+        c.siteStore.open(stored, auth, c.hostKeys).close() // Initialize the bare local repository without a fetch.
         checkNotNull(c.openPublisher()).use { assertTrue(it.list().isEmpty()) }
         assertTrue(File(generation, "repo/config").isFile)
         assertEquals(listOf(generation.name), File(c.siteDir, "gen").list()?.toList())
+    }
+
+    @Test fun openPublisherRetriesOnceWhenTheGenerationChanges() {
+        val c = container()
+        val old = site.copy(generation = c.siteStore.newGeneration().name)
+        val next = site.copy(generation = c.siteStore.newGeneration().name)
+        assertTrue(c.siteStore.save(old))
+        val auth = Auth.SshKey(c.credentials.ensureSshKey().privateKey)
+        val pool = Executors.newCachedThreadPool()
+        try {
+            val user = c.siteStore.open(old, auth, c.hostKeys)
+            // Repair waits for the repository first; Home's refresh loads the old record and waits behind it.
+            val adoption = pool.waitingForThePermit { c.siteStore.save(next) }
+            val refresh = pool.waitingForThePermit { c.openPublisher() }
+            user.close()
+            assertTrue(adoption.get(10, SECONDS))
+            checkNotNull(refresh.get(10, SECONDS)).use { assertTrue(it.list().isEmpty()) }
+            assertFalse(c.siteStore.generationDir(old).exists())
+            assertTrue(File(c.siteStore.generationDir(next), "repo/config").isFile)
+        } finally {
+            pool.shutdownNow()
+        }
     }
 
     @Test fun startUpSweepsGenerationsTheRecordDoesNotName() {
@@ -139,6 +165,38 @@ class AppContainerTest {
         assertTrue(c.siteStore.save(other))
         assertFalse(c.siteStore.generationDir(keep).exists())
         assertEquals(posts, container().postCache(other).posts())
+    }
+
+    @Test fun postCacheIsSharedPerGeneration() {
+        val c = container()
+        val a = site.copy(generation = c.siteStore.newGeneration().name)
+        val b = site.copy(generation = c.siteStore.newGeneration().name)
+        assertTrue(c.siteStore.save(a))
+        val home = c.postCache(a)
+        assertSame(home, c.postCache(a.copy(resolvedBranch = "preview")))
+        val other = c.postCache(b)
+        assertNotSame(home, other)
+        // Looking up another generation retires nothing: A's lookup still returns Home's object, its lock and its change flow.
+        val sender = c.postCache(a)
+        assertSame(home, sender)
+        val before = home.changes.value
+        val blob = "---\ntitle: A new post\n---\n\nBody\n".toByteArray()
+        val publisher = object : Publisher by OfflinePublisher {
+            private val path = "src/content/post/a.md"
+            override fun list(prefix: String) = listOf(TreeEntry(path, Publishers.blobId(blob), 0x81a4))
+                .filter { it.path.startsWith(prefix) }
+            override fun read(path: String) = blob
+        }
+        sender.update(publisher, a.profile)
+        assertTrue(home.changes.value > before)
+        assertEquals(listOf("A new post"), home.posts().map { it.title })
+        // Adoption retires A, and only then is its cache dropped.
+        assertTrue(c.siteStore.save(b))
+        assertSame(other, c.postCache(b))
+        assertNotSame(home, c.postCache(a))
+        // Clear retires every generation.
+        assertTrue(c.siteStore.clear())
+        assertNotSame(other, c.postCache(b))
     }
 
     @Test fun siteNameFallsBackToRepositoryName() {

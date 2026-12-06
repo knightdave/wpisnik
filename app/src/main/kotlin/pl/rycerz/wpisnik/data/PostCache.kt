@@ -1,5 +1,9 @@
 package pl.rycerz.wpisnik.data
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
@@ -48,6 +52,10 @@ fun PostMeta.rowText(): String {
 /** A generation's cached blob facts and the last projection of its listed folders. */
 class PostCache(private val file: File) {
     @Volatile private var current: CacheSnapshot? = null
+    private val snapshots = MutableStateFlow(0L)
+
+    /** Increases whenever [update] installs a new snapshot, whoever called it. */
+    val changes: StateFlow<Long> = snapshots.asStateFlow()
 
     fun posts(): List<PostMeta> = snapshot().posts
 
@@ -83,6 +91,7 @@ class PostCache(private val file: File) {
             // File access denied before the rename.
         }
         current = next
+        snapshots.update { it + 1 }
         return posts
     }
 

@@ -13,7 +13,9 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.rules.Timeout
+import pl.rycerz.wpisnik.OfflinePublisher
 import pl.rycerz.wpisnik.core.git.Auth
+import pl.rycerz.wpisnik.core.git.CheckResult
 import pl.rycerz.wpisnik.core.git.GitError
 import pl.rycerz.wpisnik.core.git.GitTestServer
 import pl.rycerz.wpisnik.core.git.HostKeyOffer
@@ -24,11 +26,18 @@ import pl.rycerz.wpisnik.core.git.SiteRepoBuilder
 import pl.rycerz.wpisnik.core.git.SshKeys
 import pl.rycerz.wpisnik.core.site.folder
 import pl.rycerz.wpisnik.core.site.PostFiles
+import pl.rycerz.wpisnik.workedExample
 import java.io.File
 import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.util.concurrent.Callable
 import java.util.concurrent.CancellationException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit.SECONDS
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 class SiteSetupTest {
     @get:Rule val tmp = TemporaryFolder()
@@ -128,8 +137,74 @@ class SiteSetupTest {
         assertEquals(mapOf("src/content/post" to SiteRepoBuilder.POSTS + 2), r.counts)
         assertEquals("plain iso-z", r.profile.folder("src/content/post").template.first { it.kind == "date" }.style)
         assertEquals(listOf("public/media", "static/photos"), r.mediaDirs)
+        assertTrue(sites.create(site(r)))
         sites.open(site(r), auth, keys).use {
             assertThrows(GitError.NotLocal::class.java) { it.read("src/content/post/huge.md") }
+        }
+    }
+
+    @Test fun clearWaitsForARunningSetupAndItsReadyCannotBeAdoptedAfterward() {
+        pinServer()
+        val checking = CountDownLatch(1)
+        val proceed = CountDownLatch(1)
+        val latched = SiteSetup(sites, keys) { dir, remote, trust ->
+            val publisher = Publishers.open(dir, remote, trust)
+            object : Publisher by publisher {
+                override fun check(): CheckResult {
+                    checking.countDown()
+                    if (!proceed.await(10, SECONDS)) error("the test never released the check")
+                    return publisher.check()
+                }
+            }
+        }
+        val pool = Executors.newCachedThreadPool()
+        try {
+            val attempt = pool.submit(Callable { latched.connect(ssh(), auth) })
+            assertTrue(checking.await(10, SECONDS))
+            val generation = File(tmp.root, "site/gen").listFiles()!!.single()
+            val cleared = pool.waitingForThePermit { sites.clear() }
+            assertTrue(File(generation, "repo").isDirectory)
+            proceed.countDown()
+            val ready = attempt.get(60, SECONDS) as ConnectOutcome.Ready
+            assertEquals(generation.name, ready.generation)
+            assertTrue(cleared.get(10, SECONDS))
+            assertFalse(generation.exists())
+            assertFalse(sites.create(site(ready)))
+            assertNull(sites.load())
+            // A setup made after the clear is adopted as usual.
+            val fresh = setup().connect(ssh(), auth) as ConnectOutcome.Ready
+            assertTrue(sites.create(site(fresh)))
+        } finally {
+            proceed.countDown()
+            pool.shutdownNow()
+        }
+    }
+
+    @Test fun aSetupCancelledWhileQueuedNeverStarts() {
+        val stored = Site(server.sshUrl("site"), null, workedExample)
+        assertTrue(sites.save(stored))
+        val idle = OfflinePublisher
+        val factoryCalls = AtomicInteger()
+        val cancelled = AtomicBoolean(false)
+        val queued = SiteSetup(sites, keys) { dir, remote, trust ->
+            factoryCalls.incrementAndGet()
+            Publishers.open(dir, remote, trust)
+        }
+        val pool = Executors.newCachedThreadPool()
+        try {
+            val user = sites.open(stored, auth, keys) { _, _, _ -> idle }
+            val attempt = pool.waitingForThePermit {
+                // The caller abandons the attempt through its stage callback, as the setup screen does once it is cancelled.
+                queued.connect(ssh(), auth) { if (cancelled.get()) throw CancellationException("SENTINEL") }
+            }
+            cancelled.set(true)
+            user.close()
+            assertEquals(ConnectOutcome.Failed, attempt.get(10, SECONDS))
+            assertEquals(0, factoryCalls.get())
+            assertEquals(emptyList<String>(), gens())
+            pool.submit(Callable { sites.open(stored, auth, keys) { _, _, _ -> idle } }).get(10, SECONDS).close()
+        } finally {
+            pool.shutdownNow()
         }
     }
 

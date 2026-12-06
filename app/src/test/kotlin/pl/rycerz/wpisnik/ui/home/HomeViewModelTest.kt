@@ -1,7 +1,12 @@
 package pl.rycerz.wpisnik.ui.home
 
+import androidx.lifecycle.viewModelScope
 import java.io.File
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Runnable
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -78,7 +83,35 @@ class HomeViewModelTest {
     private lateinit var m: HomeViewModel
     private var postsAtOpen = -1
     // The test scheduler queues IO until the model is assigned.
-    private fun TestScope.vm(fake: Fake, open: () -> Publisher? = { fake }) = HomeViewModel(
+    /** Passes dispatches on, except the one after [holdNext], which waits for [release]. */
+    private class Holding(private val inner: CoroutineDispatcher) : CoroutineDispatcher() {
+        private var armed = false
+        private var held: Pair<CoroutineContext, Runnable>? = null
+        val holding get() = held != null
+
+        fun holdNext() {
+            armed = true
+        }
+
+        fun release() {
+            val (context, block) = checkNotNull(held)
+            held = null
+            inner.dispatch(context, block)
+        }
+
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            if (armed) {
+                armed = false
+                held = context to block
+            } else inner.dispatch(context, block)
+        }
+    }
+
+    private fun TestScope.vm(
+        fake: Fake,
+        io: CoroutineDispatcher = StandardTestDispatcher(testScheduler),
+        open: () -> Publisher? = { fake },
+    ) = HomeViewModel(
         profile = { profile },
         cache = cache,
         hostKeys = keys,
@@ -87,7 +120,7 @@ class HomeViewModelTest {
             open()
         },
         siteName = "blog",
-        io = StandardTestDispatcher(testScheduler),
+        io = io,
     ).also { m = it }
 
     @Test fun listShowsFromCacheBeforeAnyNetwork() = runTest {
@@ -220,6 +253,194 @@ class HomeViewModelTest {
         advanceUntilIdle()
         assertEquals(2, m.state.value.posts.size)
         assertEquals(before, opens)
+    }
+    @Test fun cacheUpdateReachesHomeDuringSearch() = runTest {
+        vm(Fake(files))
+        advanceUntilIdle()
+        m.openSearch()
+        m.onQuery("lighthouse")
+        advanceUntilIdle()
+        assertTrue(m.state.value.posts.isEmpty())
+        val added = "src/content/post/c.md"
+        // Another writer of the shared cache, such as the outbox sender, installs a new snapshot.
+        cache.update(Fake(files + (added to "---\ntitle: Lighthouse walk\n---\n\nWind.\n")), workedExample)
+        advanceUntilIdle()
+        assertEquals(listOf(added), m.state.value.posts.map { it.path })
+        assertTrue(m.state.value.searching)
+        assertEquals("lighthouse", m.state.value.query)
+        m.closeSearch()
+        assertEquals(3, m.state.value.posts.size)
+    }
+    // Only the cache's collector puts rows on the screen, and refresh opens the repository after them.
+    @Test fun refreshWaitsForTheCollectorToShowTheCachedRows() = runTest {
+        cache.update(Fake(files), workedExample)
+        val io = Holding(StandardTestDispatcher(testScheduler))
+        io.holdNext() // The collector's first read of the cache.
+        vm(Fake(files), io)
+        advanceUntilIdle()
+        assertTrue(io.holding)
+        assertTrue(m.state.value.posts.isEmpty())
+        assertEquals(0, opens)
+        io.release()
+        advanceUntilIdle()
+        assertEquals(cache.posts(), m.state.value.posts)
+        assertEquals(2, postsAtOpen)
+        assertEquals(1, opens)
+    }
+
+    // With a search active, refresh opens the repository only once the matches of the cache's current rows are on the screen.
+    @Test fun localMatchesOfASearchAreShownBeforeRefreshOpens() = runTest {
+        cache.update(Fake(files), workedExample)
+        val io = Holding(StandardTestDispatcher(testScheduler))
+        val added = "src/content/post/c.md"
+        val newer = files + (added to "---\ntitle: \"Ferry night\"\npublishDate: \"3 Apr 2026\"\n---\n\nDeck.\n")
+        val atOpen = mutableListOf<List<String>>()
+        val local = Fake(files, GitError.NoConnection(null))
+        vm(local, io) {
+            atOpen += m.state.value.posts.map { it.path }
+            local
+        }
+        advanceUntilIdle()
+        m.openSearch()
+        m.onQuery("ferry")
+        advanceUntilIdle()
+        assertEquals(listOf("src/content/post/b.md"), m.state.value.posts.map { it.path })
+        // Another writer pushes a matching post and updates the shared cache; hold the search that filters it.
+        local.files = newer
+        cache.update(Fake(newer), workedExample)
+        io.holdNext()
+        advanceUntilIdle()
+        assertTrue(io.holding)
+        val opensBefore = opens
+        m.refresh()
+        advanceUntilIdle()
+        assertEquals(opensBefore, opens)
+        assertEquals(listOf("src/content/post/b.md"), m.state.value.posts.map { it.path })
+        io.release()
+        advanceUntilIdle()
+        assertEquals(opensBefore + 1, opens)
+        assertEquals(listOf(added, "src/content/post/b.md"), atOpen.last())
+    }
+
+    private val lighthouse = files + ("src/content/post/c.md" to
+        "---\ntitle: \"Lighthouse walk\"\npublishDate: \"2026-04-05\"\n---\n\nWind.\n")
+
+    // A refresh started while the query's filter runs opens the repository only with that query's rows on the screen.
+    @Test fun refreshWaitsForTheRowsOfTheCurrentQuery() = runTest {
+        cache.update(Fake(lighthouse), workedExample)
+        val io = Holding(StandardTestDispatcher(testScheduler))
+        val atOpen = mutableListOf<List<String>>()
+        // No local tip: the refresh changes nothing in the cache, so the revision stays the one on the screen.
+        val local = object : Publisher by Fake(lighthouse, GitError.NoConnection(null)) {
+            override fun hasLocalTip() = false
+        }
+        vm(Fake(lighthouse), io) {
+            atOpen += m.state.value.posts.map { it.path }
+            local
+        }
+        advanceUntilIdle()
+        m.openSearch()
+        m.onQuery("ferry")
+        advanceUntilIdle()
+        assertEquals(listOf("src/content/post/b.md"), m.state.value.posts.map { it.path })
+        io.holdNext()
+        m.onQuery("wind")
+        assertTrue(io.holding)
+        val opensBefore = opens
+        val changesBefore = cache.changes.value
+        m.refresh()
+        advanceUntilIdle()
+        assertEquals(opensBefore, opens)
+        assertEquals(listOf("src/content/post/b.md"), m.state.value.posts.map { it.path })
+        io.release()
+        advanceUntilIdle()
+        assertEquals(opensBefore + 1, opens)
+        assertEquals(listOf("src/content/post/c.md"), atOpen.last())
+        assertEquals(changesBefore, cache.changes.value)
+    }
+
+    @Test fun closingTheSearchReleasesAWaitingRefreshWithAllRows() = runTest {
+        cache.update(Fake(lighthouse), workedExample)
+        val io = Holding(StandardTestDispatcher(testScheduler))
+        val atOpen = mutableListOf<List<String>>()
+        // No local tip: the refresh changes nothing in the cache, so the revision stays the one on the screen.
+        val local = object : Publisher by Fake(lighthouse, GitError.NoConnection(null)) {
+            override fun hasLocalTip() = false
+        }
+        vm(Fake(lighthouse), io) {
+            atOpen += m.state.value.posts.map { it.path }
+            local
+        }
+        advanceUntilIdle()
+        m.openSearch()
+        m.onQuery("ferry")
+        advanceUntilIdle()
+        io.holdNext()
+        m.onQuery("wind")
+        val opensBefore = opens
+        m.refresh()
+        advanceUntilIdle()
+        assertEquals(opensBefore, opens)
+        m.closeSearch()
+        advanceUntilIdle()
+        assertEquals(opensBefore + 1, opens)
+        assertEquals(cache.posts().map { it.path }, atOpen.last())
+        assertEquals(3, atOpen.last().size)
+        // The filter that closing replaced never puts its rows on the screen.
+        io.release()
+        advanceUntilIdle()
+        assertEquals(cache.posts(), m.state.value.posts)
+    }
+
+    // Rows of the older snapshot committed for a newer query do not stand in for the newer snapshot's rows.
+    @Test fun refreshSyncsOnlyAfterTheRowsOfItsOwnLocalUpdate() = runTest {
+        cache.update(Fake(files), workedExample)
+        val io = Holding(StandardTestDispatcher(testScheduler))
+        val atSync = mutableListOf<List<String>>()
+        val local = Fake(files, onSync = { atSync += m.state.value.posts.map { it.path } })
+        vm(local, io)
+        advanceUntilIdle()
+        m.openSearch()
+        m.onQuery("ferry")
+        advanceUntilIdle()
+        assertEquals(listOf("src/content/post/b.md"), m.state.value.posts.map { it.path })
+        // The local tip now holds a new post: the refresh's local update installs a new snapshot.
+        local.files = lighthouse
+        val syncsBefore = atSync.size
+        m.refresh()
+        io.holdNext() // The collector's read of that new snapshot.
+        advanceUntilIdle()
+        assertTrue(io.holding)
+        assertEquals(syncsBefore, atSync.size)
+        // Closing the search commits the rows of the older snapshot for the new query.
+        m.closeSearch()
+        advanceUntilIdle()
+        assertEquals(syncsBefore, atSync.size)
+        assertEquals(listOf("src/content/post/b.md", "src/content/post/a.md"), m.state.value.posts.map { it.path })
+        io.release()
+        advanceUntilIdle()
+        assertEquals(syncsBefore + 1, atSync.size)
+        assertEquals(listOf("src/content/post/c.md", "src/content/post/b.md", "src/content/post/a.md"), atSync.last())
+    }
+
+    @Test fun aHomeClearedWhileWaitingForTheRepositoryLeavesTheCacheAlone() = runTest {
+        cache.update(Fake(files), workedExample)
+        val before = cache.changes.value
+        val newer = Fake(files + ("src/content/post/c.md" to "---\ntitle: Lighthouse walk\n---\n\nWind.\n"))
+        var closed = false
+        vm(newer) {
+            // Home was cleared while this refresh waited for the repository permit.
+            m.viewModelScope.cancel()
+            object : Publisher by newer {
+                override fun close() {
+                    closed = true
+                }
+            }
+        }
+        advanceUntilIdle()
+        assertTrue(closed)
+        assertEquals(before, cache.changes.value)
+        assertEquals(2, cache.posts().size)
     }
     // An unusable key is not "no site": the cached list stays and Fix is offered
     @Test fun unreadableKeyKeepsTheListAndAsksForFix() = runTest {
