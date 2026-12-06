@@ -35,11 +35,23 @@ open class AppContainer(
     val siteStore = SiteStore(siteDir)
     val hostKeys = HostKeyStore(File(siteDir, "host-keys.json"))
 
+    // At most one generation's cache, shared so that every writer's update reaches Home.
+    private val postCaches = HashMap<String, PostCache>()
+
     init {
         siteStore.sweep()
     }
 
-    fun postCache(site: Site): PostCache = PostCache(File(siteStore.generationDir(site), "post-cache.json"))
+    /** One shared instance per generation. Asking for another generation drops the others. */
+    fun postCache(site: Site): PostCache {
+        val file = File(siteStore.generationDir(site), "post-cache.json")
+        return synchronized(postCaches) {
+            postCaches[site.generation] ?: PostCache(file).also {
+                postCaches.clear()
+                postCaches[site.generation] = it
+            }
+        }
+    }
 
     open fun siteSetup(): SiteSetup = SiteSetup(siteStore, hostKeys)
 
@@ -49,7 +61,13 @@ open class AppContainer(
             CredentialStore.KeyRead.Missing, CredentialStore.KeyRead.Unreadable -> throw CredentialsUnreadable()
             is CredentialStore.KeyRead.Present -> read.key
         }
-        return siteStore.open(site, Auth.SshKey(key.privateKey), hostKeys)
+        val auth = Auth.SshKey(key.privateKey)
+        return try {
+            siteStore.open(site, auth, hostKeys)
+        } catch (_: SiteStore.StaleGeneration) {
+            // Repair adopted another generation while this caller waited. A second change propagates.
+            siteStore.open(siteStore.load() ?: return null, auth, hostKeys)
+        }
     }
 
     fun siteName(site: Site): String {

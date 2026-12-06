@@ -20,6 +20,8 @@ import java.nio.file.Path
 import java.nio.file.SimpleFileVisitor
 import java.nio.file.attribute.BasicFileAttributes
 import java.security.SecureRandom
+import java.util.concurrent.Semaphore
+import java.util.concurrent.atomic.AtomicBoolean
 
 const val SITE_DIR = "sites/main"
 
@@ -33,13 +35,22 @@ data class Site(
     val generation: String = "0",
 )
 
-/** Share one store per site among concurrent callers. */
+/**
+ * Share one store per site among concurrent callers. One user of the site's repository at a time: [open] holds the store's one
+ * permit until its publisher closes, and writes that retire a generation wait for it. The permit is taken before the store's
+ * lock, never while holding it, and never on the main thread.
+ */
 class SiteStore(private val dir: File) {
+    class StaleGeneration : IllegalStateException("the site's repository generation changed")
+
     private val presence = MutableStateFlow(false)
     val hasSite = presence.asStateFlow()
 
     private val record = File(dir, "site.json")
     private val generations = File(dir, "gen")
+
+    // Not owned by a thread: a publisher may be closed on another thread than the one that opened it.
+    private val permit = Semaphore(1, true)
 
     @Synchronized
     fun load(): Site? = try {
@@ -56,8 +67,17 @@ class SiteStore(private val dir: File) {
         null
     }
 
-    @Synchronized
     fun save(site: Site): Boolean {
+        synchronized(this) {
+            val previous = load()
+            if (previous == null || previous.generation == site.generation) return write(site)
+        }
+        // Retiring a generation waits until nobody uses its repository.
+        return withPermit { synchronized(this) { write(site) } }
+    }
+
+    // Under the store's lock; under the permit too when it retires the previous generation.
+    private fun write(site: Site): Boolean {
         if (!generationId.matches(site.generation) || RemoteAddress.parse(site.address) == null) return false
         val previous = load()
         val written = try {
@@ -77,15 +97,24 @@ class SiteStore(private val dir: File) {
         return written
     }
 
-    @Synchronized
     fun update(change: (Site) -> Site?): Boolean {
-        val current = load() ?: return false
-        val changed = change(current) ?: return false
-        return save(changed)
+        synchronized(this) {
+            val current = load() ?: return false
+            val changed = change(current) ?: return false
+            if (changed.generation == current.generation) return write(changed)
+        }
+        return withPermit {
+            synchronized(this) {
+                // The record may have changed while this caller waited. Decide again.
+                val current = load() ?: return false
+                val changed = change(current) ?: return false
+                write(changed)
+            }
+        }
     }
 
     @Synchronized
-    fun create(site: Site): Boolean = recordIsAbsent() && save(site)
+    fun create(site: Site): Boolean = recordIsAbsent() && write(site)
 
     @Synchronized
     fun newGeneration(): File {
@@ -108,6 +137,7 @@ class SiteStore(private val dir: File) {
         return File(generations, site.generation)
     }
 
+    /** Only from the container's construction, before any user of the repository. */
     @Synchronized
     fun sweep() {
         val current = load()
@@ -120,14 +150,59 @@ class SiteStore(private val dir: File) {
         }
     }
 
-    @Synchronized
     fun clear(): Boolean {
-        // Never discard a generation while the record could still name it.
-        if (!deletePath(record.toPath())) return false
-        presence.value = false
-        val stageRemoved = deletePath(File(dir, "site.json.tmp").toPath())
-        val generationsRemoved = deleteTree(generations.toPath())
-        return stageRemoved && generationsRemoved
+        return withPermit {
+            synchronized(this) {
+                // Never discard a generation while the record could still name it.
+                if (!deletePath(record.toPath())) return false
+                presence.value = false
+                val stageRemoved = deletePath(File(dir, "site.json.tmp").toPath())
+                val generationsRemoved = deleteTree(generations.toPath())
+                stageRemoved && generationsRemoved
+            }
+        }
+    }
+
+    /** A held repository permit. Releasing it again, from any thread, does nothing. */
+    internal fun interface Lease {
+        fun release()
+    }
+
+    /**
+     * Blocks until nobody else uses the repository, then holds the permit for [site]'s generation. Throws [StaleGeneration],
+     * holding nothing, when the record names another generation. Never call on the main thread.
+     */
+    internal fun lease(site: Site): Lease {
+        acquirePermit()
+        val held = AtomicBoolean(true)
+        val lease = Lease { if (held.compareAndSet(true, false)) permit.release() }
+        try {
+            synchronized(this) { if (load()?.generation != site.generation) throw StaleGeneration() }
+        } catch (error: Throwable) {
+            lease.release()
+            throw error
+        }
+        return lease
+    }
+
+    // A write is not done when the waiting thread is interrupted.
+    private inline fun withPermit(block: () -> Boolean): Boolean {
+        try {
+            acquirePermit()
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            return false
+        }
+        try {
+            return block()
+        } finally {
+            permit.release()
+        }
+    }
+
+    private fun acquirePermit() {
+        check(!Thread.holdsLock(this)) { "the repository permit is taken before the store's lock" }
+        permit.acquire()
     }
 
     // Unlike !exists, notExists is false when existence cannot be determined.

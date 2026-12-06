@@ -1,10 +1,13 @@
 package pl.rycerz.wpisnik.data
 
 import kotlinx.serialization.json.Json
+import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -12,7 +15,16 @@ import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import pl.rycerz.wpisnik.core.git.Auth
+import pl.rycerz.wpisnik.core.git.Change
+import pl.rycerz.wpisnik.core.git.CheckResult
+import pl.rycerz.wpisnik.core.git.HostKeyTrust
 import pl.rycerz.wpisnik.core.git.Identity
+import pl.rycerz.wpisnik.core.git.PublishResult
+import pl.rycerz.wpisnik.core.git.Publisher
+import pl.rycerz.wpisnik.core.git.SyncProgress
+import pl.rycerz.wpisnik.core.git.SyncResult
+import pl.rycerz.wpisnik.core.git.TreeEntry
 import pl.rycerz.wpisnik.core.site.Field
 import pl.rycerz.wpisnik.core.site.Folder
 import pl.rycerz.wpisnik.core.site.MediaRule
@@ -23,8 +35,38 @@ import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.util.concurrent.Callable
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit.MILLISECONDS
 import java.util.concurrent.TimeUnit.SECONDS
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.locks.LockSupport
+
+/** Runs [block] on another thread and returns once that thread waits for a semaphore permit, the repository's one. */
+internal fun <T> ExecutorService.waitingForThePermit(block: () -> T): Future<T> {
+    val thread = AtomicReference<Thread>()
+    val started = CountDownLatch(1)
+    val future = submit(Callable {
+        thread.set(Thread.currentThread())
+        started.countDown()
+        block()
+    })
+    assertTrue(started.await(10, SECONDS))
+    val deadline = System.nanoTime() + SECONDS.toNanos(10)
+    while (!thread.get().waitsForASemaphore()) {
+        assertFalse("finished without waiting for the repository", future.isDone)
+        assertTrue("never waited for the repository", System.nanoTime() < deadline)
+        Thread.sleep(5)
+    }
+    assertFalse(future.isDone)
+    return future
+}
+
+private fun Thread.waitsForASemaphore(): Boolean =
+    state == Thread.State.WAITING && LockSupport.getBlocker(this)?.javaClass?.enclosingClass == Semaphore::class.java
 
 class SiteStoreTest {
     @get:Rule val tmp = TemporaryFolder()
@@ -39,6 +81,153 @@ class SiteStoreTest {
     private val site = Site("git@git.example.org:ola/blog.git", "main", profile, Identity("Ola", "ola@example.invalid"))
     private val record get() = File(tmp.root, "site.json")
     private val stage get() = File(tmp.root, "site.json.tmp")
+    private val pool = Executors.newCachedThreadPool()
+    private val auth = Auth.Password("ola", charArrayOf('x'))
+    private val trust = HostKeyTrust { false }
+
+    @After fun stopThreads() {
+        pool.shutdownNow()
+    }
+
+    private open class Repository : Publisher {
+        val closes = AtomicInteger()
+        override fun check(): CheckResult = error("unexpected call: check")
+        override fun sync(allowFullTip: Boolean, progress: (SyncProgress) -> Unit): SyncResult = error("unexpected call: sync")
+        override fun list(prefix: String) = emptyList<TreeEntry>()
+        override fun read(path: String): ByteArray? = null
+        override fun fetch(paths: List<String>): Map<String, ByteArray> = error("unexpected call: fetch")
+        override fun publish(changes: List<Change>, author: Identity): PublishResult = error("unexpected call: publish")
+        override fun close() {
+            closes.incrementAndGet()
+        }
+    }
+
+    private fun SiteStore.use(site: Site, repository: Publisher = Repository()): Publisher =
+        open(site, auth, trust) { _, _, _ -> repository }
+
+    private fun stored(): SiteStore = SiteStore(tmp.root).also { assertTrue(it.save(site)) }
+
+    @Test fun repositoryUseIsExclusive() {
+        val store = stored()
+        val opened = CountDownLatch(1)
+        val closeNow = CountDownLatch(1)
+        val secondOpened = CountDownLatch(1)
+        val inner = Repository()
+        val first = pool.submit(Callable {
+            store.use(site, inner).use {
+                opened.countDown()
+                check(closeNow.await(10, SECONDS))
+            }
+        })
+        assertTrue(opened.await(10, SECONDS))
+        val second = pool.waitingForThePermit {
+            store.use(site).also { secondOpened.countDown() }
+        }
+        assertFalse(secondOpened.await(200, MILLISECONDS))
+        assertEquals(0, inner.closes.get())
+        closeNow.countDown()
+        assertTrue(secondOpened.await(10, SECONDS))
+        first.get(10, SECONDS)
+        assertEquals(1, inner.closes.get())
+        second.get(10, SECONDS).close()
+    }
+
+    @Test fun closeOnAnotherThreadReleasesThePermit() {
+        val store = stored()
+        val a = Executors.newSingleThreadExecutor()
+        val b = Executors.newSingleThreadExecutor()
+        try {
+            val threads = mutableListOf<Thread>()
+            val publisher = a.submit(Callable { threads += Thread.currentThread(); store.use(site) }).get(10, SECONDS)
+            b.submit(Callable { threads += Thread.currentThread(); publisher.close() }).get(10, SECONDS)
+            assertNotSame(threads[0], threads[1])
+            pool.submit(Callable { store.use(site) }).get(10, SECONDS).close()
+        } finally {
+            a.shutdownNow()
+            b.shutdownNow()
+        }
+    }
+
+    @Test fun throwingCloseReleasesThePermit() {
+        val store = stored()
+        val failing = object : Repository() {
+            override fun close() {
+                super.close()
+                throw IOException("SENTINEL")
+            }
+        }
+        val first = store.use(site, failing)
+        assertThrows(IOException::class.java) { first.close() }
+        val second = pool.submit(Callable { store.use(site) }).get(10, SECONDS)
+        first.close() // Closing again must not free the permit the second user holds.
+        assertEquals(1, failing.closes.get())
+        val third = pool.waitingForThePermit { store.use(site) }
+        second.close()
+        third.get(10, SECONDS).close()
+    }
+
+    @Test fun failedOpenReleasesThePermit() {
+        val store = stored()
+        val failure = IllegalStateException("SENTINEL")
+        val thrown = assertThrows(IllegalStateException::class.java) {
+            store.open(site, auth, trust) { _, _, _ -> throw failure }
+        }
+        assertSame(failure, thrown)
+        pool.submit(Callable { store.use(site) }).get(10, SECONDS).close()
+    }
+
+    @Test fun staleGenerationOpensNothing() {
+        val factoryCalls = AtomicInteger()
+        fun SiteStore.attempt(site: Site) = open(site, auth, trust) { _, _, _ -> factoryCalls.incrementAndGet(); Repository() }
+        val empty = SiteStore(File(tmp.root, "empty"))
+        assertThrows(SiteStore.StaleGeneration::class.java) { empty.attempt(site) }
+        val store = stored()
+        val other = site.copy(generation = "0123456789abcdef")
+        assertThrows(SiteStore.StaleGeneration::class.java) { store.attempt(other) }
+        assertEquals(0, factoryCalls.get())
+        assertFalse(File(tmp.root, "empty").exists())
+        assertFalse(File(tmp.root, "gen").exists())
+        // Nothing kept the permit.
+        pool.submit(Callable { store.attempt(site) }).get(10, SECONDS).close()
+        assertEquals(1, factoryCalls.get())
+    }
+
+    @Test fun generationChangeAndClearWaitForTheUser() {
+        val store = SiteStore(tmp.root)
+        val g1 = store.newGeneration()
+        val g2 = store.newGeneration()
+        val g3 = store.newGeneration()
+        assertTrue(store.save(site.copy(generation = g1.name)))
+
+        val user = store.use(store.load()!!)
+        val adoption = pool.waitingForThePermit { store.update { it.copy(generation = g2.name) } }
+        assertTrue(g1.isDirectory)
+        assertEquals(g1.name, store.load()!!.generation)
+        // A write that keeps the generation does not wait for the user.
+        assertTrue(pool.submit(Callable { store.update { it.copy(resolvedBranch = "main") } }).get(10, SECONDS))
+        user.close()
+        assertTrue(adoption.get(10, SECONDS))
+        assertEquals(site.copy(resolvedBranch = "main", generation = g2.name), store.load())
+        assertFalse(g1.exists())
+        assertTrue(g2.isDirectory)
+
+        val next = store.use(store.load()!!)
+        val saved = pool.waitingForThePermit { store.save(site.copy(generation = g3.name)) }
+        assertTrue(g2.isDirectory)
+        assertEquals(g2.name, store.load()!!.generation)
+        next.close()
+        assertTrue(saved.get(10, SECONDS))
+        assertFalse(g2.exists())
+
+        val last = store.use(store.load()!!)
+        val cleared = pool.waitingForThePermit { store.clear() }
+        assertTrue(g3.isDirectory)
+        assertEquals(g3.name, store.load()!!.generation)
+        last.close()
+        assertTrue(cleared.get(10, SECONDS))
+        assertNull(store.load())
+        assertFalse(g3.exists())
+    }
 
     @Test fun siteRoundTripsAsOneFile() {
         val configured = site.copy(branch = null, resolvedBranch = "main")

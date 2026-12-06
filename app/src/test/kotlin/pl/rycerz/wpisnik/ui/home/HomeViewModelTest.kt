@@ -221,6 +221,23 @@ class HomeViewModelTest {
         assertEquals(2, m.state.value.posts.size)
         assertEquals(before, opens)
     }
+    @Test fun cacheUpdateReachesHomeDuringSearch() = runTest {
+        vm(Fake(files))
+        advanceUntilIdle()
+        m.openSearch()
+        m.onQuery("lighthouse")
+        advanceUntilIdle()
+        assertTrue(m.state.value.posts.isEmpty())
+        val added = "src/content/post/c.md"
+        // Another writer of the shared cache, such as the outbox sender, installs a new snapshot.
+        cache.update(Fake(files + (added to "---\ntitle: Lighthouse walk\n---\n\nWind.\n")), workedExample)
+        advanceUntilIdle()
+        assertEquals(listOf(added), m.state.value.posts.map { it.path })
+        assertTrue(m.state.value.searching)
+        assertEquals("lighthouse", m.state.value.query)
+        m.closeSearch()
+        assertEquals(3, m.state.value.posts.size)
+    }
     // An unusable key is not "no site": the cached list stays and Fix is offered
     @Test fun unreadableKeyKeepsTheListAndAsksForFix() = runTest {
         cache.update(Fake(files), workedExample)

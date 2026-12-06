@@ -128,6 +128,7 @@ class SiteSetupTest {
         assertEquals(mapOf("src/content/post" to SiteRepoBuilder.POSTS + 2), r.counts)
         assertEquals("plain iso-z", r.profile.folder("src/content/post").template.first { it.kind == "date" }.style)
         assertEquals(listOf("public/media", "static/photos"), r.mediaDirs)
+        assertTrue(sites.create(site(r)))
         sites.open(site(r), auth, keys).use {
             assertThrows(GitError.NotLocal::class.java) { it.read("src/content/post/huge.md") }
         }

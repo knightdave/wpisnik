@@ -65,6 +65,10 @@ class HomeViewModel(
         viewModelScope.launch {
             for (request in refreshRequests) refreshOnce()
         }
+        viewModelScope.launch {
+            // Other writers share this cache. Each new snapshot reaches the list and an active search.
+            cache.changes.collect { showPosts(withContext(io) { cache.posts() }) }
+        }
         refresh()
     }
 
