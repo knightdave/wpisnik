@@ -2,7 +2,10 @@ package pl.rycerz.wpisnik.ui.home
 
 import androidx.lifecycle.viewModelScope
 import java.io.File
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -80,7 +83,35 @@ class HomeViewModelTest {
     private lateinit var m: HomeViewModel
     private var postsAtOpen = -1
     // The test scheduler queues IO until the model is assigned.
-    private fun TestScope.vm(fake: Fake, open: () -> Publisher? = { fake }) = HomeViewModel(
+    /** Passes dispatches on, except the one after [holdNext], which waits for [release]. */
+    private class Holding(private val inner: CoroutineDispatcher) : CoroutineDispatcher() {
+        private var armed = false
+        private var held: Pair<CoroutineContext, Runnable>? = null
+        val holding get() = held != null
+
+        fun holdNext() {
+            armed = true
+        }
+
+        fun release() {
+            val (context, block) = checkNotNull(held)
+            held = null
+            inner.dispatch(context, block)
+        }
+
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            if (armed) {
+                armed = false
+                held = context to block
+            } else inner.dispatch(context, block)
+        }
+    }
+
+    private fun TestScope.vm(
+        fake: Fake,
+        io: CoroutineDispatcher = StandardTestDispatcher(testScheduler),
+        open: () -> Publisher? = { fake },
+    ) = HomeViewModel(
         profile = { profile },
         cache = cache,
         hostKeys = keys,
@@ -89,7 +120,7 @@ class HomeViewModelTest {
             open()
         },
         siteName = "blog",
-        io = StandardTestDispatcher(testScheduler),
+        io = io,
     ).also { m = it }
 
     @Test fun listShowsFromCacheBeforeAnyNetwork() = runTest {
@@ -240,19 +271,55 @@ class HomeViewModelTest {
         m.closeSearch()
         assertEquals(3, m.state.value.posts.size)
     }
-    // Only the cache's collector puts rows on the screen: an update that lands while a refresh is on its way to the
-    // repository is what Home shows afterwards, also when the repository then cannot be opened.
-    @Test fun anUpdateWhileRefreshWaitsForTheRepositoryIsWhatHomeShows() = runTest {
+    // Only the cache's collector puts rows on the screen, and refresh opens the repository after them.
+    @Test fun refreshWaitsForTheCollectorToShowTheCachedRows() = runTest {
         cache.update(Fake(files), workedExample)
+        val io = Holding(StandardTestDispatcher(testScheduler))
+        io.holdNext() // The collector's first read of the cache.
+        vm(Fake(files), io)
+        advanceUntilIdle()
+        assertTrue(io.holding)
+        assertTrue(m.state.value.posts.isEmpty())
+        assertEquals(0, opens)
+        io.release()
+        advanceUntilIdle()
+        assertEquals(cache.posts(), m.state.value.posts)
+        assertEquals(2, postsAtOpen)
+        assertEquals(1, opens)
+    }
+
+    // With a search active, refresh opens the repository only once the matches of the cache's current rows are on the screen.
+    @Test fun localMatchesOfASearchAreShownBeforeRefreshOpens() = runTest {
+        cache.update(Fake(files), workedExample)
+        val io = Holding(StandardTestDispatcher(testScheduler))
         val added = "src/content/post/c.md"
-        vm(Fake(files)) {
-            cache.update(Fake(files + (added to "---\ntitle: Lighthouse walk\n---\n\nWind.\n")), workedExample)
-            throw GitError.NoConnection(null)
+        val newer = files + (added to "---\ntitle: \"Ferry night\"\npublishDate: \"3 Apr 2026\"\n---\n\nDeck.\n")
+        val atOpen = mutableListOf<List<String>>()
+        val local = Fake(files, GitError.NoConnection(null))
+        vm(local, io) {
+            atOpen += m.state.value.posts.map { it.path }
+            local
         }
         advanceUntilIdle()
-        assertEquals(listOf("src/content/post/b.md", "src/content/post/a.md", added), m.state.value.posts.map { it.path })
-        assertEquals(cache.posts(), m.state.value.posts)
-        assertNull(m.state.value.problem)
+        m.openSearch()
+        m.onQuery("ferry")
+        advanceUntilIdle()
+        assertEquals(listOf("src/content/post/b.md"), m.state.value.posts.map { it.path })
+        // Another writer pushes a matching post and updates the shared cache; hold the search that filters it.
+        local.files = newer
+        cache.update(Fake(newer), workedExample)
+        io.holdNext()
+        advanceUntilIdle()
+        assertTrue(io.holding)
+        val opensBefore = opens
+        m.refresh()
+        advanceUntilIdle()
+        assertEquals(opensBefore, opens)
+        assertEquals(listOf("src/content/post/b.md"), m.state.value.posts.map { it.path })
+        io.release()
+        advanceUntilIdle()
+        assertEquals(opensBefore + 1, opens)
+        assertEquals(listOf(added, "src/content/post/b.md"), atOpen.last())
     }
 
     @Test fun aHomeClearedWhileWaitingForTheRepositoryLeavesTheCacheAlone() = runTest {

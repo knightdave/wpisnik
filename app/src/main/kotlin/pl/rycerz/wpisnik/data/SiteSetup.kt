@@ -61,6 +61,8 @@ open class SiteSetup(
     /**
      * Call off the main thread. The caller adopts a current [ConnectOutcome.Ready] by saving its generation. Holds the site's
      * repository permit from the allocation of its generation through its publisher's close, so a clear waits for it.
+     * [stage] hears CONNECTING once the permit is held, before anything is allocated or contacted: a caller that was
+     * cancelled while this attempt waited throws from it, and the attempt ends as Failed.
      */
     @OptIn(ExperimentalPathApi::class)
     open fun connect(
@@ -71,9 +73,9 @@ open class SiteSetup(
     ): ConnectOutcome {
         val trust = SetupTrust(hostKeys)
         return try {
-            stage(SetupStage.CONNECTING)
             val lease = sites.lease()
             try {
+                stage(SetupStage.CONNECTING)
                 val dir = sites.newGeneration()
                 var keepGeneration = false
                 try {

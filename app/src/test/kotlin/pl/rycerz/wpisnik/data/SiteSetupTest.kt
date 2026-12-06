@@ -13,6 +13,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.rules.Timeout
+import pl.rycerz.wpisnik.OfflinePublisher
 import pl.rycerz.wpisnik.core.git.Auth
 import pl.rycerz.wpisnik.core.git.CheckResult
 import pl.rycerz.wpisnik.core.git.GitError
@@ -25,6 +26,7 @@ import pl.rycerz.wpisnik.core.git.SiteRepoBuilder
 import pl.rycerz.wpisnik.core.git.SshKeys
 import pl.rycerz.wpisnik.core.site.folder
 import pl.rycerz.wpisnik.core.site.PostFiles
+import pl.rycerz.wpisnik.workedExample
 import java.io.File
 import java.io.IOException
 import java.net.InetAddress
@@ -34,6 +36,8 @@ import java.util.concurrent.CancellationException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit.SECONDS
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 class SiteSetupTest {
     @get:Rule val tmp = TemporaryFolder()
@@ -172,6 +176,34 @@ class SiteSetupTest {
             assertTrue(sites.create(site(fresh)))
         } finally {
             proceed.countDown()
+            pool.shutdownNow()
+        }
+    }
+
+    @Test fun aSetupCancelledWhileQueuedNeverStarts() {
+        val stored = Site(server.sshUrl("site"), null, workedExample)
+        assertTrue(sites.save(stored))
+        val idle = OfflinePublisher
+        val factoryCalls = AtomicInteger()
+        val cancelled = AtomicBoolean(false)
+        val queued = SiteSetup(sites, keys) { dir, remote, trust ->
+            factoryCalls.incrementAndGet()
+            Publishers.open(dir, remote, trust)
+        }
+        val pool = Executors.newCachedThreadPool()
+        try {
+            val user = sites.open(stored, auth, keys) { _, _, _ -> idle }
+            val attempt = pool.waitingForThePermit {
+                // The caller abandons the attempt through its stage callback, as the setup screen does once it is cancelled.
+                queued.connect(ssh(), auth) { if (cancelled.get()) throw CancellationException("SENTINEL") }
+            }
+            cancelled.set(true)
+            user.close()
+            assertEquals(ConnectOutcome.Failed, attempt.get(10, SECONDS))
+            assertEquals(0, factoryCalls.get())
+            assertEquals(emptyList<String>(), gens())
+            pool.submit(Callable { sites.open(stored, auth, keys) { _, _, _ -> idle } }).get(10, SECONDS).close()
+        } finally {
             pool.shutdownNow()
         }
     }

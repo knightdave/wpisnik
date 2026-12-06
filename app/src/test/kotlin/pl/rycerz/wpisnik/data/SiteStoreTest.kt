@@ -192,7 +192,7 @@ class SiteStoreTest {
         assertEquals(1, factoryCalls.get())
     }
 
-    @Test fun anUnreadableRecordDoesNotLetAWriteSkipThePermit() {
+    @Test fun anUnreadableRecordFailsTheWriteInsteadOfRetiringAGenerationInUse() {
         val failNextRead = AtomicBoolean(false)
         val store = SiteStore(tmp.root, retired = {}, readRecord = { path ->
             if (failNextRead.getAndSet(false)) throw IOException("SENTINEL") else Files.readAllBytes(path)
@@ -201,15 +201,35 @@ class SiteStoreTest {
         val b = store.newGeneration()
         assertTrue(store.save(site.copy(generation = a.name)))
         val user = store.use(store.load()!!)
-        // The first read fails, the next one succeeds: the write must not decide from the failure.
+        // The first read fails, the next one would succeed: the write fails at once rather than decide from the failure.
         failNextRead.set(true)
-        val adoption = pool.waitingForThePermit { store.save(site.copy(generation = b.name)) }
+        assertFalse(pool.submit(Callable { store.save(site.copy(generation = b.name)) }).get(10, SECONDS))
+        assertEquals(a.name, store.load()!!.generation)
         assertTrue(a.isDirectory)
         user.close()
-        assertTrue(adoption.get(10, SECONDS))
-        assertEquals(b.name, store.load()!!.generation)
+        assertTrue(a.isDirectory)
+        // With a readable record the adoption goes ahead and retires A.
+        assertTrue(store.save(site.copy(generation = b.name)))
         assertFalse(a.exists())
         assertTrue(b.isDirectory)
+    }
+
+    @Test fun aFailedReadInsideTheRepositoryUseFailsTheWriteWithoutWaiting() {
+        val failNextRead = AtomicBoolean(false)
+        val store = SiteStore(tmp.root, retired = {}, readRecord = { path ->
+            if (failNextRead.getAndSet(false)) throw IOException("SENTINEL") else Files.readAllBytes(path)
+        })
+        assertTrue(store.save(site))
+        val saved = pool.submit(Callable {
+            store.use(site).use {
+                // A same-generation edit by the repository's own user, whose read of the record fails.
+                failNextRead.set(true)
+                store.save(site.copy(resolvedBranch = "main"))
+            }
+        }).get(10, SECONDS)
+        assertFalse(saved)
+        assertEquals(site, store.load())
+        pool.submit(Callable { store.use(site) }).get(10, SECONDS).close()
     }
 
     @Test fun generationChangeAndClearWaitForTheUser() {

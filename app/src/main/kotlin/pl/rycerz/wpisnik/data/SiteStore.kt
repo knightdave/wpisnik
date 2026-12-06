@@ -81,20 +81,23 @@ class SiteStore internal constructor(
 
     fun save(site: Site): Boolean {
         synchronized(this) {
-            // Without the permit: only a known same generation, or a record that positively does not exist.
-            // A record that exists and cannot be read is neither.
-            val previous = load()
-            if (previous != null && previous.generation == site.generation) return write(site, previous)
-            if (previous == null && recordIsAbsent()) return write(site, null)
+            // A record that exists and cannot be read fails the write at once. Waiting could stall a caller that holds the
+            // permit, and writing over it could retire a generation in use.
+            val previous = load() ?: return recordIsAbsent() && write(site, null)
+            if (previous.generation == site.generation) return write(site, previous)
         }
         // Retiring a generation waits until nobody uses its repository.
-        return withPermit { synchronized(this) { write(site, load()) } }
+        return withPermit {
+            synchronized(this) {
+                val previous = load() ?: return recordIsAbsent() && write(site, null)
+                write(site, previous)
+            }
+        }
     }
 
     /**
-     * Under the store's lock. [previous] is the record the caller checked; its generation is deleted when the write replaces
-     * it, so a caller passes another generation than [site]'s only while it holds the permit. An unreadable record retires
-     * nothing here: startup sweeps it.
+     * Under the store's lock. [previous] is the record the caller checked, null when none exists; its generation is deleted
+     * when the write replaces it, so a caller passes another generation than [site]'s only while it holds the permit.
      */
     private fun write(site: Site, previous: Site?): Boolean {
         if (!generationId.matches(site.generation) || RemoteAddress.parse(site.address) == null) return false
