@@ -306,6 +306,7 @@ internal class JGitPublisher(
     private fun tip() = storedBranch()?.let { repo.exactRef(trackingRef(it))?.objectId }
 
     override fun syncedBranch(): String? = storedBranch()
+    override fun syncedTip(): String? = tip()?.name()
 
     override fun hasLocalTip(): Boolean = tip() != null
 

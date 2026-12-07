@@ -35,13 +35,22 @@ private fun GoldenTheme(dark: Boolean, content: @Composable () -> Unit) = Wpisni
 /**
  * Captures [content] alone. The rule owns the activity, the composition and the clock: frames run until idle and a frame
  * is drawn before the capture, so a golden never shows content that has not been composed or drawn yet.
+ * With [atMillis] above zero the clock is manual from the start and is advanced by that time before the capture, so an
+ * endless animation (a progress indicator) is recorded at that moment and not at its first frame.
  */
-fun ComposeContentTestRule.shot(name: String, dark: Boolean = false, content: @Composable () -> Unit) {
-    setContent { GoldenTheme(dark) { Box(Modifier.testTag(GOLDEN)) { content() } } }
-    waitForIdle()
-    // Roborazzi's own view capture sometimes read nothing Compose had drawn (a page-colored golden, in long runs);
-    // Compose's capture waits for a drawn frame, so the golden is that bitmap.
-    onNodeWithTag(GOLDEN).captureToImage().asAndroidBitmap().captureRoboImage("src/test/screenshots/$name.png", options())
+fun ComposeContentTestRule.shot(name: String, dark: Boolean = false, atMillis: Long = 0, content: @Composable () -> Unit) {
+    val autoAdvance = mainClock.autoAdvance
+    if (atMillis > 0) mainClock.autoAdvance = false
+    try {
+        setContent { GoldenTheme(dark) { Box(Modifier.testTag(GOLDEN)) { content() } } }
+        if (atMillis > 0) mainClock.advanceTimeBy(atMillis)
+        waitForIdle()
+        // Roborazzi's own view capture sometimes read nothing Compose had drawn (a page-colored golden, in long runs);
+        // Compose's capture waits for a drawn frame, so the golden is that bitmap.
+        onNodeWithTag(GOLDEN).captureToImage().asAndroidBitmap().captureRoboImage("src/test/screenshots/$name.png", options())
+    } finally {
+        mainClock.autoAdvance = autoAdvance // later assertions of the same test wait for frames as usual
+    }
 }
 
 private const val GOLDEN = "golden"

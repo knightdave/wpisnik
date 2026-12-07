@@ -3,8 +3,6 @@ package pl.rycerz.wpisnik.ui.settings
 import androidx.annotation.StringRes
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -19,7 +17,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -29,7 +26,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
@@ -55,13 +51,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import pl.rycerz.wpisnik.R
 import pl.rycerz.wpisnik.data.HostKeyStore
 import pl.rycerz.wpisnik.data.PHOTO_SIZES
-import pl.rycerz.wpisnik.ui.setup.WpisnikDialog
+import pl.rycerz.wpisnik.ui.parts.AuthorDialog
 import pl.rycerz.wpisnik.ui.theme.AppBarHeight
 import java.util.Locale
 
@@ -221,7 +215,12 @@ fun SettingsScreen(
     state.authorEdit?.let { edit ->
         key(edit.id) {
             AuthorDialog(
-                edit,
+                editKey = edit.id,
+                initialName = edit.initial?.name.orEmpty(),
+                initialEmail = edit.initial?.email.orEmpty(),
+                saving = edit.status == AuthorSaveStatus.Saving,
+                failed = edit.status == AuthorSaveStatus.Failed,
+                sentence = null,
                 onDismiss = { onCancelAuthor(edit.id) },
                 onSave = { name, email -> onSaveAuthor(edit.id, name, email) },
             )
@@ -354,51 +353,8 @@ private fun <T> ChoiceDialog(
             }
         },
         confirmButton = { SettingsDialogButton(R.string.setup_cancel, onDismiss) },
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
     )
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun AuthorDialog(edit: AuthorEdit, onDismiss: () -> Unit, onSave: (String, String) -> Unit) {
-    var name by rememberSaveable { mutableStateOf(edit.initial?.name.orEmpty()) }
-    var email by rememberSaveable { mutableStateOf(edit.initial?.email.orEmpty()) }
-    val saving = edit.status == AuthorSaveStatus.Saving
-    WpisnikDialog(onDismiss) {
-        Text(
-            stringResource(R.string.settings_author),
-            modifier = Modifier.semantics { heading() },
-            style = MaterialTheme.typography.headlineSmall,
-        )
-        OutlinedTextField(
-            value = name,
-            enabled = !saving,
-            onValueChange = { name = it },
-            label = { Text(stringResource(R.string.settings_author_name)) },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
-            modifier = Modifier.fillMaxWidth(),
-        )
-        OutlinedTextField(
-            value = email,
-            enabled = !saving,
-            onValueChange = { email = it },
-            label = { Text(stringResource(R.string.settings_author_email)) },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-            modifier = Modifier.fillMaxWidth(),
-        )
-        if (edit.status == AuthorSaveStatus.Failed) {
-            Text(stringResource(R.string.settings_author_save_failed), color = MaterialTheme.colorScheme.error)
-        }
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            SettingsDialogButton(R.string.setup_cancel, onDismiss)
-            SettingsDialogButton(
-                R.string.settings_save,
-                enabled = !saving && name.isNotBlank() && '@' in email,
-                onClick = { onSave(name, email) },
-            )
-        }
-    }
 }
 
 private val BackIcon = settingsIcon("Back", "M19,12 H5 M11,6 L5,12 L11,18")

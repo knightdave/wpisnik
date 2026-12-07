@@ -58,7 +58,6 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
-import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
@@ -82,6 +81,7 @@ import java.time.format.DateTimeFormatter
 import pl.rycerz.wpisnik.R
 import pl.rycerz.wpisnik.data.PostMeta
 import pl.rycerz.wpisnik.data.rowText
+import pl.rycerz.wpisnik.ui.parts.ActionLine
 import pl.rycerz.wpisnik.ui.theme.AppBarHeight
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -380,7 +380,7 @@ private fun ProblemBanner(problem: HomeProblem, onRefresh: () -> Unit, onSetting
         contentColor = colors.onErrorContainer,
     ) {
         Column(Modifier.padding(start = 12.dp, end = 8.dp, top = 4.dp, bottom = 4.dp)) {
-            BannerLine(
+            ActionLine(
                 icon = { Icon(ProblemIcon, contentDescription = null, modifier = Modifier.size(20.dp)) },
                 message = { Text(message, style = MaterialTheme.typography.bodyMedium) },
                 action = {
@@ -403,45 +403,6 @@ private fun ProblemBanner(problem: HomeProblem, onRefresh: () -> Unit, onSetting
                     )
                     Text(stringResource(R.string.setup_key_now, problem.offered.fingerprint), style = style)
                 }
-            }
-        }
-    }
-}
-
-/**
- * Icon, message and action in one row while the message keeps at least half the row and its longest word whole.
- * Otherwise (large text on a narrow screen) the action moves under the message, at the end.
- */
-@Composable
-private fun BannerLine(icon: @Composable () -> Unit, message: @Composable () -> Unit, action: @Composable () -> Unit) {
-    val lineHeight = MaterialTheme.typography.bodyMedium.lineHeight
-    Layout(contents = listOf(icon, message, action)) { (iconPart, messagePart, actionPart), constraints ->
-        val width = constraints.maxWidth
-        val gap = 8.dp.roundToPx()
-        val loose = constraints.copy(minWidth = 0, minHeight = 0)
-        val iconPlaceable = iconPart.single().measure(loose)
-        val actionPlaceable = actionPart.single().measure(loose.copy(maxWidth = (width - iconPlaceable.width - gap).coerceAtLeast(0)))
-        val messageItem = messagePart.single()
-        val inlineWidth = (width - iconPlaceable.width - actionPlaceable.width - 2 * gap).coerceAtLeast(0)
-        val wordWidth = messageItem.minIntrinsicWidth(constraints.maxHeight)
-        if (inlineWidth >= width / 2 && inlineWidth >= wordWidth) {
-            val text = messageItem.measure(loose.copy(minWidth = inlineWidth, maxWidth = inlineWidth))
-            val height = maxOf(iconPlaceable.height, text.height, actionPlaceable.height)
-            layout(width, height) {
-                iconPlaceable.placeRelative(0, Alignment.CenterVertically.align(iconPlaceable.height, height))
-                text.placeRelative(iconPlaceable.width + gap, Alignment.CenterVertically.align(text.height, height))
-                actionPlaceable.placeRelative(width - actionPlaceable.width, Alignment.CenterVertically.align(actionPlaceable.height, height))
-            }
-        } else {
-            val textWidth = (width - iconPlaceable.width - gap).coerceAtLeast(0)
-            val text = messageItem.measure(loose.copy(minWidth = textWidth, maxWidth = textWidth))
-            // The first line sits where a one-line message would sit beside the 48 dp action, the icon centred on it.
-            val line = lineHeight.roundToPx()
-            val top = ((48.dp.roundToPx() - line) / 2).coerceAtLeast(0)
-            layout(width, top + text.height + actionPlaceable.height) {
-                iconPlaceable.placeRelative(0, top + ((line - iconPlaceable.height) / 2).coerceAtLeast(0))
-                text.placeRelative(iconPlaceable.width + gap, top)
-                actionPlaceable.placeRelative(width - actionPlaceable.width, top + text.height)
             }
         }
     }
