@@ -9,8 +9,9 @@
     <string name="home_close_search">Zamknij wyszukiwanie</string>
     <string name="home_clear">Wyczyść</string>
     <string name="home_no_posts">Nie ma jeszcze wpisów</string>
-    <string name="home_empty_help">Tutaj pojawią się wpisy z Twojej strony. Przeciągnij w dół, aby sprawdzić ponownie.</string>
+    <string name="home_empty_help">Napisz pierwszy przyciskiem Nowy wpis albo przeciągnij w dół, aby sprawdzić ponownie.</string>
     <string name="home_no_matches">Brak wpisów pasujących do „%1$s”</string>
+    <string name="home_search_help">Wyszukiwanie obejmuje tytuły, treść i tagi wpisów zapisanych na tym telefonie.</string>
     <string name="home_draft">Szkic</string>
     <string name="home_not_downloaded">Nie pobrano</string>
     <plurals name="home_photos">

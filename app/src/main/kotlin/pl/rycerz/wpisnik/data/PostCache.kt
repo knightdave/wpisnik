@@ -42,11 +42,26 @@ data class PostMeta(
     val downloaded: Boolean = true,
 )
 
-fun PostMeta.rowText(): String {
-    title?.let { if (!it.endsWith("...")) return it }
-    if (text.length <= 200) return text
-    val splitPair = text[199].isHighSurrogate() && text[200].isLowSurrogate()
-    return text.substring(0, if (splitPair) 199 else 200)
+/** A note shows its text on Home: it has no title, a cut title, or a title that is only its first sentence. */
+fun PostMeta.isNote(): Boolean = title == null || title.endsWith("...") || text.startsWith(title)
+
+/**
+ * The row's line as shown and spoken: a titled post's title, else the text cut to 200 units, ending in three dots
+ * when the cut shortened it.
+ */
+fun PostMeta.rowText(): String = if (isNote()) text.cut(200).marked(text) else checkNotNull(title)
+
+/** The first 160 units of the text, the one line under a title, ending in three dots when the cut shortened it. */
+fun PostMeta.excerpt(): String = text.cut(160).marked(text)
+
+/** A cut that shortened [whole] ends in three dots after its trailing whitespace is trimmed. */
+private fun String.marked(whole: String): String = if (length < whole.length) trimEnd() + "..." else this
+
+/** At most [units] UTF-16 units, never ending inside a surrogate pair. */
+private fun String.cut(units: Int): String {
+    if (length <= units) return this
+    val splitPair = this[units - 1].isHighSurrogate() && this[units].isLowSurrogate()
+    return substring(0, if (splitPair) units - 1 else units)
 }
 
 /** A generation's cached blob facts and the last projection of its listed folders. */
