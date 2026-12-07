@@ -12,8 +12,9 @@ import java.time.OffsetDateTime
 /**
  * What part B's screens call. Call every function off the main thread: they block on disk, and Send, Retry and Send
  * again also until WorkManager confirms the run, which is always enqueued before a record that needs it is written.
- * After such a write they ask for one more run without waiting for its answer: the first may have run and finished
- * before the record was there, and this one starts after it (behind any live run, or as a fresh one).
+ * After such a write they ask for one more run and wait for WorkManager again, but ignore its answer: the first may
+ * have run and finished before the record was there, and this one starts after it (behind any live run, or as a
+ * fresh one). If that second request fails, the next time the app is opened starts a run for what is waiting.
  */
 class OutboxActions(
     private val outbox: Outbox,
@@ -84,8 +85,8 @@ class OutboxActions(
         return true
     }
 
-    // Appended behind any live run or started fresh, so some run begins after the record is visible. Its answer does
-    // not matter: the confirmed run before the write already holds the item's place.
+    // Appended behind any live run or started fresh, so some run begins after the record is visible. Its answer is
+    // ignored: if it failed, a run still pending or the check at the next app open picks the item up.
     private fun runAfterTheWrite() {
         scheduler.afterSend(Duration.ZERO)
     }

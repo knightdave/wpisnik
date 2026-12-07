@@ -29,8 +29,8 @@ interface OutboxScheduler {
 }
 
 /**
- * Gets WorkManager only when a member is called, so creating it never starts WorkManager. Neither member throws: every
- * failure, from starting WorkManager to the enqueue's answer, is a refusal.
+ * Gets WorkManager only when a member is called, so creating it never starts WorkManager. No member throws an
+ * Exception: every such failure, from starting WorkManager to the enqueue's answer, is a refusal.
  */
 class WorkOutboxScheduler internal constructor(
     // Gets WorkManager and submits the request; tests replace it. Always called inside the refusal boundary.
