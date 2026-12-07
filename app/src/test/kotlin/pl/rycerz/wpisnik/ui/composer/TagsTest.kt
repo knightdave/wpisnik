@@ -52,6 +52,19 @@ class TagsTest {
         val used = listOf("rain", "rainbow")
         assertEquals(listOf("rain", "rainbow"), atEnd("Today #rain", used))
         assertEquals(listOf("rain", "rainbow"), atEnd("Today #rain was #rain", used))      // no tag block
+        assertEquals("Today #rain now" to 12, applyTag("Today #rain now", 11, "rain"))   // the cursor moves only
+    }
+
+    /**
+     * Lower case can undo a composition: J with a combining caron lowercases to j and the caron, which NFC composes
+     * to U+01F0. The typed part, the candidates and the block's tags share one key, lower case then NFC.
+     */
+    @Test fun tagsCompareThroughOneKey() {
+        val used = listOf("j\u030C")
+        assertEquals(listOf("\u01F0"), atEnd("Today #J\u030C", used))
+        assertEquals(emptyList<String>(), atEnd("#J\u030C #", used))
+        assertEquals(emptyList<String>(), atEnd("Rain.\n\n#\u01F0 #", used))
+        assertEquals(listOf("\u01F0"), atEnd("Rain.\n\n#bridge #\u01F0", listOf("J\u030C")))
     }
 
     @Test fun usedTagsThatAreNoHashtagAreLeftOut() {

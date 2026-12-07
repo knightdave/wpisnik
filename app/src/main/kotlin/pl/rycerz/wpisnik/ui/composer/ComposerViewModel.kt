@@ -185,9 +185,15 @@ class ComposerViewModel(
         val typed = text.selection
         if (!typed.collapsed) return
         val before = text.text.toString()
+        if (!endsTypedHashtag(before, typed.end)) return
         if (tag !in suggestTags(before, typed.end, usedTags())) return   // only where it would be offered now
         val (after, cursor) = applyTag(before, typed.end, tag)
-        if (after == before) return
+        if (after == before) {
+            // An exact match before a space completes the token: the cursor moves behind the space, no revision.
+            text.edit { selection = TextRange(cursor) }
+            suggest()
+            return
+        }
         val prefix = before.commonPrefixWith(after).length
         val suffix = before.commonSuffixWith(after).length.coerceAtMost(minOf(before.length, after.length) - prefix)
         text.edit {

@@ -17,12 +17,14 @@ import org.commonmark.node.Link
 import org.commonmark.node.LinkReferenceDefinition
 import org.commonmark.node.ListItem
 import org.commonmark.node.Node
+import org.commonmark.node.SourceSpan
 import org.commonmark.node.StrongEmphasis
 import org.commonmark.node.ThematicBreak
 import org.commonmark.parser.IncludeSourceSpans
 import org.commonmark.parser.Parser
 import pl.rycerz.wpisnik.core.post.PostRules
 import pl.rycerz.wpisnik.ui.theme.WpisnikTypography
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * D.11's style-only transformation of the composer's text: it adds styles and never changes a character or the
@@ -33,6 +35,8 @@ import pl.rycerz.wpisnik.ui.theme.WpisnikTypography
  * keeps the field's colour, an autolink's `<` and `>`), link reference definitions, inline code's backtick runs, block
  * quote and list markers, thematic breaks and code fences. Escapes, hard line breaks, HTML and code content get no
  * style. A mark is coloured only where the text shows the delimiter at the place the parse gives; nothing is guessed.
+ * A link's closing bracket and what follows it are marked only when the label's end is mapped whole. A marker that
+ * follows a tab inside a container (a quote inside a quote after a tab) may stay unstyled.
  */
 fun markdownStyle(scheme: ColorScheme): OutputTransformation = MarkdownStyle(scheme)
 
@@ -87,8 +91,12 @@ internal fun analysis(text: String): PostAnalysis {
     return analyze(text).also { lastAnalysis = it }
 }
 
+/** How many texts have been parsed for the editor; tests read it to hold the editor to one parse per text. */
+internal val markdownParses = AtomicInteger()
+
 /** One parse with source spans, from which [PostRules.tagBlock] reads the hashtag block. A failure gives nothing. */
 private fun analyze(text: String): PostAnalysis = try {
+    markdownParses.incrementAndGet()
     val document = styleParser.parse(text)
     val tags = PostRules.tagBlock(text, document)
     PostAnalysis(text, SpanFinder(text).find(document, tags), tags)
@@ -97,6 +105,10 @@ private fun analyze(text: String): PostAnalysis = try {
 } catch (_: StackOverflowError) {
     PostAnalysis(text, emptyList(), PostRules.TagBlock(null, text.length, emptyList()))
 }
+
+/** The styles of [text] from its [document], parsed elsewhere; tests use it to style trees they changed by hand. */
+internal fun markdownSpans(text: String, document: Node): List<MarkdownSpan> =
+    SpanFinder(text).find(document, PostRules.tagBlock(text, document))
 
 private class SpanFinder(private val text: String) {
     private val out = ArrayList<MarkdownSpan>()
@@ -197,9 +209,10 @@ private class SpanFinder(private val text: String) {
 
     /**
      * A link's or image's opening bracket, then everything from the label's closing bracket on: the address and title,
-     * or a reference. The closing bracket is known only from the end of the label's last child (or right after the
-     * opening, for an empty label) and only where the text has `]` there; otherwise only the opening is marked.
-     * An autolink's `<` and `>` are its only marks.
+     * or a reference. The closing bracket's place is certain only at the end of the label's last child when every span
+     * of that child maps whole (none dropped, none cut at a line's end), or right after the opening for an empty label,
+     * and only where the text has `]` there and that bracket closes the link: an address or a reference follows, or
+     * the link ends. Otherwise only the opening is marked. An autolink's `<` and `>` are its only marks.
      */
     private fun linkMarks(node: Node, opener: String) {
         val lines = ranges(node)
@@ -214,8 +227,10 @@ private class SpanFinder(private val text: String) {
         if (start + opener.length > firstEnd || !text.startsWith(opener, start)) return
         add(MarkdownRole.Mark, start, start + opener.length)
         val label = node.lastChild
-        val labelEnd = if (label == null) start + opener.length else ranges(label).lastOrNull()?.second ?: return
+        val labelEnd = if (label == null) start + opener.length else wholeRanges(label)?.last()?.second ?: return
         if (labelEnd >= text.length || text[labelEnd] != ']') return
+        val after = labelEnd + 1
+        if (after != end && (after >= text.length || (text[after] != '(' && text[after] != '['))) return
         for ((lineStart, lineEnd) in lines) {
             val from = maxOf(lineStart, labelEnd)
             if (from < lineEnd) add(MarkdownRole.Mark, from, lineEnd)
@@ -298,14 +313,27 @@ private class SpanFinder(private val text: String) {
      * A node's source spans as UTF-16 ranges of the text. commonmark counts by line and by unit within the line; a span
      * on a line the text does not have is dropped, and one reaching past its line is cut at the line's end.
      */
-    private fun ranges(node: Node): List<Pair<Int, Int>> = node.sourceSpans.mapNotNull { span ->
+    private fun ranges(node: Node): List<Pair<Int, Int>> = node.sourceSpans.mapNotNull { range(it, whole = false) }
+
+    /** A node's ranges only when every one of its spans maps whole; null when one is missing, dropped or cut. */
+    private fun wholeRanges(node: Node): List<Pair<Int, Int>>? {
+        val spans = node.sourceSpans
+        if (spans.isEmpty()) return null
+        return spans.map { range(it, whole = true) ?: return null }
+    }
+
+    /** One span as a range; [whole] refuses a span that reaches past its line instead of cutting it. */
+    private fun range(span: SourceSpan, whole: Boolean): Pair<Int, Int>? {
         val line = span.lineIndex
-        if (line < 0 || line >= lineStarts.size - 1 || span.columnIndex < 0 || span.length <= 0) return@mapNotNull null
+        if (line < 0 || line >= lineStarts.size - 1 || span.columnIndex < 0 || span.length <= 0) return null
         val lineStart = lineStarts[line]
-        val lineEnd = lineEnd(line)
-        val start = (lineStart.toLong() + span.columnIndex).coerceAtMost(lineEnd.toLong()).toInt()
-        val end = (start.toLong() + span.length).coerceAtMost(lineEnd.toLong()).toInt()
-        if (start < end) start to end else null
+        val lineEnd = lineEnd(line).toLong()
+        val from = lineStart.toLong() + span.columnIndex
+        val to = from + span.length
+        if (whole && to > lineEnd) return null
+        val start = from.coerceAtMost(lineEnd).toInt()
+        val end = to.coerceAtMost(lineEnd).toInt()
+        return if (start < end) start to end else null
     }
 
     /** The end of [line] without its terminator. */

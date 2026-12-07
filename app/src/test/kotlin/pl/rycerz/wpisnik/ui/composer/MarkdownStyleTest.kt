@@ -7,10 +7,13 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import org.commonmark.node.Link
+import org.commonmark.node.SourceSpan
+import org.commonmark.parser.IncludeSourceSpans
+import org.commonmark.parser.Parser
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import pl.rycerz.wpisnik.ui.theme.wpisnikColors
@@ -176,12 +179,15 @@ class MarkdownStyleTest {
         assertStyles(">".repeat(20_000) + " x", *Array(100) { S(it, it + 1, mark) })
         assertStyles("- ".repeat(10_000) + "x", *Array(50) { S(2 * it, 2 * it + 1, mark) })
         assertStyles("`".repeat(20_000), S(0, 20_000, mark))                         // an opening fence
+        // commonmark pairs the innermost 100 openers: bold k runs from 19 600 + 4k to 20 201 - 2k.
         val nested = "**a ".repeat(5_000) + "b" + "**".repeat(5_000)
-        val spans = styled(nested)
-        assertEquals(100, spans.count { it.style == bold })
-        assertEquals(200, spans.count { it.style == mark })
-        assertTrue(spans.filter { it.style == mark }.all { nested.substring(it.start, it.end) == "**" })
-        assertEquals(300, spans.size)
+        val expected = (0 until 100).flatMap { k ->
+            val start = 19_600 + 4 * k
+            val end = 20_201 - 2 * k
+            listOf(S(start, end, bold), S(start, start + 2, mark), S(end - 2, end, mark))
+        }
+        assertEquals(300, expected.toSet().size)
+        assertStyles(nested, *expected.toTypedArray())
     }
 
     /** One block quote of 5 000 short lines: every line's marker, in one pass over the quote's lines. */
@@ -218,15 +224,51 @@ class MarkdownStyleTest {
         assertEquals(kept, markdownStyle(scheme))
     }
 
-    /** Styling and suggestions read one analysis of a text: a cursor move or a suggestion does not parse it again. */
-    @Test fun oneAnalysisServesStylingAndSuggestions() {
+    /** Styling and suggestions share one parse of a text; a cursor move, suggestion or new instance parse nothing. */
+    @Test fun oneParseServesStylingAndSuggestions() {
         val text = "Rain.\n\n#bridge #r"
+        val before = markdownParses.get()
         styled(text)
-        val first = analysis(text)
         assertEquals(listOf("rain"), suggestTags(text, text.length, listOf("rain")))
         assertEquals(emptyList<String>(), suggestTags(text, 3, listOf("rain")))
         applyTag(text, text.length, "rain")
         styled(text)
-        assertSame(first, analysis(text))
+        styled(text, markdownStyle(scheme))
+        assertEquals(1, markdownParses.get() - before)
+        styled("Other text")
+        styled(text)
+        assertEquals(3, markdownParses.get() - before)          // one text is kept: the other evicts it
+    }
+
+    private val parser = Parser.builder().includeSourceSpans(IncludeSourceSpans.BLOCKS_AND_INLINES).build()
+
+    private fun link(text: String) = parser.parse(text).firstChild.firstChild as Link
+
+    private fun marks(text: String, change: (Link) -> Unit = {}): List<MarkdownSpan> {
+        val document = parser.parse(text)
+        change(document.firstChild.firstChild as Link)
+        return markdownSpans(text, document).filter { it.role == MarkdownRole.Mark }.sortedBy { it.start }
+    }
+
+    /**
+     * The label's closing bracket is marked only where its place is certain: the last child's spans map whole, and
+     * the bracket closes the link (an address, a reference or the link's end follows). Here the trees are changed by
+     * hand, since the parser itself maps these labels whole.
+     */
+    @Test fun aPartialLabelEndIsNoMark() {
+        val text = "[a[b]c](u)"
+        assertEquals(listOf(MarkdownSpan(MarkdownRole.Mark, 0, 1), MarkdownSpan(MarkdownRole.Mark, 6, 10)), marks(text))
+        val opening = listOf(MarkdownSpan(MarkdownRole.Mark, 0, 1))
+        // A partial last child that ends before the inner bracket.
+        assertEquals(opening, marks(text) { it.lastChild.sourceSpans = listOf(SourceSpan.of(0, 1, 1, 3)) })
+        // A span clipped at the line's end.
+        assertEquals(opening, marks(text) { it.lastChild.sourceSpans = listOf(SourceSpan.of(0, 1, 1, 50)) })
+        // A span on a line the text does not have, next to a whole one.
+        assertEquals(opening, marks(text) {
+            it.lastChild.sourceSpans = listOf(SourceSpan.of(0, 1, 1, 5), SourceSpan.of(4, 0, 30, 1))
+        })
+        // A last child without any span.
+        assertEquals(opening, marks(text) { it.lastChild.sourceSpans = emptyList() })
+        assertEquals(link(text).lastChild.sourceSpans, listOf(SourceSpan.of(0, 1, 1, 5)))
     }
 }

@@ -790,8 +790,10 @@ class ComposerViewModelTest {
         Snapshot.sendApplyNotifications()
         runCurrent()
         assertEquals(emptyList<String>(), m.now.suggestions)
+        val readsBefore = usedReads
         m.takeSuggestion("river")
         assertEquals("$tagged#s #r", m.text.text.toString())
+        assertEquals(readsBefore, usedReads)     // a tap that cannot apply does not read the used tags
 
         m.text.edit { selection = TextRange(length) }
         Snapshot.sendApplyNotifications()
@@ -809,6 +811,32 @@ class ComposerViewModelTest {
         runCurrent()
         assertEquals(PostDraft("$tagged#s #r", post, language = "en"), fake.sends.single().draft)
         assertTrue(m.now.closed)
+    }
+
+    @Test fun takingAnExactMatchCompletesTheToken() = runTest {
+        val fake = FakeOutbox { currentTime }
+        val m = vm(fake, usedTags = listOf("rain", "rainbow"))
+        val text = "Today #rain now"
+        type(m.text, text)
+        m.text.edit { selection = TextRange(11) }
+        Snapshot.sendApplyNotifications()
+        runCurrent()
+        assertEquals(listOf("rain", "rainbow"), m.now.suggestions)
+        checked()
+        assertTrue(m.now.canSend)
+
+        m.takeSuggestion("rain")
+        assertEquals(text, m.text.text.toString())
+        assertEquals(TextRange(12), m.text.selection)             // behind the space that follows
+        assertEquals(emptyList<String>(), m.now.suggestions)
+        assertTrue(m.now.canSend)                                 // a selection change only: no new revision
+        Snapshot.sendApplyNotifications()
+        runCurrent()
+        advanceTimeBy(10_000)
+        runCurrent()
+        assertEquals(emptyList<String>(), m.now.suggestions)
+        assertTrue(m.now.canSend)
+        assertEquals(listOf(text), fake.saves.map { it.draft!!.text })
     }
 
     @Test fun recreationKeepsTheEditorAndId() = runTest {
