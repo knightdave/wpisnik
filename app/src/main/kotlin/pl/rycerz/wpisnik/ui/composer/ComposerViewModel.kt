@@ -3,6 +3,7 @@ package pl.rycerz.wpisnik.ui.composer
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.text.TextRange
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CoroutineDispatcher
@@ -84,7 +85,7 @@ class ComposerViewModel(
     private val site: () -> Site?,
     private val saveAuthor: (Identity) -> Boolean,
     private val cure: () -> Unit,
-    @Suppress("unused") private val usedTags: () -> List<String>,   // the suggestions of Task 10b
+    private val usedTags: () -> List<String>,   // the cached posts' tags, one entry per use; read on the main thread
     private val defaultLanguage: String?,
     id: String?,
     private val io: CoroutineDispatcher = Dispatchers.IO,
@@ -130,6 +131,7 @@ class ComposerViewModel(
     private var closed = false
     private var failed: Failed? = null          // what retrySave repeats
     private var nextEditId = 0L
+    private var suggestions = emptyList<String>()
 
     init {
         // Loaded once, first in the writer's order (Decision 5: a stored draft is shown as stored).
@@ -138,6 +140,8 @@ class ComposerViewModel(
             open(current, id.takeIf { stored != null }, stored)
         }
         viewModelScope.launch { snapshotFlow { fields() }.collect(::observe) }
+        // Suggestions follow every edit of the text and every move of its cursor.
+        viewModelScope.launch { snapshotFlow { text.text to text.selection }.collect { suggest() } }
     }
 
     fun chooseFolder(path: String) {
@@ -175,8 +179,23 @@ class ComposerViewModel(
         publish()
     }
 
-    /** Suggestions come with Task 10b; until then there is none to take. */
-    fun takeSuggestion(tag: String) = Unit
+    /** Writes [tag] over the hashtag being typed ([applyTag]): a revision like typing, saved and checked. */
+    fun takeSuggestion(tag: String) {
+        if (!editable()) return
+        val typed = text.selection
+        if (!typed.collapsed) return
+        val before = text.text.toString()
+        val (after, cursor) = applyTag(before, typed.end, tag)
+        if (after == before) return
+        val prefix = before.commonPrefixWith(after).length
+        val suffix = before.commonSuffixWith(after).length.coerceAtMost(minOf(before.length, after.length) - prefix)
+        text.edit {
+            replace(prefix, before.length - suffix, after.substring(prefix, after.length - suffix))
+            selection = TextRange(cursor)
+        }
+        capture()
+        suggest()
+    }
 
     /** Freezes the editor, saves the newest revision and sends that snapshot (E.2). Does nothing while busy. */
     fun send() {
@@ -417,6 +436,16 @@ class ComposerViewModel(
         }
     }
 
+    /** The tags used before that fit the hashtag the cursor ends (Decision 4). */
+    private fun suggest() {
+        val typed = text.selection
+        val found = if (!editable() || !typed.collapsed) emptyList() else
+            suggestTags(text.text.toString(), typed.end, usedTags())
+        if (found == suggestions) return
+        suggestions = found
+        publish()
+    }
+
     private fun publish() {
         val draft = session.snapshot
         val folder = folderOf(draft.folder)
@@ -441,7 +470,7 @@ class ComposerViewModel(
             errors = checked?.errors.orEmpty(),
             canSend = canSend(),
             busy = busy,
-            suggestions = emptyList(),
+            suggestions = if (editable()) suggestions else emptyList(),
             author = author,
             message = message,
             closed = closed,

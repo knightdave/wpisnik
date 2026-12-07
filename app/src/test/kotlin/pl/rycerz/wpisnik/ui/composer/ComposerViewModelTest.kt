@@ -3,6 +3,7 @@ package pl.rycerz.wpisnik.ui.composer
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.text.TextRange
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewmodel.initializer
@@ -85,6 +86,7 @@ class ComposerViewModelTest {
         site: Site? = site(),
         defaultLanguage: String? = "en",
         store: ViewModelStore = ViewModelStore(),
+        usedTags: List<String> = emptyList(),
     ): ComposerViewModel {
         stores += store
         val factory = viewModelFactory {
@@ -105,7 +107,7 @@ class ComposerViewModelTest {
                         onIo += "cure" to TestIo.active
                         cures++
                     },
-                    usedTags = { emptyList() },
+                    usedTags = { usedTags },
                     defaultLanguage = defaultLanguage,
                     id = id,
                     io = io,
@@ -733,6 +735,55 @@ class ComposerViewModelTest {
         checked()
         assertEquals(emptyMap<ComposerField, FieldError>(), m.now.errors)
         assertTrue(m.now.canSend)
+    }
+
+    @Test fun suggestionBecomesARevision() = runTest {
+        val fake = FakeOutbox { currentTime }
+        val m = vm(fake, usedTags = listOf("rain", "bridge", "rain", "river"))
+        type(m.text, "$rain\n\n#bridge #r")
+        assertEquals(listOf("rain", "river"), m.now.suggestions)
+        checked()
+        assertTrue(m.now.canSend)
+
+        m.takeSuggestion("rain")
+        val tagged = "$rain\n\n#bridge #rain "
+        assertEquals(tagged, m.text.text.toString())
+        assertEquals(TextRange(tagged.length), m.text.selection)
+        assertEquals(emptyList<String>(), m.now.suggestions)
+        assertFalse(m.now.canSend)              // a new revision waits for its own check
+        checked()
+        assertTrue(m.now.canSend)
+        assertEquals("Rain over the old bridge", m.now.autoTitle)
+
+        // A suggestion the cursor no longer ends is not taken, and makes no revision.
+        m.takeSuggestion("river")
+        assertEquals(tagged, m.text.text.toString())
+        assertTrue(m.now.canSend)
+        advanceTimeBy(3_000)
+        runCurrent()
+        assertEquals(listOf(Triple(0L, null, "$rain\n\n#bridge #r"), Triple(3_000L, "d1", tagged)),
+            fake.saves.map { Triple(it.at, it.id, it.draft!!.text) })
+
+        // The cursor moved off the tag: no suggestions.
+        type(m.text, "$tagged#r")
+        assertEquals(listOf("river"), m.now.suggestions)
+        m.text.edit { selection = TextRange(3) }
+        Snapshot.sendApplyNotifications()
+        runCurrent()
+        assertEquals(emptyList<String>(), m.now.suggestions)
+        m.takeSuggestion("river")
+        assertEquals("$tagged#r", m.text.text.toString())
+
+        m.text.edit { selection = TextRange(length) }
+        Snapshot.sendApplyNotifications()
+        runCurrent()
+        m.takeSuggestion("river")
+        checked()
+        m.send()
+        runCurrent()
+        assertEquals(PostDraft("$tagged#river ", post, language = "en"), fake.sends.single().draft)
+        m.takeSuggestion("rain")                // the editor is frozen while sending and after
+        assertEquals("$tagged#river ", m.text.text.toString())
     }
 
     @Test fun recreationKeepsTheEditorAndId() = runTest {
