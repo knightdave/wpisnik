@@ -1,6 +1,24 @@
 package pl.rycerz.wpisnik.ui.home
 
 import android.view.View
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.text.MultiParagraph
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.sp
+import kotlin.math.abs
+import org.junit.Assert.assertFalse
+import pl.rycerz.wpisnik.ui.parts.textLayout
 import android.view.inputmethod.EditorInfo
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.lightColorScheme
@@ -57,11 +75,21 @@ import pl.rycerz.wpisnik.ui.theme.wpisnikColors
 @Config(sdk = [37], qualifiers = "w360dp-h760dp-xhdpi")
 class HomeScreenTest {
     @get:Rule val rule = createComposeRule()
-    private fun meta(path: String, title: String, date: String, lang: String, photos: Int, draft: Boolean = false) =
-        PostMeta(path, "0".repeat(40), title, title, Instant.parse(date).toEpochMilli(), lang, listOf(lang), photos, draft)
+    private fun meta(path: String, title: String, date: String, lang: String, photos: Int, draft: Boolean = false, text: String = title) =
+        PostMeta(path, "0".repeat(40), title, text, Instant.parse(date).toEpochMilli(), lang, listOf(lang), photos, draft)
+    private val titledText = "The tyre gave up outside a village with one shop and no garage. The shop sold bread, nails and patches."
+    private val fogText = "Fog on the pass this morning. We waited an hour with tea from the flask, then the road simply appeared."
+
+    /** A titled post (a title of its own and one line of its text). */
+    private val titled = meta("p/7.md", "Three days on the coast road, one flat tyre", "2026-11-13T12:00:00Z", "en", 2, text = titledText)
+
+    /** A note whose title is only its first sentence: the row shows the text. */
+    private val fog = meta("p/8.md", "Fog on the pass this morning.", "2026-11-12T12:00:00Z", "en", 0, text = fogText)
     private val posts = listOf(
         meta("p/1.md", "Bread from the new oven came out flat and still good", "2026-11-14T10:00:00Z", "en", 3),
+        titled,
         meta("p/2.md", "Szarlotka z jabłek sąsiadki opadła, ale znikła w godzinę", "2026-11-13T10:00:00Z", "pl", 4),
+        fog,
         meta("p/3.md", "A short note written on the night train", "2026-11-12T10:00:00Z", "en", 0, draft = true),
         meta("p/4.md", "Ślimaki zjadły sałatę, zostały same łodygi", "2026-11-11T10:00:00Z", "pl", 1),
         meta("p/5.md", "The allotment after winter: seven snails, none in a hurry", "2026-11-07T10:00:00Z", "en", 1),
@@ -140,12 +168,14 @@ class HomeScreenTest {
         rule.onNodeWithText("Draft").assertIsDisplayed()
         rule.onNodeWithText("3 photos").assertIsDisplayed()
         rule.onAllNodesWithText("1 photo").assertCountEquals(2)
-        rule.onNodeWithText("11 Feb 2025").assertExists()
+        // The two added fixture posts push the oldest post below the fold.
+        rule.onNode(hasScrollAction()).performScrollToNode(hasText("11 Feb 2025"))
+        rule.onNodeWithText("11 Feb 2025").assertIsDisplayed()
         listOf("Search", "Settings", "New post").forEach { rule.target(it).assertTarget48() }
         rule.onNodeWithTag("nav-settings").assertExists()
         rule.target("New post").performClick()
         assertEquals(listOf("new"), calls)
-        rule.onNodeWithText("No posts match \"zebra\"").assertDoesNotExist()
+        rule.onNodeWithText("No posts match \u201czebra\u201d").assertDoesNotExist()
     }
     @Test fun problemActionsGoWhereTheySay() {
         val calls = mutableListOf<String>()
@@ -164,7 +194,7 @@ class HomeScreenTest {
         assertEquals(listOf("fix", "settings", "refresh", "refresh"), calls)
     }
     @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi") fun polishPlurals() {
-        rule.setContent { WpisnikTheme { Screen(home.copy(posts = listOf(posts[3], posts[0], posts[1].copy(photos = 5)))) } }
+        rule.setContent { WpisnikTheme { Screen(home.copy(posts = listOf(posts[5], posts[0], posts[2].copy(photos = 5)))) } }
         rule.onNodeWithText("1 zdjęcie").assertExists()
         rule.onNodeWithText("3 zdjęcia").assertExists()
         rule.onNodeWithText("5 zdjęć").assertExists()
@@ -340,4 +370,190 @@ class HomeScreenTest {
         RuntimeEnvironment.setFontScale(2f)
         rule.shot("home-key-changed-pl-large") { Screen(home.copy(problem = HomeProblem.KeyChanged(pinned, offered))) }
     }
+
+    /** Rules stand only between site rows, 16 dp short of both edges: none above the first row, none under the last. */
+    @Test fun noRuleTouchesTheEdgeOrStandsAboveTheFirstRow() {
+        var s by mutableStateOf(home)
+        rule.setContent { WpisnikTheme { Screen(s) } }
+        val states = mapOf(
+            "home" to home,
+            "banner" to home.copy(problem = HomeProblem.SignInRefused),
+            "search" to home.copy(searching = true, query = "o"),
+        )
+        for ((name, state) in states) {
+            s = state
+            rule.waitForIdle()
+            val rows = rule.onAllNodesWithTag("site-row", useUnmergedTree = true).fetchSemanticsNodes().map { it.boundsInRoot }
+            val rules = rule.onAllNodesWithTag("site-rule", useUnmergedTree = true).fetchSemanticsNodes().map { it.boundsInRoot }
+            val root = rule.onRoot().fetchSemanticsNode()
+            val inset = with(root.layoutInfo.density) { 16.dp.toPx() }
+            val width = root.boundsInRoot.width
+            assertTrue("$name shows rows", rows.size >= 2)
+            assertEquals("$name: one rule between each two composed rows", rows.size - 1, rules.size)
+            for (line in rules) {
+                assertTrue("$line starts 16 dp from the start edge", line.left >= inset - 0.5f)
+                assertTrue("$line ends 16 dp from the end edge", line.right <= width - inset + 0.5f)
+                assertTrue("$line stands under the first row ${rows.first()}", line.top >= rows.first().bottom - 0.5f)
+                assertTrue("$line has a row under it", rows.any { it.top >= line.bottom - 0.5f })
+            }
+        }
+    }
+
+    /** The new-post button is a 56 dp circle: the corner of its box shows the page, its rim the container. */
+    @Test fun newPostButtonIsACircle() {
+        rule.setContent { WpisnikTheme(dark = false, dynamicColor = false) { Screen(home) } }
+        val button = rule.onNode(hasContentDescription("New post") and hasClickAction())
+        val node = button.fetchSemanticsNode()
+        val density = node.layoutInfo.density
+        val side = with(density) { 56.dp.roundToPx() }
+        assertEquals(side, node.layoutInfo.width)
+        assertEquals(side, node.layoutInfo.height)
+        val box = node.boundsInRoot
+        val pixels = rule.onRoot().captureToImage().toPixelMap()
+        fun at(dx: Float, dy: Float) = pixels[(box.left + with(density) { dx.dp.toPx() }).toInt(), (box.top + with(density) { dy.dp.toPx() }).toInt()]
+        val container = wpisnikColors(false, null).tertiaryContainer
+        // A 16 dp rounded square would cover (5, 5) dp; a 56 dp circle leaves it out and covers (10, 10) dp.
+        for ((x, y) in listOf(5f to 5f, 51f to 5f, 5f to 51f, 51f to 51f)) {
+            assertFalse("the corner at ($x, $y) dp is the button's colour", near(at(x, y), container))
+        }
+        for ((x, y) in listOf(10f to 10f, 46f to 10f, 10f to 46f, 46f to 46f, 28f to 3f, 3f to 28f)) {
+            assertTrue("($x, $y) dp lies inside the circle: ${at(x, y)}", near(at(x, y), container))
+        }
+    }
+
+    private fun near(a: Color, b: Color) =
+        maxOf(abs(a.red - b.red), abs(a.green - b.green), abs(a.blue - b.blue)) <= 4f / 255f
+
+    /** The excerpt of a titled post stands up to font scale 1.3 and is left out above it, and for blank text. */
+    @Test fun excerptHidesAboveScaleOnePointThree() {
+        var scale by mutableStateOf(1f)
+        var s by mutableStateOf(home)
+        rule.setContent {
+            WpisnikTheme {
+                val density = LocalDensity.current
+                CompositionLocalProvider(LocalDensity provides Density(density.density, scale)) { Screen(s) }
+            }
+        }
+        rule.onNodeWithText(titledText).assertIsDisplayed()
+        rule.onAllNodesWithTag("post-excerpt", useUnmergedTree = true).assertCountEquals(1)
+        scale = 1.3f
+        rule.onNodeWithText(titledText).assertExists()
+        scale = 1.31f
+        rule.onNodeWithText(checkNotNull(titled.title)).assertExists()
+        rule.onNodeWithText(titledText).assertDoesNotExist()
+        rule.onAllNodesWithTag("post-excerpt", useUnmergedTree = true).assertCountEquals(0)
+        scale = 1f
+        s = home.copy(posts = listOf(titled.copy(text = " \n "), fog))
+        rule.onNodeWithText(checkNotNull(titled.title)).assertIsDisplayed()
+        rule.onNodeWithText(fogText).assertIsDisplayed()
+        rule.onAllNodesWithTag("post-excerpt", useUnmergedTree = true).assertCountEquals(0)
+    }
+
+    /** Polish at twice the font size on a narrow phone: the site name shrinks to stay whole on one line. */
+    @Test @Config(qualifiers = "pl-w320dp-h560dp-xhdpi")
+    fun siteNameIsWholeAtLargeText() {
+        RuntimeEnvironment.setFontScale(2f)
+        lateinit var measurer: TextMeasurer
+        lateinit var style: TextStyle
+        rule.setContent {
+            WpisnikTheme {
+                measurer = rememberTextMeasurer()
+                style = MaterialTheme.typography.titleLarge
+                Screen(home.copy(problem = HomeProblem.KeyChanged(pinned, offered)))
+            }
+        }
+        val name = "blog.example.org"
+        val node = rule.onNodeWithText(name)
+        node.assertTextEquals(name)
+        val layout = node.textLayout()
+        // The size the title was drawn at: the step of the auto size whose one-line width is the drawn width.
+        val drawn = (20 downTo 11).firstOrNull { sp ->
+            abs(measurer.measure(name, style.copy(fontSize = sp.sp)).multiParagraph.width - layout.multiParagraph.maxIntrinsics()) < 1f
+        }
+        println("site name drawn at $drawn sp of 20 (font scale 2.0), ${layout.size.width} px of ${layout.layoutInput.constraints.maxWidth} px")
+        assertTrue("the drawn size is one of the auto size steps", drawn != null)
+        assertEquals(1, layout.lineCount)
+        assertFalse("the site name is ellipsized", layout.isLineEllipsized(0))
+        assertFalse("the site name is cut", layout.hasVisualOverflow)
+        assertEquals(name.length, layout.getLineEnd(0, visibleEnd = true))
+    }
+
+    /**
+     * A row is one node for a screen reader: the row text carries the spoken text (row text, chip, meta items) and the
+     * refresh action; the excerpt, the chip and the meta items are hidden from it.
+     */
+    @Test fun aRowIsOneSpokenNodeWithRefresh() {
+        val calls = mutableListOf<String>()
+        rule.setContent { WpisnikTheme { Screen(home, calls) } }
+        val spoken = mapOf(
+            posts[0].text to "Bread from the new oven came out flat and still good, 14 Nov, EN, 3 photos",
+            checkNotNull(titled.title) to "Three days on the coast road, one flat tyre, 13 Nov, EN, 2 photos",
+            fogText to "$fogText, 12 Nov, EN",
+            "A short note written on the night train" to "A short note written on the night train, Draft, 12 Nov, EN",
+        )
+        val rows = rule.onAllNodesWithTag("site-row", useUnmergedTree = true).fetchSemanticsNodes()
+        for ((text, expected) in spoken) {
+            val row = rows.single { r -> r.descendants().any { n -> SemanticsProperties.Text in n.config && n.config[SemanticsProperties.Text].any { it.text == text } } }
+            val heard = row.reachable().filter { n ->
+                SemanticsProperties.HideFromAccessibility !in n.config &&
+                    (SemanticsProperties.Text in n.config || SemanticsProperties.ContentDescription in n.config)
+            }
+            val one = heard.singleOrNull() ?: error("$text is heard as ${heard.map { it.config }}")
+            assertEquals("post-row", one.config[SemanticsProperties.TestTag])
+            assertEquals(listOf(text), one.config[SemanticsProperties.Text].map { it.text })
+            assertEquals(listOf(expected), one.config[SemanticsProperties.ContentDescription])
+            val refresh = one.config[SemanticsActions.CustomActions].single { it.label == "Refresh posts" }
+            rule.runOnIdle { check(refresh.action()) }
+        }
+        assertEquals(List(spoken.size) { "refresh" }, calls)
+    }
+
+    @Test fun notDownloadedRowSpeaksItsFileNameAndChip() {
+        val missing = PostMeta("p/long-walk.md", "1".repeat(40), "long-walk.md", "", null, null, emptyList(), 0, false, downloaded = false)
+        rule.setContent { WpisnikTheme { Screen(home.copy(posts = listOf(missing))) } }
+        rule.onNodeWithTag("post-row").assertTextEquals("long-walk.md")
+            .assert(hasContentDescription("long-walk.md, Not downloaded"))
+        rule.onNodeWithText("Not downloaded").assertIsDisplayed()
+    }
+
+    @Test fun newPostButtonIsNamedAndLargeEnough() {
+        rule.setContent { WpisnikTheme { Screen(home) } }
+        rule.onNode(hasContentDescription("New post") and hasClickAction()).assertIsDisplayed().assertTarget48()
+    }
+
+    /** At twice the font size in Polish on a narrow phone, nothing in a row reaches past the row's padding. */
+    @Test @Config(qualifiers = "pl-w320dp-h560dp-xhdpi")
+    fun rowsAreWholeAcrossAtLargePolishText() {
+        RuntimeEnvironment.setFontScale(2f)
+        rule.setContent { WpisnikTheme { Screen(home) } }
+        val rows = rule.onAllNodesWithTag("site-row", useUnmergedTree = true).fetchSemanticsNodes()
+        assertTrue(rows.isNotEmpty())
+        for (row in rows) {
+            val inset = with(row.layoutInfo.density) { 16.dp.toPx() }
+            for (node in row.descendants().filter { SemanticsProperties.Text in it.config }) {
+                val bounds = node.boundsInRoot
+                assertTrue("$bounds reaches past ${row.boundsInRoot}", bounds.right <= row.boundsInRoot.right - inset + 0.5f)
+                if (SemanticsActions.GetTextLayoutResult in node.config) {
+                    val layouts = mutableListOf<TextLayoutResult>()
+                    node.config[SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
+                    for (layout in layouts) {
+                        for (line in 0 until layout.lineCount) {
+                            assertTrue(
+                                "${node.config[SemanticsProperties.Text]} line $line is cut across",
+                                layout.getLineRight(line) <= node.size.width + 1f,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun MultiParagraph.maxIntrinsics(): Float = intrinsics.maxIntrinsicWidth
+
+    private fun SemanticsNode.descendants(): List<SemanticsNode> = children.flatMap { listOf(it) + it.descendants() }
+
+    /** What a screen reader can reach under this node: cleared semantics replace their children, as on a phone. */
+    private fun SemanticsNode.reachable(): List<SemanticsNode> =
+        children.flatMap { listOf(it) + if (it.config.isClearingSemantics) emptyList() else it.reachable() }
 }
