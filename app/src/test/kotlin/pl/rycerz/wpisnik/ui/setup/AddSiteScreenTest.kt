@@ -10,6 +10,16 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsPropertiesAndroid
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertHeightIsEqualTo
+import androidx.compose.ui.test.assertLeftPositionInRootIsEqualTo
+import androidx.compose.ui.test.assertWidthIsEqualTo
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.performTextClearance
+import androidx.compose.ui.test.performTextInput
+import org.junit.Assert.assertFalse
+import pl.rycerz.wpisnik.ui.parts.textLayout
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
@@ -66,6 +76,7 @@ class AddSiteScreenTest {
     private val old = offer.copy(fingerprint = "SHA256:" + "A".repeat(43))
     private val trustNeeded = ConnectOutcome.TrustNeeded(HostKeyStore.Challenge(offer, HostKeyStore.Verdict.Unknown, 1))
     private val base = AddSiteState(ssh, RemoteAddress.parse(ssh), publicKey = key)
+    private val intro = "Wpisnik publishes posts to a website that is kept in a git repository. Start with the repository's address."
 
     private fun changed(pinned: HostKeyOffer?) =
         ConnectOutcome.KeyChanged(HostKeyStore.Challenge(offer, HostKeyStore.Verdict.Changed(pinned), 2))
@@ -75,11 +86,12 @@ class AddSiteScreenTest {
         state: AddSiteState,
         calls: MutableList<String> = mutableListOf(),
         onCancelTrust: () -> Unit = { calls += "cancel" },
+        onAddress: (String) -> Unit = {},
     ) {
         AddSiteScreen(
             state = state,
             onBack = if (state.repair) ({ calls += "back" }) else null,
-            onAddress = {},
+            onAddress = onAddress,
             onConnect = { calls += "connect" },
             onTrust = { calls += "trust:${it.offered.fingerprint}#${it.observation}" },
             onCancelTrust = onCancelTrust,
@@ -105,6 +117,71 @@ class AddSiteScreenTest {
     @Test fun keyUnreadable() = rule.shot("addsite-key-unreadable") { Screen(base.copy(publicKey = null, keyUnreadable = true)) }
     @Test fun httpsLater() = rule.shot("addsite-https-later") { Screen(AddSiteState(https, RemoteAddress.parse(https))) }
     @Test fun trustDialog() = rule.windowShot("addsite-trust", hasText("Trust this server?")) { Screen(base.copy(outcome = trustNeeded)) }
+
+    /** First launch, top to bottom: the 64 dp mark at the start edge, the intro sentence, the field, the hint. */
+    @Test fun firstLaunchOrder() {
+        rule.setContent { WpisnikTheme(dark = false, dynamicColor = false) { Screen(AddSiteState()) } }
+        val mark = rule.onNodeWithTag("setup-mark", useUnmergedTree = true)
+            .assertWidthIsEqualTo(64.dp).assertHeightIsEqualTo(64.dp).assertLeftPositionInRootIsEqualTo(16.dp)
+            .assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.ContentDescription))
+            .assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.Role))
+        // The mark is decoration: nothing on this screen without a label has a name, and the mark adds no node a reader stops on.
+        rule.onAllNodes(hasContentDescription("Mark", substring = true, ignoreCase = true), useUnmergedTree = true).assertCountEquals(0)
+        val intro = rule.onNodeWithText(intro).assertIsDisplayed().assertLeftPositionInRootIsEqualTo(16.dp)
+        assertEquals(16f, intro.textLayout().layoutInput.style.fontSize.value, 0f)   // bodyLarge
+        val field = rule.onNodeWithTag("address-field")
+        val hint = rule.onNodeWithText("Paste the address you use with git clone").assertIsDisplayed()
+        val m = mark.fetchSemanticsNode().boundsInRoot
+        val i = intro.fetchSemanticsNode().boundsInRoot
+        val f = field.fetchSemanticsNode().boundsInRoot
+        val h = hint.fetchSemanticsNode().boundsInRoot
+        val density = field.fetchSemanticsNode().layoutInfo.density
+        assertTrue("the mark stands above the sentence: $m, $i", m.bottom <= i.top)
+        assertEquals("the sentence stands 12 dp above the field", with(density) { 12.dp.toPx() }, f.top - i.bottom, 1f)
+        assertTrue("the hint is under the field's box: $f, $h", h.top > i.bottom && h.top >= f.top)
+        rule.onNodeWithText("Wpisnik publishes posts", substring = true).assertIsDisplayed()
+    }
+
+    /** The intro and the mark leave once anything is typed or any outcome shows; the hint stays while nothing parses. */
+    @Test fun introLeavesOnceTyped() {
+        var state by mutableStateOf(AddSiteState())
+        rule.setContent { WpisnikTheme { Screen(state, onAddress = { state = AddSiteState(it, RemoteAddress.parse(it)) }) } }
+        val hint = "Paste the address you use with git clone"
+        rule.onNodeWithText(intro).assertIsDisplayed()
+        rule.onNodeWithTag("setup-mark", useUnmergedTree = true).assertExists()
+        rule.onNodeWithText(hint).assertIsDisplayed()
+        rule.onNodeWithTag("address-field").performTextInput("g")
+        rule.onNodeWithText(intro).assertDoesNotExist()
+        rule.onNodeWithTag("setup-mark", useUnmergedTree = true).assertDoesNotExist()
+        rule.onNodeWithText(hint).assertIsDisplayed()                          // still nothing that parses
+        rule.onNodeWithTag("address-field").performTextClearance()
+        rule.onNodeWithText(intro).assertIsDisplayed()
+        rule.onNodeWithTag("address-field").performTextInput(ssh)
+        rule.onNodeWithText(intro).assertDoesNotExist()
+        rule.onNodeWithText(hint).assertDoesNotExist()
+        rule.runOnIdle { state = AddSiteState(outcome = ConnectOutcome.NoConnection) }
+        rule.onNodeWithTag("outcome").assertIsDisplayed()
+        rule.onNodeWithText(intro).assertDoesNotExist()
+        rule.onNodeWithTag("setup-mark", useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    /** At twice the font size in Polish both titles of the screen stay whole on one line. */
+    @Test
+    @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun titlesAreWholeAtLargePolishText() {
+        RuntimeEnvironment.setFontScale(2f)
+        var state by mutableStateOf(AddSiteState())
+        rule.setContent { WpisnikTheme { Screen(state) } }
+        for (title in listOf("Dodaj swoją stronę", "Logowanie")) {
+            if (title == "Logowanie") rule.runOnIdle { state = base.copy(repair = true) }
+            val layout = rule.onNodeWithText(title).textLayout()
+            assertEquals(title, 1, layout.lineCount)
+            assertFalse(title, layout.isLineEllipsized(0))
+            assertFalse(title, layout.hasVisualOverflow)
+            assertEquals(title, title.length, layout.getLineEnd(0, visibleEnd = true))
+        }
+        rule.target("Wstecz").assertTarget48()
+    }
 
     @Test fun repairShowsTheEntireRepositoryAddress() {
         val address = "git@git.example.org:publications/field-notes/woodland-journal.git"
@@ -147,7 +224,7 @@ class AddSiteScreenTest {
         assertEquals(listOf("copy:$key", "share:$key"), calls)
         rule.target("Connect").assertTarget48()
         rule.target("More options").assertTarget48().performClick()
-        rule.onNode(hasText("Use my own key") and hasClickAction()).assertIsNotEnabled()
+        rule.onNode(hasText("Use my own key") and hasClickAction()).assertIsNotEnabled().assertTarget48()
         rule.onNodeWithText("Coming in a later version").assertIsDisplayed()
     }
 

@@ -7,22 +7,21 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import pl.rycerz.wpisnik.R
 import pl.rycerz.wpisnik.data.HostKeyStore
+import pl.rycerz.wpisnik.ui.parts.DialogButton
 import pl.rycerz.wpisnik.ui.parts.WpisnikDialog
+import pl.rycerz.wpisnik.ui.theme.PostType
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -48,8 +47,8 @@ fun TrustDialog(challenge: HostKeyStore.Challenge, onCopy: (String) -> Unit, onC
         ) {
             Text(
                 offer.fingerprint,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp).testTag("fingerprint"),
-                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp).testTag("fingerprint"),
+                style = PostType.codeSmall,
             )
         }
         FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -64,8 +63,4 @@ fun TrustDialog(challenge: HostKeyStore.Challenge, onCopy: (String) -> Unit, onC
 }
 
 @Composable
-private fun TrustAction(@StringRes label: Int, onClick: () -> Unit) {
-    TextButton(onClick = onClick, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
-        Text(stringResource(label))
-    }
-}
+private fun TrustAction(@StringRes label: Int, onClick: () -> Unit) = DialogButton(label, onClick)

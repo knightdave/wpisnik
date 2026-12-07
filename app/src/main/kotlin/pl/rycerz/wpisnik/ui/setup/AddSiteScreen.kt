@@ -27,7 +27,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -60,7 +59,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -69,7 +67,11 @@ import pl.rycerz.wpisnik.core.git.RemoteAddress
 import pl.rycerz.wpisnik.data.ConnectOutcome
 import pl.rycerz.wpisnik.data.HostKeyStore
 import pl.rycerz.wpisnik.data.SetupStage
+import pl.rycerz.wpisnik.ui.parts.BarTitle
+import pl.rycerz.wpisnik.ui.parts.Mark
+import pl.rycerz.wpisnik.ui.parts.WpisnikMenu
 import pl.rycerz.wpisnik.ui.theme.AppBarHeight
+import pl.rycerz.wpisnik.ui.theme.PostType
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -95,7 +97,7 @@ fun AddSiteScreen(
         contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
             TopAppBar(
-                title = { Text(stringResource(if (state.repair) R.string.setup_sign_in else R.string.setup_add_site)) },
+                title = { BarTitle(stringResource(if (state.repair) R.string.setup_sign_in else R.string.setup_add_site)) },
                 navigationIcon = {
                     if (onBack != null) {
                         IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
@@ -125,6 +127,15 @@ fun AddSiteScreen(
                 .verticalScroll(rememberScrollState()).padding(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            if (state.address.isEmpty() && state.outcome == null) {
+                // The first screen introduces itself (E.1): the mark and one sentence, gone once anything is typed.
+                Mark(64.dp, Modifier.testTag("setup-mark"))
+                Text(
+                    stringResource(R.string.setup_intro),
+                    modifier = Modifier.padding(top = 4.dp),
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+            }
             OutlinedTextField(
                 value = state.address,
                 onValueChange = onAddress,
@@ -132,12 +143,10 @@ fun AddSiteScreen(
                 label = { Text(stringResource(R.string.setup_repository_address)) },
                 singleLine = !state.repair,
                 readOnly = state.repair,
-                textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                textStyle = PostType.code,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = ImeAction.Done),
-                supportingText = when {
-                    state.parsed == null && state.address.isNotEmpty() -> ({ Text(stringResource(R.string.setup_clone_hint)) })
-                    else -> null
-                },
+                // While the field is empty too, not only after an address that does not parse.
+                supportingText = if (state.parsed == null) ({ Text(stringResource(R.string.setup_clone_hint)) }) else null,
             )
             if (state.parsed?.kind == RemoteAddress.Kind.HTTPS) {
                 NoticeText(stringResource(R.string.setup_https_later))
@@ -194,7 +203,7 @@ private fun PublicKeyCard(publicKey: String?, unreadable: Boolean, onCopy: (Stri
                 Text(
                     stringResource(R.string.setup_public_key),
                     modifier = Modifier.weight(1f).padding(vertical = 8.dp),
-                    style = MaterialTheme.typography.titleSmall,
+                    style = MaterialTheme.typography.titleMedium,
                 )
                 KeyMenu()
             }
@@ -214,7 +223,7 @@ private fun PublicKeyCard(publicKey: String?, unreadable: Boolean, onCopy: (Stri
                         publicKey,
                         modifier = Modifier.padding(end = 8.dp).testTag("public-key"),
                         color = colors.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        style = PostType.codeSmall,
                     )
                 }
                 FlowRow(
@@ -237,7 +246,7 @@ private fun KeyMenu() {
         IconButton(onClick = { expanded = true }, modifier = Modifier.size(48.dp)) {
             Icon(MoreIcon, stringResource(R.string.setup_more_options))
         }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+        WpisnikMenu(expanded = expanded, onDismiss = { expanded = false }) {
             DropdownMenuItem(
                 text = {
                     Column {
@@ -258,7 +267,7 @@ private fun KeyAction(@StringRes label: Int, icon: ImageVector, onClick: () -> U
     TextButton(
         onClick = onClick,
         modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
-        colors = ButtonDefaults.textButtonColors(containerColor = colors.surfaceContainerHigh, contentColor = colors.onSurface),
+        colors = ButtonDefaults.textButtonColors(containerColor = colors.secondaryContainer, contentColor = colors.onSecondaryContainer),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -339,7 +348,7 @@ private fun KeyChangedOutcome(
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         OutcomeText(stringResource(R.string.setup_key_changed), error = true)
-        val fingerprintStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+        val fingerprintStyle = PostType.codeSmall
         Text(
             outcome.pinned?.let { stringResource(R.string.setup_key_before, it.fingerprint) } ?: stringResource(R.string.setup_key_before_unreadable),
             color = colors.error,

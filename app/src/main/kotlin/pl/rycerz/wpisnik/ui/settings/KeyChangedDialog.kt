@@ -3,23 +3,28 @@ package pl.rycerz.wpisnik.ui.settings
 import android.os.Bundle
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import pl.rycerz.wpisnik.R
 import pl.rycerz.wpisnik.core.git.HostKeyOffer
 import pl.rycerz.wpisnik.data.HostKeyStore
 import pl.rycerz.wpisnik.ui.parts.DialogButton
 import pl.rycerz.wpisnik.ui.parts.WpisnikDialog
+import pl.rycerz.wpisnik.ui.theme.PostType
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -30,21 +35,32 @@ fun KeyChangedDialog(
     onTrust: (HostKeyStore.Challenge) -> Unit,
 ) {
     val shown = challenge?.takeIf { it.matches(change) }
+    val colors = MaterialTheme.colorScheme
     WpisnikDialog(onCancel) {
         Text(
             stringResource(R.string.settings_key_changed),
             modifier = Modifier.semantics { heading() },
             style = MaterialTheme.typography.headlineSmall,
         )
-        val fingerprintStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace)
-        Text(
-            change.pinned?.let { stringResource(R.string.setup_key_before, it.fingerprint) }
-                ?: stringResource(R.string.setup_key_before_unreadable),
-            style = fingerprintStyle,
-        )
-        Text(stringResource(R.string.setup_key_now, change.offered.fingerprint), style = fingerprintStyle)
+        // Both fingerprints in one block (D.15), the sentence under it in the dialog's text colour.
+        Surface(
+            modifier = Modifier.fillMaxWidth().testTag("key-fingerprints"),
+            shape = MaterialTheme.shapes.medium,
+            color = colors.surfaceContainerHigh,
+            contentColor = colors.onSurface,
+        ) {
+            Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    change.pinned?.let { stringResource(R.string.setup_key_before, it.fingerprint) }
+                        ?: stringResource(R.string.setup_key_before_unreadable),
+                    style = PostType.codeSmall,
+                )
+                Text(stringResource(R.string.setup_key_now, change.offered.fingerprint), style = PostType.codeSmall)
+            }
+        }
         Text(
             stringResource(if (shown != null) R.string.settings_trust_warning else R.string.settings_fresh_check),
+            color = colors.onSurfaceVariant,
             style = MaterialTheme.typography.bodyMedium,
         )
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {

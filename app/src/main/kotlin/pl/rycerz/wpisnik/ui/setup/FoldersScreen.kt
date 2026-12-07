@@ -2,8 +2,11 @@ package pl.rycerz.wpisnik.ui.setup
 
 import androidx.annotation.StringRes
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -16,7 +19,6 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -24,11 +26,9 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
@@ -40,7 +40,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -64,7 +63,6 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.withStyle
@@ -73,6 +71,11 @@ import pl.rycerz.wpisnik.R
 import pl.rycerz.wpisnik.core.site.Folder
 import pl.rycerz.wpisnik.core.site.MediaRule
 import pl.rycerz.wpisnik.core.site.valid
+import pl.rycerz.wpisnik.ui.parts.BarTitle
+import pl.rycerz.wpisnik.ui.parts.DialogButton
+import pl.rycerz.wpisnik.ui.parts.GroupLabel
+import pl.rycerz.wpisnik.ui.parts.GroupRule
+import pl.rycerz.wpisnik.ui.parts.WpisnikDialog
 import pl.rycerz.wpisnik.ui.theme.AppBarHeight
 import pl.rycerz.wpisnik.ui.theme.PostType
 
@@ -101,7 +104,7 @@ fun FoldersScreen(
         contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
             TopAppBar(
-                title = { Text(stringResource(R.string.folders_title)) },
+                title = { BarTitle(stringResource(R.string.folders_title)) },
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
                         Icon(FoldersBackIcon, stringResource(R.string.setup_back))
@@ -144,11 +147,13 @@ fun FoldersScreen(
                     style = MaterialTheme.typography.bodyMedium,
                 )
             } else if (others.isNotEmpty()) {
-                SectionHeader(R.string.folders_also_list)
+                GroupRule()
+                GroupLabel(R.string.folders_also_list)
                 others.forEach { folder -> ListedRow(folder, state.counts[folder.path], editingEnabled, onListed) }
             }
             if (state.switchable.isNotEmpty()) {
-                SectionHeader(R.string.folders_drafts)
+                GroupRule()
+                GroupLabel(R.string.folders_drafts)
                 Text(
                     stringResource(R.string.folders_drafts_help),
                     modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 6.dp),
@@ -157,7 +162,8 @@ fun FoldersScreen(
                 )
                 state.switchable.forEach { path -> DraftRow(profile.folders.first { it.path == path }, editingEnabled, onDraftSwitch) }
             }
-            SectionHeader(R.string.folders_new_post)
+            GroupRule()
+            GroupLabel(R.string.folders_new_post)
             Preview(state)
             if (state.previewNote != null) {
                 Text(
@@ -192,8 +198,6 @@ fun FoldersScreen(
     }
 }
 
-private val MonoValue @Composable get() = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace)
-
 /** A folder path for display: the repository root is "/". */
 internal fun shownPath(path: String): String = path.ifEmpty { "/" }
 
@@ -202,16 +206,6 @@ private fun folderWithCount(path: String, count: Int?, posts: Boolean): String =
     count == null -> shownPath(path)
     posts -> pluralStringResource(R.plurals.folders_path_posts, count, shownPath(path), count)
     else -> pluralStringResource(R.plurals.folders_path_files, count, shownPath(path), count)
-}
-
-@Composable
-private fun SectionHeader(@StringRes text: Int) {
-    Text(
-        stringResource(text),
-        modifier = Modifier.padding(start = 16.dp, top = 20.dp, end = 16.dp, bottom = 6.dp).semantics { heading() },
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        style = MaterialTheme.typography.titleSmall,
-    )
 }
 
 @Composable
@@ -233,7 +227,7 @@ private fun ChoiceRow(
                 Text(
                     value,
                     color = if (valueIsError || error != null) colors.error else colors.onSurfaceVariant,
-                    style = if (mono) MonoValue else MaterialTheme.typography.bodyMedium,
+                    style = if (mono) PostType.code else MaterialTheme.typography.bodyMedium,
                 )
                 if (error != null) {
                     Text(error, color = colors.error, style = MaterialTheme.typography.bodySmall)
@@ -244,7 +238,6 @@ private fun ChoiceRow(
         trailingContent = { Icon(ChevronIcon, contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(20.dp)) },
         colors = ListItemDefaults.colors(containerColor = colors.background),
     ) { Text(headline) }
-    HorizontalDivider(color = colors.outlineVariant)
 }
 
 @Composable
@@ -285,8 +278,7 @@ private fun ListedRow(folder: Folder, count: Int?, enabled: Boolean, onListed: (
         },
         leadingContent = { Checkbox(enabled = enabled, checked = folder.listed, onCheckedChange = null) },
         colors = ListItemDefaults.colors(containerColor = colors.background),
-    ) { Text(shownPath(folder.path), style = MonoValue) }
-    HorizontalDivider(color = colors.outlineVariant)
+    ) { Text(shownPath(folder.path), style = PostType.code) }
 }
 
 @Composable
@@ -301,8 +293,7 @@ private fun DraftRow(folder: Folder, enabled: Boolean, onDraftSwitch: (String, B
         },
         trailingContent = { Switch(enabled = enabled, checked = on, onCheckedChange = null) },
         colors = ListItemDefaults.colors(containerColor = colors.background),
-    ) { Text(shownPath(folder.path), style = MonoValue) }
-    HorizontalDivider(color = colors.outlineVariant)
+    ) { Text(shownPath(folder.path), style = PostType.code) }
 }
 
 @Composable
@@ -340,24 +331,20 @@ private fun DefaultFolderDialog(
     onDismiss: () -> Unit,
     onChoose: (String) -> Unit,
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.folders_new_posts)) },
-        text = {
-            Column(Modifier.selectableGroup().verticalScroll(rememberScrollState())) {
-                folders.forEach { folder ->
-                    RadioRow(
-                        label = folderWithCount(folder.path, counts[folder.path], posts = folder.detected),
-                        mono = true,
-                        selected = folder.path == selected,
-                        onClick = { onChoose(folder.path) },
-                    )
-                }
+    WpisnikDialog(onDismiss) {
+        DialogTitle(R.string.folders_new_posts)
+        Column(Modifier.selectableGroup()) {
+            folders.forEach { folder ->
+                RadioRow(
+                    label = folderWithCount(folder.path, counts[folder.path], posts = folder.detected),
+                    mono = true,
+                    selected = folder.path == selected,
+                    onClick = { onChoose(folder.path) },
+                )
             }
-        },
-        confirmButton = {},
-        dismissButton = { DialogButton(R.string.setup_cancel, onClick = onDismiss) },
-    )
+        }
+        DialogButtons { DialogButton(R.string.setup_cancel, onClick = onDismiss) }
+    }
 }
 
 @Composable
@@ -368,55 +355,53 @@ private fun MediaFolderDialog(media: MediaRule, choices: List<String>, onDismiss
     var another by rememberSaveable { mutableStateOf(current.isNotEmpty() && current !in choices) }
     var typed by rememberSaveable { mutableStateOf(if (another) current else "") }
     val result = if (another) typed.trim() else choice
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.folders_photos)) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                Column(Modifier.selectableGroup()) {
-                    choices.forEach { path ->
-                        RadioRow(path, mono = true, selected = !another && choice == path, onClick = { another = false; choice = path })
-                    }
-                    RadioRow(stringResource(R.string.folders_another_folder), mono = false, selected = another, onClick = { another = true })
+    WpisnikDialog(onDismiss) {
+        DialogTitle(R.string.folders_photos)
+        Column {
+            Column(Modifier.selectableGroup()) {
+                choices.forEach { path ->
+                    RadioRow(path, mono = true, selected = !another && choice == path, onClick = { another = false; choice = path })
                 }
-                if (another) {
-                    OutlinedTextField(
-                        value = typed,
-                        onValueChange = { typed = it },
-                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp).testTag("another-folder"),
-                        label = { Text(stringResource(R.string.folders_another_folder)) },
-                        singleLine = true,
-                        textStyle = MonoValue,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = ImeAction.Done),
-                    )
-                }
+                RadioRow(stringResource(R.string.folders_another_folder), mono = false, selected = another, onClick = { another = true })
             }
-        },
-        confirmButton = { DialogButton(R.string.folders_ok, enabled = !result.isNullOrEmpty()) { result?.let(onChoose) } },
-        dismissButton = { DialogButton(R.string.setup_cancel, onClick = onDismiss) },
-    )
+            if (another) {
+                OutlinedTextField(
+                    value = typed,
+                    onValueChange = { typed = it },
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp).testTag("another-folder"),
+                    label = { Text(stringResource(R.string.folders_another_folder)) },
+                    singleLine = true,
+                    textStyle = PostType.code,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = ImeAction.Done),
+                )
+            }
+        }
+        DialogButtons {
+            DialogButton(R.string.setup_cancel, onClick = onDismiss)
+            DialogButton(R.string.folders_ok, enabled = !result.isNullOrEmpty(), onClick = { result?.let(onChoose) })
+        }
+    }
 }
 
 @Composable
 private fun AddressDialog(prefix: String, onDismiss: () -> Unit, onChoose: (String) -> Unit) {
     var typed by rememberSaveable { mutableStateOf(prefix) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.folders_address)) },
-        text = {
-            OutlinedTextField(
-                value = typed,
-                onValueChange = { typed = it },
-                modifier = Modifier.fillMaxWidth().testTag("address-prefix"),
-                label = { Text(stringResource(R.string.folders_address)) },
-                singleLine = true,
-                textStyle = MonoValue,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = ImeAction.Done),
-            )
-        },
-        confirmButton = { DialogButton(R.string.folders_ok) { onChoose(typed) } },
-        dismissButton = { DialogButton(R.string.setup_cancel, onClick = onDismiss) },
-    )
+    WpisnikDialog(onDismiss) {
+        DialogTitle(R.string.folders_address)
+        OutlinedTextField(
+            value = typed,
+            onValueChange = { typed = it },
+            modifier = Modifier.fillMaxWidth().testTag("address-prefix"),
+            label = { Text(stringResource(R.string.folders_address)) },
+            singleLine = true,
+            textStyle = PostType.code,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = ImeAction.Done),
+        )
+        DialogButtons {
+            DialogButton(R.string.setup_cancel, onClick = onDismiss)
+            DialogButton(R.string.folders_ok, onClick = { onChoose(typed) })
+        }
+    }
 }
 
 @Composable
@@ -429,16 +414,23 @@ private fun RadioRow(label: String, mono: Boolean, selected: Boolean, onClick: (
         Text(
             label,
             modifier = Modifier.padding(start = 12.dp),
-            style = if (mono) MonoValue else MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+            style = if (mono) PostType.code else MaterialTheme.typography.bodyLarge,
         )
     }
 }
 
+/** A dialog's title (D.15): the theme's headlineSmall, marked as a heading. */
 @Composable
-private fun DialogButton(@StringRes label: Int, enabled: Boolean = true, onClick: () -> Unit) {
-    TextButton(onClick = onClick, enabled = enabled, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
-        Text(stringResource(label))
-    }
+private fun DialogTitle(@StringRes text: Int) {
+    Text(stringResource(text), modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
+}
+
+/** The dialog's buttons at its end, wrapping under each other when they do not fit side by side. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DialogButtons(content: @Composable () -> Unit) {
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { content() }
 }
 
 // The mockups' outline icons, as on the setup screen.

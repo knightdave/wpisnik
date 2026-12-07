@@ -34,6 +34,7 @@
     <string name="setup_back">Back</string>
     <string name="setup_repository_address">Repository address</string>
     <string name="setup_clone_hint">Paste the address you use with git clone</string>
+    <string name="setup_intro">Wpisnik publishes posts to a website that is kept in a git repository. Start with the repository\'s address.</string>
     <string name="setup_https_later">Signing in with a user name and password comes in a later version.</string>
     <string name="setup_public_key">This phone\'s public key</string>
     <string name="setup_more_options">More options</string>

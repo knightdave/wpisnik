@@ -5,6 +5,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,11 +20,8 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -56,6 +55,11 @@ import pl.rycerz.wpisnik.R
 import pl.rycerz.wpisnik.data.HostKeyStore
 import pl.rycerz.wpisnik.data.PHOTO_SIZES
 import pl.rycerz.wpisnik.ui.parts.AuthorDialog
+import pl.rycerz.wpisnik.ui.parts.BarTitle
+import pl.rycerz.wpisnik.ui.parts.GroupLabel
+import pl.rycerz.wpisnik.ui.parts.GroupRule
+import pl.rycerz.wpisnik.ui.parts.WpisnikDialog
+import pl.rycerz.wpisnik.ui.parts.WpisnikMenu
 import pl.rycerz.wpisnik.ui.theme.AppBarHeight
 import java.util.Locale
 
@@ -88,7 +92,7 @@ fun SettingsScreen(
         containerColor = colors.background,
         topBar = {
             TopAppBar(
-                title = { Text(stringResource(R.string.setup_settings)) },
+                title = { BarTitle(stringResource(R.string.setup_settings)) },
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
                         Icon(BackIcon, stringResource(R.string.setup_back))
@@ -106,7 +110,7 @@ fun SettingsScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(bottom = 16.dp),
         ) {
-            Section(R.string.settings_site, first = true)
+            GroupLabel(R.string.settings_site, first = true)
             Box(Modifier.fillMaxWidth()) {
                 SettingsRow(
                     title = state.siteName,
@@ -116,7 +120,7 @@ fun SettingsScreen(
                     modifier = Modifier.clickable(role = Role.Button) { siteMenuOpen = true },
                     trailing = { Icon(ChevronIcon, contentDescription = null, tint = colors.onSurfaceVariant) },
                 )
-                DropdownMenu(expanded = siteMenuOpen, onDismissRequest = { siteMenuOpen = false }) {
+                WpisnikMenu(expanded = siteMenuOpen, onDismiss = { siteMenuOpen = false }) {
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.settings_sign_in)) },
                         onClick = {
@@ -144,7 +148,8 @@ fun SettingsScreen(
                 )
             }
 
-            Section(R.string.settings_writing)
+            GroupRule()
+            GroupLabel(R.string.settings_writing)
             SwitchRow(
                 title = stringResource(R.string.settings_start_formatted),
                 detail = stringResource(if (state.shownStartFormatted) R.string.settings_format_on else R.string.settings_format_off),
@@ -166,7 +171,8 @@ fun SettingsScreen(
                 modifier = Modifier.clickable(role = Role.Button, onClick = onOpenAuthor),
             )
 
-            Section(R.string.settings_theme)
+            GroupRule()
+            GroupLabel(R.string.settings_theme)
             SwitchRow(
                 title = stringResource(R.string.settings_dynamic_color),
                 detail = stringResource(R.string.settings_dynamic_color_detail),
@@ -175,7 +181,8 @@ fun SettingsScreen(
                 failure = state.saveFailure(SettingsPreference.DynamicColor),
             )
 
-            Section(R.string.settings_photos)
+            GroupRule()
+            GroupLabel(R.string.settings_photos)
             SettingsRow(
                 title = stringResource(R.string.settings_photo_size),
                 detail = photoSizeLabel(state.photoSize),
@@ -243,17 +250,6 @@ fun SettingsScreen(
 private enum class SettingsDialog { Language, PhotoSize }
 
 @Composable
-private fun Section(@StringRes title: Int, first: Boolean = false) {
-    Text(
-        stringResource(title),
-        modifier = Modifier.padding(start = 16.dp, top = if (first) 8.dp else 20.dp, bottom = 6.dp)
-            .semantics { heading() },
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        style = MaterialTheme.typography.titleSmall,
-    )
-}
-
-@Composable
 private fun SettingsRow(
     title: String,
     detail: String?,
@@ -263,24 +259,21 @@ private fun SettingsRow(
     trailing: @Composable (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
-    Column {
-        Row(
-            modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 16.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(title, color = if (error) colors.error else colors.onSurface, style = MaterialTheme.typography.bodyLarge)
-                if (detail != null) {
-                    Text(detail, color = if (error) colors.error else colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
-                }
-                if (failure != null) {
-                    Text(failure, color = colors.error, style = MaterialTheme.typography.bodyMedium)
-                }
+    Row(
+        modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 16.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = if (error) colors.error else colors.onSurface, style = MaterialTheme.typography.bodyLarge)
+            if (detail != null) {
+                Text(detail, color = if (error) colors.error else colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
             }
-            trailing?.invoke()
+            if (failure != null) {
+                Text(failure, color = colors.error, style = MaterialTheme.typography.bodyMedium)
+            }
         }
-        HorizontalDivider(color = colors.outlineVariant)
+        trailing?.invoke()
     }
 }
 
@@ -321,6 +314,7 @@ private fun photoSizeLabel(px: Int): String = stringResource(
     },
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun <T> ChoiceDialog(
     @StringRes title: Int,
@@ -330,31 +324,29 @@ private fun <T> ChoiceDialog(
     onDismiss: () -> Unit,
     onChoose: (T) -> Unit,
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(title)) },
-        text = {
-            Column(Modifier.selectableGroup().verticalScroll(rememberScrollState())) {
-                for (choice in choices) {
-                    val checked = choice == selected
-                    Row(
-                        Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                            .selectable(selected = checked, role = Role.RadioButton, onClick = {
-                                onChoose(choice)
-                                onDismiss()
-                            }),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        RadioButton(selected = checked, onClick = null)
-                        Text(label(choice))
-                    }
+    WpisnikDialog(onDismiss) {
+        Text(stringResource(title), modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
+        Column(Modifier.selectableGroup()) {
+            for (choice in choices) {
+                val checked = choice == selected
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        .selectable(selected = checked, role = Role.RadioButton, onClick = {
+                            onChoose(choice)
+                            onDismiss()
+                        }),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(selected = checked, onClick = null)
+                    Text(label(choice), color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodyLarge)
                 }
             }
-        },
-        confirmButton = { SettingsDialogButton(R.string.setup_cancel, onDismiss) },
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-    )
+        }
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            SettingsDialogButton(R.string.setup_cancel, onDismiss)
+        }
+    }
 }
 
 private val BackIcon = settingsIcon("Back", "M19,12 H5 M11,6 L5,12 L11,18")
