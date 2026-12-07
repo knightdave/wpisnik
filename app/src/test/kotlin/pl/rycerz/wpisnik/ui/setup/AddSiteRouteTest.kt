@@ -10,7 +10,7 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.ComposeTestRule
-import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -99,6 +99,7 @@ class AddSiteRouteTest {
             rule.target("Connect").performClick()
             waitFor(hasText("Trust this server?"))
             scenario.recreate()
+            waitFor(hasText("Trust this server?"))   // the new activity composes its route only after its container load
             rule.onNodeWithText("Trust this server?").assertIsDisplayed()
             rule.onNodeWithText(offer.fingerprint).assertIsDisplayed()
             rule.target("Cancel").performClick()
