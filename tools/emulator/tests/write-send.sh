@@ -275,6 +275,12 @@ write_send_history() {
     answer=$(write_send_server sibling-before-delivered ls-tree "$tip" src/content/post/rain-on-the-pier.md) ||
         { fail_case 'history: git ls-tree of the tip failed'; return; }
     [[ $answer == *$'\t'src/content/post/rain-on-the-pier.md ]] || fail_case "history: the tip lacks the second post: $answer"
+    answer=$(write_send_server sibling-before-delivered ls-tree "$tip" src/content/post/ferry-at-dawn.md) ||
+        { fail_case 'history: git ls-tree of the tip for the first post failed'; return; }
+    [[ -z $answer ]] || fail_case "history: the tip holds the first post: $answer"
+    answer=$(write_send_server sibling-before-delivered log -1 --format=%s "$tip") ||
+        { fail_case 'history: git log of the tip failed'; return; }
+    [[ $answer == 'post: Rain on the pier' ]] || fail_case "history: the tip's subject is not the second post's: $answer"
 }
 write_send_history
 
