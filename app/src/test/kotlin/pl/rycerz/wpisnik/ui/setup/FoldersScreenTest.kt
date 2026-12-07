@@ -1,6 +1,31 @@
 package pl.rycerz.wpisnik.ui.setup
 
 import androidx.compose.runtime.Composable
+import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.isHeading
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performTextReplacement
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.robolectric.RuntimeEnvironment
+import androidx.compose.ui.unit.dp
+import pl.rycerz.wpisnik.ui.assertDialogTitleWhole
+import pl.rycerz.wpisnik.ui.assertInsidePanel
+import pl.rycerz.wpisnik.ui.actionsInLayoutOrder
+import pl.rycerz.wpisnik.ui.assertNamedDialog
+import pl.rycerz.wpisnik.ui.hairlines
+import pl.rycerz.wpisnik.ui.assertSharedDialog
+import pl.rycerz.wpisnik.ui.assertTouching
+import pl.rycerz.wpisnik.ui.insetRules
+import pl.rycerz.wpisnik.ui.parts.textLayout
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -123,6 +148,112 @@ class FoldersScreenTest {
         rule.setContent { WpisnikTheme { screen(full)() } }                       // the default folder's switch is off
         rule.onNodeWithTag("preview-draft").assertDoesNotExist(); rule.onNodeWithText("A draft also gets:").assertDoesNotExist()
         rule.onAllNodesWithText("A draft would be published here").assertCountEquals(2)
+    }
+    private var colors: ColorScheme? = null
+    private fun setLight(content: @Composable () -> Unit) = rule.setContent {
+        WpisnikTheme(dark = false, dynamicColor = false) { colors = MaterialTheme.colorScheme; content() }
+    }
+    private fun bounds(label: String): Rect = rule.target(label).fetchSemanticsNode().boundsInRoot
+    private fun textBounds(text: String): Rect = rule.onNodeWithText(text).fetchSemanticsNode().boundsInRoot
+
+    // Rules stand only between the four groups (D.16): none between two rows of one group, one inset hairline before each label.
+    @Test @Config(qualifiers = "w360dp-h1240dp-xhdpi") fun rulesOnlyBetweenGroups() {
+        setLight { screen(switched())() }
+        val top = listOf("New posts go to", "Photos go to", "Address on the site").map(::bounds)
+        fun rows(role: Role) = rule.onAllNodes(SemanticsMatcher.expectValue(SemanticsProperties.Role, role)).fetchSemanticsNodes().map { it.boundsInRoot }
+        val listed = rows(Role.Checkbox)                                      // pleroma and tag
+        val drafts = rows(Role.Switch)                                        // post and pleroma
+        assertEquals(2, listed.size); assertEquals(2, drafts.size)
+        assertTouching("the three rows on top", top); assertTouching("Also list posts from", listed); assertTouching("Drafts", drafts)
+        val density = rule.onRoot().fetchSemanticsNode().layoutInfo.density
+        val image = rule.onRoot().captureToImage()
+        val rules = image.insetRules(colors!!.outlineVariant, density)
+        assertEquals("one rule before each of the three labels: $rules", 3, rules.size)
+        // No other hairline anywhere, inset or full width: none above the first group, none under the last.
+        assertEquals(rules, image.hairlines(colors!!.outlineVariant, density))
+        rules.forEach { assertEquals("each rule is 1 dp: $it", with(density) { 1.dp.roundToPx() }, it.last - it.first + 1) }
+        val between = listOf(top.last() to textBounds("Also list posts from"), listed.last() to textBounds("Drafts"),
+            drafts.last() to textBounds("A new post"))
+        rules.zip(between).forEach { (line, gap) ->
+            assertTrue("rule $line between ${gap.first} and ${gap.second}", line.first >= gap.first.bottom - 0.5f && line.last < gap.second.top)
+        }
+    }
+    @Test fun groupLabelsAreHeadings() {
+        setLight { screen(switched())() }
+        val labels = rule.onAllNodes(isHeading()).fetchSemanticsNodes().map { it.config[SemanticsProperties.Text].joinToString() }
+        assertEquals(listOf("Also list posts from", "Drafts", "A new post"), labels)
+        for (label in labels) {
+            val node = rule.onNode(hasText(label) and isHeading()).performScrollTo()
+            assertEquals(label, colors!!.primary, node.textLayout().layoutInput.style.color)
+        }
+        rule.onNode(hasText("Where posts go") and isHeading()).assertDoesNotExist()
+    }
+    // The three dialogs are the shared dialog: heading, ground, gutters, the one dialog button; each keeps what it does.
+    @Test fun dialogsAreTheSharedDialog() {
+        val chosen = mutableListOf<String>()
+        setLight { FoldersScreen(full, choices, onBack = {}, onDefault = { chosen += "default:$it" }, onMedia = { chosen += "media:$it" },
+            onMediaPrefix = { chosen += "prefix:$it" }, onListed = { _, _ -> }, onDone = {}, onDraftSwitch = { _, _ -> }) }
+        fun inDialog(label: String) = rule.onNode(hasText(label) and hasClickAction() and hasAnyAncestor(isDialog()))
+        rule.target("New posts go to").performClick()
+        rule.onNode(hasText("New posts go to") and isHeading() and hasAnyAncestor(isDialog())).assertIsDisplayed()
+        rule.assertNamedDialog("New posts go to")
+        assertEquals(320f, rule.assertSharedDialog(colors!!.surfaceContainerLowest), 0.5f)
+        rule.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.SelectableGroup) and hasAnyAncestor(isDialog())).assertExists()
+        inDialog("Cancel").assertTarget48().performClick(); rule.onNode(isDialog()).assertDoesNotExist()
+        rule.target("New posts go to").performClick(); inDialog("src/content/pleroma, 4 posts").assertTarget48().performClick()
+        rule.onNode(isDialog()).assertDoesNotExist()
+        rule.target("Photos go to").performClick()
+        rule.onNode(hasText("Photos go to") and isHeading() and hasAnyAncestor(isDialog())).assertIsDisplayed()
+        rule.assertNamedDialog("Photos go to")
+        assertEquals(320f, rule.assertSharedDialog(colors!!.surfaceContainerLowest), 0.5f)
+        inDialog("OK").assertTarget48(); inDialog("Cancel").assertTarget48()
+        inDialog("Another folder").performClick(); rule.onNodeWithTag("another-folder").performTextReplacement("static/uploads")
+        inDialog("OK").performClick(); rule.onNode(isDialog()).assertDoesNotExist()
+        rule.target("Address on the site").performClick()
+        rule.onNode(hasText("Address on the site") and isHeading() and hasAnyAncestor(isDialog())).assertIsDisplayed()
+        rule.assertNamedDialog("Address on the site")
+        assertEquals(320f, rule.assertSharedDialog(colors!!.surfaceContainerLowest), 0.5f)
+        rule.onNodeWithTag("address-prefix").performTextReplacement("/m")
+        inDialog("Cancel").assertTarget48().performClick(); rule.onNode(isDialog()).assertDoesNotExist()
+        rule.target("Address on the site").performClick(); rule.onNodeWithTag("address-prefix").performTextReplacement("/m")
+        inDialog("OK").assertTarget48().performClick(); rule.onNode(isDialog()).assertDoesNotExist()
+        assertEquals(listOf("default:src/content/pleroma", "media:static/uploads", "prefix:/m"), chosen)
+    }
+    // At twice the font size in Polish the title stays whole and no dialog button leaves its dialog.
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi") fun largePolishTitleAndDialogButtons() {
+        RuntimeEnvironment.setFontScale(2f)
+        rule.setContent { WpisnikTheme { screen(full)() } }
+        val title = "Gdzie trafiają wpisy"
+        val layout = rule.onNodeWithText(title).textLayout()
+        assertEquals(1, layout.lineCount); assertFalse(layout.isLineEllipsized(0)); assertEquals(title.length, layout.getLineEnd(0, visibleEnd = true))
+        fun inDialog(label: String) = rule.onNode(hasText(label) and hasClickAction() and hasAnyAncestor(isDialog()))
+        for ((row, buttons) in listOf("Nowe wpisy trafiają do" to listOf("Anuluj"), "Zdjęcia trafiają do" to listOf("Anuluj", "OK"),
+            "Adres na stronie" to listOf("Anuluj", "OK"))) {
+            rule.target(row).performScrollTo().performClick()
+            rule.assertNamedDialog(row); rule.assertDialogTitleWhole(row)
+            for (button in buttons) rule.assertInsidePanel(button)
+            inDialog("Anuluj").performClick(); rule.onNode(isDialog()).assertDoesNotExist()
+        }
+    }
+    // One order for the app's dialogs: Cancel first, the confirming action last, on one line and when they wrap.
+    // Reading order follows the layout, as neither action sets its own (actionsInLayoutOrder).
+    private fun mediaDialogActions(): Pair<Rect, Rect> {
+        RuntimeEnvironment.setFontScale(2f)
+        rule.setContent { WpisnikTheme { screen(full)() } }
+        rule.target("Zdjęcia trafiają do").performScrollTo().performClick()
+        rule.assertInsidePanel("Anuluj"); rule.assertInsidePanel("OK")
+        rule.onNode(hasText("OK") and hasClickAction() and hasAnyAncestor(isDialog())).assertIsEnabled()
+        return rule.actionsInLayoutOrder("Anuluj", "OK")
+    }
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi") fun mediaDialogActionsOnOneLineCancelFirst() {
+        val (cancel, ok) = mediaDialogActions()
+        assertEquals("both on one row: $cancel, $ok", cancel.top, ok.top, 0.5f)
+        assertTrue("Cancel left of OK: $cancel, $ok", cancel.right <= ok.left + 0.5f)
+    }
+    @Test @Config(qualifiers = "pl-w240dp-h560dp-xhdpi") fun mediaDialogActionsWrappedCancelAbove() {
+        val (cancel, ok) = mediaDialogActions()
+        assertTrue("the actions wrap onto two rows: $cancel, $ok", cancel.bottom <= ok.top + 0.5f || ok.bottom <= cancel.top + 0.5f)
+        assertTrue("Cancel above OK: $cancel, $ok", cancel.bottom <= ok.top + 0.5f)
     }
     @Test fun noDraftSectionWhereTheSiteGivesEveryRule() {
         val all = workedExample.copy(folders = workedExample.folders.map { it.copy(draft = DraftRule("draft", "true", "false")) })
