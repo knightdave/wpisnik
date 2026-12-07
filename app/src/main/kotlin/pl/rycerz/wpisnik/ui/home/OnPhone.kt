@@ -25,6 +25,7 @@ data class OnPhoneRow(
     val chip: ChipKind, @StringRes val chipLabel: Int, val draft: Boolean, val language: String?,
     val sentence: UiText?, val server: String?, val action: RowAction?,
     val tap: RowTap, val menu: RowMenu, val phoneOnlyDiscard: Boolean,   // true: Discard says home_discard_text_phone
+    val reason: Attention? = null,   // a stopped item's attention, the one this row shows: its Retry acts on it
 )
 
 /**
@@ -84,7 +85,7 @@ private fun rowOf(item: OutboxItem, online: Boolean, hasMismatch: (String, Int) 
             val reason = reasonOf(state.reason, hasMismatch)
             val locked = attempted || state.reason is Attention.Uncertain
             val row = base.copy(chip = ChipKind.Failed, chipLabel = reason.label, sentence = reason.sentence,
-                server = reason.server, action = reason.action, phoneOnlyDiscard = locked)
+                server = reason.server, action = reason.action, phoneOnlyDiscard = locked, reason = state.reason)
             when {
                 // Edit would be refused: the post may be on the site it was queued for. Look there, then discard.
                 attempted && reason.action == RowAction.Edit ->
@@ -100,7 +101,11 @@ private class Reason(@StringRes val label: Int, val sentence: UiText?, val actio
 
 private fun says(@StringRes id: Int) = UiText(id)
 
-/** E.3's table: one branch per reason and no other, so a new reason does not compile until it has its row. */
+/**
+ * E.3's table: one branch per reason and no other, so a new reason does not compile until it has its row. A refused push
+ * whose server said nothing (blank words) carries no sentence: the sentence tells the user to read the server's words
+ * below it, and there are none. Its row keeps the chip and Retry.
+ */
 private fun reasonOf(attention: Attention, hasMismatch: (String, Int) -> Boolean): Reason = when (attention) {
     Attention.KeyNotOnServer -> Reason(R.string.home_att_key_missing, says(R.string.setup_key_not_on_server), RowAction.Fix)
     Attention.SignInRefused -> Reason(R.string.home_sign_in_refused, null, RowAction.Fix)

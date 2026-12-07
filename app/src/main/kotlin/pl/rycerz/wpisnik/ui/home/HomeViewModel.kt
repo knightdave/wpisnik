@@ -38,6 +38,8 @@ import pl.rycerz.wpisnik.outbox.EditResult
 import pl.rycerz.wpisnik.outbox.OutboxActions
 import pl.rycerz.wpisnik.outbox.OutboxItem
 import pl.rycerz.wpisnik.outbox.OutboxState
+import pl.rycerz.wpisnik.outbox.eachCured
+import pl.rycerz.wpisnik.outbox.forEachThenThrow
 import pl.rycerz.wpisnik.ui.composer.AuthorAsk
 
 private val PROJECTION = CoroutineName("HomeProjection")
@@ -74,8 +76,7 @@ class HomeViewModel(
     siteName: String,
     private val actions: OutboxActions,
     private val online: StateFlow<Boolean>,
-    private val saveAuthor: (Identity) -> Boolean, // blocking: writes the site's author
-    private val cure: () -> Unit,                  // blocking: retries what a fixed cause held (retryCured)
+    private val saveAuthor: suspend (Identity) -> Boolean, // writes the site's author, in the order of the writes
     private val io: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(HomeState(siteName, emptyList()))
@@ -175,76 +176,101 @@ class HomeViewModel(
         .filter { it - elapsed > 0 }
         .minOrNull()
 
-    // The card's calls (E.3). Each runs off the main thread and marks its rows working from the request until its answer,
-    // also when it failed; a request for a row that is already working is ignored. The store rechecks every call, so an
-    // answer that changed nothing simply leaves the row showing the item's current state.
+    // The card's calls (E.3). Each runs off the main thread. A call reserves every item it acts on when it is asked for
+    // and releases each on that item's own answer, or when the call's job ends, however it ends (cancelled before it
+    // started included); a call for an item another call holds is not started. The store rechecks every call, so an
+    // answer that changed nothing simply leaves the row showing the item's current state. Nothing here catches what the
+    // store or the scheduler throws: their expected failures are the answers of the single calls, and an unexpected
+    // error is not hidden.
+
+    /** True while a call holds the item [id]: its row takes no press. */
+    fun isWorking(id: String): Boolean = synchronized(reserved) { id in reserved }
 
     /**
      * Opens the item [id] for editing: `OutboxActions.edit` decides, and only its answer Opened calls [open] with the id,
      * on the main thread. Every other answer opens nothing.
      */
-    fun edit(id: String, open: (String) -> Unit) = call(setOf(id)) {
+    fun edit(id: String, open: (String) -> Unit) = call(id) {
         if (withContext(io) { actions.edit(id) } is EditResult.Opened) open(id)
     }
 
     /**
-     * Retry acts on the cause, not on one post: every item whose reason equals that of [id] (the same kind and the same
-     * data) is retried, each checked again right before, since every retry waits for the scheduler.
+     * Retry acts on the cause [shown] on the row of [id], not on one post: that item and every item whose reason equals it
+     * (the same kind and the same data) are retried one by one, each released on its own answer. The store clears an item
+     * only while its reason still equals [shown], so a cause that changed after the row was drawn stays. An item another
+     * call holds is left to that call, and nothing starts while [id] itself is held. Clearing the model starts no further
+     * retry; an unexpected error in one item does not keep the others from theirs, and is thrown after them.
      */
-    fun retry(id: String) {
-        val reason = reasonOf(id) ?: return
-        // A row of the same cause that is busy with another call is left to that call.
-        val equal = actions.items.value.filter { reasonOf(it) == reason }.map { it.id }.toSet() - state.value.working
-        call(equal, required = id) {
+    fun retry(id: String, shown: Attention?) {
+        if (shown == null) return
+        val owner = Any()
+        val taken = reserve(actions.items.value.filter { it.id == id || reasonOf(it) == shown }.map { it.id }, owner, id)
+        if (taken.isEmpty()) return
+        holdUntilDone(taken, owner, viewModelScope.launch {
             withContext(io) {
-                for (each in equal) if (reasonOf(each) == reason) actions.retry(each)
+                taken.forEachThenThrow { each ->
+                    ensureActive()
+                    try {
+                        actions.retry(each, shown)
+                    } finally {
+                        release(listOf(each), owner)
+                    }
+                }
             }
-        }
+        })
     }
 
-    fun sendAgain(id: String) = call(setOf(id)) { withContext(io) { actions.sendAgain(id) } }
+    fun sendAgain(id: String) = call(id) { withContext(io) { actions.sendAgain(id) } }
 
     /** Asked and confirmed on the screen; the store refuses an item a run holds, and then nothing changes. */
-    fun discard(id: String) = call(setOf(id)) { withContext(io) { actions.discard(id) } }
+    fun discard(id: String) = call(id) { withContext(io) { actions.discard(id) } }
 
     /** The author dialog for the row [id]'s action Author; one ask at a time. */
     fun openAuthor(id: String) {
-        val current = state.value
-        if (current.author != null || id in current.working) return
+        if (state.value.author != null || isWorking(id)) return
         authorRow = id
         mutableState.update { it.copy(author = AuthorAsk(nextEditId++, saving = false, failed = false)) }
     }
 
     /**
-     * Saves the author typed in the ask [editId], as Settings does, then runs the cure. A failure keeps the dialog, which
-     * keeps what was typed (it is keyed by the edit id). The dialog closes once the author is stored; the asking row
-     * works until the cure has run. An answer for an ask that was dismissed changes no dialog.
+     * Saves the author typed in the ask [editId], as Settings does: [saveAuthor] writes in the order the user made the
+     * writes and answers false when the author was not stored. A failure keeps the dialog, which keeps what was typed (it
+     * is keyed by the edit id). Once the author is stored the dialog closes and the items it may have cured are retried,
+     * each reserved like a Retry's. The asking row works until the write answers. An answer for an ask that was dismissed
+     * changes no dialog.
      */
     fun saveAuthor(editId: Long, name: String, email: String) {
         val author = Identity(name.trim(), email.trim())
-        val current = state.value
-        val ask = current.author ?: return
-        val row = authorRow
-        if (ask.editId != editId || ask.saving || author.name.isBlank() || '@' !in author.email || row in current.working) return
+        val ask = state.value.author ?: return
+        val row = authorRow ?: return
+        if (ask.editId != editId || ask.saving || author.name.isBlank() || '@' !in author.email) return
+        val owner = Any()
+        if (reserve(listOf(row), owner, row).isEmpty()) return
         mutableState.update { it.copy(author = ask.copy(saving = true, failed = false)) }
-        call(setOfNotNull(row)) {
-            // One block on io: once the author is stored, nothing can stop the cure that follows it.
-            val saved = withContext(io) {
-                val stored = try {
-                    saveAuthor(author)
-                } catch (_: Exception) {
-                    false
+        holdUntilDone(listOf(row), owner, viewModelScope.launch {
+            val saved = saveAuthor(author)
+            release(listOf(row), owner)
+            if (!saved) {
+                mutableState.update {
+                    if (it.author?.editId == editId) it.copy(author = ask.copy(saving = false, failed = true)) else it
                 }
-                if (stored) {
-                    mutableState.update { if (it.author?.editId == editId) it.copy(author = null) else it }
-                    cure()
+                return@launch
+            }
+            mutableState.update { if (it.author?.editId == editId) it.copy(author = null) else it }
+            withContext(io) {
+                actions.eachCured { id, reason ->
+                    ensureActive()
+                    val each = Any()
+                    if (reserve(listOf(id), each, id).isNotEmpty()) {
+                        try {
+                            actions.retry(id, reason)
+                        } finally {
+                            release(listOf(id), each)
+                        }
+                    }
                 }
-                stored
             }
-            if (!saved) mutableState.update {
-                if (it.author?.editId == editId) it.copy(author = ask.copy(saving = false, failed = true)) else it
-            }
-        }
+        })
     }
 
     /** Cancel, Back or a tap outside: always closes the ask [editId], also while it saves. */
@@ -255,30 +281,45 @@ class HomeViewModel(
     private var nextEditId = 0L
     private var authorRow: String? = null
 
-    private fun reasonOf(id: String): Attention? = actions.items.value.firstOrNull { it.id == id }?.let(::reasonOf)
-
     private fun reasonOf(item: OutboxItem): Attention? = (item.state as? OutboxState.NeedsAttention)?.reason
 
-    /**
-     * Runs [body] for the rows [ids] unless [required] (by default every one of them) is working already. The rows work
-     * until [body] ends, however it ends; a failure inside it is the answer "nothing changed".
-     */
-    private fun call(ids: Set<String>, required: String? = null, body: suspend () -> Unit) {
-        val working = state.value.working
-        if (required?.let { it in working } ?: ids.any { it in working }) return
-        val taken = ids - working
-        mutableState.update { it.copy(working = it.working + taken) }
-        viewModelScope.launch {
-            try {
-                body()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                // The store or the scheduler failed: the item stays as it is, and the row shows it.
-            } finally {
-                mutableState.update { it.copy(working = it.working - taken) }
-            }
-        }
+    // The items the card's calls hold, each with the call that holds it, so that a late release never frees another
+    // call's hold. Reserved on the main thread (the cure reserves on io), released wherever an answer or a job ends:
+    // under its own lock. The state's working set is published under the same lock, so in the order of the changes.
+    private val reserved = HashMap<String, Any>()
+
+    /** Reserves for [owner] the ones of [ids] no call holds, and returns them in order; none while [required] is held. */
+    private fun reserve(ids: List<String>, owner: Any, required: String): List<String> = synchronized(reserved) {
+        if (required in reserved) return emptyList()
+        val taken = ids.filter { it !in reserved }
+        for (id in taken) reserved[id] = owner
+        if (taken.isNotEmpty()) publishWorking()
+        taken
+    }
+
+    /** Releases the ones of [ids] that [owner] still holds. */
+    private fun release(ids: List<String>, owner: Any) = synchronized(reserved) {
+        val mine = ids.filter { reserved[it] === owner }
+        for (id in mine) reserved.remove(id)
+        if (mine.isNotEmpty()) publishWorking()
+    }
+
+    // Under the lock of [reserved].
+    private fun publishWorking() {
+        val working = reserved.keys.toSet()
+        mutableState.update { it.copy(working = working) }
+    }
+
+    /** Whatever [owner] still holds of [ids] is released when [job] ends, also when it was cancelled before it started. */
+    private fun holdUntilDone(ids: List<String>, owner: Any, job: Job) {
+        job.invokeOnCompletion { release(ids, owner) }
+    }
+
+    /** Runs [body] for the row [id] unless a call holds it; the row works until [body]'s job ends, however it ends. */
+    private fun call(id: String, body: suspend () -> Unit) {
+        val owner = Any()
+        if (reserve(listOf(id), owner, id).isEmpty()) return
+        holdUntilDone(listOf(id), owner, viewModelScope.launch { body() })
     }
 
     fun openSearch() {

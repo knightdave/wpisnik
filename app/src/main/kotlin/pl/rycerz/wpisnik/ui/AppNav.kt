@@ -44,10 +44,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import pl.rycerz.wpisnik.AppContainer
 import pl.rycerz.wpisnik.WpisnikApp
 import pl.rycerz.wpisnik.R
+import pl.rycerz.wpisnik.core.git.Identity
 import pl.rycerz.wpisnik.core.post.PostFile
 import pl.rycerz.wpisnik.core.site.Folder
 import pl.rycerz.wpisnik.data.ConnectOutcome
@@ -97,8 +99,16 @@ class NavState(start: Route, private val onPop: (Route) -> Unit = {}) {
     /** The routes from the root to the top, for tests. */
     internal val routes: List<Route> get() = stack.map { it.route }
 
+    /**
+     * Advances with every push and pop, never with an activity recreation (this state outlives the activity): a request
+     * made on one screen can tell, when its answer arrives, whether the user has navigated since. Main thread only.
+     */
+    internal var revision = 0L
+        private set
+
     fun go(route: Route) {
         stack = stack + Entry(route)
+        revision++
     }
 
     fun back(): Boolean {
@@ -106,6 +116,7 @@ class NavState(start: Route, private val onPop: (Route) -> Unit = {}) {
         val removed = stack.last()
         stack[stack.lastIndex - 1].returned = true
         stack = stack.dropLast(1)
+        revision++
         dispose(removed)
         return true
     }
@@ -113,6 +124,7 @@ class NavState(start: Route, private val onPop: (Route) -> Unit = {}) {
     fun replaceAll(route: Route) {
         val removed = stack
         stack = listOf(Entry(route))
+        revision++
         removed.asReversed().forEach(::dispose)
     }
 
@@ -120,6 +132,7 @@ class NavState(start: Route, private val onPop: (Route) -> Unit = {}) {
     fun clear() {
         val removed = stack
         stack = emptyList()
+        revision++
         removed.asReversed().forEach(::dispose)
     }
 
@@ -148,6 +161,13 @@ class NavHolder : ViewModel() {
         previous?.clear()
     }
 }
+
+/**
+ * Stores the author through the settings storage queue Settings writes it through, so the writes of Home, the composer
+ * and Settings land in the order the user made them. Suspends until the write answered: false when it was not stored.
+ */
+private suspend fun AppContainer.saveAuthor(author: Identity): Boolean =
+    settingsStorage.submit { siteStore.update { it.copy(author = author) } }.await()
 
 fun guard(top: Route, hasSite: Boolean): Route = when (top) {
     Route.AddSite -> top
@@ -215,8 +235,7 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
             siteName = container.siteName(site),
             actions = container.outboxActions,
             online = online,
-            saveAuthor = { author -> container.siteStore.update { it.copy(author = author) } },
-            cure = { container.outboxActions.retryCured() },
+            saveAuthor = container::saveAuthor,
         )
     }
     // The clock may have run while no timer could fire.
@@ -228,11 +247,15 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
         if (nav.isTop(owner) && nav.consumeReturn(owner)) model.reload()
     }
     val state by model.state.collectAsState()
-    // The store's answer Opened opens the composer, once, and only while this Home is the top entry. The model calls
-    // this when its edit answers, from its own scope: the navigation state and this entry outlive a recreation, so an
-    // answer that arrives after a rotation still opens one composer, and one that arrives when Home is no longer on top
-    // (another answer opened the composer, or the user left) opens nothing.
-    val openDraft: (String) -> Unit = { id -> if (nav.isTop(owner)) nav.go(Route.Composer(id)) }
+    // Edit asks the store; its answer Opened opens the composer, once, and only while the navigation is still the one the
+    // request was made in (no push or pop since, see NavState.revision) and this Home is the top entry. The model calls
+    // the opener when its edit answers, from its own scope: the navigation state, its revision and this entry outlive a
+    // recreation, so an answer that arrives after a rotation still opens one composer. One that arrives after the user
+    // left, came back, or opened a composer meanwhile (another answer, or a new post) opens nothing.
+    val edit: (String) -> Unit = { id ->
+        val asked = nav.revision
+        model.edit(id) { opened -> if (nav.revision == asked && nav.isTop(owner)) nav.go(Route.Composer(opened)) }
+    }
     Box(Modifier.fillMaxSize().testTag("route-Home")) {
         HomeScreen(
             state = state,
@@ -244,19 +267,21 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
             onFix = { if (nav.isTop(owner)) nav.go(Route.Repair) },
             onNewPost = { if (nav.isTop(owner)) nav.go(Route.Composer()) },
             today = container.clock().toLocalDate(),
-            onOutboxTap = { row -> model.edit(row.id, openDraft) },
+            onOutboxTap = { row -> edit(row.id) },
             onOutboxAction = { row ->
                 when (row.action) {
-                    RowAction.Fix -> if (nav.isTop(owner)) nav.go(Route.Repair)
-                    RowAction.Settings -> if (nav.isTop(owner)) nav.go(Route.Settings)
+                    // Like every other entry of a row, these two do nothing while a call holds it: a second input can
+                    // reach the drawn control before the frame that disables it.
+                    RowAction.Fix -> if (!model.isWorking(row.id) && nav.isTop(owner)) nav.go(Route.Repair)
+                    RowAction.Settings -> if (!model.isWorking(row.id) && nav.isTop(owner)) nav.go(Route.Settings)
                     RowAction.Author -> model.openAuthor(row.id)
-                    RowAction.Retry -> model.retry(row.id)
+                    RowAction.Retry -> model.retry(row.id, row.reason)
                     RowAction.SendAgain -> model.sendAgain(row.id)
-                    RowAction.Edit -> model.edit(row.id, openDraft)
+                    RowAction.Edit -> edit(row.id)
                     null -> Unit
                 }
             },
-            onOutboxEdit = { id -> model.edit(id, openDraft) },
+            onOutboxEdit = edit,
             onOutboxDiscard = model::discard,
             onAuthorSave = model::saveAuthor,
             onAuthorDismiss = model::dismissAuthor,
@@ -266,10 +291,11 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
 
 @Composable
 private fun SettingsRoute(container: AppContainer, nav: NavState, owner: ViewModelStoreOwner) {
+    val process = (LocalContext.current.applicationContext as WpisnikApp).processScope
     val model = viewModel {
         SettingsViewModel(
             container.prefs, container.siteStore, container.hostKeys, container.settingsStorage, { container.outboxActions.retryCured() },
-            container::siteName,
+            process, container::siteName,
         )
     }
     LaunchedEffect(nav, owner, model) {
@@ -317,15 +343,18 @@ private fun SetupRoute(container: AppContainer, nav: NavState, owner: ViewModelS
             repairSite = repairSite,
             repaired = { ready, base ->
                 val adopted = nav.isTop(owner) && withContext(Dispatchers.IO) {
-                    container.siteStore.update {
+                    val stored = container.siteStore.update {
                         // The store lock can outlive a Back press. Recheck at the adoption boundary.
                         if (isActive && it.generation == base) {
                             it.copy(generation = ready.generation, resolvedBranch = ready.branch)
                         } else null
                     }
+                    // The repair cured what the key, the sign-in or the server's trust held: those items go out again.
+                    // Handed to the process as soon as the adoption is stored (not in the transform, which can run twice),
+                    // so a Back that clears this entry before the return cannot lose it.
+                    if (stored) process.launch { container.outboxActions.retryCured() }
+                    stored
                 }
-                // The repair cured what the key, the sign-in or the server's trust held: those items go out again.
-                if (adopted) process.launch { container.outboxActions.retryCured() }
                 if (adopted && nav.isTop(owner)) nav.replaceAll(Route.Home)
                 adopted
             },
@@ -511,7 +540,8 @@ private fun ComposerRoute(container: AppContainer, nav: NavState, owner: ViewMod
         ComposerViewModel(
             outbox = container.outboxActions.asComposerOutbox(),
             site = container.siteStore::load,
-            saveAuthor = { author -> container.siteStore.update { it.copy(author = author) } },
+            // Called on the composer's io dispatcher, which waits for the answer.
+            saveAuthor = { author -> runBlocking { container.saveAuthor(author) } },
             cure = container.outboxActions::retryCured,
             usedTags = { used },
             defaultLanguage = container.prefs.defaultLanguage.value,

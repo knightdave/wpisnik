@@ -73,7 +73,7 @@ class OutboxActions(
      * a run that is backing off. False when the run was not confirmed (nothing changes) or the outbox refused. Call off
      * the main thread.
      */
-    fun retry(id: String): Boolean = scheduled { outbox.retry(id) }
+    fun retry(id: String, expected: Attention): Boolean = scheduled { outbox.retry(id, expected) }
 
     /** Like [retry], for Uncertain only: the item is sent as new. Call off the main thread. */
     fun sendAgain(id: String): Boolean = scheduled { outbox.sendAgain(id) }

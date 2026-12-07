@@ -261,7 +261,7 @@ class OutboxWorkTest {
         val brokenActions = actions(broken)
         assertEquals(SendOutcome.NotScheduled, brokenActions.send(id, draft))
         assertEquals(Unfinished, state(id))
-        assertFalse(brokenActions.retry(retried))
+        assertFalse(brokenActions.retry(retried, Attention.PushRefused("Posts are closed today")))
         assertEquals(NeedsAttention(Attention.PushRefused("Posts are closed today")), state(retried))
     }
 
@@ -275,7 +275,7 @@ class OutboxWorkTest {
         assertAWorkIsLeft()
 
         val refused = held { Attention.PushRefused("Posts are closed today") }
-        assertTrue(actions(FinishingFirst()).retry(refused))
+        assertTrue(actions(FinishingFirst()).retry(refused, Attention.PushRefused("Posts are closed today")))
         assertAWorkIsLeft()
 
         val uncertain = held { Attention.Uncertain(it) }

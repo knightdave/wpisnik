@@ -2,6 +2,7 @@ package pl.rycerz.wpisnik.ui.settings
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -57,8 +58,10 @@ internal class SettingsViewModel(
     private val sites: SiteStore,
     private val hostKeys: HostKeyStore,
     private val storage: SettingsStorageQueue,
-    // Blocking: retries what a fixed cause held (retryCured). Run on the storage queue, which outlives this screen.
+    // Blocking: retries what a fixed cause held (retryCured). Run on [background], the process's io scope, which outlives
+    // this screen, and never inside the storage queue, whose later writes do not wait for it.
     private val cure: () -> Unit,
+    private val background: CoroutineScope,
     private val siteName: (Site) -> String,
 ) : ViewModel() {
     private val _state = MutableStateFlow<SettingsState?>(null)
@@ -124,16 +127,14 @@ internal class SettingsViewModel(
                 )
             }
             // Posts that waited for an author go out again.
-            if (saved) cureQuietly()
+            if (saved) handCure()
         }
     }
 
-    // A cure that fails leaves the items as they are, for the next cure or Retry; the answer of the write stands.
-    private fun cureQuietly() {
-        try {
-            cure()
-        } catch (_: Exception) {
-        }
+    // Hands the cure to the process: the answer of the write or the pin, and the queue's next work, do not wait for it.
+    // What it throws is not caught here; the scope's own handling reports it.
+    private fun handCure() {
+        background.launch { cure() }
     }
 
     fun toggleDynamicColor() =
@@ -145,7 +146,7 @@ internal class SettingsViewModel(
         val result = hostKeys.pin(shown)
         refreshState(failedTrust = shown.offered.takeIf { result == HostKeyStore.PinResult.WRITE_FAILED })
         // Posts the changed key stopped go out again, once the new key is trusted.
-        if (result == HostKeyStore.PinResult.PINNED) cureQuietly()
+        if (result == HostKeyStore.PinResult.PINNED) handCure()
         result
     }
 

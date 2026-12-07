@@ -107,6 +107,8 @@ class OnPhoneTest {
             assertEquals(name, item.id, row.id)
             assertEquals(name, ChipKind.Failed, row.chip)
             assertEquals(name, case.label, row.chipLabel)
+            // The row keeps the reason it was built from: Retry acts on the cause that was shown.
+            assertEquals(name, case.reason, row.reason)
             assertEquals(name, if (attempted) case.attemptedSentence else case.sentence, row.sentence)
             assertEquals(name, case.server, row.server)
             assertEquals(name, if (attempted) case.attemptedAction else case.action, row.action)
@@ -139,6 +141,13 @@ class OnPhoneTest {
         assertNull(repeated.action)
         assertEquals(RowTap.Edit, repeated.tap)
         assertEquals(RowMenu.EditDiscard, repeated.menu)
+    }
+
+    /** Rows that are not stopped carry no reason. */
+    @Test fun onlyStoppedRowsCarryAReason() {
+        val shown = rows(item(Unfinished), item(Waiting(null)), item(Sending), failed(Attention.Failed))
+        assertEquals(Attention.Failed, shown.single { it.chip == ChipKind.Failed }.reason)
+        assertEquals(3, shown.count { it.chip != ChipKind.Failed && it.reason == null })
     }
 
     /** A refused push says what to do: the sentence, the server's words under it, and Retry; a repeat shows the chip alone. */

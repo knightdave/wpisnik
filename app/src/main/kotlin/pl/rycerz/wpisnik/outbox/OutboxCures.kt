@@ -1,19 +1,49 @@
 package pl.rycerz.wpisnik.outbox
 
+import kotlin.coroutines.cancellation.CancellationException
+
 /**
  * After the user fixed what the app needed (a key, sign-in, trust, the author): [OutboxActions.retry] for every item of
- * [OutboxActions.items] that holds a curable attention (Decision 15), checked again right before its retry. Waiting
- * and sending items are not touched. Blocks like [OutboxActions.retry]; call it off the main thread.
+ * [OutboxActions.items] that holds a curable attention (Decision 15), with the reason seen right before its retry, so a
+ * cause that changed after that is not cleared. Waiting and sending items are not touched. Blocks like
+ * [OutboxActions.retry]; call it off the main thread.
  */
-fun OutboxActions.retryCured() {
-    for (id in items.value.filter { it.holdsCurableAttention() }.map { it.id }) {
+fun OutboxActions.retryCured() = eachCured { id, reason -> retry(id, reason) }
+
+/**
+ * [retry] for every item that holds a curable attention, with that attention as seen right before. An unexpected error
+ * in one item does not keep the others from theirs; it is thrown after them (see [forEachThenThrow]).
+ */
+internal inline fun OutboxActions.eachCured(retry: (id: String, reason: Attention) -> Unit) {
+    items.value.filter { it.curedReason() != null }.map { it.id }.forEachThenThrow { id ->
         // Each retry waits for WorkManager, so an item may have changed meanwhile: look again just before.
-        if (items.value.firstOrNull { it.id == id }?.holdsCurableAttention() == true) retry(id)
+        val reason = items.value.firstOrNull { it.id == id }?.curedReason() ?: return@forEachThenThrow
+        retry(id, reason)
     }
 }
 
-private fun OutboxItem.holdsCurableAttention(): Boolean =
-    (state as? OutboxState.NeedsAttention)?.reason?.isCurable() == true
+/**
+ * [action] for every element in order. An exception from one element does not keep the rest from theirs: the first is
+ * thrown after the last element, any later ones added to it as suppressed. Cancellation is thrown at once.
+ */
+internal inline fun <T> Iterable<T>.forEachThenThrow(action: (T) -> Unit) {
+    var failure: Exception? = null
+    for (each in this) {
+        try {
+            action(each)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val first = failure
+            if (first == null) failure = e else first.addSuppressed(e)
+        }
+    }
+    failure?.let { throw it }
+}
+
+/** The attention a fix may have cured (Decision 15), or null when the item holds none. */
+internal fun OutboxItem.curedReason(): Attention? =
+    (state as? OutboxState.NeedsAttention)?.reason?.takeIf { it.isCurable() }
 
 // Every reason is decided here, so a new one cannot be retried by accident.
 private fun Attention.isCurable(): Boolean = when (this) {
