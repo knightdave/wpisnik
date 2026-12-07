@@ -86,10 +86,12 @@ import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.core.post.PostFile
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.outbox.SendOutcome
+import pl.rycerz.wpisnik.ui.assertDialogTitleWhole
 import pl.rycerz.wpisnik.ui.assertInsidePanel
 import pl.rycerz.wpisnik.ui.assertNamedDialog
 import pl.rycerz.wpisnik.ui.assertSharedDialog
 import pl.rycerz.wpisnik.ui.assertTarget48
+import pl.rycerz.wpisnik.ui.assertTextsWhole
 import pl.rycerz.wpisnik.ui.captureWindows
 import pl.rycerz.wpisnik.ui.parts.textLayout
 import pl.rycerz.wpisnik.ui.shot
@@ -111,6 +113,9 @@ private const val FOG = "Fog on the pass this morning. We waited an hour with te
 private const val FOG_TITLE = "Fog on the pass this morning"
 private const val TYRE_TITLE = "Three days on the coast road, one flat tyre"
 private const val LONG_TITLE = "Three days on the coast road, one flat tyre and a very patient shopkeeper"
+private const val TYRE_DESCRIPTION = "The tyre gave up outside a village with one shop and no garage. The shop sold bread, nails and " +
+    "patches, so we stayed for tea and a long talk about the weather on the coast road."
+private const val PACK_TITLE = "What I pack for a week without a laptop"
 
 /** The writing state: a heading, bold, a link and the hashtag block being typed, so every style of D.11 is on the page. */
 private const val WRITING = "$FERRY\n\n## Rozkład\n\nNowy jest na [stronie przystani](https://example.org/rozklad).\n\n#podroz #wybrzeze #pr"
@@ -306,6 +311,143 @@ class ComposerScreenTest {
 
     @Test fun goldenSaveFailed() = rule.shot("composer-save-failed") {
         Screen(base.copy(autoTitle = FOG_TITLE, canSend = true, message = ComposerMessage.SaveFailed), field(FOG))
+    }
+
+    // ---- The same states in Polish (Task 13a): the same fixtures and theme as their English pictures ----
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun goldenEmptyPolish() {
+        rule.shot("composer-empty-pl") { Screen(base, field()) }
+        rule.onNode(hasText("Napisz wpis") and hasAnyAncestor(hasTestTag("composer-text")), useUnmergedTree = true).assertIsDisplayed()
+        rule.assertTextsWhole()
+    }
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun goldenWritingPolish() {
+        rule.shot("composer-writing-pl") { Screen(writing, field(WRITING)) }
+        node("composer-suggestions").assert(hasContentDescription("Wcześniej używane tagi"))
+        rule.assertTextsWhole()
+    }
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun goldenFieldsOpenPolish() {
+        rule.shot("composer-fields-open-pl") {
+            Screen(
+                base.copy(
+                    fieldsOpen = true, autoTitle = TYRE_TITLE, canSend = true,
+                    autoDescription = TYRE_DESCRIPTION,
+                ),
+                field("## The tyre\n\nIt gave up outside a village with one shop and no garage. The shop sold bread, nails and *patches*.\n\n#travel #coast"),
+                title = field(TYRE_TITLE),
+            )
+        }
+        rule.target("Ukryj tytuł i opis").assertTarget48()
+        // The automatic description is a preview of the text, cut at its line limit as in English.
+        rule.assertTextsWhole(clamped = setOf(TYRE_DESCRIPTION))
+    }
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun goldenDraftPolish() {
+        rule.shot("composer-draft-pl") {
+            Screen(
+                base.copy(draft = true, canSend = true, autoTitle = "A phone, a folding keyboard and a paper notebook for the days when even"),
+                field("A phone, a folding keyboard and a paper notebook for the days when even that is too much.\n\nThe list is short on purpose.\n\n#travel #tools"),
+                title = field(PACK_TITLE),
+            )
+        }
+        for (label in listOf("Zamknij", "Folder: post", "Język: EN", "Widoczność: Szkic", "Wyślij jako szkic")) rule.target(label).assertTarget48()
+        // The title line shows the typed title in one line, cut with an ellipsis as in English.
+        rule.assertTextsWhole(clamped = setOf(PACK_TITLE))
+    }
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun goldenFolderMenuPolish() {
+        setScreen(base.copy(autoTitle = FOG_TITLE, canSend = true), field(FOG))
+        rule.target("Folder: post").performSemanticsAction(SemanticsActions.OnClick)
+        rule.onNodeWithText(NOTES).assertIsDisplayed()
+        rule.captureWindows("composer-folder-menu-pl")
+        val items = rule.onAllNodes(hasClickAction() and hasAnyAncestor(isPopup()))
+        assertEquals(2, items.fetchSemanticsNodes().size)
+        for (i in 0 until 2) items[i].assertTarget48()
+        rule.assertTextsWhole()
+    }
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun goldenVisibilityMenuPolish() {
+        setScreen(base.copy(folder = NOTES, draftAllowed = false, autoTitle = FOG_TITLE, canSend = true), field(FOG))
+        rule.target("Widoczność: Publiczny").performSemanticsAction(SemanticsActions.OnClick)
+        rule.onNodeWithText("Szkic zostałby tu opublikowany").assertIsDisplayed()
+        rule.captureWindows("composer-visibility-menu-pl")
+        val items = rule.onAllNodes(hasClickAction() and hasAnyAncestor(isPopup()))
+        assertEquals(2, items.fetchSemanticsNodes().size)
+        for (i in 0 until 2) items[i].assertTarget48()
+        rule.assertTextsWhole()
+    }
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun goldenAuthorDialogPolish() {
+        rule.windowShot("composer-author-dialog-pl", hasTestTag("author-name")) {
+            Screen(base.copy(autoTitle = FOG_TITLE, author = AuthorAsk(1, saving = false, failed = false)), field(FOG))
+        }
+        rule.assertNamedDialog("Autor")
+        rule.assertDialogTitleWhole("Autor")
+        assertEquals(320f, rule.assertSharedDialog(colors!!.surfaceContainerLowest), 0.5f)
+        rule.onNode(hasText("Każdy wpis jest zapisywany z nazwą autora. Ustaw ją raz.") and hasAnyAncestor(isDialog())).assertIsDisplayed()
+        rule.assertInsidePanel("Anuluj")
+        rule.assertInsidePanel("Zapisz")
+        rule.assertTextsWhole()
+    }
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun goldenTitleTooLongPolish() {
+        rule.shot("composer-title-too-long-pl") {
+            Screen(
+                base.copy(
+                    fieldsOpen = true, errors = mapOf(ComposerField.Title to FieldError.TitleTooLong(60, LONG_TITLE.length)),
+                    autoTitle = "The tyre gave up outside a village with one shop and no garage",
+                    autoDescription = "The tyre gave up outside a village with one shop and no garage.",
+                ),
+                field("The tyre gave up outside a village with one shop and no garage."),
+                title = field(LONG_TITLE),
+            )
+        }
+        rule.onNodeWithText("Twoja strona pozwala na 60 znaków.", useUnmergedTree = true).assertIsDisplayed()
+        assertEquals("Tytuł: Twoja strona pozwala na 60 znaków.", rule.target("Wyślij").fetchSemanticsNode().config[SemanticsProperties.StateDescription])
+        rule.assertTextsWhole()
+    }
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun goldenSendFailedPolish() {
+        rule.shot("composer-send-failed-pl") {
+            Screen(base.copy(autoTitle = FOG_TITLE, canSend = true, message = ComposerMessage.SendFailed), field(FOG))
+        }
+        rule.onNodeWithText("Nie udało się zapisać wpisu. Spróbuj ponownie.").assertIsDisplayed()
+        rule.assertTextsWhole()
+    }
+
+    /** [traversalOrderMatchesE2] in Polish: the same order of the same controls, by their Polish names. */
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun traversalOrderMatchesE2Polish() {
+        setScreen(writing, field(WRITING))
+        val expected = listOf(
+            rule.target("Zamknij"), rule.target("Folder: post"), rule.target("Język: PL"), rule.target("Widoczność: Publiczny"),
+            node("composer-title-line"), node("composer-text"), rule.target("#prom"), rule.target("#przystan"),
+            rule.target("#prowiant"), rule.target("Wyślij"),
+        ).map { it.fetchSemanticsNode() }
+        assertEquals("Tytuł i opis", expected[4].config[SemanticsActions.OnClick].label)
+        val all = rule.onAllNodes(SemanticsMatcher("any") { true }, useUnmergedTree = true).fetchSemanticsNodes()
+        for (n in all) assertFalse("node ${n.id} sets a traversal index", SemanticsProperties.TraversalIndex in n.config)
+        for (group in all.filter { it.config.getOrNull(SemanticsProperties.IsTraversalGroup) == true }) {
+            val inside = expected.indices.filter { i -> generateSequence(expected[i]) { it.parent }.any { it.id == group.id } }
+            if (inside.isNotEmpty()) assertEquals("group ${group.id} holds a run of the order", (inside.first()..inside.last()).toList(), inside)
+        }
+        expected.zipWithNext().forEach { (a, b) ->
+            val sameRow = b.boundsInRoot.top < a.boundsInRoot.bottom && a.boundsInRoot.top < b.boundsInRoot.bottom
+            assertTrue(
+                "${a.boundsInRoot} then ${b.boundsInRoot}",
+                if (sameRow) b.boundsInRoot.left >= a.boundsInRoot.right - 0.5f else b.boundsInRoot.top >= a.boundsInRoot.bottom - 0.5f,
+            )
+        }
     }
 
     // ---- Semantics (R8) ----

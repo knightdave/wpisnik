@@ -22,6 +22,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -36,6 +38,9 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import pl.rycerz.wpisnik.R
+import pl.rycerz.wpisnik.ui.assertTarget48
+import pl.rycerz.wpisnik.ui.assertTextsWhole
 import pl.rycerz.wpisnik.ui.shot
 import pl.rycerz.wpisnik.ui.theme.PostType
 import pl.rycerz.wpisnik.ui.windowShot
@@ -69,21 +74,57 @@ class PartsScreenshotTest {
     /** A menu over the card on Home in the dark palette: same colour as the card, its edge drawn by the border. */
     @Test fun menuDark() = rule.windowShot("parts-menu-dark", hasText(DISCARD), dark = true) { MenuOverCard() }
 
+    // ---- The same pieces in Polish (the labels are the app's strings) and at twice the font size ----
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun chipsLightPolish() {
+        rule.shot("parts-chips-light-pl", atMillis = SPINNER_AT) { Chips() }
+        for (label in listOf("Szkic", "Niedokończony", "Nie pobrano", "Czeka na połączenie", "Wysyłanie", "Odmowa logowania", REFUSED_PL)) {
+            rule.onNode(hasText(label), useUnmergedTree = true).assertExists()
+        }
+        rule.assertTextsWhole()
+    }
+
+    /** The font scale is set before the activity exists, as the composer's large pictures do it. */
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi", fontScale = 2f)
+    fun chipsLargePolish() {
+        rule.shot("parts-chips-large-pl", atMillis = SPINNER_AT) { Chips() }
+        val label = rule.onNode(hasText(REFUSED_PL), useUnmergedTree = true)
+        val layout = label.textLayout()
+        // Polish says it in one line where English takes two (hasVisualOverflow is no test here: a one-line label that
+        // does not fill its row reports the row's width as the paragraph's); the line ends inside the label's own box.
+        assertEquals(1, layout.lineCount)
+        assertTrue(layout.getLineRight(0) <= label.fetchSemanticsNode().size.width + 0.5f)
+        val text = label.fetchSemanticsNode().boundsInRoot
+        val chip = rule.onNodeWithTag(REFUSED_TAG).fetchSemanticsNode().boundsInRoot
+        assertTrue("$text inside $chip", text.left >= chip.left && text.right <= chip.right && text.top >= chip.top && text.bottom <= chip.bottom)
+        rule.assertTextsWhole()
+    }
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun menuDarkPolish() {
+        rule.windowShot("parts-menu-dark-pl", hasText("Odrzuć"), dark = true) { MenuOverCard() }
+        rule.onNode(hasText("Edytuj") and hasClickAction()).assertTarget48()
+        rule.onNode(hasText("Odrzuć") and hasClickAction()).assertTarget48()
+        rule.assertTextsWhole()
+    }
+
     /** The card on Home (D.4) holding every kind of state chip, one kind per line. */
     @OptIn(ExperimentalLayoutApi::class)
     @Composable
     private fun Chips() {
+        val refused = stringResource(R.string.home_server_refused)
         val rows: List<List<Triple<ChipKind, String, ImageVector?>>> = listOf(
             listOf(
-                Triple(ChipKind.Outline, "Draft", WpisnikIcons.Draft),
-                Triple(ChipKind.Outline, "Unfinished", WpisnikIcons.Pen),
-                Triple(ChipKind.Outline, "Not downloaded", WpisnikIcons.CloudOff),
+                Triple(ChipKind.Outline, stringResource(R.string.home_draft), WpisnikIcons.Draft),
+                Triple(ChipKind.Outline, stringResource(R.string.home_unfinished), WpisnikIcons.Pen),
+                Triple(ChipKind.Outline, stringResource(R.string.home_not_downloaded), WpisnikIcons.CloudOff),
             ),
-            listOf(Triple(ChipKind.Waiting, "Waiting for connection", WpisnikIcons.CloudOff)),
-            listOf(Triple(ChipKind.Sending, "Sending", null)),
+            listOf(Triple(ChipKind.Waiting, stringResource(R.string.home_waiting), WpisnikIcons.CloudOff)),
+            listOf(Triple(ChipKind.Sending, stringResource(R.string.home_sending), null)),
             listOf(
-                Triple(ChipKind.Failed, "Sign-in refused", WpisnikIcons.Problem),
-                Triple(ChipKind.Failed, REFUSED, WpisnikIcons.Problem),
+                Triple(ChipKind.Failed, stringResource(R.string.home_sign_in_refused), WpisnikIcons.Problem),
+                Triple(ChipKind.Failed, refused, WpisnikIcons.Problem),
             ),
         )
         Page {
@@ -94,7 +135,7 @@ class PartsScreenshotTest {
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         for ((kind, label, icon) in row) {
-                            StateChip(kind, label, icon, if (label == REFUSED) Modifier.testTag(REFUSED_TAG) else Modifier)
+                            StateChip(kind, label, icon, if (label == refused) Modifier.testTag(REFUSED_TAG) else Modifier)
                         }
                     }
                 }
@@ -133,16 +174,16 @@ class PartsScreenshotTest {
                         Text("Notes from the ferry deck", Modifier.weight(1f).padding(top = 12.dp), style = PostType.title)
                         Box {
                             IconButton(onClick = {}, modifier = Modifier.size(48.dp)) {
-                                Icon(WpisnikIcons.More, contentDescription = "More options", tint = scheme.onSurfaceVariant)
+                                Icon(WpisnikIcons.More, contentDescription = stringResource(R.string.setup_more_options), tint = scheme.onSurfaceVariant)
                             }
                             WpisnikMenu(expanded = true, onDismiss = {}) {
                                 DropdownMenuItem(
-                                    text = { Text("Edit") },
+                                    text = { Text(stringResource(R.string.home_edit)) },
                                     leadingIcon = { Icon(WpisnikIcons.Pen, contentDescription = null) },
                                     onClick = {},
                                 )
                                 DropdownMenuItem(
-                                    text = { Text(DISCARD) },
+                                    text = { Text(stringResource(R.string.home_discard)) },
                                     leadingIcon = { Icon(WpisnikIcons.Close, contentDescription = null) },
                                     onClick = {},
                                 )
@@ -171,6 +212,7 @@ class PartsScreenshotTest {
 
     private companion object {
         const val REFUSED = "The server refused the post"
+        const val REFUSED_PL = "Serwer odrzucił wpis"
         const val REFUSED_TAG = "chip-refused"
         const val DISCARD = "Discard"
 

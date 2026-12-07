@@ -2,9 +2,11 @@ package pl.rycerz.wpisnik.ui
 
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.SemanticsPropertiesAndroid
@@ -19,6 +21,7 @@ import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.junit4.ComposeTestRule
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
@@ -190,4 +193,102 @@ internal fun ComposeTestRule.actionsInLayoutOrder(first: String, second: String)
     }
     assertTrue("$first and $second are in one dialog", a.any { it.config.contains(SemanticsProperties.IsDialog) && it.id in shared })
     return a.first().boundsInRoot to b.first().boundsInRoot
+}
+
+/**
+ * One text node of the screen as it is laid out and drawn: its text, the part of it that is shown and the box it was laid
+ * out in (both in its window's root), its window, its node and its layout.
+ */
+internal class TextFact(
+    val text: String,
+    val shown: Rect,
+    val laidOut: Rect,
+    val window: Int,
+    val node: SemanticsNode,
+    val layout: TextLayoutResult,
+)
+
+/** Every text node of every window (the screen, a dialog, a menu), unmerged, in tree order. */
+internal fun ComposeTestRule.textFacts(): List<TextFact> {
+    val texts = onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult), useUnmergedTree = true)
+    return texts.fetchSemanticsNodes().indices.map { i ->
+        val interaction = texts[i]
+        val layout = interaction.textLayout()
+        val node = interaction.fetchSemanticsNode()
+        TextFact(
+            text = layout.layoutInput.text.text,
+            shown = node.boundsInRoot,
+            laidOut = Rect(node.positionInRoot, Size(node.size.width.toFloat(), node.size.height.toFloat())),
+            window = generateSequence(node) { it.parent }.last().id,
+            node = node,
+            layout = layout,
+        )
+    }
+}
+
+/**
+ * Every text of every window is whole: laid out to its last character with no line ellipsized, nothing cut by its height,
+ * no line past its box, not clipped across, inside its parent, and no two texts of one window overlap. A text clipped only
+ * from above or below inside a scrolling container stands at the fold of that container; that is not a fault.
+ * [clamped] names the owner's words that the screen shows as a preview of a set number of lines ending in an ellipsis
+ * (the composer's title line and automatic values): those may end early, at their own line limit, and nowhere else.
+ */
+internal fun ComposeTestRule.assertTextsWhole(clamped: Set<String> = emptySet()) {
+    val facts = textFacts()
+    val problems = mutableListOf<String>()
+    fun scrolls(node: SemanticsNode) = SemanticsActions.ScrollBy in node.config
+    for (fact in facts) {
+        val node = fact.node
+        val layout = fact.layout
+        val what = "\"${fact.text}\""
+        val editable = SemanticsProperties.EditableText in node.config
+        val preview = fact.text in clamped
+        if (preview) {
+            val limit = layout.layoutInput.maxLines
+            if (layout.layoutInput.overflow != TextOverflow.Ellipsis || limit == Int.MAX_VALUE) problems += "$what is not a preview with a line limit"
+            if (layout.lineCount > limit) problems += "$what takes ${layout.lineCount} lines, over its limit of $limit"
+        }
+        for (line in 0 until layout.lineCount) {
+            if (layout.isLineEllipsized(line) && !(preview && line == layout.lineCount - 1)) problems += "$what: line $line is ellipsized"
+            val right = layout.getLineRight(line)
+            if (right > layout.size.width + 0.5f) problems += "$what: line $line ends at $right, past its layout ${layout.size.width}"
+            if (!editable && right > node.size.width + 0.5f) problems += "$what: line $line ends at $right, past its box ${node.size.width}"
+        }
+        if (layout.didOverflowHeight && !preview) problems += "$what is cut by its height"
+        // The layout handed to tests can wrap a text that the screen draws on one line cut at its box's edge: then its
+        // lines stand below the box that was drawn.
+        if (!editable && layout.lineCount > 0 && layout.getLineBottom(layout.lineCount - 1) > node.size.height + 0.5f) {
+            problems += "$what: its ${layout.lineCount} lines run below its box (${node.size.height} px high)"
+        }
+        if (!layout.layoutInput.softWrap && layout.didOverflowWidth) problems += "$what does not wrap and runs past its width"
+        val end = if (layout.lineCount == 0) 0 else layout.getLineEnd(layout.lineCount - 1, visibleEnd = true)
+        if (end != fact.text.length && !preview) problems += "$what is laid out to $end of ${fact.text.length} characters"
+        val inScroll = generateSequence(node.parent) { it.parent }.any(::scrolls)
+        val shown = fact.shown
+        val box = fact.laidOut
+        if (shown.width <= 0f || shown.height <= 0f) {
+            if (!inScroll) problems += "$what is not shown: $shown"
+        } else {
+            if (abs(shown.left - box.left) > 0.5f || abs(shown.right - box.right) > 0.5f) problems += "$what is clipped across: $shown of $box"
+            if (!inScroll && (abs(shown.top - box.top) > 0.5f || abs(shown.bottom - box.bottom) > 0.5f)) problems += "$what is clipped: $shown of $box"
+        }
+        val parent = node.parent
+        if (parent != null) {
+            val room = Rect(parent.positionInRoot, Size(parent.size.width.toFloat(), parent.size.height.toFloat()))
+            val across = box.left >= room.left - 0.5f && box.right <= room.right + 0.5f
+            val down = scrolls(parent) || (box.top >= room.top - 0.5f && box.bottom <= room.bottom + 0.5f)
+            if (!across || !down) problems += "$what $box is outside its parent $room"
+        }
+    }
+    val shownFacts = facts.filter { it.shown.width > 0f && it.shown.height > 0f }
+    for ((i, a) in shownFacts.withIndex()) {
+        for (b in shownFacts.drop(i + 1)) {
+            if (a.window != b.window) continue
+            val related = generateSequence(a.node.parent) { it.parent }.any { it.id == b.node.id } ||
+                generateSequence(b.node.parent) { it.parent }.any { it.id == a.node.id }
+            val overlap = a.shown.intersect(b.shown)
+            if (!related && overlap.width > 0.5f && overlap.height > 0.5f) problems += "\"${a.text}\" ${a.shown} overlaps \"${b.text}\" ${b.shown}"
+        }
+    }
+    assertTrue(problems.joinToString("\n"), problems.isEmpty())
 }
