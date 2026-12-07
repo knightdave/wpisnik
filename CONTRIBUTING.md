@@ -13,9 +13,10 @@ CI splits the core tests into the publisher read suite and its complement. The
 `app-outbox` shard runs the app's outbox tests. The `app-screens` shard runs
 the app's screen tests and verifies their screenshots. Keep every app test that
 captures a screenshot in `pl.rycerz.wpisnik.ui` or a subpackage, so hosted CI
-verifies its baseline. The `android` shard runs
-the remaining Gradle tasks, APK checks and release guard self-tests. The four device self-test shards each get a fresh loopback-only
-Docker container. Locally the default runs all 26 groups in a private network
+verifies its baseline. The `app-apk` shard assembles the APKs and runs the
+checks that read them. The `android` shard runs
+the remaining Gradle tasks and script self-tests. The four device self-test shards each get a fresh loopback-only
+Docker container. Locally the default runs all groups in a private network
 namespace; set `WPISNIK_TEST_NETWORK=docker` to use the container instead.
 
 ## Check staged changes for secrets
