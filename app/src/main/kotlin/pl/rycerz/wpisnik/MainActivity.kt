@@ -32,4 +32,10 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    // Cold start, recreation and every return to the foreground; the check runs on the process scope.
+    override fun onStart() {
+        super.onStart()
+        (application as WpisnikApp).checkOutbox()
+    }
 }

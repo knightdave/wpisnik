@@ -1,0 +1,320 @@
+package pl.rycerz.wpisnik.outbox
+
+import android.annotation.SuppressLint
+import androidx.lifecycle.LiveData
+import androidx.lifecycle.MutableLiveData
+import androidx.test.core.app.ApplicationProvider
+import androidx.work.BackoffPolicy
+import androidx.work.Configuration
+import androidx.work.ExistingWorkPolicy
+import androidx.work.ListenableWorker
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequest
+import androidx.work.Operation
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import androidx.work.impl.model.WorkSpec
+import androidx.work.testing.SynchronousExecutor
+import androidx.work.testing.TestListenableWorkerBuilder
+import androidx.work.testing.WorkManagerTestInitHelper
+import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import pl.rycerz.wpisnik.AppContainer
+import pl.rycerz.wpisnik.RecordingScheduler
+import pl.rycerz.wpisnik.TestWpisnikApp
+import pl.rycerz.wpisnik.core.git.Identity
+import pl.rycerz.wpisnik.core.post.PostDraft
+import pl.rycerz.wpisnik.core.post.PostFile
+import pl.rycerz.wpisnik.data.PostCache
+import pl.rycerz.wpisnik.data.Site
+import pl.rycerz.wpisnik.data.SiteStore
+import pl.rycerz.wpisnik.outbox.OutboxState.NeedsAttention
+import pl.rycerz.wpisnik.outbox.OutboxState.Unfinished
+import pl.rycerz.wpisnik.workedExample
+import java.io.File
+import java.time.Duration
+import java.time.OffsetDateTime
+import java.util.Collections
+import java.util.concurrent.CancellationException
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.Executor
+import java.util.concurrent.Future
+import java.util.concurrent.atomic.AtomicReference
+import javax.crypto.KeyGenerator
+import kotlin.concurrent.thread
+
+/** An enqueue answer the test completes, fails or leaves pending. */
+private class TestOperation : Operation {
+    val done = CompletableFuture<Operation.State.SUCCESS>()
+
+    override fun getState(): LiveData<Operation.State> = MutableLiveData(Operation.IN_PROGRESS)
+
+    override fun getResult(): ListenableFuture<Operation.State.SUCCESS> =
+        object : ListenableFuture<Operation.State.SUCCESS>, Future<Operation.State.SUCCESS> by done {
+            override fun addListener(listener: Runnable, executor: Executor) {
+                done.whenComplete { _, _ -> executor.execute(listener) }
+            }
+        }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [37], application = TestWpisnikApp::class)
+class OutboxWorkTest {
+    private val app = ApplicationProvider.getApplicationContext<TestWpisnikApp>()
+    private val time = OffsetDateTime.parse("2026-12-02T14:05:12+01:00")
+    private val address = "git@git.example.org:ola/blog.git"
+    private val draft = PostDraft("Rain over the old bridge. The square was empty.\n\n#Bridge\n", "src/content/post", language = "en")
+    private val second = 1_000_000_000L
+    private var now = 7L * 24 * 3600 * second // the test outbox's elapsed clock
+
+    // A store set of the test's own for the actions; the worker's runOutbox is stubbed and never reads it.
+    private val outbox by lazy { Outbox(File(app.filesDir, "actions/outbox")) { now } }
+    private val sites by lazy {
+        SiteStore(File(app.filesDir, "actions/site")).also {
+            assertTrue(it.create(Site(address, null, workedExample, Identity("Ola Nowak", "ola@example.org"), resolvedBranch = "main")))
+        }
+    }
+    private val cache by lazy { PostCache(File(app.filesDir, "actions/post-cache.json")) }
+
+    @Before fun startWorkManager() {
+        val configuration = Configuration.Builder().setExecutor(SynchronousExecutor()).setTaskExecutor(SynchronousExecutor()).build()
+        WorkManagerTestInitHelper.initializeTestWorkManager(app, configuration)
+    }
+
+    @After fun closeWorkManager() {
+        WorkManagerTestInitHelper.closeWorkDatabase()
+    }
+
+    private fun work(): List<WorkInfo> = WorkManager.getInstance(app).getWorkInfosForUniqueWork(OUTBOX_WORK).get()
+
+    // The spec a request carries into WorkManager; WorkInfo does not show the backoff.
+    @SuppressLint("RestrictedApi")
+    private fun OneTimeWorkRequest.spec(): WorkSpec = workSpec
+
+    private fun outcome(run: (AppContainer) -> SendRun): ListenableWorker.Result {
+        app.runOutbox = run
+        val worker = TestListenableWorkerBuilder<OutboxWorker>(app).build()
+        return runBlocking { worker.doWork() }
+    }
+
+    private fun actions(scheduler: OutboxScheduler) = OutboxActions(outbox, sites, { cache }, scheduler) { time }
+
+    private fun state(id: String) = outbox.items.value.single { it.id == id }.state
+
+    /** A queued item past its grace period that a run left with [reason]. */
+    private fun held(reason: (String) -> Attention): String {
+        val id = outbox.saveDraft(null, draft)!!
+        val queued = outbox.queue(id, draft, PostFile.prepare(workedExample, draft, time), time, Destination(address, "main"),
+            emptyList())
+        now += 5 * second
+        val run = outbox.beginRun()!!
+        try {
+            assertTrue(outbox.claim(run, 10, Long.MAX_VALUE).any { it.id == id })
+            val attention = reason((queued as QueueResult.Queued).path)
+            assertTrue(outbox.attention(run, id, attention, clearMark = attention !is Attention.Uncertain))
+        } finally {
+            outbox.endRun(run)
+        }
+        return id
+    }
+
+    /** Drives every unfinished outbox work to its end with the test driver, as a connected device would. */
+    private fun finishAll() {
+        val driver = WorkManagerTestInitHelper.getTestDriver(app)!!
+        val deadline = System.nanoTime() + 30 * second
+        while (true) {
+            val open = work().filter { !it.state.isFinished }
+            if (open.isEmpty()) return
+            check(System.nanoTime() - deadline < 0) { "The outbox work did not finish: $open" }
+            for (run in open.filter { it.state == WorkInfo.State.ENQUEUED }) {
+                driver.setInitialDelayMet(run.id)
+                driver.setAllConstraintsMet(run.id)
+            }
+            Thread.sleep(10)
+        }
+    }
+
+    /** The real scheduler, which lets the whole chain finish right after its first confirmation. */
+    private inner class FinishingFirst : OutboxScheduler {
+        private val real = WorkOutboxScheduler(app)
+        private var calls = 0
+
+        override fun afterSend(delay: Duration): Boolean = real.afterSend(delay).also { if (++calls == 1) finishAll() }
+
+        override fun onAppOpened() = real.onAppOpened()
+    }
+
+    @Test fun afterSendConfirmsOneConnectedRunWithItsDelay() {
+        val requests = mutableListOf<OneTimeWorkRequest>()
+        val scheduler = WorkOutboxScheduler { name, policy, request ->
+            requests += request
+            WorkManager.getInstance(app).enqueueUniqueWork(name, policy, request)
+        }
+        assertTrue(scheduler.afterSend(Duration.ofSeconds(5)))
+        val run = work().single()
+        assertEquals(NetworkType.CONNECTED, run.constraints.requiredNetworkType)
+        assertEquals(5000L, run.initialDelayMillis)
+        assertEquals(WorkInfo.State.ENQUEUED, run.state)
+        assertEquals(OutboxWorker::class.java.name, run.workerClassName)
+        assertEquals(run.id, requests.single().id)
+        assertEquals(BackoffPolicy.EXPONENTIAL, requests.single().spec().backoffPolicy)
+        assertEquals(60_000L, requests.single().spec().backoffDelayDuration)
+    }
+
+    @Test fun appOpenedKeepsAnExistingRun() {
+        val scheduler = WorkOutboxScheduler(app)
+        scheduler.onAppOpened()
+        val first = work().single()
+        assertEquals(0L, first.initialDelayMillis)
+        assertEquals(NetworkType.CONNECTED, first.constraints.requiredNetworkType)
+        assertEquals(WorkInfo.State.ENQUEUED, first.state)
+        scheduler.onAppOpened()
+        assertEquals(listOf(first.id), work().map { it.id })
+
+        // A Send appends to that chain, and opening the app again keeps it.
+        assertTrue(scheduler.afterSend(Duration.ofSeconds(5)))
+        val chain = work()
+        assertEquals(2, chain.size)
+        assertEquals(WorkInfo.State.ENQUEUED, chain.single { it.id == first.id }.state)
+        assertEquals(WorkInfo.State.BLOCKED, chain.single { it.id != first.id }.state)
+        scheduler.onAppOpened()
+        assertEquals(chain.map { it.id }.toSet(), work().map { it.id }.toSet())
+    }
+
+    @Test fun retryWaitsBehindAnExistingRun() {
+        val scheduler = WorkOutboxScheduler(app)
+        assertTrue(scheduler.afterSend(Duration.ofSeconds(5)))
+        val first = work().single().id
+        assertTrue(scheduler.afterSend(Duration.ZERO))
+        val runs = work()
+        assertEquals(2, runs.size)
+        assertEquals(WorkInfo.State.ENQUEUED, runs.single { it.id == first }.state)
+        val second = runs.single { it.id != first }
+        assertEquals(WorkInfo.State.BLOCKED, second.state)
+        assertEquals(0L, second.initialDelayMillis)
+        assertEquals(NetworkType.CONNECTED, second.constraints.requiredNetworkType)
+    }
+
+    @Test fun afterACancelledRunSendStartsAFreshOne() {
+        val scheduler = WorkOutboxScheduler(app)
+        assertTrue(scheduler.afterSend(Duration.ofSeconds(5)))
+        val cancelled = work().single().id
+        WorkManager.getInstance(app).cancelUniqueWork(OUTBOX_WORK).result.get()
+        assertEquals(WorkInfo.State.CANCELLED, work().single().state)
+        assertTrue(scheduler.afterSend(Duration.ZERO))
+        val fresh = work().single()
+        assertNotEquals(cancelled, fresh.id)
+        assertEquals(WorkInfo.State.ENQUEUED, fresh.state)
+    }
+
+    @Test fun afterSendWaitsForItsOperationAndRefusesOnFailure() {
+        val operations = ArrayDeque<TestOperation>()
+        val asked = Collections.synchronizedList(mutableListOf<String>())
+        val scheduler = WorkOutboxScheduler { name, policy, _ ->
+            asked += "$name $policy"
+            synchronized(operations) { operations.removeFirst() }
+        }
+
+        // Pending: the caller blocks until the operation completes, then confirms.
+        val pending = TestOperation()
+        operations += pending
+        val answer = AtomicReference<Boolean>()
+        val caller = thread { answer.set(scheduler.afterSend(Duration.ofSeconds(5))) }
+        val deadline = System.nanoTime() + 30 * second
+        while (caller.state != Thread.State.WAITING && caller.state != Thread.State.TIMED_WAITING) {
+            check(caller.isAlive && System.nanoTime() - deadline < 0) { "afterSend returned without waiting" }
+            Thread.sleep(5)
+        }
+        assertNull(answer.get())
+        pending.done.complete(Operation.SUCCESS)
+        caller.join(30_000)
+        assertEquals(true, answer.get())
+        assertEquals(listOf("$OUTBOX_WORK ${ExistingWorkPolicy.APPEND_OR_REPLACE}"), asked)
+
+        // A failed operation refuses.
+        val failed = TestOperation()
+        failed.done.completeExceptionally(IllegalStateException("the work store is full"))
+        operations += failed
+        assertFalse(scheduler.afterSend(Duration.ZERO))
+
+        // A seam that throws refuses, and opening the app does not throw either.
+        val broken = WorkOutboxScheduler { _, _, _ -> throw IllegalStateException("WorkManager could not start") }
+        assertFalse(broken.afterSend(Duration.ofSeconds(5)))
+        broken.onAppOpened()
+
+        // The actions then write nothing.
+        val confirming = RecordingScheduler()
+        val retried = held { Attention.PushRefused("Posts are closed today") }
+        val id = actions(confirming).saveDraft(null, draft)!!
+        val brokenActions = actions(broken)
+        assertEquals(SendOutcome.NotScheduled, brokenActions.send(id, draft))
+        assertEquals(Unfinished, state(id))
+        assertFalse(brokenActions.retry(retried))
+        assertEquals(NeedsAttention(Attention.PushRefused("Posts are closed today")), state(retried))
+    }
+
+    @Test fun aRunStartsAfterTheRecordIsVisible() {
+        app.runOutbox = { SendRun.Finished }
+        fun assertAWorkIsLeft() = assertTrue(work().toString(), work().any { !it.state.isFinished })
+
+        val id = outbox.saveDraft(null, draft)!!
+        val send = actions(FinishingFirst()).send(id, draft)
+        assertTrue(send.toString(), send is SendOutcome.Queued)
+        assertAWorkIsLeft()
+
+        val refused = held { Attention.PushRefused("Posts are closed today") }
+        assertTrue(actions(FinishingFirst()).retry(refused))
+        assertAWorkIsLeft()
+
+        val uncertain = held { Attention.Uncertain(it) }
+        assertTrue(actions(FinishingFirst()).sendAgain(uncertain))
+        assertAWorkIsLeft()
+    }
+
+    @Test fun workerMapsTheRunOutcome() {
+        assertEquals(ListenableWorker.Result.success(), outcome { SendRun.Finished })
+        assertEquals(ListenableWorker.Result.retry(), outcome { SendRun.Retry })
+        assertEquals(ListenableWorker.Result.retry(), outcome { throw IllegalStateException("the store broke") })
+        assertThrows(CancellationException::class.java) { outcome { throw CancellationException("the run was stopped") } }
+    }
+
+    @Test fun appOpenedSchedulesOnlyWithWaitingItems() {
+        val container = app.container
+        container.onAppOpened()
+        assertEquals(emptyList<String>(), app.scheduler.calls)
+        val id = container.outbox.saveDraft(null, draft)!!
+        container.onAppOpened()
+        assertEquals(emptyList<String>(), app.scheduler.calls)
+        val prepared = PostFile.prepare(workedExample, draft, time)
+        val destination = Destination(address, "main")
+        assertTrue(container.outbox.queue(id, draft, prepared, time, destination, emptyList()) is QueueResult.Queued)
+        container.onAppOpened()
+        assertEquals(listOf("onAppOpened"), app.scheduler.calls)
+    }
+
+    @Test fun containerCreationDoesNotCreateTheScheduler() {
+        val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        var created = 0
+        val container = object : AppContainer(app, { key }) {
+            override fun createOutboxScheduler(): OutboxScheduler {
+                created++
+                return RecordingScheduler()
+            }
+        }
+        assertEquals(0, created)
+        container.onAppOpened()
+        assertEquals(0, created)
+    }
+}
