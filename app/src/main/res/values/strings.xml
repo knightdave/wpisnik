@@ -28,6 +28,43 @@
     <string name="home_refresh_failed">Could not refresh.</string>
     <string name="home_fix">Fix</string>
     <string name="home_retry">Retry</string>
+    <string name="home_on_phone">On this phone</string>
+    <string name="home_unfinished">Unfinished</string>
+    <string name="home_waiting">Waiting for connection</string>
+    <string name="home_sending">Sending</string>
+    <string name="home_edit">Edit</string>
+    <string name="home_discard">Discard</string>
+    <string name="home_send_again">Send again</string>
+    <string name="home_discard_title">Discard this post?</string>
+    <string name="home_discard_text">It exists only on this phone. This cannot be undone.</string>
+    <string name="home_discard_text_phone">This removes the copy on this phone. If the post reached your site, it stays there.</string>
+    <plurals name="home_unreadable">
+        <item quantity="one">%d saved post could not be read</item>
+        <item quantity="other">%d saved posts could not be read</item>
+    </plurals>
+    <string name="home_server_refused">The server refused the post</string>
+    <string name="home_att_key_missing">Key not on the server</string>
+    <string name="home_att_read_only">Key cannot publish</string>
+    <string name="home_att_unknown_server">Server key not known</string>
+    <string name="home_att_key_unreadable">Phone\'s key unreadable</string>
+    <string name="home_att_no_author">Author not set</string>
+    <string name="home_att_redirected">Sent to another address</string>
+    <string name="home_att_not_found">Repository not found</string>
+    <string name="home_att_no_filter">Server sends all files only</string>
+    <string name="home_att_failed">Could not send</string>
+    <string name="home_att_name_taken">Name taken on the site</string>
+    <string name="home_att_uncertain">Not sure it was sent</string>
+    <string name="home_att_other_site">Queued for another site</string>
+    <string name="home_att_draft_rule">Draft setting changed</string>
+    <string name="home_att_no_name">No free file name</string>
+    <string name="home_att_damaged">Saved copy is damaged</string>
+    <string name="home_att_uncertain_help">The connection broke while sending. Look at your site: if the post is there, discard it here. If not, send it again.</string>
+    <string name="home_att_other_site_help">This post was queued for another repository or branch. Open it to send it to this site.</string>
+    <string name="home_att_resend_help">Open the post and send it again.</string>
+    <string name="home_att_no_name_help">Change the title to get another file name.</string>
+    <string name="home_att_attempt_help">This post may already be on the site it was queued for. Look there first, then discard it here.</string>
+
+    <string name="composer_author_help">Every post is saved under a name. Set yours once.</string>
 
 
     <string name="setup_add_site">Add your site</string>

@@ -1,0 +1,150 @@
+package pl.rycerz.wpisnik.ui.home
+
+import androidx.annotation.StringRes
+import pl.rycerz.wpisnik.R
+import pl.rycerz.wpisnik.outbox.Attention
+import pl.rycerz.wpisnik.outbox.OutboxItem
+import pl.rycerz.wpisnik.outbox.OutboxState
+import pl.rycerz.wpisnik.ui.parts.ChipKind
+
+/** A text the screen looks up: a string resource and its format arguments. */
+data class UiText(@StringRes val id: Int, val args: List<String> = emptyList())
+
+/** What a tap on the row does: open the Unfinished draft, Edit the queued item (`OutboxActions.edit`), or nothing. */
+enum class RowTap { OpenDraft, Edit, None }
+
+/** What the three dots offer; None: no button. */
+enum class RowMenu { EditDiscard, DiscardOnly, None }
+
+/** The one action on the state line of a failed item (E.3). */
+enum class RowAction { Fix, Settings, Author, Retry, SendAgain, Edit }
+
+/** One row of the card "On this phone" (D.4), ready to draw: every text is still a resource. */
+data class OnPhoneRow(
+    val id: String, val text: String, val titled: Boolean,
+    val chip: ChipKind, @StringRes val chipLabel: Int, val draft: Boolean, val language: String?,
+    val sentence: UiText?, val server: String?, val action: RowAction?,
+    val tap: RowTap, val menu: RowMenu, val phoneOnlyDiscard: Boolean,   // true: Discard says home_discard_text_phone
+)
+
+/**
+ * The card's rows (E.3), failed ones first, then newest first. A waiting item shows the Sending chip while [online], the
+ * Waiting chip otherwise; while its Undo deadline (compared with [elapsedNow] on the same clock) has not passed, it has no
+ * tap and no menu. An item that may already be on the site (an attempt mark, or Uncertain) is never offered Edit
+ * (Decision 16): its row has Discard only, which then says that only the copy on this phone goes. One cause, one action:
+ * among rows with an equal reason that would say the same, only the first carries sentence, server words and action.
+ * A row loses its action to the [problem] banner only where the banner's own action cures that reason (Decision 17).
+ */
+fun onPhoneRows(items: List<OutboxItem>, online: Boolean, problem: HomeProblem?,
+    hasMismatch: (host: String, port: Int) -> Boolean, elapsedNow: Long): List<OnPhoneRow> {
+    val ordered = items.sortedWith(
+        compareBy<OutboxItem> { it.state !is OutboxState.NeedsAttention }.thenByDescending { it.seq },
+    )
+    val spoken = HashSet<Cause>()
+    return ordered.map { item ->
+        val row = rowOf(item, online, hasMismatch, elapsedNow)
+        val reason = (item.state as? OutboxState.NeedsAttention)?.reason ?: return@map row
+        val first = spoken.add(Cause(reason, row.sentence, row.server, row.action))
+        when {
+            !first -> row.copy(sentence = null, server = null, action = null)
+            bannerCures(problem, reason, row.action) -> row.copy(action = null)
+            else -> row
+        }
+    }
+}
+
+/** Rows with an equal reason and equal words are one cause. */
+private data class Cause(val reason: Attention, val sentence: UiText?, val server: String?, val action: RowAction?)
+
+private fun rowOf(item: OutboxItem, online: Boolean, hasMismatch: (String, Int) -> Boolean, elapsedNow: Long): OnPhoneRow {
+    val draft = item.draft
+    val title = draft.title?.trim().orEmpty()
+    val titled = title.isNotEmpty()
+    val text = (if (titled) title else draft.text.trim().ifEmpty { draft.description?.trim().orEmpty() }).shortened()
+    val attempted = item.queued?.attempted == true
+    val waitingChip = if (online) ChipKind.Sending to R.string.home_sending else ChipKind.Waiting to R.string.home_waiting
+    val base = OnPhoneRow(
+        item.id, text, titled, ChipKind.Outline, R.string.home_unfinished, draft.draft,
+        draft.language?.takeIf { it.isNotBlank() }, sentence = null, server = null, action = null, tap = RowTap.None,
+        menu = RowMenu.None, phoneOnlyDiscard = attempted,
+    )
+    return when (val state = item.state) {
+        OutboxState.Unfinished -> base.copy(tap = RowTap.OpenDraft, menu = RowMenu.EditDiscard)
+        is OutboxState.Waiting -> {
+            val chip = base.copy(chip = waitingChip.first, chipLabel = waitingChip.second)
+            val undoOffered = state.undoUntil?.let { it - elapsedNow > 0 } == true
+            when {
+                undoOffered -> chip
+                attempted -> chip.copy(menu = RowMenu.DiscardOnly, sentence = says(R.string.home_att_attempt_help))
+                else -> chip.copy(tap = RowTap.Edit, menu = RowMenu.EditDiscard)
+            }
+        }
+        OutboxState.Sending -> base.copy(chip = ChipKind.Sending, chipLabel = R.string.home_sending)
+        is OutboxState.NeedsAttention -> {
+            val reason = reasonOf(state.reason, hasMismatch)
+            val locked = attempted || state.reason is Attention.Uncertain
+            val row = base.copy(chip = ChipKind.Failed, chipLabel = reason.label, sentence = reason.sentence,
+                server = reason.server, action = reason.action, phoneOnlyDiscard = locked)
+            when {
+                // Edit would be refused: the post may be on the site it was queued for. Look there, then discard.
+                attempted && reason.action == RowAction.Edit ->
+                    row.copy(sentence = says(R.string.home_att_attempt_help), action = null, menu = RowMenu.DiscardOnly)
+                locked -> row.copy(menu = RowMenu.DiscardOnly)
+                else -> row.copy(tap = RowTap.Edit, menu = RowMenu.EditDiscard)
+            }
+        }
+    }
+}
+
+private class Reason(@StringRes val label: Int, val sentence: UiText?, val action: RowAction, val server: String? = null)
+
+private fun says(@StringRes id: Int) = UiText(id)
+
+/** E.3's table: one branch per reason and no other, so a new reason does not compile until it has its row. */
+private fun reasonOf(attention: Attention, hasMismatch: (String, Int) -> Boolean): Reason = when (attention) {
+    Attention.KeyNotOnServer -> Reason(R.string.home_att_key_missing, says(R.string.setup_key_not_on_server), RowAction.Fix)
+    Attention.SignInRefused -> Reason(R.string.home_sign_in_refused, null, RowAction.Fix)
+    Attention.ReadOnly -> Reason(R.string.home_att_read_only, says(R.string.setup_read_only), RowAction.Fix)
+    // A pin needs the mismatch to show; once it is gone, only a new attempt can tell.
+    is Attention.KeyChanged -> Reason(R.string.home_key_changed, null,
+        if (hasMismatch(attention.host, attention.port)) RowAction.Settings else RowAction.Retry)
+    Attention.ServerNotTrusted -> Reason(R.string.home_att_unknown_server, says(R.string.home_server_not_trusted), RowAction.Fix)
+    Attention.KeyUnreadable -> Reason(R.string.home_att_key_unreadable, says(R.string.setup_key_unreadable), RowAction.Fix)
+    Attention.NoAuthor -> Reason(R.string.home_att_no_author, says(R.string.composer_author_help), RowAction.Author)
+    is Attention.Redirected -> Reason(R.string.home_att_redirected,
+        attention.host?.let { UiText(R.string.home_redirected_host, listOf(it)) } ?: says(R.string.home_redirected), RowAction.Retry)
+    is Attention.PushRefused ->
+        Reason(R.string.home_server_refused, null, RowAction.Retry, server = attention.message.takeIf { it.isNotBlank() })
+    Attention.NotFound -> Reason(R.string.home_att_not_found, says(R.string.setup_not_found), RowAction.Retry)
+    Attention.NoFilter -> Reason(R.string.home_att_no_filter, says(R.string.setup_no_filter), RowAction.Retry)
+    Attention.Failed -> Reason(R.string.home_att_failed, null, RowAction.Retry)
+    is Attention.Stale -> Reason(R.string.home_att_name_taken, null, RowAction.Retry, server = attention.path)
+    is Attention.Uncertain -> Reason(R.string.home_att_uncertain, says(R.string.home_att_uncertain_help), RowAction.SendAgain)
+    Attention.OtherDestination -> Reason(R.string.home_att_other_site, says(R.string.home_att_other_site_help), RowAction.Edit)
+    Attention.DraftRuleChanged -> Reason(R.string.home_att_draft_rule, says(R.string.home_att_resend_help), RowAction.Edit)
+    Attention.NoFreeName -> Reason(R.string.home_att_no_name, says(R.string.home_att_no_name_help), RowAction.Edit)
+    Attention.Damaged -> Reason(R.string.home_att_damaged, says(R.string.home_att_resend_help), RowAction.Edit)
+}
+
+/**
+ * Decision 17: the banner's Fix leads to the sign-in screen, whose adoption retries these four reasons; its Settings pins
+ * the key of its own host and port only, which cures a row that would offer that pin. Its Retry only refreshes Home.
+ */
+private fun bannerCures(problem: HomeProblem?, reason: Attention, action: RowAction?): Boolean = when (problem) {
+    HomeProblem.SignInRefused, HomeProblem.ServerNotTrusted, HomeProblem.KeyUnreadable ->
+        reason == Attention.KeyNotOnServer || reason == Attention.SignInRefused || reason == Attention.ServerNotTrusted ||
+            reason == Attention.KeyUnreadable
+    is HomeProblem.KeyChanged ->
+        reason is Attention.KeyChanged && action == RowAction.Settings && reason.host == problem.offered.host &&
+            reason.port == problem.offered.port
+    is HomeProblem.Redirected, HomeProblem.Failed, null -> false
+}
+
+/** At most 200 UTF-16 units of the text, never cut inside a surrogate pair, plus three dots after a cut (trimmed first). */
+private fun String.shortened(): String {
+    if (length <= MAX_TEXT_UNITS) return this
+    val splitPair = this[MAX_TEXT_UNITS - 1].isHighSurrogate() && this[MAX_TEXT_UNITS].isLowSurrogate()
+    return substring(0, if (splitPair) MAX_TEXT_UNITS - 1 else MAX_TEXT_UNITS).trimEnd() + "..."
+}
+
+private const val MAX_TEXT_UNITS = 200

@@ -75,6 +75,12 @@ class OutboxActions(
     /** Like [retry], for Uncertain only: the item is sent as new. Call off the main thread. */
     fun sendAgain(id: String): Boolean = scheduled { outbox.sendAgain(id) }
 
+    /**
+     * Opens a queued item for editing: it becomes Unfinished under the same id, or nothing changes and the answer says
+     * why (see [Outbox.edit]). No run is asked for: the item has left the queue. Call off the main thread.
+     */
+    fun edit(id: String): EditResult = outbox.edit(id)
+
     /** Deletes an unclaimed item in any state. Call off the main thread. */
     fun discard(id: String): Boolean = outbox.discard(id)
 

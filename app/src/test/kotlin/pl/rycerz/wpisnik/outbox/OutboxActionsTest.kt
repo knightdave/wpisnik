@@ -6,6 +6,7 @@ import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeFalse
 import org.junit.Rule
@@ -95,8 +96,8 @@ class OutboxActionsTest {
         assertEquals("queued", onDisk(id))
         val item = actions.items.value.single()
         assertEquals(Waiting(now + 5 * second), item.state)
-        assertEquals(Queued("Rain over the old bridge", p, time, "post: Rain over the old bridge", Destination(address, "main")),
-            item.queued)
+        assertEquals(Queued("Rain over the old bridge", p, time, "post: Rain over the old bridge", Destination(address, "main"),
+            attempted = false), item.queued)
         assertTrue(File(dir, "$id/$goldenBlob").isFile)
 
         // A requested branch wins over the resolved one.
@@ -261,5 +262,38 @@ class OutboxActionsTest {
         assertEquals(listOf(Waiting(null), Waiting(null), attention[2]), ids.map { state(it) })
         assertEquals(List(4) { "afterSend PT0S" }, scheduler.calls)
         assertTrue(attention[2] is NeedsAttention)
+    }
+
+    @Test fun editOpensTheQueuedDraftWithoutScheduling() {
+        assertTrue(sites.create(site()))
+        val drafts = List(3) { draft.copy(title = "Ferry $it") }
+        val ids = drafts.map { actions.saveDraft(null, it)!! }
+        ids.zip(drafts).forEach { (id, queued) -> assertTrue(actions.send(id, queued) is SendOutcome.Queued) }
+        val (waiting, claimed, attempted) = ids
+        now += 5 * second
+        val run = outbox.beginRun()!!
+        try {
+            val claims = outbox.claim(run, 10, Long.MAX_VALUE).associateBy { it.id }
+            val mark = claims.getValue(attempted)
+            assertNotNull(outbox.markAttempt(run, attempted, Attempt("7".repeat(40), mark.path, mark.blob)))
+            assertTrue(outbox.attention(run, attempted, Attention.Failed, clearMark = false))
+            outbox.release(run, waiting)
+            scheduler.calls.clear()
+            val before = tree()
+
+            assertEquals(EditResult.Claimed, actions.edit(claimed))
+            assertEquals(EditResult.Attempted, actions.edit(attempted))
+            assertEquals(EditResult.Gone, actions.edit("00000000000000ff"))
+            assertEquals(before, tree())
+            assertEquals(EditResult.Opened(drafts[0]), actions.edit(waiting))
+        } finally {
+            outbox.endRun(run)
+        }
+        // Edit takes the item out of the queue: no run is asked for.
+        assertEquals(emptyList<String>(), scheduler.calls)
+        assertEquals("unfinished", onDisk(waiting))
+        assertEquals(Unfinished, state(waiting))
+        assertFalse(File(dir, waiting).exists())
+        assertEquals(listOf("queued", "queued"), listOf(claimed, attempted).map(::onDisk))
     }
 }
