@@ -8,6 +8,7 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -23,6 +24,7 @@ import pl.rycerz.wpisnik.core.git.HostKeyOffer
 import pl.rycerz.wpisnik.core.git.Identity
 import pl.rycerz.wpisnik.data.HostKeyStore
 import pl.rycerz.wpisnik.ui.assertTarget48
+import pl.rycerz.wpisnik.ui.captureWindows
 import pl.rycerz.wpisnik.ui.shot
 import pl.rycerz.wpisnik.ui.target
 import pl.rycerz.wpisnik.ui.theme.WpisnikTheme
@@ -68,6 +70,18 @@ class SettingsScreenTest {
 
     @Test fun goldenKeyChangedDialog() = rule.windowShot("settings-key-changed-dialog", hasText("Trust new key")) {
         screen(s.copy(keyChanged = changed, keyChallenge = challenge), keyDialogOpen = true)()
+    }
+
+    /** The stock choice dialog stands on the dialog ground, like WpisnikDialog (D.15). */
+    @Test fun goldenLanguageDialog() {
+        rule.setContent { WpisnikTheme(dark = false, dynamicColor = false) { screen(s)() } }
+        rule.target("Language").performClick()
+        rule.onNodeWithText("English").assertIsDisplayed()
+        rule.captureWindows("settings-language-dialog")
+    }
+
+    @Test fun goldenAuthorDialog() = rule.windowShot("settings-author-dialog", hasTestTag("author-name")) {
+        screen(s.copy(authorEdit = AuthorEdit(1, s.author)))()
     }
 
     @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")

@@ -1,0 +1,68 @@
+package pl.rycerz.wpisnik.ui.parts
+
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.unit.dp
+
+/**
+ * The icons of the look (C.5): a 24 unit viewport, outline, stroke 1.8, round caps and joins, paths as drawn in the
+ * mockups. The two parts of the mark are filled shapes on a 54 unit viewport (D.7).
+ */
+object WpisnikIcons {
+    val Send: ImageVector = outline("Send", "M21 3L10.5 13.5M21 3l-6.5 18-4-7.5L3 9.5z")
+    val Folder: ImageVector = outline("Folder", "M3 7.5a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z")
+    val ChevronDown: ImageVector = outline("Chevron down", "M6 9l6 6 6-6")
+
+    /** The chevron down turned half a turn, as the mockups draw it. */
+    val ChevronUp: ImageVector = outline("Chevron up", "M18 15l-6-6-6 6")
+    val Check: ImageVector = outline("Check", "M5 12.5l4.5 4.5L19 7")
+
+    /** Three dots: the mockups' circles of radius 0.9 written as arcs. */
+    val More: ImageVector = outline(
+        "More",
+        "M12.9 5.5a.9 .9 0 1 0-1.8 0 .9 .9 0 1 0 1.8 0M12.9 12a.9 .9 0 1 0-1.8 0 .9 .9 0 1 0 1.8 0" +
+            "M12.9 18.5a.9 .9 0 1 0-1.8 0 .9 .9 0 1 0 1.8 0",
+    )
+    val Pen: ImageVector = outline("Pen", "M4 20h4L19.5 8.5l-4-4L4 16zM13.5 6.5l4 4")
+    val Close: ImageVector = outline("Close", "M6 6l12 12M18 6L6 18")
+
+    /** The crossed eye. */
+    val Draft: ImageVector = outline(
+        "Draft",
+        "M3 3l18 18M10.6 10.6a2 2 0 0 0 2.8 2.8M9.8 5.8a9.3 9.3 0 0 1 2.2-.3c6 0 9.5 6.5 9.5 6.5a17 17 0 0 1-2.7 3.3" +
+            "M6 7.4A17 17 0 0 0 2.500 12s3.500 6.500 9.500 6.500c1.600 0 3-.5 4.300-1.200",
+    )
+    val CloudOff: ImageVector = outline("Cloud off", "M3 3l18 18M6 17a4 4 0 0 1-1-8m3-2a6 6 0 0 1 11 4 3 3 0 0 1 1 6M6 17h10")
+
+    /** The circle with an exclamation mark: the mockups' circle of radius 9 written as arcs. */
+    val Problem: ImageVector = outline("Problem", "M21 12a9 9 0 1 0-18 0 9 9 0 1 0 18 0M12 7.5v5.5M12 16.3v.2")
+
+    /** The sun of the mark. */
+    val MarkSun: ImageVector = filled("Mark sun", "M10,15A17,17 0 0 1 44,15Z")
+
+    /** The three lines of text of the mark. */
+    val MarkLines: ImageVector = filled(
+        "Mark lines",
+        "M7,23h40a3,3 0 0 1 0,6h-40a3,3 0 0 1 0,-6z",
+        "M7,34h40a3,3 0 0 1 0,6h-40a3,3 0 0 1 0,-6z",
+        "M7,45h20a3,3 0 0 1 0,6h-20a3,3 0 0 1 0,-6z",
+    )
+}
+
+private fun outline(name: String, path: String): ImageVector =
+    ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f).addPath(
+        pathData = PathParser().parsePathString(path).toNodes(),
+        stroke = SolidColor(Color.Black),
+        strokeLineWidth = 1.8f,
+        strokeLineCap = StrokeCap.Round,
+        strokeLineJoin = StrokeJoin.Round,
+    ).build()
+
+private fun filled(name: String, vararg paths: String): ImageVector =
+    ImageVector.Builder(name, 54.dp, 54.dp, 54f, 54f).apply {
+        for (path in paths) addPath(pathData = PathParser().parsePathString(path).toNodes(), fill = SolidColor(Color.Black))
+    }.build()

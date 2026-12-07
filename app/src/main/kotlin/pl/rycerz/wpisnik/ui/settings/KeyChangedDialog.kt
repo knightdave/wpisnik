@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import pl.rycerz.wpisnik.ui.setup.WpisnikDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -22,6 +21,7 @@ import androidx.compose.ui.unit.dp
 import pl.rycerz.wpisnik.R
 import pl.rycerz.wpisnik.core.git.HostKeyOffer
 import pl.rycerz.wpisnik.data.HostKeyStore
+import pl.rycerz.wpisnik.ui.parts.WpisnikDialog
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
