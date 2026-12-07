@@ -22,13 +22,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.performSemanticsAction
-import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -51,13 +47,13 @@ import pl.rycerz.wpisnik.ui.windowShot
 class PartsScreenshotTest {
     @get:Rule val rule = createComposeRule()
 
-    @Test fun chipsLight() = rule.shot("parts-chips-light") { Chips() }
-    @Test fun chipsDark() = rule.shot("parts-chips-dark", dark = true) { Chips() }
+    @Test fun chipsLight() = rule.shot("parts-chips-light", atMillis = SPINNER_AT) { Chips() }
+    @Test fun chipsDark() = rule.shot("parts-chips-dark", dark = true, atMillis = SPINNER_AT) { Chips() }
 
     /** Twice the font size in the row of the card on Home (D.4): the long reason takes a second line inside its chip. */
     @Test fun chipsLarge() {
         RuntimeEnvironment.setFontScale(2f)
-        rule.shot("parts-chips-large") { Chips() }
+        rule.shot("parts-chips-large", atMillis = SPINNER_AT) { Chips() }
         val label = rule.onNode(hasText(REFUSED), useUnmergedTree = true)
         val layout = label.textLayout()
         assertEquals(2, layout.lineCount)
@@ -173,15 +169,12 @@ class PartsScreenshotTest {
         }
     }
 
-    private fun SemanticsNodeInteraction.textLayout(): TextLayoutResult {
-        val layouts = mutableListOf<TextLayoutResult>()
-        performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
-        return layouts.single()
-    }
-
     private companion object {
         const val REFUSED = "The server refused the post"
         const val REFUSED_TAG = "chip-refused"
         const val DISCARD = "Discard"
+
+        /** The spinner's keyframe peak: the Sending chip shows its ring nearly closed, not the first frame's speck. */
+        const val SPINNER_AT = 3000L
     }
 }

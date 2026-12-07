@@ -9,18 +9,30 @@ import androidx.compose.ui.unit.dp
 /**
  * An optional icon, a message and an action in one row while the message keeps at least half the row and its longest
  * word whole. Otherwise (large text on a narrow screen) the action moves under the message, at the end.
- * A gap is charged only for an icon that is there.
+ * A gap is charged only for an icon that is there. With no bounded width the line stays inline at its content width.
  */
 @Composable
 fun ActionLine(icon: (@Composable () -> Unit)?, message: @Composable () -> Unit, action: @Composable () -> Unit) {
     val lineHeight = MaterialTheme.typography.bodyMedium.lineHeight
     Layout(contents = listOf(icon ?: {}, message, action)) { (iconPart, messagePart, actionPart), constraints ->
-        val width = constraints.maxWidth
         val gap = 8.dp.roundToPx()
         val loose = constraints.copy(minWidth = 0, minHeight = 0)
         val iconPlaceable = iconPart.firstOrNull()?.measure(loose)
         // The icon's width and the gap after it, or nothing for an empty slot.
         val lead = iconPlaceable?.let { it.width + gap } ?: 0
+        if (!constraints.hasBoundedWidth) {
+            // No width to share (a horizontally scrolling parent): one line at the content's own width.
+            val actionPlaceable = actionPart.single().measure(loose)
+            val text = messagePart.single().measure(loose)
+            val width = maxOf(lead + text.width + gap + actionPlaceable.width, constraints.minWidth)
+            val height = maxOf(iconPlaceable?.height ?: 0, text.height, actionPlaceable.height)
+            return@Layout layout(width, height) {
+                iconPlaceable?.placeRelative(0, Alignment.CenterVertically.align(iconPlaceable.height, height))
+                text.placeRelative(lead, Alignment.CenterVertically.align(text.height, height))
+                actionPlaceable.placeRelative(width - actionPlaceable.width, Alignment.CenterVertically.align(actionPlaceable.height, height))
+            }
+        }
+        val width = constraints.maxWidth
         val actionPlaceable = actionPart.single().measure(loose.copy(maxWidth = (width - lead).coerceAtLeast(0)))
         val messageItem = messagePart.single()
         val inlineWidth = (width - lead - actionPlaceable.width - gap).coerceAtLeast(0)

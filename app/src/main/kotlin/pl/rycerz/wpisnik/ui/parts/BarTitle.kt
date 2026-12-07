@@ -9,8 +9,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 
 /**
- * The title of every top bar (D.1): one line that shrinks step by step before it is cut. The floor is 11 sp, not 12:
- * at font scale 2.0 a site name like blog.example.org needs 211 dp at 12 sp and gets 200 dp beside three bar buttons.
+ * The title of every top bar (D.1): one line that shrinks step by step to 11 sp, the smallest size of the type scale
+ * (labelSmall), before it is cut.
  */
 @Composable
 fun BarTitle(text: String, modifier: Modifier = Modifier) {

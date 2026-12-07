@@ -23,14 +23,14 @@ import androidx.compose.ui.unit.dp
 
 /**
  * The launcher icon drawn from theme roles (D.7): the lines in onPrimary and the sun in tertiaryContainer on a primary
- * disc. Decoration only: it has no accessible name.
+ * disc, both at the disc's full size. Decoration only: it has no accessible name.
  */
 @Composable
 fun Mark(size: Dp, modifier: Modifier = Modifier) {
     val colors = MaterialTheme.colorScheme
     Box(modifier.size(size).background(colors.primary, CircleShape), contentAlignment = Alignment.Center) {
-        Icon(WpisnikIcons.MarkLines, contentDescription = null, modifier = Modifier.size(size * 0.75f), tint = colors.onPrimary)
-        Icon(WpisnikIcons.MarkSun, contentDescription = null, modifier = Modifier.size(size * 0.75f), tint = colors.tertiaryContainer)
+        Icon(WpisnikIcons.MarkLines, contentDescription = null, modifier = Modifier.size(size), tint = colors.onPrimary)
+        Icon(WpisnikIcons.MarkSun, contentDescription = null, modifier = Modifier.size(size), tint = colors.tertiaryContainer)
     }
 }
 

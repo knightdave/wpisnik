@@ -150,8 +150,9 @@ fun AuthorDialog(
     }
 }
 
+/** A text button at the end of a dialog, with a 48 dp touch target. */
 @Composable
-private fun DialogButton(@StringRes label: Int, onClick: () -> Unit, enabled: Boolean = true) {
+internal fun DialogButton(@StringRes label: Int, onClick: () -> Unit, enabled: Boolean = true) {
     TextButton(onClick = onClick, enabled = enabled, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
         Text(stringResource(label))
     }

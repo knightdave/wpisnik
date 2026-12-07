@@ -10,7 +10,8 @@ import androidx.compose.ui.unit.dp
 
 /**
  * The icons of the look (C.5): a 24 unit viewport, outline, stroke 1.8, round caps and joins, paths as drawn in the
- * mockups. The two parts of the mark are filled shapes on a 54 unit viewport (D.7).
+ * mockups. The two parts of the mark are filled shapes on a 72 unit viewport, the middle 72 of the launcher icon's
+ * 108 unit canvas, so the sun is a whole half disc.
  */
 object WpisnikIcons {
     val Send: ImageVector = outline("Send", "M21 3L10.5 13.5M21 3l-6.5 18-4-7.5L3 9.5z")
@@ -42,14 +43,14 @@ object WpisnikIcons {
     val Problem: ImageVector = outline("Problem", "M21 12a9 9 0 1 0-18 0 9 9 0 1 0 18 0M12 7.5v5.5M12 16.3v.2")
 
     /** The sun of the mark. */
-    val MarkSun: ImageVector = filled("Mark sun", "M10,15A17,17 0 0 1 44,15Z")
+    val MarkSun: ImageVector = filled("Mark sun", "M19,24A17,17 0 0 1 53,24Z")
 
     /** The three lines of text of the mark. */
     val MarkLines: ImageVector = filled(
         "Mark lines",
-        "M7,23h40a3,3 0 0 1 0,6h-40a3,3 0 0 1 0,-6z",
-        "M7,34h40a3,3 0 0 1 0,6h-40a3,3 0 0 1 0,-6z",
-        "M7,45h20a3,3 0 0 1 0,6h-20a3,3 0 0 1 0,-6z",
+        "M16,32h40a3,3 0 0 1 0,6h-40a3,3 0 0 1 0,-6z",
+        "M16,43h40a3,3 0 0 1 0,6h-40a3,3 0 0 1 0,-6z",
+        "M16,54h20a3,3 0 0 1 0,6h-20a3,3 0 0 1 0,-6z",
     )
 }
 
@@ -63,6 +64,6 @@ private fun outline(name: String, path: String): ImageVector =
     ).build()
 
 private fun filled(name: String, vararg paths: String): ImageVector =
-    ImageVector.Builder(name, 54.dp, 54.dp, 54f, 54f).apply {
+    ImageVector.Builder(name, 72.dp, 72.dp, 72f, 72f).apply {
         for (path in paths) addPath(pathData = PathParser().parsePathString(path).toNodes(), fill = SolidColor(Color.Black))
     }.build()

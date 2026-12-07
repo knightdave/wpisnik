@@ -1,9 +1,12 @@
 package pl.rycerz.wpisnik.ui.parts
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -16,27 +19,25 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
-import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.assertWidthIsEqualTo
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onChildren
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
-import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.junit.Assert.assertEquals
@@ -127,6 +128,36 @@ class PartsTest {
         }
     }
 
+    /** In a horizontally scrolling parent the line has no width to share: it lays out inline at its content width. */
+    @Test fun actionLineWithAnUnboundedWidth() {
+        set {
+            Column {
+                for (withIcon in listOf(false, true)) {
+                    Row(Modifier.horizontalScroll(rememberScrollState()).testTag("line-$withIcon")) {
+                        ActionLine(
+                            icon = if (withIcon) {
+                                { Box(Modifier.size(20.dp).testTag("icon-$withIcon")) }
+                            } else null,
+                            message = { Text("Sign-in refused", Modifier.testTag("message-$withIcon"), style = MaterialTheme.typography.bodyMedium) },
+                            action = { TextButton(onClick = {}, modifier = Modifier.testTag("action-$withIcon")) { Text("Retry") } },
+                        )
+                    }
+                }
+            }
+        }
+        val gap = with(rule.density) { 8.dp.toPx() }
+        for (withIcon in listOf(false, true)) {
+            val line = bounds("line-$withIcon")
+            val message = bounds("message-$withIcon")
+            val action = bounds("action-$withIcon")
+            val start = if (withIcon) bounds("icon-$withIcon").right + gap else line.left
+            assertEquals("$withIcon: the message starts after an occupied icon slot only", start, message.left, 1f)
+            assertEquals("$withIcon: one gap before the action", gap, action.left - message.right, 1f)
+            assertTrue("$withIcon: the action stays beside the message", action.top < message.bottom)
+            assertTrue("$withIcon: the line is no wider than its content", action.right <= line.right + 1f)
+        }
+    }
+
     @Test fun markHasNoAccessibleName() {
         set {
             Column {
@@ -150,7 +181,49 @@ class PartsTest {
         val slot = with(rule.density) { 7.dp.toPx() + 12.sp.toDp().toPx() + 5.dp.toPx() }
         assertTrue("label at ${label.left - chip.left} px, expected at least $slot", label.left - chip.left >= slot - 1f)
         // The tree a screen reader reads: the chip says its label and nothing about progress.
+        rule.onNodeWithText("Sending").assertIsDisplayed()
         rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo)).assertCountEquals(0)
+    }
+
+    /** The spinner stands in the icons' slot, so every kind's label starts at the same distance from the chip's edge. */
+    @Test fun chipLabelsStartTogether() {
+        set {
+            Column {
+                StateChip(ChipKind.Waiting, "Waiting for connection", WpisnikIcons.CloudOff, Modifier.testTag("waiting"))
+                StateChip(ChipKind.Sending, "Sending", null, Modifier.testTag("sending"))
+            }
+        }
+        val waiting = rule.onNode(hasText("Waiting for connection"), useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val sending = rule.onNode(hasText("Sending"), useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertEquals(waiting.left - bounds("waiting").left, sending.left - bounds("sending").left, 0.5f)
+    }
+
+    /** At twice the font size the icon grows with the label's drawn size and stays centred on its first line. */
+    @Test fun chipIconCentredOnTheFirstLineAtLargeText() {
+        RuntimeEnvironment.setFontScale(2f)
+        val chips = listOf(
+            Triple(ChipKind.Waiting, "Waiting", WpisnikIcons.CloudOff),
+            Triple(ChipKind.Sending, "Sending", null),
+            Triple(ChipKind.Failed, "The server refused the post", WpisnikIcons.Problem),
+        )
+        set {
+            Column(Modifier.width(240.dp)) {
+                chips.forEachIndexed { i, (kind, label, icon) -> StateChip(kind, label, icon, Modifier.testTag("chip-$i")) }
+            }
+        }
+        val slots = rule.onAllNodesWithTag(CHIP_ICON_TAG, useUnmergedTree = true).fetchSemanticsNodes().map { it.boundsInRoot }
+        assertEquals(chips.size, slots.size)
+        chips.forEachIndexed { i, (_, label, _) ->
+            val node = rule.onNode(hasText(label), useUnmergedTree = true)
+            val text = node.fetchSemanticsNode().boundsInRoot
+            val layout = node.textLayout()
+            val lineCentre = text.top + (layout.getLineTop(0) + layout.getLineBottom(0)) / 2
+            val slot = slots.single { it.top >= bounds("chip-$i").top && it.bottom <= bounds("chip-$i").bottom }
+            assertEquals("$label: icon centre against its first line", lineCentre, slot.center.y, 1f)
+        }
+        val icon = slots.first()
+        val unit = with(rule.density) { 12.sp.toDp().toPx() } / 12
+        assertEquals("the icon's slot is 14 units wide", unit * 14, icon.width, 1f)
     }
 
     @Test fun authorDialogSaveRule() {
@@ -225,6 +298,32 @@ class PartsTest {
         assertEquals(name.length, layout.getLineEnd(0, visibleEnd = true))
     }
 
+    /** A title that fits is not shrunk: it is laid out exactly like titleLarge at 20 sp. */
+    @Test fun barTitleThatFitsKeepsTwentySp() {
+        set {
+            Column(Modifier.width(360.dp)) {
+                BarTitle("Settings", Modifier.testTag("title"))
+                Text("Settings", Modifier.testTag("reference"), style = MaterialTheme.typography.titleLarge, maxLines = 1)
+            }
+        }
+        val title = rule.onNodeWithTag("title").textLayout()
+        val reference = rule.onNodeWithTag("reference").textLayout()
+        assertEquals(20f, reference.layoutInput.style.fontSize.value, 0f)
+        assertEquals(reference.size, title.size)
+        assertEquals(reference.getLineRight(0), title.getLineRight(0), 0f)
+    }
+
+    /** A title that does not fit even at the floor stays on one line, is ellipsized and still says the whole string. */
+    @Test fun barTitleBelowTheFloorIsEllipsizedWhole() {
+        val name = "notes-from-the-coast-road.example.org"
+        set { Box(Modifier.width(120.dp)) { BarTitle(name, Modifier.testTag("title")) } }
+        val node = rule.onNodeWithTag("title")
+        val layout = node.textLayout()
+        assertEquals(1, layout.lineCount)
+        assertTrue("the title is ellipsized", layout.isLineEllipsized(0))
+        node.assertTextEquals(name)
+    }
+
     @Composable
     private fun BarButton(icon: ImageVector, label: String) {
         IconButton(onClick = {}, modifier = Modifier.size(48.dp)) { Icon(icon, contentDescription = label) }
@@ -239,11 +338,5 @@ class PartsTest {
             inner.left >= outer.left - slack && inner.right <= outer.right + slack &&
                 inner.top >= outer.top - slack && inner.bottom <= outer.bottom + slack,
         )
-    }
-
-    private fun SemanticsNodeInteraction.textLayout(): TextLayoutResult {
-        val layouts = mutableListOf<TextLayoutResult>()
-        performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
-        return layouts.single()
     }
 }
