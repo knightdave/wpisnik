@@ -45,11 +45,11 @@ data class PostMeta(
 /** A note shows its text on Home: it has no title, a cut title, or a title that is only its first sentence. */
 fun PostMeta.isNote(): Boolean = title == null || title.endsWith("...") || text.startsWith(title)
 
-/** The title of a titled post, else the text cut to 200 units. */
-fun PostMeta.rowText(): String = if (isNote()) text.cut(200) else checkNotNull(title)
-
-/** The row's line as shown and spoken: [rowText], ending in an ellipsis when the cut shortened the note. */
-fun PostMeta.rowLine(): String = if (isNote()) text.cut(200).marked(text) else checkNotNull(title)
+/**
+ * The row's line as shown and spoken: a titled post's title, else the text cut to 200 units, ending in an ellipsis
+ * when the cut shortened it.
+ */
+fun PostMeta.rowText(): String = if (isNote()) text.cut(200).marked(text) else checkNotNull(title)
 
 /** The first 160 units of the text, the one line under a title, ending in an ellipsis when the cut shortened it. */
 fun PostMeta.excerpt(): String = text.cut(160).marked(text)

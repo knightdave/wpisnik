@@ -612,7 +612,7 @@ class HomeScreenTest {
         val newPost = RuntimeEnvironment.getApplication().getString(pl.rycerz.wpisnik.R.string.new_post)
         val list = rule.onNode(hasScrollToIndexAction())
         val view = list.fetchSemanticsNode().boundsInRoot
-        val top = rule.onNodeWithText(headline).fetchSemanticsNode().boundsInRoot.top
+        val top = rule.onNodeWithText(headline).fetchSemanticsNode().positionInRoot.y // unclipped, so a cut top shows
         assertTrue("the headline at $top px is cut by the top of the list at ${view.top} px", top >= view.top - 0.5f)
         list.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 100_000f) }
         rule.waitForIdle()
@@ -620,6 +620,8 @@ class HomeScreenTest {
         val layout = node.textLayout()
         val y = node.fetchSemanticsNode().positionInRoot.y
         val last = layout.lineCount - 1
+        assertFalse("the sentence is cut by an ellipsis", layout.isLineEllipsized(last))
+        assertEquals("the last line ends before the sentence does", sentence.length, layout.getLineEnd(last))
         val lineTop = y + layout.getLineTop(last)
         val lineBottom = y + layout.getLineBottom(last)
         assertTrue("the last line $lineTop..$lineBottom px is above the list ${view.top} px", lineTop >= view.top - 0.5f)

@@ -85,7 +85,7 @@ import pl.rycerz.wpisnik.R
 import pl.rycerz.wpisnik.data.PostMeta
 import pl.rycerz.wpisnik.data.excerpt
 import pl.rycerz.wpisnik.data.isNote
-import pl.rycerz.wpisnik.data.rowLine
+import pl.rycerz.wpisnik.data.rowText
 import pl.rycerz.wpisnik.ui.parts.ActionLine
 import pl.rycerz.wpisnik.ui.parts.BarTitle
 import pl.rycerz.wpisnik.ui.parts.ChipKind
@@ -328,10 +328,10 @@ private fun EmptyHome(state: HomeState, modifier: Modifier, refreshSemantics: Mo
 private fun PostRow(post: PostMeta, date: String?, refreshSemantics: Modifier) {
     val colors = MaterialTheme.colorScheme
     val note = post.downloaded && post.isNote()
-    val text = if (post.downloaded) post.rowLine() else post.path.substringAfterLast('/')
+    val text = if (post.downloaded) post.rowText() else post.path.substringAfterLast('/')
     // Large text has no room for the excerpt; its line goes to the title, so an ordinary title stays whole.
     val large = LocalDensity.current.fontScale > 1.3f
-    val excerpt = post.excerpt().takeIf { post.downloaded && !note && it.isNotBlank() && !large }
+    val excerpt = post.excerpt().takeIf { post.downloaded && !note && post.text.isNotBlank() && !large }
     val chip = when {
         !post.downloaded -> WpisnikIcons.CloudOff to stringResource(R.string.home_not_downloaded)
         post.draft -> WpisnikIcons.Draft to stringResource(R.string.home_draft)
@@ -355,7 +355,7 @@ private fun PostRow(post: PostMeta, date: String?, refreshSemantics: Modifier) {
                 else -> PostType.title
             },
             color = colors.onSurface,
-            maxLines = if (note || large) 3 else 2,
+            maxLines = if (note || (post.downloaded && large)) 3 else 2,
             overflow = TextOverflow.Ellipsis,
         )
         if (excerpt != null) {
