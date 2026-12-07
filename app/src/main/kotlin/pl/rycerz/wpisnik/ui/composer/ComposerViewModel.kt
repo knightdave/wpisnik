@@ -77,6 +77,7 @@ data class ComposerState(
     val author: AuthorAsk?,
     val message: ComposerMessage?,
     val closed: Boolean,
+    val messageId: Long = 0L,            // names the message's presentation; changes when another message, or one in an empty slot, comes
 )
 
 /**
@@ -162,6 +163,8 @@ class ComposerViewModel(
     private var failed: Failed? = null          // what retrySave repeats; SaveFailed stays while it is set
     private var sendFor: PostDraft? = null      // the snapshot the last Send was for: its author dialog and its retry
     private var nextEditId = 0L
+    private var shownMessage: ComposerMessage? = null   // the message last published
+    private var messageId = 0L                          // its presentation; see ComposerState.messageId
     private var suggestions = emptyList<String>()
     private var suggestedEditable = false       // the editable state the suggestions were last computed for
 
@@ -292,8 +295,13 @@ class ComposerViewModel(
         publish()
     }
 
-    /** SaveFailed stays while saving is stopped; it goes when a write succeeds. */
-    fun messageShown() {
+    /**
+     * The message presented as [id] has been on screen for its time: it goes, but only while [id] is still the current
+     * presentation, so an acknowledgement meant for a message that was replaced, or that left and came back, clears
+     * nothing. SaveFailed stays while saving is stopped; it goes when a write succeeds.
+     */
+    fun messageShown(id: Long) {
+        if (id != messageId) return
         message = null
         publish()
     }
@@ -521,6 +529,10 @@ class ComposerViewModel(
         val folder = folderOf(choice.folder)
         val listed = profile?.folders.orEmpty().filter { it.listed }
         val checked = check
+        val showing = if (failed != null) ComposerMessage.SaveFailed else message   // saving stopped comes first
+        // A new presentation: a different message replaces the current one, or a message fills an empty slot.
+        if (showing != null && showing != shownMessage) messageId++
+        shownMessage = showing
         _state.value = ComposerState(
             loaded = loaded,
             folders = listed.map { it.path },
@@ -542,8 +554,9 @@ class ComposerViewModel(
             busy = busy,
             suggestions = if (editable()) suggestions else emptyList(),
             author = author,
-            message = if (failed != null) ComposerMessage.SaveFailed else message,   // saving stopped comes first
+            message = showing,
             closed = closed,
+            messageId = messageId,
         )
     }
 

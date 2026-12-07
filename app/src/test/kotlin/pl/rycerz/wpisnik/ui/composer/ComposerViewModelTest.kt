@@ -429,7 +429,7 @@ class ComposerViewModelTest {
             assertFalse(m.now.closed)
             assertTrue(m.now.canSend)
             assertEquals(rain, m.text.text.toString())
-            m.messageShown()
+            m.messageShown(m.now.messageId)
             runCurrent()
             assertNull(m.now.message)
         }
@@ -581,7 +581,7 @@ class ComposerViewModelTest {
         assertEquals(ComposerMessage.SaveFailed, m.now.message)
         assertEquals("Hello", m.text.text.toString())
         assertEquals(1, fake.saves.size)
-        m.messageShown()
+        m.messageShown(m.now.messageId)
         advanceTimeBy(10_000)
         runCurrent()
         assertEquals(ComposerMessage.SaveFailed, m.now.message)
@@ -1411,14 +1411,14 @@ class ComposerViewModelTest {
         val m = vm(fake)
         type(m.text, "Hello")
         assertEquals(ComposerMessage.SaveFailed, m.now.message)
-        m.messageShown()
+        m.messageShown(m.now.messageId)
         runCurrent()
         assertEquals(ComposerMessage.SaveFailed, m.now.message)
         fake.failSave = { false }
         m.retrySave()
         runCurrent()
         assertNull(m.now.message)
-        m.messageShown()
+        m.messageShown(m.now.messageId)
         assertNull(m.now.message)
     }
 
@@ -1432,6 +1432,55 @@ class ComposerViewModelTest {
         advanceTimeBy(10_000)
         runCurrent()
         assertEquals(listOf("draft"), fake.calls.map { it.kind })
+    }
+
+    /**
+     * Task 10c, fix round 3: the message slot's id names the presentation. It stays while the same message is set again,
+     * changes when a different message replaces it or an emptied slot is filled, and an acknowledgement clears the
+     * message only for the id that is current.
+     */
+    @Test fun messageIdNamesThePresentation() = composerTest {
+        val fake = FakeOutbox { currentTime }
+        fake.drafts["d7"] = PostDraft(rain, post, language = "de")     // a language the folder no longer offers
+        val m = vm(fake, id = "d7")
+        checked()
+        m.send()
+        runCurrent()
+        assertEquals(ComposerMessage.CannotSendHere, m.now.message)
+        val first = m.now.messageId
+        // The same message set again while it is pending keeps its id.
+        m.send()
+        runCurrent()
+        assertEquals(ComposerMessage.CannotSendHere, m.now.message)
+        assertEquals(first, m.now.messageId)
+        // An acknowledgement for another presentation clears nothing.
+        m.messageShown(first - 1)
+        runCurrent()
+        assertEquals(ComposerMessage.CannotSendHere, m.now.message)
+        m.messageShown(first)
+        runCurrent()
+        assertNull(m.now.message)
+        assertEquals("emptying the slot does not move its id", first, m.now.messageId)
+        // The same message filling the emptied slot is a new presentation; the old id clears nothing now.
+        m.send()
+        runCurrent()
+        assertEquals(ComposerMessage.CannotSendHere, m.now.message)
+        val second = m.now.messageId
+        assertNotEquals(first, second)
+        m.messageShown(first)
+        runCurrent()
+        assertEquals(ComposerMessage.CannotSendHere, m.now.message)
+        // A different message replacing it gets its own id too.
+        m.chooseLanguage("pl")
+        checked()
+        fake.sendAnswer = { _, _ -> SendOutcome.NoFreeName }
+        m.send()
+        runCurrent()
+        assertEquals(ComposerMessage.NoFreeName, m.now.message)
+        assertNotEquals(second, m.now.messageId)
+        m.messageShown(second)
+        runCurrent()
+        assertEquals(ComposerMessage.NoFreeName, m.now.message)
     }
 
     @Test fun removedLanguageAloneCannotBeSent() = composerTest {
@@ -1663,7 +1712,7 @@ class ComposerViewModelTest {
         m.send()
         runCurrent()
         assertEquals(ComposerMessage.SaveFailed, m.now.message)
-        m.messageShown()
+        m.messageShown(m.now.messageId)
         assertEquals(ComposerMessage.SaveFailed, m.now.message)
         assertEquals(emptyList<FakeOutbox.Call>(), fake.sends)
     }

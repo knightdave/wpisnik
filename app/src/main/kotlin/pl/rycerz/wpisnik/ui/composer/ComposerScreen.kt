@@ -84,6 +84,9 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import pl.rycerz.wpisnik.R
 import pl.rycerz.wpisnik.ui.parts.AuthorDialog
@@ -117,7 +120,7 @@ fun ComposerScreen(
     onSend: () -> Unit,
     onAuthorSave: (String, String) -> Unit,
     onAuthorDismiss: () -> Unit,
-    onMessageShown: () -> Unit,
+    onMessageShown: (Long) -> Unit,
     onRetrySave: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -134,7 +137,7 @@ fun ComposerScreen(
                 BottomRow(state, hairline = state.suggestions.isEmpty(), onSend)
             }
         },
-        snackbarHost = { MessageBar(state.message, retryEnabled = state.busy == null, onRetrySave, onMessageShown) },
+        snackbarHost = { MessageBar(state.message, state.messageId, retryEnabled = state.busy == null, onRetrySave, onMessageShown) },
     ) { padding ->
         Fields(state, text, title, description, lock, onToggleFields, Modifier.padding(padding))
     }
@@ -158,12 +161,20 @@ private const val MESSAGE_TIME_MS = 4_000L
 /**
  * The composer's one message bar (D.6), a function of the state, drawn as the stock snackbar draws in the slot above
  * the bottom row. SaveFailed has Retry, disabled while a write runs, and no time limit. Every other message has no
- * button and, after the standard short snackbar time on screen, is reported shown once. The time belongs to the
- * message's value: a new message replaces the bar and starts its own time, the same message set again runs on, and a
- * screen composed anew (a rotation) draws a message still in the state and starts its time again.
+ * button and, after the standard short snackbar time on screen, is reported shown once, for its presentation
+ * ([messageId]). The time belongs to the presentation: a new one replaces the bar and starts its own time, the same
+ * message set again runs on, and a screen composed anew (a rotation) draws a message still in the state and starts its
+ * time again. Time on screen is time while the route is at least started: stopping stops it, and coming back starts the
+ * time again from the beginning.
  */
 @Composable
-private fun MessageBar(message: ComposerMessage?, retryEnabled: Boolean, onRetrySave: () -> Unit, onMessageShown: () -> Unit) {
+private fun MessageBar(
+    message: ComposerMessage?,
+    messageId: Long,
+    retryEnabled: Boolean,
+    onRetrySave: () -> Unit,
+    onMessageShown: (Long) -> Unit,
+) {
     if (message == null) return
     val colors = MaterialTheme.colorScheme
     val saveFailed = message == ComposerMessage.SaveFailed
@@ -172,9 +183,15 @@ private fun MessageBar(message: ComposerMessage?, retryEnabled: Boolean, onRetry
         val time = LocalAccessibilityManager.current?.calculateRecommendedTimeoutMillis(
             MESSAGE_TIME_MS, containsIcons = false, containsText = true, containsControls = false,
         ) ?: MESSAGE_TIME_MS
-        LaunchedEffect(message) {
-            delay(time)
-            shown()
+        val lifecycle = LocalLifecycleOwner.current.lifecycle
+        LaunchedEffect(messageId, lifecycle) {
+            var counted = false
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                if (counted) return@repeatOnLifecycle
+                delay(time)
+                counted = true
+                shown(messageId)
+            }
         }
     }
     Snackbar(

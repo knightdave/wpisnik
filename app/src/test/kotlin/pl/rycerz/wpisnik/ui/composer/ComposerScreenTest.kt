@@ -13,6 +13,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.key as composeKey
@@ -55,7 +56,11 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.viewmodel.initializer
@@ -67,6 +72,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -77,6 +83,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import pl.rycerz.wpisnik.core.post.PostDraft
+import pl.rycerz.wpisnik.core.post.PostFile
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.outbox.SendOutcome
 import pl.rycerz.wpisnik.ui.assertInsidePanel
@@ -684,26 +691,37 @@ class ComposerScreenTest {
         rule.onAllNodes(hasText("Retry")).assertCountEquals(0)
     }
 
-    // The messages' state, held here as the view model holds it: messageShown() clears whatever message is current.
+    // The messages' state, held here as the view model holds it: a different message, or one filling an empty slot,
+    // gets a new id, and messageShown(id) clears the message only for the id that is current.
     private var messages by mutableStateOf(base)
+    private var lastMessageId = 0L
     private val messageText = field(FOG)
 
-    /** The screen on [messages] with the clock in the test's hand; [restoration] recreates it as a rotation does. */
-    private fun setMessages(start: ComposerState, restoration: StateRestorationTester? = null) {
-        messages = start
+    private fun withMessage(state: ComposerState, message: ComposerMessage?): ComposerState =
+        state.copy(message = message, messageId = if (message != null && message != state.message) ++lastMessageId else state.messageId)
+
+    /**
+     * The screen on [messages] with the clock in the test's hand; [restoration] recreates it as a rotation does, and
+     * [host] stands for the route's lifecycle, the one the screen reads.
+     */
+    private fun setMessages(start: ComposerState, restoration: StateRestorationTester? = null, host: LifecycleOwner? = null) {
+        messages = withMessage(start.copy(message = null), start.message)
         rule.mainClock.autoAdvance = false
         val content: @Composable () -> Unit = {
             WpisnikTheme(dark = false, dynamicColor = false) {
-                ComposerScreen(
-                    messages, messageText, noTitle, noDescription, open, frozen = { false },
-                    onClose = {}, onFolder = {}, onLanguage = {}, onDraft = {}, onToggleFields = {}, onSuggestion = {},
-                    onSend = {}, onAuthorSave = { _, _ -> }, onAuthorDismiss = {},
-                    onMessageShown = {
-                        calls += "shown:${messages.message}"
-                        messages = messages.copy(message = null)
-                    },
-                    onRetrySave = { calls += "retry" },
-                )
+                val screen: @Composable () -> Unit = {
+                    ComposerScreen(
+                        messages, messageText, noTitle, noDescription, open, frozen = { false },
+                        onClose = {}, onFolder = {}, onLanguage = {}, onDraft = {}, onToggleFields = {}, onSuggestion = {},
+                        onSend = {}, onAuthorSave = { _, _ -> }, onAuthorDismiss = {},
+                        onMessageShown = { id ->
+                            calls += "shown:${messages.message}"
+                            if (id == messages.messageId) messages = withMessage(messages, null)
+                        },
+                        onRetrySave = { calls += "retry" },
+                    )
+                }
+                if (host != null) CompositionLocalProvider(LocalLifecycleOwner provides host, content = screen) else screen()
             }
         }
         if (restoration != null) restoration.setContent(content) else rule.setContent(content)
@@ -712,9 +730,42 @@ class ComposerScreenTest {
 
     /** Sets the message as the view model does, and lets the screen draw it. */
     private fun say(message: ComposerMessage?) {
-        messages = messages.copy(message = message)
+        messages = withMessage(messages, message)
         Snapshot.sendApplyNotifications()
         frames()
+    }
+
+    /** A lifecycle owner for the route, moved by the test: started, stopped (not destroyed), started again. */
+    private class Host : LifecycleOwner {
+        val registry = LifecycleRegistry.createUnsafe(this).apply { currentState = Lifecycle.State.RESUMED }
+        override val lifecycle: Lifecycle get() = registry
+    }
+
+    /**
+     * The time on screen is time while the route is at least started: stopping it partway through stops the time,
+     * and coming back starts the message's time again from the beginning. It is acknowledged once, after a full time.
+     */
+    @Test fun messageTimeRunsOnlyWhileTheRouteIsStarted() {
+        val host = Host()
+        setMessages(base.copy(autoTitle = FOG_TITLE, message = ComposerMessage.NoFreeName), host = host)
+        val start = rule.mainClock.currentTime
+        frames(start + 2_000)
+        rule.runOnUiThread { host.registry.currentState = Lifecycle.State.CREATED }
+        frames(start + 10_000)
+        assertEquals("not counted while stopped", emptyList<String>(), calls)
+        assertEquals(ComposerMessage.NoFreeName, messages.message)
+        rule.runOnUiThread { host.registry.currentState = Lifecycle.State.RESUMED }
+        frames()
+        val back = rule.mainClock.currentTime
+        assertEquals(1, shown(noName))
+        frames(back + 3_800)
+        assertEquals("its time started again on return", emptyList<String>(), calls)
+        assertEquals(1, shown(noName))
+        frames(back + 4_200)
+        assertEquals(listOf("shown:NoFreeName"), calls)
+        assertEquals(0, shown(noName))
+        frames(back + 15_000)
+        assertEquals("once", listOf("shown:NoFreeName"), calls)
     }
 
     /** Moves the test's clock on to [until] (milliseconds of the clock), then draws two frames. */
@@ -969,7 +1020,7 @@ class ComposerScreenTest {
             }
         })[ComposerViewModel::class.java]
 
-    private fun setModel(vm: ComposerViewModel) = rule.setContent {
+    private fun setModel(vm: ComposerViewModel, onMessageShown: (Long) -> Unit = vm::messageShown) = rule.setContent {
         WpisnikTheme(dark = false, dynamicColor = false) {
             val state by vm.state.collectAsState()
             view = LocalView.current
@@ -977,7 +1028,7 @@ class ComposerScreenTest {
                 state, vm.text, vm.title, vm.description, vm.gate, vm::frozenNow,
                 onClose = vm::close, onFolder = vm::chooseFolder, onLanguage = vm::chooseLanguage, onDraft = vm::chooseDraft,
                 onToggleFields = vm::toggleFields, onSuggestion = vm::takeSuggestion, onSend = vm::send,
-                onAuthorSave = vm::saveAuthorAndSend, onAuthorDismiss = vm::dismissAuthor, onMessageShown = vm::messageShown,
+                onAuthorSave = vm::saveAuthorAndSend, onAuthorDismiss = vm::dismissAuthor, onMessageShown = onMessageShown,
                 onRetrySave = vm::retrySave,
             )
         }
@@ -1218,5 +1269,107 @@ class ComposerScreenTest {
         assertEquals(ComposerMessage.SaveFailed, vm.state.value.message)
         assertNull(vm.state.value.busy)
         rule.target("Retry").assertIsDisplayed().assertIsEnabled()
+    }
+
+    // ---- Fix round 3: an acknowledgement names the presentation it is for ----
+
+    /**
+     * A refusal's timer runs out and a new refusal arrives with no frame drawn between them, in both orders. The view
+     * model's outbox calls run inline (Unconfined), so a Send finishes inside the timer's callback. The new refusal is
+     * shown for its own full time and acknowledged once at its end.
+     */
+    @Test fun replacementBeforeAFrameKeepsItsOwnTime() {
+        val vm = model(io = Dispatchers.Unconfined)
+        var interleave: ((Long) -> Unit)? = null
+        val acknowledged = mutableListOf<Long>()
+        setModel(vm) { id ->
+            acknowledged += id
+            interleave?.invoke(id) ?: vm.messageShown(id)
+        }
+        await("loaded") { vm.state.value.loaded }
+        focus("composer-text")
+        key(KeyEvent.KEYCODE_F)
+        idle(400)
+        await("can send") { vm.state.value.canSend }
+        rule.mainClock.autoAdvance = false
+
+        // The timer's callback first, then the same refusal again: an emptied slot filled in the same turn.
+        fake.answer = SendOutcome.NoFreeName
+        rule.runOnUiThread { vm.send() }
+        frames()
+        val first = rule.mainClock.currentTime
+        val firstId = vm.state.value.messageId
+        interleave = { id ->
+            vm.messageShown(id)
+            assertNull(vm.state.value.message)
+            vm.send()
+            assertEquals(ComposerMessage.NoFreeName, vm.state.value.message)
+            assertNotEquals(id, vm.state.value.messageId)
+        }
+        frames(first + 4_100)
+        interleave = null
+        assertEquals(listOf(firstId), acknowledged)
+        val refilled = rule.mainClock.currentTime
+        assertEquals(ComposerMessage.NoFreeName, vm.state.value.message)
+        frames(refilled + 3_500)
+        assertEquals("the new one has its own time", listOf(firstId), acknowledged)
+        assertEquals(1, shown(noName))
+        frames(refilled + 4_300)
+        assertEquals(2, acknowledged.size)
+        assertNull("acknowledged at the end of its own time", vm.state.value.message)
+
+        // The new refusal first, then the old timer's callback: the stale acknowledgement clears nothing.
+        rule.runOnUiThread { vm.send() }
+        frames()
+        val second = rule.mainClock.currentTime
+        interleave = { id ->
+            fake.answer = SendOutcome.Refused(listOf(PostFile.Problem.UnknownFolder))
+            vm.send()
+            assertEquals(ComposerMessage.CannotSendHere, vm.state.value.message)
+            vm.messageShown(id)
+            assertEquals("a stale acknowledgement", ComposerMessage.CannotSendHere, vm.state.value.message)
+        }
+        frames(second + 4_100)
+        interleave = null
+        val replaced = rule.mainClock.currentTime
+        assertEquals(3, acknowledged.size)
+        frames(replaced + 3_500)
+        assertEquals(ComposerMessage.CannotSendHere, vm.state.value.message)
+        assertEquals(1, shown(sendHere))
+        assertEquals(3, acknowledged.size)
+        frames(replaced + 4_300)
+        assertEquals(4, acknowledged.size)
+        assertNull(vm.state.value.message)
+        assertEquals(0, shown(sendHere))
+    }
+
+    /** The same refusal coming back after it was acknowledged is a new presentation: timed and acknowledged again. */
+    @Test fun sameMessageFillingAnEmptiedSlotIsTimedAgain() {
+        val vm = model(io = Dispatchers.Unconfined)
+        val acknowledged = mutableListOf<Long>()
+        setModel(vm) { id ->
+            acknowledged += id
+            vm.messageShown(id)
+        }
+        await("loaded") { vm.state.value.loaded }
+        focus("composer-text")
+        key(KeyEvent.KEYCODE_F)
+        idle(400)
+        await("can send") { vm.state.value.canSend }
+        rule.mainClock.autoAdvance = false
+        fake.answer = SendOutcome.NoFreeName
+        repeat(2) { round ->
+            rule.runOnUiThread { vm.send() }
+            frames()
+            val start = rule.mainClock.currentTime
+            assertEquals(1, shown(noName))
+            frames(start + 3_800)
+            assertEquals(round, acknowledged.size)
+            frames(start + 4_200)
+            assertEquals(round + 1, acknowledged.size)
+            assertNull(vm.state.value.message)
+            assertEquals(0, shown(noName))
+        }
+        assertEquals("two presentations, two ids", 2, acknowledged.toSet().size)
     }
 }
