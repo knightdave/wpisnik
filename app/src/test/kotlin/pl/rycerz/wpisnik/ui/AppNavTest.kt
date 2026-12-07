@@ -63,6 +63,7 @@ import pl.rycerz.wpisnik.core.git.HostKeyOffer
 import pl.rycerz.wpisnik.core.git.HostKeyTrust
 import pl.rycerz.wpisnik.core.post.PostFile
 import pl.rycerz.wpisnik.data.SiteSetup
+import pl.rycerz.wpisnik.data.SiteStore
 import pl.rycerz.wpisnik.data.trustForTest
 import pl.rycerz.wpisnik.outbox.Attention
 import pl.rycerz.wpisnik.outbox.Destination
@@ -516,9 +517,17 @@ class AppNavTest {
         override fun close() = closed()
     }
 
+    /** True while some thread waits for the site store's lock inside [SiteStore.update]. */
+    private fun anUpdateWaitsForTheStore(): Boolean = Thread.getAllStackTraces().any { (thread, frames) ->
+        thread.state == Thread.State.BLOCKED &&
+            frames.any { it.className == SiteStore::class.java.name && it.methodName == "update" }
+    }
+
     /**
      * The repair's cure is handed to the process right after the adoption is stored: Back that clears the repair entry
-     * between the stored update and the return to the main thread does not lose it, and nothing navigates.
+     * between the stored update and the return to the main thread does not lose it, and nothing navigates. Two gates
+     * keep the update and its return apart: the store's lock, held until the adoption's update is seen waiting for it,
+     * and the main looper, which runs the return only when this thread idles it.
      */
     @Test fun anAdoptionsCureSurvivesTheEntryClearedBeforeItsReturn() {
         val c = app.container
@@ -558,12 +567,18 @@ class AppNavTest {
                 rule.waitUntil(10_000) { rule.onAllNodes(hasTestTag("public-key")).fetchSemanticsNodes().isNotEmpty() }
                 rule.target("Connect").performClick()
                 rule.waitUntil(10_000) { taken.count == 0L }
-                // The main thread hands the answer to the adoption, whose update now waits for the lock.
-                rule.waitForIdle()
+                // The main thread hands Connect's answer to the adoption once it has arrived; its update then waits for
+                // the lock.
+                rule.waitUntil(10_000) {
+                    rule.waitForIdle()
+                    anUpdateWaitsForTheStore()
+                }
                 release.countDown()
-                holder?.join(10_000)
+                val held = checkNotNull(holder)
+                held.join(10_000)
+                assertFalse("the holding thread did not finish", held.isAlive)
                 failure.get()?.let { throw AssertionError("the holding thread failed", it) }
-                // Stored on disk; the return to the main thread has not run yet.
+                // Stored on disk. From here on this thread does not idle the main looper, so the return has not run.
                 rule.waitUntil(10_000) { c.siteStore.load()?.generation != before }
                 assertEquals(listOf(Route.Home, Route.Repair), nav.routes)
                 // Back clears the repair entry before its return.

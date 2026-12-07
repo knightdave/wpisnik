@@ -11,6 +11,7 @@ import kotlinx.coroutines.InternalCoroutinesApi
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Runnable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -220,9 +221,10 @@ class HomeViewModelTest {
         siteName = "blog",
         actions = actions,
         online = online,
+        // Handed on in the Save handler; the answer comes later, as the settings queue's would.
         saveAuthor = { author ->
             authorWrites += author
-            authorAnswer()
+            async { authorAnswer() }
         },
         io = io,
     ).also { m = it }
@@ -1153,6 +1155,20 @@ class HomeViewModelTest {
             }
         }
         assertEquals("the scheduler broke", error.message)
+    }
+
+    /** The author is handed on in the Save handler, at the tap: also when the model is cleared before its job ran. */
+    @Test fun aSavedAuthorIsHandedOnAtTheTap() = outboxTest {
+        val noAuthor = failed("Wind on the pier.", Attention.NoAuthor)
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        cardVm()
+        m.openAuthor(noAuthor)
+        m.saveAuthor(checkNotNull(m.state.value.author).editId, "Ola", "ola@example.invalid")
+        assertEquals(listOf(Identity("Ola", "ola@example.invalid")), authorWrites)
+        m.viewModelScope.cancel()
+        advanceUntilIdle()
+        assertEquals(listOf(Identity("Ola", "ola@example.invalid")), authorWrites)
+        assertEquals(emptySet<String>(), m.state.value.working)
     }
 
     /**

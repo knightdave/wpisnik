@@ -10,6 +10,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -84,12 +85,15 @@ data class ComposerState(
  * One composer entry (E.2). The editor's fields live here, so a configuration change keeps them and the draft's id.
  * The fields are the truth: every outbox write goes through one [DraftSession], which looks at them itself whenever it
  * decides or writes. The outbox calls, the site and [cure] run on [io] (by default the process's one draft lane); the
- * author write and the live check run off the main thread outside it. The state changes only on the main thread.
+ * live check runs off the main thread outside it, and the author is handed to [saveAuthor], whose write runs elsewhere.
+ * The state changes only on the main thread.
  */
 class ComposerViewModel(
     private val outbox: ComposerOutbox,
     private val site: () -> Site?,
-    private val saveAuthor: (Identity) -> Boolean,
+    // Hands the author to the application's settings queue and returns its answer to wait for. Called on the main
+    // thread, in the Save handler, so the write takes its place in the queue at the tap.
+    private val saveAuthor: (Identity) -> Deferred<Boolean>,
     private val cure: () -> Unit,
     private val usedTags: () -> List<String>,   // the cached posts' tags, one entry per use; read on the main thread
     private val defaultLanguage: String?,
@@ -256,10 +260,12 @@ class ComposerViewModel(
     }
 
     /**
-     * Stores the author on the plain io dispatcher, outside the draft lane and the draft writer (L3). On success, while
-     * the dialog that asked is still shown and the editor still holds the snapshot its Send was for, the dialog closes,
-     * [cure] runs and that snapshot is sent; with other fields the dialog closes and nothing is sent. A failure keeps
-     * the dialog and its values.
+     * Hands the author to [saveAuthor] at once, in this handler: the write takes its place in the application's
+     * settings queue at the tap, outside the draft lane and the draft writer (L3), and lands in the order the user made
+     * it, also when the dialog is dismissed or the composer closes before it ran. The model then waits for the answer.
+     * On success, while the dialog that asked is still shown and the editor still holds the snapshot its Send was for,
+     * the dialog closes, [cure] runs and that snapshot is sent; with other fields the dialog closes and nothing is
+     * sent. A failure keeps the dialog and its values.
      */
     fun saveAuthorAndSend(name: String, email: String) {
         val ask = author ?: return
@@ -269,8 +275,9 @@ class ComposerViewModel(
         author = ask.copy(saving = true, failed = false)
         authorWriting = true
         publish()
+        val written = saveAuthor(identity)
         viewModelScope.launch {
-            val saved = withContext(plain) { saveAuthor(identity) }
+            val saved = written.await()
             authorWriting = false
             val current = author
             when {

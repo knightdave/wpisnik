@@ -7,6 +7,7 @@ import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineName
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -76,7 +77,9 @@ class HomeViewModel(
     siteName: String,
     private val actions: OutboxActions,
     private val online: StateFlow<Boolean>,
-    private val saveAuthor: suspend (Identity) -> Boolean, // writes the site's author, in the order of the writes
+    // Hands the site's author to the application's settings queue and returns its answer to wait for. Called on the
+    // main thread, in the Save handler, so the write takes its place in the queue at the tap.
+    private val saveAuthor: (Identity) -> Deferred<Boolean>,
     private val io: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(HomeState(siteName, emptyList()))
@@ -233,11 +236,12 @@ class HomeViewModel(
     }
 
     /**
-     * Saves the author typed in the ask [editId], as Settings does: [saveAuthor] writes in the order the user made the
-     * writes and answers false when the author was not stored. A failure keeps the dialog, which keeps what was typed (it
-     * is keyed by the edit id). Once the author is stored the dialog closes and the items it may have cured are retried,
-     * each reserved like a Retry's. The asking row works until the write answers. An answer for an ask that was dismissed
-     * changes no dialog.
+     * Saves the author typed in the ask [editId], as Settings does: it is handed to [saveAuthor] at once, in this
+     * handler, so the write lands in the order the user made it, also when the dialog is dismissed or the model is
+     * cleared before the answer; the answer is false when the author was not stored. A failure keeps the dialog, which
+     * keeps what was typed (it is keyed by the edit id). Once the author is stored the dialog closes and the items it
+     * may have cured are retried, each reserved like a Retry's. The asking row works until the write answers. An answer
+     * for an ask that was dismissed changes no dialog.
      */
     fun saveAuthor(editId: Long, name: String, email: String) {
         val author = Identity(name.trim(), email.trim())
@@ -247,8 +251,9 @@ class HomeViewModel(
         val owner = Any()
         if (reserve(listOf(row), owner, row).isEmpty()) return
         mutableState.update { it.copy(author = ask.copy(saving = true, failed = false)) }
+        val written = saveAuthor(author)
         holdUntilDone(listOf(row), owner, viewModelScope.launch {
-            val saved = saveAuthor(author)
+            val saved = written.await()
             release(listOf(row), owner)
             if (!saved) {
                 mutableState.update {

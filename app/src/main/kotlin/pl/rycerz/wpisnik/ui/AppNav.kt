@@ -38,13 +38,13 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import pl.rycerz.wpisnik.AppContainer
 import pl.rycerz.wpisnik.WpisnikApp
@@ -164,10 +164,11 @@ class NavHolder : ViewModel() {
 
 /**
  * Stores the author through the settings storage queue Settings writes it through, so the writes of Home, the composer
- * and Settings land in the order the user made them. Suspends until the write answered: false when it was not stored.
+ * and Settings land in the order the user made them. Called on the main thread in a Save handler, so the write takes
+ * its place in the queue at the tap; the answer to wait for is false when the author was not stored.
  */
-private suspend fun AppContainer.saveAuthor(author: Identity): Boolean =
-    settingsStorage.submit { siteStore.update { it.copy(author = author) } }.await()
+private fun AppContainer.saveAuthor(author: Identity): Deferred<Boolean> =
+    settingsStorage.submit { siteStore.update { it.copy(author = author) } }
 
 fun guard(top: Route, hasSite: Boolean): Route = when (top) {
     Route.AddSite -> top
@@ -540,8 +541,7 @@ private fun ComposerRoute(container: AppContainer, nav: NavState, owner: ViewMod
         ComposerViewModel(
             outbox = container.outboxActions.asComposerOutbox(),
             site = container.siteStore::load,
-            // Called on the composer's io dispatcher, which waits for the answer.
-            saveAuthor = { author -> runBlocking { container.saveAuthor(author) } },
+            saveAuthor = container::saveAuthor,
             cure = container.outboxActions::retryCured,
             usedTags = { used },
             defaultLanguage = container.prefs.defaultLanguage.value,

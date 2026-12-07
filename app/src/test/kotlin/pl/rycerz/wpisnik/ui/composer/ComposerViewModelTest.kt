@@ -43,6 +43,7 @@ import pl.rycerz.wpisnik.core.post.PostFile.Problem
 import pl.rycerz.wpisnik.core.site.DraftRule
 import pl.rycerz.wpisnik.core.site.SiteProfile
 import pl.rycerz.wpisnik.data.PostCache
+import pl.rycerz.wpisnik.data.SettingsStorageQueue
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteStore
 import pl.rycerz.wpisnik.outbox.Outbox
@@ -103,8 +104,11 @@ class ComposerViewModelTest {
     private val gates = IdentityHashMap<TextFieldState, InputTransformation>()
     private var siteCalls = 0
     private val onIo = mutableListOf<Pair<String, Boolean>>()   // the view model's other blocking calls
-    private val authors = mutableListOf<Identity>()
+    private val authors = mutableListOf<Identity>()   // the authors written, in the order the queue wrote them
     private var authorAnswer = true
+    // The application's settings queue, which the route hands the author to; its worker can be held.
+    private lateinit var settingsIo: TestIo
+    private lateinit var settings: SettingsStorageQueue
     private var cures = 0
     private var usedReads = 0
 
@@ -137,6 +141,10 @@ class ComposerViewModelTest {
         usedTags: List<String> = emptyList(),
     ): ComposerViewModel {
         stores += store
+        if (!::settings.isInitialized) {
+            settingsIo = TestIo(StandardTestDispatcher(testScheduler))
+            settings = SettingsStorageQueue(settingsIo)
+        }
         val factory = viewModelFactory {
             initializer {
                 ComposerViewModel(
@@ -146,10 +154,12 @@ class ComposerViewModelTest {
                         onIo += "site" to TestIo.active
                         site
                     },
-                    saveAuthor = {
+                    saveAuthor = { author ->
                         onIo += "author" to TestIo.active
-                        authors += it
-                        authorAnswer
+                        settings.submit {
+                            authors += author
+                            authorAnswer
+                        }
                     },
                     cure = {
                         onIo += "cure" to TestIo.active
@@ -254,7 +264,8 @@ class ComposerViewModelTest {
         assertTrue(m.now.closed)
         assertEquals(listOf("draft", "save", "save", "send", "save", "send", "discard"), fake.calls.map { it.kind })
         assertTrue(fake.calls.toString(), fake.calls.all { it.onIo })
-        assertEquals(listOf("site" to true, "author" to true, "cure" to true), onIo)
+        // The author is handed to the settings queue in the Save handler, on the main thread; the queue writes it.
+        assertEquals(listOf("site" to true, "author" to false, "cure" to true), onIo)
     }
 
     @Test fun backgroundAndCloseFlush() = composerTest {
@@ -622,14 +633,14 @@ class ComposerViewModelTest {
         m.send()
         runCurrent()
         assertTrue(m.now.author != null)
-        io.hold()
+        settingsIo.hold()
         m.saveAuthorAndSend("Ola Nowak", "ola@example.org")
         runCurrent()
         assertTrue(m.now.author!!.saving)
         m.dismissAuthor()
         runCurrent()
         assertNull(m.now.author)
-        io.release()
+        settingsIo.release()
         runCurrent()
         advanceTimeBy(10_000)
         runCurrent()
@@ -1140,7 +1151,7 @@ class ComposerViewModelTest {
             k.send()
             runCurrent()
             f.sendAnswer = queued
-            io.holdNext()
+            settingsIo.hold()
             k.saveAuthorAndSend("Ola Nowak", "ola@example.org")
             runCurrent()
             k.send()
@@ -1151,7 +1162,7 @@ class ComposerViewModelTest {
                 k.send()
                 runCurrent()
             }
-            io.release()
+            settingsIo.release()
             runCurrent()
             advanceTimeBy(10_000)
             runCurrent()
@@ -1302,7 +1313,7 @@ class ComposerViewModelTest {
         checked()
         m.send()
         runCurrent()
-        io.holdNext()
+        settingsIo.hold()
         m.saveAuthorAndSend("Ola Nowak", "ola@example.org")
         runCurrent()                               // the author write waits
         m.dismissAuthor()
@@ -1313,11 +1324,71 @@ class ComposerViewModelTest {
         m.close()
         runCurrent()
         assertTrue(m.now.closed)
-        io.release()
+        settingsIo.release()
         runCurrent()
         assertEquals(listOf(ola), authors)
         assertEquals(1, fake.sends.size)
         assertEquals(0, cures)
+    }
+
+    /** At the NoAuthor dialog: the post is written, checked and sent once, and the author was asked for. */
+    private fun TestScope.askedForTheAuthor(
+        fake: FakeOutbox,
+        io: TestIo,
+        store: ViewModelStore = ViewModelStore(),
+    ): ComposerViewModel {
+        fake.sendAnswer = { _, _ -> SendOutcome.NoAuthor }
+        val m = vm(fake, io = io, store = store)
+        type(m.text, rain)
+        checked()
+        m.send()
+        runCurrent()
+        assertTrue(m.now.author != null)
+        return m
+    }
+
+    /**
+     * The author joins the application's settings queue in the Save handler, at the tap: an older save from the
+     * composer, whose write is still held, lands before a newer one from Settings, so the newer identity is the one
+     * kept. Nothing the composer runs on io has run yet when Settings saves.
+     */
+    @Test fun anOlderComposerSaveLandsBeforeANewerSettingsSave() = composerTest {
+        val io = TestIo(StandardTestDispatcher(testScheduler))
+        val m = askedForTheAuthor(FakeOutbox { currentTime }, io)
+        io.hold()
+        settingsIo.hold()
+        m.saveAuthorAndSend("Ola Nowak", "ola@example.org")
+        val newer = Identity("Ola Kowalska", "ola.kowalska@example.org")
+        settings.submit {
+            authors += newer
+            true
+        }
+        settingsIo.release()
+        runCurrent()
+        io.release()
+        runCurrent()
+        advanceTimeBy(10_000)
+        runCurrent()
+        assertEquals(listOf(ola, newer), authors)
+    }
+
+    /** A save whose dialog is dismissed right after Save, and whose composer closes before its io ran, still lands. */
+    @Test fun aSaveDismissedRightAfterTheTapStillLands() = composerTest {
+        val io = TestIo(StandardTestDispatcher(testScheduler))
+        val store = ViewModelStore()
+        val fake = FakeOutbox { currentTime }
+        val m = askedForTheAuthor(fake, io, store)
+        io.hold()
+        m.saveAuthorAndSend("Ola Nowak", "ola@example.org")
+        m.dismissAuthor()
+        store.clear()
+        io.release()
+        runCurrent()
+        advanceTimeBy(10_000)
+        runCurrent()
+        assertEquals(listOf(ola), authors)
+        assertEquals(0, cures)
+        assertEquals(1, fake.sends.size)
     }
 
     @Test fun theGateRefusesInputWhileFrozen() = composerTest {

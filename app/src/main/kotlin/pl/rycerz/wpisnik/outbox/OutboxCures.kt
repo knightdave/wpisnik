@@ -24,7 +24,8 @@ internal inline fun OutboxActions.eachCured(retry: (id: String, reason: Attentio
 
 /**
  * [action] for every element in order. An exception from one element does not keep the rest from theirs: the first is
- * thrown after the last element, any later ones added to it as suppressed. Cancellation is thrown at once.
+ * thrown after the last element, any later ones added to it as suppressed. Cancellation is thrown at once, carrying the
+ * failure recorded before it (as suppressed), so that failure is not lost.
  */
 internal inline fun <T> Iterable<T>.forEachThenThrow(action: (T) -> Unit) {
     var failure: Exception? = null
@@ -32,6 +33,7 @@ internal inline fun <T> Iterable<T>.forEachThenThrow(action: (T) -> Unit) {
         try {
             action(each)
         } catch (e: CancellationException) {
+            failure?.let { e.addSuppressed(it) }
             throw e
         } catch (e: Exception) {
             val first = failure
