@@ -1034,10 +1034,12 @@ _gate_server_subject() {
 
 # The post file must be a front matter block as the app writes it for the
 # fixture's folder (YAML, key: value lines, LF only), one empty line and then
-# exactly the body.
+# exactly the body. Quoted values are those of the app's renderScalar: in
+# double quotes only the escapes \\ \" \n \t \r and \uXXXX (upper-case hex),
+# no raw control byte; in single quotes '' for a quote, no control byte.
 _gate_server_body() {
     local LC_ALL=C content line
-    local dq='"([^"\\]|\\.)*"' sq="'([^']|'')*'"
+    local dq='"([^"\\[:cntrl:]]|\\[\\"ntr]|\\u[0-9A-F]{4})*"' sq="'([^'[:cntrl:]]|'')*'"
     local value="($dq|$sq|\\[ *\\]|\\[ *$dq( *, *$dq)* *\\]|[A-Za-z0-9][A-Za-z0-9:._+-]*)"
     local field="^[A-Za-z_][A-Za-z0-9_-]*: $value\$"
     _gate_server_bytes "$1" content || return 1
@@ -1128,20 +1130,30 @@ _write_send_send() {
             'Ferry at dawn. The harbour was quiet.') || rc=$?
         if (( rc != 0 )); then result=$answer; fi
     fi
+    # The outcome is recorded explicitly: only a failed send may go on without a pin.
+    case $rc in
+        0) printf 'passed\n' >"$scenario_dir/send" || { _gate_harness evidence; return; } ;;
+        1) printf 'failed\n' >"$scenario_dir/send" || { _gate_harness evidence; return; } ;;
+    esac
     printf '%s\n' "$result" || return 2
     return "$rc"
 }
 
-# The pin is the ferry commit that passed the send check. Without one (send
-# failed its check), queued pins the tip it finds, so delivered still checks
-# one commit on it. A pinned post replaced before the phase is the step's
-# first failure, but the phase still runs so delivered meets the state it expects.
+# The pin is the ferry commit that passed the send check; a pin that cannot
+# be read is a harness error. Only after a send recorded as failed does queued
+# pin the tip it finds, so delivered still checks one commit on it. A pinned
+# post replaced before the phase is the step's first failure, but the phase
+# still runs so delivered meets the state it expects.
 _write_send_queued() {
-    local result pin verified=yes replaced=no rc=0 pinned=0 rain=src/content/post/rain-on-the-pier.md
-    if ! pin=$(_write_send_saved verified); then
-        verified=no
-        pin=$(_gate_server_tip) || { _gate_harness server-read; return; }
-    fi
+    local result pin outcome verified=yes replaced=no rc=0 pinned=0 rain=src/content/post/rain-on-the-pier.md
+    outcome=$(<"$scenario_dir/send") || { _gate_harness server-read; return; }
+    case $outcome in
+        passed) pin=$(_write_send_saved verified) || { _gate_harness server-read; return; } ;;
+        failed)
+            verified=no
+            pin=$(_gate_server_tip) || { _gate_harness server-read; return; } ;;
+        *) _gate_harness server-read; return ;;
+    esac
     printf '%s\n' "$pin" >"$scenario_dir/pin" || { _gate_harness evidence; return; }
     if [[ $verified == yes ]]; then
         # Another child of the start in place of the verified post.
@@ -1169,7 +1181,7 @@ _write_send_queued() {
 _write_send_delivered() {
     local result start pin answer rc=0
     if ! start=$(_write_send_saved start) || ! pin=$(_write_send_saved pin); then
-        _gate_harness server-start
+        _gate_harness server-read
         return
     fi
     if ! dadb shell 'cmd connectivity airplane-mode disable' >/dev/null || ! _write_send_network online; then
@@ -1206,27 +1218,32 @@ _write_send_step() {
 }
 
 # On every way out: airplane mode off again if it may still be on, then the
-# scenario's directory removed. Neither changes the scenario's verdict.
+# scenario's directory removed. Neither changes the scenario's verdict; what
+# could not be done is said on stderr.
 _write_send_leave() {
-    if [[ -e $scenario_dir/airplane ]]; then
-        dadb shell 'cmd connectivity airplane-mode disable' >/dev/null 2>&1 || :
+    [[ -n ${scenario_dir-} ]] || return 0
+    if [[ -e $scenario_dir/airplane ]] && ! dadb shell 'cmd connectivity airplane-mode disable' >/dev/null 2>&1; then
+        printf '%s\n' 'write-send cleanup: airplane mode could not be switched off' >&2
     fi
-    find "$scenario_dir" -depth -delete 2>/dev/null || :
+    if ! bounded 30 find "$scenario_dir" -depth -delete 2>/dev/null || [[ -e $scenario_dir ]]; then
+        printf 'write-send cleanup: %s could not be removed\n' "$scenario_dir" >&2
+    fi
 }
 
 # The scenario's scratch files (the start, the verified commit, the pin, Git
 # objects read back) live in its own directory, not with the evidence.
 # A subshell: its traps and scenario_dir stay inside, and the exit trap sees both.
 write_send_steps() (
-    rc=0
-    if ! mkdir -p -- "$HOME/tmp" || ! scenario_dir=$(mktemp -d -- "$HOME/tmp/wpisnik-write-send.XXXXXX"); then
-        _gate_harness scratch
-        exit 2
-    fi
+    rc=0 scenario_dir=''
+    # Guarded before the directory exists: the cleanup skips what is not there yet.
     trap _write_send_leave EXIT
     trap 'exit 129' HUP
     trap 'exit 130' INT
     trap 'exit 143' TERM
+    if ! mkdir -p -- "$HOME/tmp" || ! scenario_dir=$(mktemp -d -- "$HOME/tmp/wpisnik-write-send.XXXXXX"); then
+        _gate_harness scratch
+        exit 2
+    fi
     _scenario_steps _write_send_step install compile key read send queued delivered || rc=$?
     exit "$rc"
 )

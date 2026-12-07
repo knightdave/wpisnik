@@ -104,6 +104,10 @@ site_phase() {
             "$ferry_body" "$ferry_body")" ;;
         send:open-quote) site_ferry "$s" "$(printf -- '---\ntitle: "Ferry at dawn\ndescription: "%s"\npublishDate: 2026-12-07T08:00:00Z\n---\n\n%s' \
             "$ferry_body" "$ferry_body")" ;;
+        send:unknown-escape) site_ferry "$s" "$(printf -- '---\ntitle: "Ferry \\q at dawn"\ndescription: "%s"\npublishDate: 2026-12-07T08:00:00Z\n---\n\n%s' \
+            "$ferry_body" "$ferry_body")" ;;
+        send:escaped-title) site_ferry "$s" "$(printf -- '---\ntitle: "Ferry \\"at\\" dawn \\\\ \\u00E9"\ndescription: "%s"\npublishDate: 2026-12-07T08:00:00Z\n---\n\n%s' \
+            "$ferry_body" "$ferry_body")" ;;
         send:nul-subject) site_nul_subject "$s" ;;
         send:with-body) site_commit "$s" main $'post: Ferry at dawn\n\nWritten on the phone.' "$ferry_path" \
             "$(site_post 'Ferry at dawn' "$ferry_body")" ;;

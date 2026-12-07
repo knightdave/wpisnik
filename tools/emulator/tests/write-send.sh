@@ -62,28 +62,15 @@ write_send_case() (
     write_send_hostile_git "$base"
     # Record every Git command on the server and keep the real bound. The
     # steps' own locals are dynamically scoped, so use a name they never declare.
-    write_send_git_calls=$base/git.calls write_send_state=$S write_send_lines=$OUT/summary.txt
-    write_send_sibling=$base/sibling-done write_send_sibling_after='' write_send_variant=$variant
-    write_send_home=$HOME write_send_pid=$base/steps.pid
-    # Replace the ferry commit by a sibling once the summary holds this many
-    # lines, before the next server read: between send and queued, or between
-    # queued and delivered.
-    case $variant in
-        sibling-before-queued) write_send_sibling_after=5 ;;
-        sibling-before-delivered) write_send_sibling_after=6 ;;
-    esac
+    write_send_git_calls=$base/git.calls write_send_state=$S write_send_variant=$variant
+    write_send_interrupted=$base/interrupted write_send_home=$HOME write_send_pid=$base/steps.pid
     bounded() {
         if [[ $2 == env && $3 == -i ]]; then
             printf '%s\n' "$@" '---' >>"$write_send_git_calls"
             # Interrupt the steps at the first server read after airplane mode was armed.
-            if [[ $write_send_variant == interrupted && ! -e $write_send_sibling ]] &&
+            if [[ $write_send_variant == interrupted && ! -e $write_send_interrupted ]] &&
                 [[ -n $(find "$write_send_home/tmp" -path '*/wpisnik-write-send.*/airplane' -print -quit) ]]; then
-                touch "$write_send_sibling" && kill -TERM "$(<"$write_send_pid")" || return 99
-            fi
-            if [[ -n $write_send_sibling_after && ! -e $write_send_sibling && -f $write_send_lines ]] &&
-                (( $(wc -l <"$write_send_lines") == write_send_sibling_after )); then
-                "$repo/tools/emulator/git-servers.sh" site "$write_send_state" sibling >/dev/null &&
-                    touch "$write_send_sibling" || return 99
+                touch "$write_send_interrupted" && kill -TERM "$(<"$write_send_pid")" || return 99
             fi
         fi
         local seconds=$1
@@ -92,15 +79,26 @@ write_send_case() (
     }
     if [[ $variant == network-kept ]]; then _write_send_network_limit() { printf '2\n'; }; fi
     # Diagnostics, such as Git's on a broken repository, stay with the case.
-    if [[ $variant == interrupted ]]; then
-        # Each step runs in a child of the scenario's subshell: note that parent.
-        eval "_write_send_real_step() $(declare -f _write_send_step | tail -n +2)"
-        _write_send_step() {
-            local -a stat
-            read -r -a stat <"/proc/$BASHPID/stat" && printf '%s\n' "${stat[3]}" >"$write_send_pid" || return 99
-            _write_send_real_step "$@"
-        }
-    fi
+    case $variant in
+        interrupted|sibling-before-queued|sibling-before-delivered|lost-pin)
+            # Faults at a step's entry. Each step runs in a child of the
+            # scenario's subshell: note that parent for the interrupt.
+            eval "_write_send_real_step() $(declare -f _write_send_step | tail -n +2)"
+            _write_send_step() {
+                local -a stat
+                read -r -a stat <"/proc/$BASHPID/stat" && printf '%s\n' "${stat[3]}" >"$write_send_pid" || return 99
+                case $write_send_variant:$1 in
+                    # A sibling of the ferry commit (a child of the start without
+                    # the ferry file) replaces it before queued or before delivered.
+                    sibling-before-queued:queued|sibling-before-delivered:delivered|lost-pin:queued)
+                        "$repo/tools/emulator/git-servers.sh" site "$write_send_state" sibling >/dev/null || return 99 ;;
+                esac
+                # The saved pin of a passed send is lost.
+                if [[ $write_send_variant:$1 == lost-pin:queued ]]; then rm -f -- "$scenario_dir/verified" || return 99; fi
+                _write_send_real_step "$@"
+            }
+            ;;
+    esac
     write_send_steps 2>"$base/steps.err"
 )
 
@@ -186,9 +184,10 @@ fi
 write_send_clean good
 
 for variant in wrong-body wrong-subject already-present git-error git-error-start git-error-queued \
-    early-push extra-path duplicate-commit network-kept sibling-before-queued sibling-before-delivered; do
+    early-push extra-path duplicate-commit network-kept sibling-before-queued sibling-before-delivered lost-pin; do
     status=1
     case $variant in
+        lost-pin) status=2 line='queued HARNESS_ERROR server-read' ;;
         sibling-before-queued) line='queued CHECK_FAILED server-post' ;;
         sibling-before-delivered) line='delivered CHECK_FAILED server-post' ;;
         wrong-body|wrong-subject|extra-path|duplicate-commit) line='send CHECK_FAILED server-post' ;;
@@ -235,8 +234,23 @@ PY_RESTORED
     esac
 done
 
+# The second post landed on a sibling of the first: the history the delivered check refused.
+write_send_history() {
+    local tip sibling root
+    tip=$(write_send_server sibling-before-delivered rev-list --parents -n 1 main) &&
+        sibling=$(write_send_server sibling-before-delivered rev-list --parents -n 1 "${tip#* }") &&
+        root=$(write_send_server sibling-before-delivered rev-list --max-parents=0 main) || return 1
+    [[ $tip =~ ^[0-9a-f]{40}\ [0-9a-f]{40}$ && $sibling =~ ^[0-9a-f]{40}\ [0-9a-f]{40}$ && ${sibling#* } == "$root" ]] &&
+        [[ -z $(write_send_server sibling-before-delivered ls-tree main src/content/post/ferry-at-dawn.md) ]] &&
+        [[ -n $(write_send_server sibling-before-delivered ls-tree main src/content/post/rain-on-the-pier.md) ]] &&
+        [[ $(write_send_server sibling-before-delivered log -1 --format=%s main) == 'post: Rain on the pier' ]]
+}
+write_send_history || fail_case sibling-before-delivered-history
+
 # An interrupt after the enable still switches airplane mode off and removes the scratch files.
 expect_result write-send-interrupted 143 '' write_send_case interrupted
+printf 'newest-scenario-%s PASS\n' install compile key read send | cmp -s -- - "$t/write-send/interrupted/out/summary.txt" ||
+    fail_case "interrupted summary: $(write_send_summary interrupted)"
 python3 - "$t/adb.calls" <<'PY_INTERRUPTED' || fail_case 'interrupted left airplane mode on'
 from pathlib import Path
 import sys
@@ -263,9 +277,9 @@ write_send_oracle() (
         'Ferry at dawn. The harbour was quiet.' 2>/dev/null
 )
 for variant in good with-body wrong-body wrong-subject extra-path duplicate-commit executable trailing-newline \
-    no-blank-line crlf-header open-quote nul-subject git-error; do
+    no-blank-line crlf-header open-quote unknown-escape nul-subject escaped-title git-error; do
     case $variant in
-        good|with-body) expect_result "oracle-$variant" 0 '' write_send_oracle "$variant" ;;
+        good|with-body|escaped-title) expect_result "oracle-$variant" 0 '' write_send_oracle "$variant" ;;
         git-error) expect_result "oracle-$variant" 2 'HARNESS_ERROR server-read' write_send_oracle "$variant" ;;
         *) expect_result "oracle-$variant" 1 'CHECK_FAILED server-post' write_send_oracle "$variant" ;;
     esac
