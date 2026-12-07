@@ -86,6 +86,7 @@ import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.core.post.PostFile
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.outbox.SendOutcome
+import pl.rycerz.wpisnik.ui.Preview
 import pl.rycerz.wpisnik.ui.assertDialogTitleWhole
 import pl.rycerz.wpisnik.ui.assertInsidePanel
 import pl.rycerz.wpisnik.ui.assertNamedDialog
@@ -211,6 +212,41 @@ class ComposerScreenTest {
     private fun setScreen(state: ComposerState, text: TextFieldState, title: TextFieldState = noTitle, description: TextFieldState = noDescription) =
         rule.setContent { WpisnikTheme(dark = false, dynamicColor = false) { Screen(state, text, title, description) } }
 
+    // The states of the pictures that have a Polish twin, defined once, so the two pictures of a pair cannot drift apart.
+    private val fogState = base.copy(autoTitle = FOG_TITLE, canSend = true)
+    private val visibilityMenuState = fogState.copy(folder = NOTES, draftAllowed = false)
+
+    @Composable
+    private fun FieldsOpenScreen() = Screen(
+        base.copy(fieldsOpen = true, autoTitle = TYRE_TITLE, canSend = true, autoDescription = TYRE_DESCRIPTION),
+        field("## The tyre\n\nIt gave up outside a village with one shop and no garage. The shop sold bread, nails and *patches*.\n\n#travel #coast"),
+        title = field(TYRE_TITLE),
+    )
+
+    @Composable
+    private fun DraftScreen() = Screen(
+        base.copy(draft = true, canSend = true, autoTitle = "A phone, a folding keyboard and a paper notebook for the days when even"),
+        field("A phone, a folding keyboard and a paper notebook for the days when even that is too much.\n\nThe list is short on purpose.\n\n#travel #tools"),
+        title = field(PACK_TITLE),
+    )
+
+    @Composable
+    private fun AuthorDialogScreen() = Screen(base.copy(autoTitle = FOG_TITLE, author = AuthorAsk(1, saving = false, failed = false)), field(FOG))
+
+    @Composable
+    private fun TitleTooLongScreen() = Screen(
+        base.copy(
+            fieldsOpen = true, errors = mapOf(ComposerField.Title to FieldError.TitleTooLong(60, LONG_TITLE.length)),
+            autoTitle = "The tyre gave up outside a village with one shop and no garage",
+            autoDescription = "The tyre gave up outside a village with one shop and no garage.",
+        ),
+        field("The tyre gave up outside a village with one shop and no garage."),
+        title = field(LONG_TITLE),
+    )
+
+    @Composable
+    private fun SendFailedScreen() = Screen(fogState.copy(message = ComposerMessage.SendFailed), field(FOG))
+
     private fun node(tag: String) = rule.onNodeWithTag(tag, useUnmergedTree = false)
     private fun bounds(interaction: SemanticsNodeInteraction): Rect = interaction.fetchSemanticsNode().boundsInRoot
     private fun dp(value: Float) = value * rule.onRoot().fetchSemanticsNode().layoutInfo.density.density
@@ -226,34 +262,18 @@ class ComposerScreenTest {
     }
 
     @Test fun goldenFolderMenu() {
-        setScreen(base.copy(autoTitle = FOG_TITLE, canSend = true), field(FOG))
+        setScreen(fogState, field(FOG))
         rule.target("Folder: post").performSemanticsAction(SemanticsActions.OnClick)
         rule.onNodeWithText(NOTES).assertIsDisplayed()
         rule.captureWindows("composer-folder-menu")
     }
 
-    @Test fun goldenFieldsOpen() = rule.shot("composer-fields-open") {
-        Screen(
-            base.copy(
-                fieldsOpen = true, autoTitle = TYRE_TITLE, canSend = true,
-                autoDescription = "The tyre gave up outside a village with one shop and no garage. The shop sold bread, nails and " +
-                    "patches, so we stayed for tea and a long talk about the weather on the coast road.",
-            ),
-            field("## The tyre\n\nIt gave up outside a village with one shop and no garage. The shop sold bread, nails and *patches*.\n\n#travel #coast"),
-            title = field(TYRE_TITLE),
-        )
-    }
+    @Test fun goldenFieldsOpen() = rule.shot("composer-fields-open") { FieldsOpenScreen() }
 
-    @Test fun goldenDraft() = rule.shot("composer-draft") {
-        Screen(
-            base.copy(draft = true, canSend = true, autoTitle = "A phone, a folding keyboard and a paper notebook for the days when even"),
-            field("A phone, a folding keyboard and a paper notebook for the days when even that is too much.\n\nThe list is short on purpose.\n\n#travel #tools"),
-            title = field("What I pack for a week without a laptop"),
-        )
-    }
+    @Test fun goldenDraft() = rule.shot("composer-draft") { DraftScreen() }
 
     @Test fun goldenVisibilityMenu() {
-        setScreen(base.copy(folder = NOTES, draftAllowed = false, autoTitle = FOG_TITLE, canSend = true), field(FOG))
+        setScreen(visibilityMenuState, field(FOG))
         rule.target("Visibility: Public").performSemanticsAction(SemanticsActions.OnClick)
         rule.onNodeWithText("A draft would be published here").assertIsDisplayed()
         rule.captureWindows("composer-visibility-menu")
@@ -267,25 +287,11 @@ class ComposerScreenTest {
         Screen(polish.copy(folders = listOf("src/content/mikroblog", "src/content/wpisy"), folder = "src/content/mikroblog"), field("$FERRY\n\n#podroz #wybrzeze"))
     }
 
-    @Test fun goldenAuthorDialog() = rule.windowShot("composer-author-dialog", hasTestTag("author-name")) {
-        Screen(base.copy(autoTitle = FOG_TITLE, author = AuthorAsk(1, saving = false, failed = false)), field(FOG))
-    }
+    @Test fun goldenAuthorDialog() = rule.windowShot("composer-author-dialog", hasTestTag("author-name")) { AuthorDialogScreen() }
 
-    @Test fun goldenTitleTooLong() = rule.shot("composer-title-too-long") {
-        Screen(
-            base.copy(
-                fieldsOpen = true, errors = mapOf(ComposerField.Title to FieldError.TitleTooLong(60, LONG_TITLE.length)),
-                autoTitle = "The tyre gave up outside a village with one shop and no garage",
-                autoDescription = "The tyre gave up outside a village with one shop and no garage.",
-            ),
-            field("The tyre gave up outside a village with one shop and no garage."),
-            title = field(LONG_TITLE),
-        )
-    }
+    @Test fun goldenTitleTooLong() = rule.shot("composer-title-too-long") { TitleTooLongScreen() }
 
-    @Test fun goldenSendFailed() = rule.shot("composer-send-failed") {
-        Screen(base.copy(autoTitle = FOG_TITLE, canSend = true, message = ComposerMessage.SendFailed), field(FOG))
-    }
+    @Test fun goldenSendFailed() = rule.shot("composer-send-failed") { SendFailedScreen() }
 
     // The font scale is set before the activity exists, so the screen is composed once, at that scale, as on a phone.
     @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi", fontScale = 2f)
@@ -331,38 +337,23 @@ class ComposerScreenTest {
 
     @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
     fun goldenFieldsOpenPolish() {
-        rule.shot("composer-fields-open-pl") {
-            Screen(
-                base.copy(
-                    fieldsOpen = true, autoTitle = TYRE_TITLE, canSend = true,
-                    autoDescription = TYRE_DESCRIPTION,
-                ),
-                field("## The tyre\n\nIt gave up outside a village with one shop and no garage. The shop sold bread, nails and *patches*.\n\n#travel #coast"),
-                title = field(TYRE_TITLE),
-            )
-        }
+        rule.shot("composer-fields-open-pl") { FieldsOpenScreen() }
         rule.target("Ukryj tytuł i opis").assertTarget48()
         // The automatic description is a preview of the text, cut at its line limit as in English.
-        rule.assertTextsWhole(clamped = setOf(TYRE_DESCRIPTION))
+        rule.assertTextsWhole(Preview(hasText(TYRE_DESCRIPTION) and hasAnyAncestor(hasTestTag("composer-description")), TYRE_DESCRIPTION, lines = 3))
     }
 
     @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
     fun goldenDraftPolish() {
-        rule.shot("composer-draft-pl") {
-            Screen(
-                base.copy(draft = true, canSend = true, autoTitle = "A phone, a folding keyboard and a paper notebook for the days when even"),
-                field("A phone, a folding keyboard and a paper notebook for the days when even that is too much.\n\nThe list is short on purpose.\n\n#travel #tools"),
-                title = field(PACK_TITLE),
-            )
-        }
+        rule.shot("composer-draft-pl") { DraftScreen() }
         for (label in listOf("Zamknij", "Folder: post", "Język: EN", "Widoczność: Szkic", "Wyślij jako szkic")) rule.target(label).assertTarget48()
         // The title line shows the typed title in one line, cut with an ellipsis as in English.
-        rule.assertTextsWhole(clamped = setOf(PACK_TITLE))
+        rule.assertTextsWhole(Preview(hasText(PACK_TITLE) and hasAnyAncestor(hasTestTag("composer-title-line")), PACK_TITLE, lines = 1))
     }
 
     @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
     fun goldenFolderMenuPolish() {
-        setScreen(base.copy(autoTitle = FOG_TITLE, canSend = true), field(FOG))
+        setScreen(fogState, field(FOG))
         rule.target("Folder: post").performSemanticsAction(SemanticsActions.OnClick)
         rule.onNodeWithText(NOTES).assertIsDisplayed()
         rule.captureWindows("composer-folder-menu-pl")
@@ -374,7 +365,7 @@ class ComposerScreenTest {
 
     @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
     fun goldenVisibilityMenuPolish() {
-        setScreen(base.copy(folder = NOTES, draftAllowed = false, autoTitle = FOG_TITLE, canSend = true), field(FOG))
+        setScreen(visibilityMenuState, field(FOG))
         rule.target("Widoczność: Publiczny").performSemanticsAction(SemanticsActions.OnClick)
         rule.onNodeWithText("Szkic zostałby tu opublikowany").assertIsDisplayed()
         rule.captureWindows("composer-visibility-menu-pl")
@@ -386,9 +377,7 @@ class ComposerScreenTest {
 
     @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
     fun goldenAuthorDialogPolish() {
-        rule.windowShot("composer-author-dialog-pl", hasTestTag("author-name")) {
-            Screen(base.copy(autoTitle = FOG_TITLE, author = AuthorAsk(1, saving = false, failed = false)), field(FOG))
-        }
+        rule.windowShot("composer-author-dialog-pl", hasTestTag("author-name")) { AuthorDialogScreen() }
         rule.assertNamedDialog("Autor")
         rule.assertDialogTitleWhole("Autor")
         assertEquals(320f, rule.assertSharedDialog(colors!!.surfaceContainerLowest), 0.5f)
@@ -400,17 +389,7 @@ class ComposerScreenTest {
 
     @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
     fun goldenTitleTooLongPolish() {
-        rule.shot("composer-title-too-long-pl") {
-            Screen(
-                base.copy(
-                    fieldsOpen = true, errors = mapOf(ComposerField.Title to FieldError.TitleTooLong(60, LONG_TITLE.length)),
-                    autoTitle = "The tyre gave up outside a village with one shop and no garage",
-                    autoDescription = "The tyre gave up outside a village with one shop and no garage.",
-                ),
-                field("The tyre gave up outside a village with one shop and no garage."),
-                title = field(LONG_TITLE),
-            )
-        }
+        rule.shot("composer-title-too-long-pl") { TitleTooLongScreen() }
         rule.onNodeWithText("Twoja strona pozwala na 60 znaków.", useUnmergedTree = true).assertIsDisplayed()
         assertEquals("Tytuł: Twoja strona pozwala na 60 znaków.", rule.target("Wyślij").fetchSemanticsNode().config[SemanticsProperties.StateDescription])
         rule.assertTextsWhole()
@@ -418,9 +397,7 @@ class ComposerScreenTest {
 
     @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
     fun goldenSendFailedPolish() {
-        rule.shot("composer-send-failed-pl") {
-            Screen(base.copy(autoTitle = FOG_TITLE, canSend = true, message = ComposerMessage.SendFailed), field(FOG))
-        }
+        rule.shot("composer-send-failed-pl") { SendFailedScreen() }
         rule.onNodeWithText("Nie udało się zapisać wpisu. Spróbuj ponownie.").assertIsDisplayed()
         rule.assertTextsWhole()
     }
@@ -435,19 +412,7 @@ class ComposerScreenTest {
             rule.target("#prowiant"), rule.target("Wyślij"),
         ).map { it.fetchSemanticsNode() }
         assertEquals("Tytuł i opis", expected[4].config[SemanticsActions.OnClick].label)
-        val all = rule.onAllNodes(SemanticsMatcher("any") { true }, useUnmergedTree = true).fetchSemanticsNodes()
-        for (n in all) assertFalse("node ${n.id} sets a traversal index", SemanticsProperties.TraversalIndex in n.config)
-        for (group in all.filter { it.config.getOrNull(SemanticsProperties.IsTraversalGroup) == true }) {
-            val inside = expected.indices.filter { i -> generateSequence(expected[i]) { it.parent }.any { it.id == group.id } }
-            if (inside.isNotEmpty()) assertEquals("group ${group.id} holds a run of the order", (inside.first()..inside.last()).toList(), inside)
-        }
-        expected.zipWithNext().forEach { (a, b) ->
-            val sameRow = b.boundsInRoot.top < a.boundsInRoot.bottom && a.boundsInRoot.top < b.boundsInRoot.bottom
-            assertTrue(
-                "${a.boundsInRoot} then ${b.boundsInRoot}",
-                if (sameRow) b.boundsInRoot.left >= a.boundsInRoot.right - 0.5f else b.boundsInRoot.top >= a.boundsInRoot.bottom - 0.5f,
-            )
-        }
+        assertReadingOrder(expected)
     }
 
     // ---- Semantics (R8) ----
@@ -464,6 +429,14 @@ class ComposerScreenTest {
             node("composer-title-line"), node("composer-text"), rule.target("#prom"), rule.target("#przystan"),
             rule.target("#prowiant"), rule.target("Send"),
         ).map { it.fetchSemanticsNode() }
+        assertReadingOrder(expected)
+    }
+
+    /**
+     * [expected] is read in this order: nothing sets a traversal index, no traversal group splits the sequence, and the
+     * nodes stand in reading order on the screen (rows top to bottom, left to right within a row).
+     */
+    private fun assertReadingOrder(expected: List<SemanticsNode>) {
         val all = rule.onAllNodes(SemanticsMatcher("any") { true }, useUnmergedTree = true).fetchSemanticsNodes()
         for (n in all) assertFalse("node ${n.id} sets a traversal index", SemanticsProperties.TraversalIndex in n.config)
         for (group in all.filter { it.config.getOrNull(SemanticsProperties.IsTraversalGroup) == true }) {

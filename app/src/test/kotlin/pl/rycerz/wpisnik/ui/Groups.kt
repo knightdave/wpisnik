@@ -208,6 +208,12 @@ internal class TextFact(
     val layout: TextLayoutResult,
 )
 
+/**
+ * Owner's words that the screen shows on purpose as a preview cut to [lines] lines with an ellipsis: the one node that
+ * [node] finds, which must hold exactly [text] and declare exactly that line limit.
+ */
+internal class Preview(val node: SemanticsMatcher, val text: String, val lines: Int)
+
 /** Every text node of every window (the screen, a dialog, a menu), unmerged, in tree order. */
 internal fun ComposeTestRule.textFacts(): List<TextFact> {
     val texts = onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult), useUnmergedTree = true)
@@ -228,49 +234,66 @@ internal fun ComposeTestRule.textFacts(): List<TextFact> {
 
 /**
  * Every text of every window is whole: laid out to its last character with no line ellipsized, nothing cut by its height,
- * no line past its box, not clipped across, inside its parent, and no two texts of one window overlap. A text clipped only
- * from above or below inside a scrolling container stands at the fold of that container; that is not a fault.
- * [clamped] names the owner's words that the screen shows as a preview of a set number of lines ending in an ellipsis
- * (the composer's title line and automatic values): those may end early, at their own line limit, and nowhere else.
+ * no line past its box, inside its parent, and no two texts of one window overlap. What is shown of a text is its whole
+ * box, or, inside scrolling containers, its box cut only by their viewports: the fold of a list is no fault, a crop inside
+ * the viewport is.
+ * [previews] name the owner's words the screen cuts on purpose (the composer's collapsed title line, an automatic value):
+ * each is one node with its expected text, laid out to its declared number of lines, and only that last line may end in
+ * the ellipsis that stands for the rest.
  */
-internal fun ComposeTestRule.assertTextsWhole(clamped: Set<String> = emptySet()) {
-    val facts = textFacts()
+internal fun ComposeTestRule.assertTextsWhole(vararg previews: Preview) {
     val problems = mutableListOf<String>()
+    val byNode = mutableMapOf<Int, Preview>()
+    for (preview in previews) {
+        val found = onAllNodes(preview.node, useUnmergedTree = true).fetchSemanticsNodes()
+        if (found.size == 1) byNode[found.single().id] = preview else problems += "the preview ${preview.node.description} finds ${found.size} nodes"
+    }
+    val facts = textFacts()
     fun scrolls(node: SemanticsNode) = SemanticsActions.ScrollBy in node.config
     for (fact in facts) {
         val node = fact.node
         val layout = fact.layout
         val what = "\"${fact.text}\""
         val editable = SemanticsProperties.EditableText in node.config
-        val preview = fact.text in clamped
-        if (preview) {
-            val limit = layout.layoutInput.maxLines
-            if (layout.layoutInput.overflow != TextOverflow.Ellipsis || limit == Int.MAX_VALUE) problems += "$what is not a preview with a line limit"
-            if (layout.lineCount > limit) problems += "$what takes ${layout.lineCount} lines, over its limit of $limit"
+        val last = layout.lineCount - 1
+        val preview = byNode[node.id]
+        // A preview may stop early only where its declared last line ends in an ellipsis.
+        val cutOnPurpose = preview != null && last == preview.lines - 1 && layout.isLineEllipsized(last)
+        if (preview != null) {
+            if (fact.text != preview.text) problems += "the preview holds $what, not \"${preview.text}\""
+            if (layout.layoutInput.overflow != TextOverflow.Ellipsis) problems += "$what is a preview without an ellipsis"
+            if (layout.layoutInput.maxLines != preview.lines) problems += "$what has a limit of ${layout.layoutInput.maxLines} lines, not ${preview.lines}"
+            if (layout.lineCount != preview.lines) problems += "$what takes ${layout.lineCount} lines, not its ${preview.lines}"
         }
         for (line in 0 until layout.lineCount) {
-            if (layout.isLineEllipsized(line) && !(preview && line == layout.lineCount - 1)) problems += "$what: line $line is ellipsized"
+            if (layout.isLineEllipsized(line) && !(cutOnPurpose && line == last)) problems += "$what: line $line is ellipsized"
             val right = layout.getLineRight(line)
             if (right > layout.size.width + 0.5f) problems += "$what: line $line ends at $right, past its layout ${layout.size.width}"
             if (!editable && right > node.size.width + 0.5f) problems += "$what: line $line ends at $right, past its box ${node.size.width}"
         }
-        if (layout.didOverflowHeight && !preview) problems += "$what is cut by its height"
+        if (layout.didOverflowHeight && !cutOnPurpose) problems += "$what is cut by its height"
         // The layout handed to tests can wrap a text that the screen draws on one line cut at its box's edge: then its
         // lines stand below the box that was drawn.
-        if (!editable && layout.lineCount > 0 && layout.getLineBottom(layout.lineCount - 1) > node.size.height + 0.5f) {
+        if (!editable && layout.lineCount > 0 && layout.getLineBottom(last) > node.size.height + 0.5f) {
             problems += "$what: its ${layout.lineCount} lines run below its box (${node.size.height} px high)"
         }
         if (!layout.layoutInput.softWrap && layout.didOverflowWidth) problems += "$what does not wrap and runs past its width"
-        val end = if (layout.lineCount == 0) 0 else layout.getLineEnd(layout.lineCount - 1, visibleEnd = true)
-        if (end != fact.text.length && !preview) problems += "$what is laid out to $end of ${fact.text.length} characters"
-        val inScroll = generateSequence(node.parent) { it.parent }.any(::scrolls)
-        val shown = fact.shown
+        // Characters consumed, to the logical end of the last line: a trailing space is laid out, not cut.
+        val end = if (layout.lineCount == 0) 0 else layout.getLineEnd(last)
+        if (end != fact.text.length && !cutOnPurpose) problems += "$what is laid out to $end of ${fact.text.length} characters"
+        // What may be shown: the box, cut by the viewport of every scrolling container around it, and nothing else.
         val box = fact.laidOut
-        if (shown.width <= 0f || shown.height <= 0f) {
-            if (!inScroll) problems += "$what is not shown: $shown"
-        } else {
-            if (abs(shown.left - box.left) > 0.5f || abs(shown.right - box.right) > 0.5f) problems += "$what is clipped across: $shown of $box"
-            if (!inScroll && (abs(shown.top - box.top) > 0.5f || abs(shown.bottom - box.bottom) > 0.5f)) problems += "$what is clipped: $shown of $box"
+        val viewports = generateSequence(node.parent) { it.parent }.filter(::scrolls).map { it.boundsInRoot }.toList()
+        val expected = viewports.fold(box) { room, viewport -> room.intersect(viewport) }
+        val shown = fact.shown
+        if (expected.width <= 0f || expected.height <= 0f) {
+            if (viewports.isEmpty()) problems += "$what is not shown: $box"
+        } else if (shown.width <= 0f || shown.height <= 0f) {
+            problems += "$what is not shown, though $expected of it is inside its viewport"
+        } else if (abs(shown.left - expected.left) > 0.5f || abs(shown.right - expected.right) > 0.5f ||
+            abs(shown.top - expected.top) > 0.5f || abs(shown.bottom - expected.bottom) > 0.5f
+        ) {
+            problems += "$what is clipped: $shown shown of $box, where its viewports leave $expected"
         }
         val parent = node.parent
         if (parent != null) {
