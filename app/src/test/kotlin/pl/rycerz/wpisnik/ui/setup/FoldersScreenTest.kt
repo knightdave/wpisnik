@@ -19,6 +19,7 @@ import org.robolectric.RuntimeEnvironment
 import androidx.compose.ui.unit.dp
 import pl.rycerz.wpisnik.ui.assertDialogTitleWhole
 import pl.rycerz.wpisnik.ui.assertInsidePanel
+import pl.rycerz.wpisnik.ui.actionsInLayoutOrder
 import pl.rycerz.wpisnik.ui.assertNamedDialog
 import pl.rycerz.wpisnik.ui.hairlines
 import pl.rycerz.wpisnik.ui.assertSharedDialog
@@ -234,18 +235,25 @@ class FoldersScreenTest {
             inDialog("Anuluj").performClick(); rule.onNode(isDialog()).assertDoesNotExist()
         }
     }
-    // One order for the app's dialogs: Cancel first, the confirming action last, side by side or wrapped.
-    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi") fun mediaDialogKeepsCancelFirstAtLargePolishText() {
+    // One order for the app's dialogs: Cancel first, the confirming action last, on one line and when they wrap.
+    // Reading order follows the layout, as neither action sets its own (actionsInLayoutOrder).
+    private fun mediaDialogActions(): Pair<Rect, Rect> {
         RuntimeEnvironment.setFontScale(2f)
         rule.setContent { WpisnikTheme { screen(full)() } }
         rule.target("Zdjęcia trafiają do").performScrollTo().performClick()
         rule.assertInsidePanel("Anuluj"); rule.assertInsidePanel("OK")
-        val actions = rule.onAllNodes(hasClickAction() and hasAnyAncestor(isDialog()) and (hasText("Anuluj") or hasText("OK")))
-            .fetchSemanticsNodes().map { it.config[SemanticsProperties.Text].joinToString() to it.boundsInRoot }
-        assertEquals("traversal order", listOf("Anuluj", "OK"), actions.map { it.first })
-        val (cancel, ok) = actions.map { it.second }
-        assertTrue("Cancel before OK on screen: $cancel, $ok", cancel.right <= ok.left + 1f || cancel.bottom <= ok.top + 1f)
         rule.onNode(hasText("OK") and hasClickAction() and hasAnyAncestor(isDialog())).assertIsEnabled()
+        return rule.actionsInLayoutOrder("Anuluj", "OK")
+    }
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi") fun mediaDialogActionsOnOneLineCancelFirst() {
+        val (cancel, ok) = mediaDialogActions()
+        assertEquals("both on one row: $cancel, $ok", cancel.top, ok.top, 0.5f)
+        assertTrue("Cancel left of OK: $cancel, $ok", cancel.right <= ok.left + 0.5f)
+    }
+    @Test @Config(qualifiers = "pl-w240dp-h560dp-xhdpi") fun mediaDialogActionsWrappedCancelAbove() {
+        val (cancel, ok) = mediaDialogActions()
+        assertTrue("the actions wrap onto two rows: $cancel, $ok", cancel.bottom <= ok.top + 0.5f || ok.bottom <= cancel.top + 0.5f)
+        assertTrue("Cancel above OK: $cancel, $ok", cancel.bottom <= ok.top + 0.5f)
     }
     @Test fun noDraftSectionWhereTheSiteGivesEveryRule() {
         val all = workedExample.copy(folders = workedExample.folders.map { it.copy(draft = DraftRule("draft", "true", "false")) })

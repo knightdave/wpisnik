@@ -5,6 +5,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.SemanticsPropertiesAndroid
 import androidx.compose.ui.test.SemanticsMatcher
@@ -17,6 +18,7 @@ import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.junit4.ComposeTestRule
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
@@ -82,7 +84,7 @@ internal fun ComposeTestRule.assertSharedDialog(ground: Color): Float {
 
 /**
  * The button labelled [label], scrolled into view, is whole and inside the dialog's panel: neither of its sides is
- * clipped, it lies within the panel, and its label is laid out without overflow.
+ * clipped, it lies within the panel, and every line of its label is laid out whole inside the button.
  */
 internal fun ComposeTestRule.assertInsidePanel(label: String) {
     val button = onNode(hasText(label) and hasClickAction() and hasAnyAncestor(isDialog())).performScrollTo().assertTarget48()
@@ -99,14 +101,39 @@ internal fun ComposeTestRule.assertInsidePanel(label: String) {
     // (Not hasVisualOverflow: for a wrap-content label that also reports the paragraph being narrower than its constraint.)
     val textNode = onNode(hasText(label) and hasAnyAncestor(isDialog()) and !hasClickAction(), useUnmergedTree = true)
     val text = textNode.textLayout()
+    val labelNode = textNode.fetchSemanticsNode()
+    assertLinesInside(label, labelNode, text, within = shown)
     assertFalse("$label is cut by its height", text.didOverflowHeight)
     assertEquals("$label is laid out whole", label.length, text.getLineEnd(text.lineCount - 1, visibleEnd = true))
-    val labelBounds = textNode.fetchSemanticsNode().boundsInRoot
+    val labelBounds = labelNode.boundsInRoot
     assertTrue(
         "$label's text $labelBounds is not whole inside its button $shown",
         labelBounds.width >= text.size.width - 1f && labelBounds.height >= text.size.height - 1f &&
             labelBounds.left >= shown.left - 0.5f && labelBounds.right <= shown.right + 0.5f,
     )
+}
+
+/**
+ * Every laid-out line of [text] is drawn inside the visible part of its own box (a line that does not wrap can be laid
+ * out whole and still run past the box), and, given [within], also between that rectangle's top and bottom.
+ */
+private fun assertLinesInside(what: String, node: SemanticsNode, text: TextLayoutResult, within: Rect? = null) {
+    val origin = node.positionInRoot
+    val visible = node.boundsInRoot
+    val boxRight = origin.x + node.size.width
+    for (line in 0 until text.lineCount) {
+        val left = origin.x + text.getLineLeft(line)
+        val right = origin.x + text.getLineRight(line)
+        assertTrue(
+            "$what: line $line spans $left..$right, outside its visible box ${visible.left}..${minOf(visible.right, boxRight)}",
+            left >= visible.left - 0.5f && right <= visible.right + 0.5f && right <= boxRight + 0.5f,
+        )
+        if (within != null) {
+            val top = origin.y + text.getLineTop(line)
+            val bottom = origin.y + text.getLineBottom(line)
+            assertTrue("$what: line $line spans $top..$bottom, outside ${within.top}..${within.bottom}", top >= within.top - 0.5f && bottom <= within.bottom + 0.5f)
+        }
+    }
 }
 
 /** The open dialog names itself: the dialog role, a pane title that is its own [title], and that title as a heading. */
@@ -116,12 +143,39 @@ internal fun ComposeTestRule.assertNamedDialog(title: String) {
     onNode(hasText(title) and isHeading() and hasAnyAncestor(isDialog())).assertExists()
 }
 
-/** The open dialog's title is laid out without overflow. */
+/** The open dialog's title is laid out whole and every line of it is drawn inside its visible box. */
 internal fun ComposeTestRule.assertDialogTitleWhole(title: String) {
     val node = onNode(hasText(title) and isHeading() and hasAnyAncestor(isDialog()), useUnmergedTree = true)
     val layout = node.textLayout()
+    val titleNode = node.fetchSemanticsNode()
+    assertLinesInside(title, titleNode, layout)
     assertFalse("$title is cut by its height", layout.didOverflowHeight)
-    val shown = node.fetchSemanticsNode().boundsInRoot
+    val shown = titleNode.boundsInRoot
     assertTrue("$title is not clipped: $shown, ${layout.size}", shown.width >= layout.size.width - 1f && shown.height >= layout.size.height - 1f)
     assertEquals("$title is laid out whole", title.length, layout.getLineEnd(layout.lineCount - 1, visibleEnd = true))
+}
+
+/**
+ * The open dialog's actions [first] and [second] are read in layout order: neither of them, nor any node up to the
+ * dialog's root, sets a traversal index, and no node that holds only one of them is a traversal group. A group that holds
+ * both (the dialog's scrolling column is one) orders them by position. Returns their bounds, first then second.
+ */
+internal fun ComposeTestRule.actionsInLayoutOrder(first: String, second: String): Pair<Rect, Rect> {
+    fun chain(label: String): List<SemanticsNode> =
+        generateSequence(onNode(hasText(label) and hasClickAction() and hasAnyAncestor(isDialog())).fetchSemanticsNode()) { it.parent }.toList()
+    val a = chain(first)
+    val b = chain(second)
+    for (node in a + b) {
+        assertFalse("node ${node.id} on the way to $first or $second sets a traversal index", SemanticsProperties.TraversalIndex in node.config)
+    }
+    val shared = b.map { it.id }.toSet()
+    val own = a.takeWhile { it.id !in shared } + b.takeWhile { it.id !in a.map { n -> n.id }.toSet() }
+    for (node in own) {
+        assertFalse(
+            "node ${node.id}, which holds only one of $first and $second, is a traversal group",
+            node.config.getOrElseNullable(SemanticsProperties.IsTraversalGroup) { null } == true,
+        )
+    }
+    assertTrue("$first and $second are in one dialog", a.any { it.config.contains(SemanticsProperties.IsDialog) && it.id in shared })
+    return a.first().boundsInRoot to b.first().boundsInRoot
 }

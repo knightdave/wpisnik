@@ -10,7 +10,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsPropertiesAndroid
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.LayoutInfo
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.platform.InspectableValue
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertLeftPositionInRootIsEqualTo
@@ -58,6 +63,7 @@ import pl.rycerz.wpisnik.data.ConnectOutcome
 import pl.rycerz.wpisnik.data.HostKeyStore
 import pl.rycerz.wpisnik.data.SetupStage
 import pl.rycerz.wpisnik.ui.captureWindows
+import pl.rycerz.wpisnik.ui.assertDialogTitleWhole
 import pl.rycerz.wpisnik.ui.assertNamedDialog
 import pl.rycerz.wpisnik.ui.assertTarget48
 import pl.rycerz.wpisnik.ui.shot
@@ -153,11 +159,31 @@ class AddSiteScreenTest {
         val density = field.fetchSemanticsNode().layoutInfo.density
         assertTrue("the mark stands above the sentence: $m, $i", m.bottom <= i.top)
         assertEquals("the sentence stands 12 dp above the field", with(density) { 12.dp.toPx() }, f.top - i.bottom, 1f)
-        // The empty field shows its label where the text goes; its box is 8 dp of label room plus at least 56 dp.
-        val box = f.top + with(density) { (8 + 56).dp.toPx() }
-        assertTrue("the hint is under the text the field holds: $l, $h", h.top >= l.bottom)
-        assertTrue("the hint is under the field's box: $f, $h, box ends $box", h.top >= box - 0.5f && h.bottom <= f.bottom + 0.5f)
+        // The hint stands under the field's editable text, measured where that text is laid out, and under the label.
+        val text = editableTextBounds(field)
+        assertEquals("the editable text is one line high", field.textLayout().size.height.toFloat(), text.height, 1f)
+        assertTrue("the editable text $text lies inside the field $f", text.top >= f.top && text.bottom <= f.bottom)
+        assertTrue("the hint $h is under the editable text $text", h.top >= text.bottom)
+        assertTrue("the hint $h is under the label $l", h.top >= l.bottom)
+        assertTrue("the hint $h is inside the field's node $f", h.bottom <= f.bottom + 0.5f)
         rule.onNodeWithText("Wpisnik publishes posts", substring = true).assertIsDisplayed()
+    }
+
+    /**
+     * The root bounds of the field's editable text: the decoration box's part with the layout id "TextField", which
+     * holds the text and the caret. The field is one semantics node, so this walks its layout children. Compose keeps
+     * them behind an internal accessor (LayoutNode.getChildrenInfo), reached by reflection; if that name changes, this
+     * fails loudly.
+     */
+    private fun editableTextBounds(field: SemanticsNodeInteraction): Rect {
+        fun children(info: LayoutInfo): List<LayoutInfo> =
+            (info.javaClass.getMethod("getChildrenInfo").invoke(info) as List<*>).map { it as LayoutInfo }
+        fun isText(info: LayoutInfo) = info.getModifierInfo().any {
+            (it.modifier as? InspectableValue)?.let { v -> v.nameFallback == "layoutId" && v.valueOverride == "TextField" } == true
+        }
+        fun find(info: LayoutInfo): LayoutInfo? = if (isText(info)) info else children(info).firstNotNullOfOrNull(::find)
+        val text = find(field.fetchSemanticsNode().layoutInfo) ?: throw AssertionError("no editable text in the field")
+        return text.coordinates.boundsInRoot()
     }
 
     /** The intro and the mark leave once anything is typed or any outcome shows; the hint stays while nothing parses. */
@@ -362,6 +388,7 @@ class AddSiteScreenTest {
         rule.windowShot("addsite-trust-pl-large", hasText("Zaufać temu serwerowi?")) {
             Screen(base.copy(outcome = trustNeeded))
         }
+        rule.assertDialogTitleWhole("Zaufać temu serwerowi?")
         val cue = rule.onNodeWithTag("dialog-scroll-cue", useUnmergedTree = true)
         cue.assertIsDisplayed()
         inDialog("Zaufaj").performScrollTo().assertIsDisplayed()
