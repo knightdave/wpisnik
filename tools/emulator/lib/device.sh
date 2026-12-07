@@ -1072,12 +1072,12 @@ _gate_server_body() {
     [[ $content == "$3" ]]
 }
 
-# _gate_server_post <start> <base> <count> <path> <subject> <body>: main is
-# one new commit on <base>, <count> commits after <start>, that adds exactly
-# <path> as a regular file with this body. Prints nothing when it holds and
-# keeps the verified commit in the scenario's directory.
+# _gate_server_post <start> <base> <count> <path> <subject> <body> [<handoff>]:
+# main is one new commit on <base>, <count> commits after <start>, that adds
+# exactly <path> as a regular file with this body. Prints nothing when it holds
+# and, given a handoff file, writes the verified commit there for the runner.
 _gate_server_post() {
-    local start=$1 base=$2 count=$3 path=$4 subject=$5 body=$6 tip answer oid
+    local start=$1 base=$2 count=$3 path=$4 subject=$5 body=$6 handoff=${7-} tip answer oid
     local blob=$scenario_dir/blob commit=$scenario_dir/commit
     tip=$(_gate_server_tip) || { _gate_harness server-read; return; }
     answer=$(_gate_server_git rev-list --count "$start..$tip") || { _gate_harness server-read; return; }
@@ -1097,7 +1097,7 @@ _gate_server_post() {
     fi
     _gate_server_git cat-file blob "$oid" >"$blob" || { _gate_harness server-read; return; }
     _gate_server_body "$blob" "$path" "$body" || { _gate_check_failed server-post; return; }
-    printf '%s\n' "$tip" >"$scenario_dir/verified" || { _gate_harness evidence; return; }
+    if [[ -n $handoff ]]; then printf '%s\n' "$tip" >"$handoff" || { _gate_harness evidence; return; }; fi
 }
 
 # Fixed limit for the emulator's default network to go or come back. The
@@ -1144,7 +1144,7 @@ _write_send_send() {
     result=$(setup_read_phase send WriteAndSendScenario) || rc=$?
     if (( rc == 0 )); then
         answer=$(_gate_server_post "$start" "$start" 1 "$ferry" 'post: Ferry at dawn' \
-            'Ferry at dawn. The harbour was quiet.') || rc=$?
+            'Ferry at dawn. The harbour was quiet.' "$scenario_dir/verified") || rc=$?
         if (( rc != 0 )); then result=$answer; fi
     fi
     printf '%s\n' "$result" || return 2
@@ -1218,10 +1218,84 @@ _write_send_delivered() {
     return "$rc"
 }
 
+# The six capture paths on the device, for one removal call.
+_write_send_captures() {
+    printf '%s\n' '/data/local/tmp/wpisnik-frame-1.png /data/local/tmp/wpisnik-frame-2.png /data/local/tmp/wpisnik-frame-3.png /data/local/tmp/wpisnik-frame-4.png /data/local/tmp/wpisnik-frame-5.png /data/local/tmp/wpisnik-frame-6.png'
+}
+
+# The first frame: day mode, a verified cold start of the app and six screen
+# captures in the same shell call, each read back, decoded in scratch and
+# published into the evidence by a rename, then removed from the device.
+# Whatever fails is a harness error of this step, never a check failure. A
+# marker armed before the burst lets the scenario's exit remove the captures
+# when the step itself cannot.
+_write_send_frame() {
+    local n data file part burst answer launch statuses failure='' app=pl.rycerz.wpisnik
+    dadb shell 'cmd uimode night no' >/dev/null || { _gate_harness frame night-mode; return; }
+    dadb shell 'input keyevent KEYCODE_WAKEUP && wm dismiss-keyguard' >/dev/null ||
+        { _gate_harness frame prepare-screen; return; }
+    dadb shell 'am force-stop %s' "$app" >/dev/null || { _gate_harness frame force-stop; return; }
+    : >"$scenario_dir/captures" || { _gate_harness evidence; return; }
+    # The start does not wait, so the first capture can show the splash. The
+    # device returns the start's own output, then one line with the start's
+    # and the captures' statuses. A start that exits nonzero, prints an Error
+    # or Warning line or never names the component is a refused launch; the
+    # captures' status decides only after a good start.
+    # shellcheck disable=SC2016 # The device shell expands these.
+    burst='l=$(am start -n pl.rycerz.wpisnik/.MainActivity 2>&1); s=$?; { screencap -p /data/local/tmp/wpisnik-frame-1.png && screencap -p /data/local/tmp/wpisnik-frame-2.png && screencap -p /data/local/tmp/wpisnik-frame-3.png && screencap -p /data/local/tmp/wpisnik-frame-4.png && screencap -p /data/local/tmp/wpisnik-frame-5.png && screencap -p /data/local/tmp/wpisnik-frame-6.png; } >/dev/null 2>&1; c=$?;'
+    # dadb formats the command with printf: %% and \\ reach the device as % and \.
+    burst+=" printf '%%s\\\\n' \"\$l\"; printf 'wpisnik-launch=%%s wpisnik-capture=%%s\\\\n' \"\$s\" \"\$c\""
+    if ! answer=$(dadb shell "$burst" 2>&1); then
+        failure='frame capture'
+    else
+        statuses=${answer##*$'\n'} launch=${answer%$'\n'*}
+        if [[ ! $statuses =~ ^wpisnik-launch=([0-9]+)\ wpisnik-capture=([0-9]+)$ ]]; then
+            failure='frame capture'
+        elif [[ ${BASH_REMATCH[1]} != 0 ]] || ! LC_ALL=C awk '
+                /^(Error|Warning)/ { refused = 1 }
+                index($0, "Starting: Intent {") == 1 && $0 ~ /cmp=pl\.rycerz\.wpisnik\/\.MainActivity[ }]/ { started = 1 }
+                END { exit !(started && !refused) }
+            ' <<<"$launch"; then
+            failure='frame launch'
+        elif [[ ${BASH_REMATCH[2]} != 0 ]]; then
+            failure='frame capture'
+        fi
+    fi
+    for n in 1 2 3 4 5 6; do
+        [[ -z $failure ]] || break
+        file=$OUT/$IMAGE-scenario-frame-$n.png part=$scenario_dir/frame-$n.png
+        if ! data=$(dadb shell 'base64 -w0 /data/local/tmp/wpisnik-frame-%s.png' "$n") ||
+            [[ ! $data =~ ^[A-Za-z0-9+/]+=*$ ]]; then
+            failure="frame read $n"
+        elif ! printf '%s' "$data" | base64 -d >"$part" 2>/dev/null || ! _gate_png "$part"; then
+            failure="frame decode $n"
+        elif ! mv -f -- "$part" "$file"; then
+            failure="frame publish $n"
+        elif ! dadb shell 'rm -f /data/local/tmp/wpisnik-frame-%s.png' "$n" >/dev/null; then
+            failure="frame remove $n"
+        fi
+    done
+    if [[ -n $failure ]]; then
+        rm -f -- "$scenario_dir/frame-"[1-6].png
+        if dadb shell "rm -f $(_write_send_captures)" >/dev/null; then
+            rm -f -- "$scenario_dir/captures"
+        else
+            failure+=' (captures may remain)'
+        fi
+        _gate_harness "$failure"
+        return
+    fi
+    rm -f -- "$scenario_dir/captures" || { _gate_harness evidence; return; }
+    # The instrumented phases start the app themselves.
+    dadb shell 'am force-stop %s' "$app" >/dev/null || { _gate_harness frame force-stop; return; }
+    printf 'PASS\n'
+}
+
 _write_send_step() {
     case $1 in
         install) _setup_read_install ;;
         compile) compile_speed scenario 1 pl.rycerz.wpisnik ;;
+        frame) _write_send_frame ;;
         key) _setup_read_key ;;
         # The reverse mappings stay: the app sends through them later.
         read) setup_read_phase read ;;
@@ -1254,17 +1328,30 @@ _write_send_after() {
     esac
 }
 
-# On every way out: airplane mode off again if it may still be on, then the
-# scenario's directory removed. Neither changes the scenario's verdict; what
-# could not be done is said on stderr.
+# On every way out: the frame captures removed from the device and airplane
+# mode switched off again if either may remain, then the scenario's directory
+# removed. The EXIT action ignores HUP, INT and TERM before it calls this, so
+# no signal cuts the teardown short; every device call is bounded by its
+# deadline, and a call that the same signal killed gets one retry. Returning
+# normally keeps the status the scenario exits with. None of it changes the
+# verdict; what could not be done is said on stderr.
 _write_send_leave() {
     [[ -n ${scenario_dir-} ]] || return 0
-    if [[ -e $scenario_dir/airplane ]] && ! dadb shell 'cmd connectivity airplane-mode disable' >/dev/null 2>&1; then
+    if [[ -e $scenario_dir/captures ]] &&
+        ! dadb shell "rm -f $(_write_send_captures)" >/dev/null 2>&1 &&
+        ! dadb shell "rm -f $(_write_send_captures)" >/dev/null 2>&1; then
+        printf '%s\n' 'write-send cleanup: the frame captures could not be removed from the device' >&2
+    fi
+    if [[ -e $scenario_dir/airplane ]] &&
+        ! dadb shell 'cmd connectivity airplane-mode disable' >/dev/null 2>&1 &&
+        ! dadb shell 'cmd connectivity airplane-mode disable' >/dev/null 2>&1; then
         printf '%s\n' 'write-send cleanup: airplane mode could not be switched off' >&2
     fi
+    # The markers go with the directory: neither is read again.
     if ! bounded 30 find "$scenario_dir" -depth -delete 2>/dev/null || [[ -e $scenario_dir ]]; then
         printf 'write-send cleanup: %s could not be removed\n' "$scenario_dir" >&2
     fi
+    return 0
 }
 
 # The scenario's scratch files (the start, the verified commit, the pin, Git
@@ -1273,7 +1360,7 @@ _write_send_leave() {
 write_send_steps() (
     rc=0 scenario_dir='' scenario_start='' scenario_send='' scenario_pin=''
     # Guarded before the directory exists: the cleanup skips what is not there yet.
-    trap _write_send_leave EXIT
+    trap "trap '' HUP INT TERM; _write_send_leave" EXIT
     trap 'exit 129' HUP
     trap 'exit 130' INT
     trap 'exit 143' TERM
@@ -1281,6 +1368,6 @@ write_send_steps() (
         _gate_harness scratch
         exit 2
     fi
-    _scenario_steps _write_send_step _write_send_after install compile key read send queued delivered || rc=$?
+    _scenario_steps _write_send_step _write_send_after install compile frame key read send queued delivered || rc=$?
     exit "$rc"
 )

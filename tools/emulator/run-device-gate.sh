@@ -44,12 +44,20 @@ scenario_setup_read() {
     EVIDENCE=('*-scenario-*.txt')
 }
 
-_gate_scenario_valid() { [[ $1 == gate || $1 == setup-read ]]; }
+# The setup-read scenario with the first frame and a written, sent and delivered post.
+scenario_write_send() {
+    scenario_setup_read
+    STEPS=write_send_steps
+    EVIDENCE+=('*-scenario-frame-*.png')
+}
+
+_gate_scenario_valid() { [[ $1 == gate || $1 == setup-read || $1 == write-send ]]; }
 
 _gate_select_scenario() {
     case $1 in
         gate) scenario_gate ;;
         setup-read) scenario_setup_read ;;
+        write-send) scenario_write_send ;;
         *) return 2 ;;
     esac
 }
@@ -560,7 +568,8 @@ stage_finish() {
                         'HARNESS_ERROR '*) STAGE_OUTCOME=$line; break ;;
                         'CHECK_FAILED '*)
                             STAGE_OUTCOME=${STAGE_OUTCOME:-$line}
-                            [[ $SCENARIO == setup-read ]] || break ;;
+                            # A scenario's later harness error outranks its earlier check failure.
+                            [[ $SCENARIO == setup-read || $SCENARIO == write-send ]] || break ;;
                     esac
                 done <"$OUT/summary.txt"
             fi
@@ -851,7 +860,7 @@ run_remote() {
     local rc=0 scenario=${1:-gate} launch_suffix=''
     _gate_scenario_valid "$scenario" || return 2
     # Older commits have a four-argument launcher for the default gate.
-    if [[ $scenario == setup-read ]]; then launch_suffix=' setup-read'; fi
+    if [[ $scenario != gate ]]; then launch_suffix=" $scenario"; fi
     mkfifo -m 600 -- "$LOCAL_TMP/control" || return 2
     # Keep SSH's stdin open without a real terminal and without giving the SSH
     # process a copy of the write end. Host death closes it automatically.
@@ -1021,7 +1030,7 @@ main() {
                 IMAGE=$2 ;;
             --scenario)
                 if [[ -n $SCENARIO ]] || ! _gate_scenario_valid "${2-}"; then
-                    printf '%s\n' 'refused: --scenario needs gate or setup-read and may appear once'; return 2
+                    printf '%s\n' 'refused: --scenario needs gate, setup-read or write-send and may appear once'; return 2
                 fi
                 SCENARIO=$2 ;;
             --commit)
@@ -1029,7 +1038,7 @@ main() {
                     printf '%s\n' 'refused: --commit needs a full commit id'; return 2
                 fi
                 commit=$2 ;;
-            *) printf '%s\n' 'refused: expected --image min|newest [--scenario gate|setup-read] [--commit <sha>]'; return 2 ;;
+            *) printf '%s\n' 'refused: expected --image min|newest [--scenario gate|setup-read|write-send] [--commit <sha>]'; return 2 ;;
         esac
         shift 2
     done

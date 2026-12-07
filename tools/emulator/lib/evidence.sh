@@ -310,6 +310,13 @@ _gate_bundle_record() {
     ' <"$1"
 }
 
+# A nonempty file that starts with the PNG signature.
+_gate_png() {
+    local signature
+    [[ -s $1 ]] && signature=$(head -c 8 -- "$1" | od -An -tx1) &&
+        [[ ${signature//[[:space:]]/} == 89504e470d0a1a0a ]]
+}
+
 bundle_ok() (
     local LC_ALL=C IFS=$' \t\n' dir=$1 img=$2 sha=$3 run detail line key value expected_image sdk tree
     local entry label step file n build phase_count provenance=''
@@ -403,6 +410,14 @@ bundle_ok() (
             scenario-send) phase_count=4 ;;
             scenario-queued) phase_count=3 ;;
             scenario-delivered) phase_count=2 ;;
+            scenario-frame)
+                for n in 1 2 3 4 5 6; do
+                    file=$img-scenario-frame-$n.png
+                    if ! _gate_png "$dir/$file" 2>/dev/null; then
+                        _gate_bundle_bad 5 "$file is missing, empty or not a PNG file"
+                        return
+                    fi
+                done ;;
         esac
         if [[ -n $phase_count ]]; then
             required+=("$img-$step.full.txt" "$img-$step.instrument.txt")
