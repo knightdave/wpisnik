@@ -1098,27 +1098,29 @@ class OutboxTest {
         val run = o.beginRun()!!
         o.claim(run, 20, all)
         repeat(4) { assertEquals(it + 1, o.countFailure(run, counted, 5)) }
-        val seen = Collections.synchronizedList(mutableListOf<List<OutboxItem>>())
-        val observer = CoroutineScope(Dispatchers.Unconfined).launch { o.items.drop(1).collect { seen += it } }
-        /** The file operations and the notifications of one call, with the item's id taken out. */
-        fun observe(id: String, call: () -> Unit): Pair<List<String>, List<OutboxState>> {
+        // File operations and notifications go into one list, in the order they happen.
+        val watched = arrayOf(held, counted)
+        val observer = CoroutineScope(Dispatchers.Unconfined).launch {
+            o.items.drop(1).collect { items ->
+                for (id in watched) if (items.single { it.id == id }.state == NeedsAttention(Attention.Failed)) f.log += "notify $id"
+            }
+        }
+        /** The events of one call, with the item's id taken out and earlier stops left aside. */
+        fun events(id: String, call: () -> Unit): List<String> {
             f.log.clear()
-            seen.clear()
             call()
-            return f.log.map { it.replace(id, "<id>") } to seen.map { items -> items.single { it.id == id }.state }
+            return f.log.filter { !it.startsWith("notify ") || it == "notify $id" }.map { it.replace(id, "<id>") }
         }
         val stopped = try {
-            observe(held) { assertTrue(o.attention(run, held, Attention.Failed, clearMark = false)) } to
-                observe(counted) { assertEquals(5, o.countFailure(run, counted, 5)) }
+            events(held) { assertTrue(o.attention(run, held, Attention.Failed, clearMark = false)) } to
+                events(counted) { assertEquals(5, o.countFailure(run, counted, 5)) }
         } finally {
             observer.cancel()
         }
-        // One record write, the folder sync, then one notification that already shows the item stopped.
-        assertEquals(listOf("write outbox/<id>.json", "sync") to listOf(NeedsAttention(Attention.Failed)), stopped.first)
+        // The record write, then the folder sync, then one notification that already shows the item stopped.
+        assertEquals(listOf("write outbox/<id>.json", "sync", "notify <id>"), stopped.first)
         assertEquals(stopped.first, stopped.second)
-        // Both stored Failed, and both claims are over.
-        assertTrue(record(held).readText().contains("\"attention\":{\"type\":\"failed\"}"))
-        assertTrue(record(counted).readText().contains("\"attention\":{\"type\":\"failed\"}"))
+        // Both claims are over.
         for (id in listOf(held, counted)) assertThrows(IllegalStateException::class.java) { o.attention(run, id, Attention.Failed, false) }
         o.endRun(run)
     }

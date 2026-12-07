@@ -1366,6 +1366,90 @@ class OutboxSenderTest {
         assertEquals(listOf(NeedsAttention(Attention.KeyUnreadable), Waiting(null), Waiting(null)), ids.map { e.state(it) })
     }
 
+
+    @Test fun sendAgainDuringTheRunIsANewItem() {
+        // A replay is parked for DraftRuleChanged before this run marks it. While a later batch pushes, another writer
+        // takes its path, the draft rule comes back and the user presses Retry: back in this run, the replay is
+        // Uncertain. The user presses Send again, which clears the mark: the item is a new item now and takes the next
+        // free name.
+        val rule = DraftRule("draft", "true", "false")
+        val e = Env("send-again", site = site(workedExample.withRule(rule)))
+        e.limits = SendLimits(maxItems = 1)
+        val draft = e.queue(1, draftRule = rule)
+        val other = e.queue(2)
+        e.now += 5 * second
+        e.mark(draft, e.tip)                                     // an earlier run's mark on the tip this run opens on
+        assertTrue(e.sites.update { it.copy(profile = it.profile.withRule(null)) })
+        e.publisher.script += { changes ->
+            e.publisher.advance { e.publisher.put(path(1), bytes(9)) }
+            assertTrue(e.sites.update { it.copy(profile = it.profile.withRule(rule)) })
+            assertTrue(e.outbox.retry(draft))
+            e.publisher.land(changes)
+        }
+        val states = Collections.synchronizedList(mutableListOf<OutboxState>())
+        val user = CoroutineScope(Dispatchers.Unconfined).launch {
+            e.outbox.items.collect { items ->
+                val state = items.firstOrNull { it.id == draft }?.state ?: return@collect
+                if (states.lastOrNull() != state) states += state
+                if (state == NeedsAttention(Attention.Uncertain(path(1)))) e.outbox.sendAgain(draft)
+            }
+        }
+        val answer = try {
+            e.run()
+        } finally {
+            user.cancel()
+        }
+        assertEquals(SendRun.Finished, answer)
+        assertEquals(listOf(NeedsAttention(Attention.DraftRuleChanged), NeedsAttention(Attention.Uncertain(path(1)))),
+            states.filterIsInstance<NeedsAttention>())
+        assertEquals(listOf(listOf(path(2)), listOf(path(1, "-2"))), e.publisher.published.map { p -> p.map { it.path() } })
+        assertTrue(e.gone(draft) && e.gone(other))
+        assertArrayEquals(bytes(9), e.publisher.bytesAt(path(1)))
+        assertArrayEquals(bytes(1), e.publisher.bytesAt(path(1, "-2")))
+    }
+
+    @Test fun secondStaleGenerationIsNotCounted() {
+        // A real generation change makes the first open answer StaleGeneration; the record then cannot be read for the
+        // second lease check, which answers StaleGeneration again.
+        val e = Env("stale-twice")
+        val (first, later) = e.queuedPastGrace(1, 2)
+        var leaseReads = 0
+        e.readSite = { path ->
+            if (Thread.currentThread().stackTrace.any { it.methodName.startsWith("lease") } && ++leaseReads == 2) {
+                throw IOException("the record could not be read")
+            }
+            Files.readAllBytes(path)
+        }
+        e.onAuth = {
+            e.onAuth = {}
+            val generation = e.sites.newGeneration().name
+            assertTrue(e.sites.save(site().copy(generation = generation)))
+        }
+        assertEquals(SendRun.Retry, e.run())
+        assertEquals(2, leaseReads)                             // the scenario really happened
+        assertEquals(listOf(Waiting(null), Waiting(null)), listOf(first, later).map { e.state(it) })
+        assertEquals(listOf(0, 0), listOf(first, later).map { e.failures(it) })
+        assertEquals(emptyList<String>(), e.publisher.calls)
+        assertEquals(0, e.opened)
+    }
+
+    @Test fun changedPublisherEndsTheRunAlsoWithNothingLeft() {
+        // While batch one pushes, the record's address changes within its generation; batch two holds only a claim for
+        // the old address.
+        val e = Env("changed-publisher")
+        e.limits = SendLimits(maxItems = 1)
+        val (sent, old) = e.queuedPastGrace(1, 2)
+        e.publisher.script += { changes ->
+            assertTrue(e.sites.update { it.copy(address = "git@git.example.org:ola/moved.git") })
+            e.publisher.land(changes)
+        }
+        assertEquals(SendRun.Retry, e.run())
+        assertTrue(e.gone(sent))
+        assertEquals(NeedsAttention(Attention.OtherDestination), e.state(old))
+        assertEquals(1, e.publisher.closed)
+        assertEquals(listOf("sync", "publish"), e.publisher.calls)
+    }
+
 }
 
 private const val REGULAR = 0x81A4   // 100644 in octal: a regular file
