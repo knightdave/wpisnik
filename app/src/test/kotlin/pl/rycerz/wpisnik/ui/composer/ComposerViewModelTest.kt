@@ -8,9 +8,14 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.InternalCoroutinesApi
+import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
@@ -46,6 +51,32 @@ import pl.rycerz.wpisnik.workedExample
 import java.io.File
 import java.time.OffsetDateTime
 import java.util.IdentityHashMap
+import kotlin.coroutines.CoroutineContext
+
+/**
+ * A main dispatcher that can keep the one dispatch after [holdNext] until [release]; delays stay on the test scheduler.
+ * Holding the main side of a returning outbox call keeps its answer from the session while the call itself is done.
+ */
+@OptIn(InternalCoroutinesApi::class)
+private class HoldingMain(private val inner: TestDispatcher) : CoroutineDispatcher(), Delay by inner {
+    private val held = ArrayDeque<Pair<CoroutineContext, Runnable>>()
+    private var armed = false
+
+    fun holdNext() {
+        armed = true
+    }
+
+    fun release() {
+        while (held.isNotEmpty()) held.removeFirst().let { (context, block) -> inner.dispatch(context, block) }
+    }
+
+    override fun dispatch(context: CoroutineContext, block: Runnable) {
+        if (armed) {
+            armed = false
+            held.addLast(context to block)
+        } else inner.dispatch(context, block)
+    }
+}
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ComposerViewModelTest {
@@ -1266,6 +1297,24 @@ class ComposerViewModelTest {
         advanceTimeBy(10_000)
         runCurrent()
         assertEquals("F", stored(y))
+
+        // A cleared session of another draft delays a load only until its writes are done; that load is unaffected.
+        val z = env.actions.saveDraft(null, PostDraft("G", post, language = "en"))!!
+        val w = env.actions.saveDraft(null, PostDraft("W", post, language = "en"))!!
+        val fifth = ViewModelStore()
+        val five = vm(outbox, id = z, io = io, site = env.site, store = fifth)
+        input(five.text, "H")
+        io.hold()
+        fifth.clear()
+        runCurrent()                               // its final write of H is held
+        val six = vm(outbox, id = w, io = io, site = env.site, store = ViewModelStore())
+        assertFalse(six.now.loaded)
+        io.release()
+        runCurrent()
+        assertTrue(six.now.loaded)
+        assertEquals("W", six.text.text.toString())
+        assertEquals("H", stored(z))
+        assertEquals("W", stored(w))
     }
 
     @Test fun retryIsOneJobAlsoWhenTheViewModelIsCleared() = composerTest {
@@ -1385,9 +1434,8 @@ class ComposerViewModelTest {
         val m = vm(fake)
         type(m.text, "One")                        // saved at once
         advanceTimeBy(1_000)
-        m.onBackground()                           // nothing to save
-        runCurrent()
-        type(m.text, "One two")                    // back in the foreground
+        m.onBackground()                           // nothing to save, decided now
+        type(m.text, "One two")                    // back in the foreground, before anything else ran
         assertEquals(1, fake.saves.size)
         advanceTimeBy(SAVE_INTERVAL_MS - 1_000)
         runCurrent()
@@ -1407,5 +1455,64 @@ class ComposerViewModelTest {
         advanceTimeBy(SAVE_INTERVAL_MS)
         runCurrent()
         assertEquals("Rain at night", Outbox(env.dir) { 0L }.items.value.single().draft.text)
+    }
+
+    // Fix round 3.
+
+    @Test fun reopenPublishedFirstIdWaitsForFinalSave() = composerTest {
+        val env = real()
+        val main = HoldingMain(StandardTestDispatcher(testScheduler))
+        Dispatchers.setMain(main)
+        val actions = env.actions
+        var armed = true
+        // The first save is done and its id is in the store, but its answer has not reached the session yet.
+        val outbox = object : ComposerOutbox by actions.asComposerOutbox() {
+            override fun saveDraft(id: String?, draft: PostDraft): String? = actions.saveDraft(id, draft).also {
+                if (armed && id == null) {
+                    armed = false
+                    main.holdNext()
+                }
+            }
+        }
+        val io = TestIo(StandardTestDispatcher(testScheduler))
+        val first = ViewModelStore()
+        val one = vm(outbox, io = io, site = env.site, store = first)
+        type(one.text, "A")
+        val x = actions.items.value.single().id
+        assertEquals("A", actions.items.value.single().draft.text)
+        input(one.text, "B")
+        first.clear()
+        runCurrent()
+        val two = vm(actions.asComposerOutbox(), id = x, io = io, site = env.site, store = ViewModelStore())
+        main.release()
+        runCurrent()
+        assertEquals("B", two.text.text.toString())
+        input(two.title, "Bridge")
+        two.close()
+        runCurrent()
+        assertTrue(two.now.closed)
+        assertEquals(PostDraft("B", post, title = "Bridge", language = "en"), actions.items.value.single().draft)
+        assertEquals(1, records(env.dir).size)
+    }
+
+    @Test fun reopenWaitsForCloseAcceptedBeforeLoad() = composerTest {
+        val env = real()
+        val x = env.actions.saveDraft(null, PostDraft("", post, language = "en"))!!     // an existing blank draft
+        val io = TestIo(StandardTestDispatcher(testScheduler))
+        io.hold()
+        val first = ViewModelStore()
+        val one = vm(env.actions.asComposerOutbox(), id = x, io = io, site = env.site, store = first)   // its load waits
+        one.close()
+        first.clear()
+        runCurrent()
+        val two = vm(env.actions.asComposerOutbox(), id = x, io = io, site = env.site, store = ViewModelStore())
+        io.release()
+        runCurrent()
+        advanceTimeBy(10_000)
+        runCurrent()
+        assertTrue(two.now.closed)                 // X is gone: closed without writing
+        assertFalse(two.now.loaded)
+        assertTrue(env.actions.items.value.none { it.id == x })
+        assertEquals(emptyList<String>(), records(env.dir))
     }
 }

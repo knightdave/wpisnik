@@ -158,9 +158,8 @@ class ComposerViewModel(
 
     init {
         // Loaded once, first in the writer's order (Decision 5: a stored draft is shown as stored).
-        session.run {
-            // An older session for the same draft finishes its accepted writes first, so this one loads what it wrote.
-            if (id != null) (io as? DraftLane)?.awaitDrained(id)
+        // After every cleared session's accepted writes (the lane's set), so this one loads what they wrote.
+        session.load {
             val (current, stored) = withContext(io) { site() to id?.let { outbox.draft(it) } }
             open(current, stored)
         }
@@ -219,9 +218,10 @@ class ComposerViewModel(
     }
 
     /**
-     * Stores the author on [io], outside the draft writer. On success, while the dialog that asked is still shown and
-     * the editor still holds the snapshot its Send was for, the dialog closes, [cure] runs and that snapshot is sent;
-     * with other fields the dialog closes and nothing is sent. A failure keeps the dialog and its values.
+     * Stores the author on the plain io dispatcher, outside the draft lane and the draft writer (L3). On success, while
+     * the dialog that asked is still shown and the editor still holds the snapshot its Send was for, the dialog closes,
+     * [cure] runs and that snapshot is sent; with other fields the dialog closes and nothing is sent. A failure keeps
+     * the dialog and its values.
      */
     fun saveAuthorAndSend(name: String, email: String) {
         val ask = author ?: return
@@ -336,8 +336,8 @@ class ComposerViewModel(
             for (field in listOf(text, title, description)) field.undoState.clearHistory()
         }
         session.start(id.takeIf { stored != null }, base)
+        // The gate was shut until now (a new draft too), so the fields hold exactly the baseline when it opens.
         loaded = true
-        session.wake()                              // a new draft keeps what was typed before it was ready
         scheduleCheck(0)
         publish()
     }

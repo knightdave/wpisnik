@@ -19,13 +19,17 @@ internal const val SAVE_INTERVAL_MS = 3_000L
 
 /**
  * The one serial lane for the draft writes of the process: every composer session's outbox calls run on it, one at a
- * time, in the order they were dispatched. It also remembers the sessions that still drain after their view model was
- * cleared, so that a newer session for the same draft loads only after their accepted writes. The author write does not
- * belong here; it runs on [plain].
+ * time, in the order they were dispatched. It also keeps the writers of cleared sessions that still drain, and every
+ * session's load waits for them first, so a later session loads what the earlier ones wrote. No draft id is compared:
+ * none can be missing at the wrong moment. The author write does not belong here; it runs on [plain].
+ *
+ * Two live sessions of one draft are not supported and do not occur: the app shows one composer at a time, a route
+ * leaves only after its close was acknowledged, and a cleared session enters the set here on the main thread before a
+ * later session can be created there.
  */
 internal open class DraftLane(private val lane: CoroutineDispatcher, private val plainIo: CoroutineDispatcher) :
     CoroutineDispatcher() {
-    private val draining = HashMap<String, MutableSet<Job>>()
+    private val draining = HashSet<Job>()
 
     /** Blocking work that is not a draft write. */
     open val plain: CoroutineDispatcher get() = plainIo
@@ -34,22 +38,15 @@ internal open class DraftLane(private val lane: CoroutineDispatcher, private val
 
     override fun dispatch(context: CoroutineContext, block: Runnable) = lane.dispatch(context, block)
 
-    /** [writer] still has accepted writes for the draft [id]. */
-    fun draining(id: String, writer: Job) {
-        synchronized(draining) { draining.getOrPut(id) { HashSet() } += writer }
-        writer.invokeOnCompletion {
-            synchronized(draining) {
-                val writers = draining[id] ?: return@synchronized
-                writers -= writer
-                if (writers.isEmpty()) draining -= id
-            }
-        }
+    /** [writer] has accepted its last job and drains; it leaves the set when it has finished, however it ends. */
+    fun draining(writer: Job) {
+        synchronized(draining) { draining += writer }
+        writer.invokeOnCompletion { synchronized(draining) { draining -= writer } }
     }
 
-    /** Returns once no older session has accepted writes for the draft [id] left. */
-    suspend fun awaitDrained(id: String) {
-        val writers = synchronized(draining) { draining[id]?.toList() } ?: return
-        writers.joinAll()
+    /** Returns once every writer that drained when this was called, except [self], has finished. */
+    suspend fun awaitDrained(self: Job) {
+        synchronized(draining) { draining.filter { it !== self } }.joinAll()
     }
 }
 
@@ -60,14 +57,16 @@ internal val draftLane = DraftLane(Dispatchers.IO.limitedParallelism(1), Dispatc
  * The one writer of a composer entry (Decision 2). Every outbox call of the entry runs in [run]'s queue, one after
  * another, each on [io] (in the app the process's [draftLane]); the session owns the draft's [id] and [revision]. Its
  * state is touched only from [scope]'s dispatcher (the main thread). The owner gives a [scope] that outlives it, so the
- * jobs already accepted finish after [finish].
+ * jobs already accepted finish after [finish]. A session's [load] waits for the writers of cleared sessions that still
+ * drain (see [DraftLane]).
  *
  * Saving is decided by looking, never by being told. The editor's fields, read through [read] on the main thread, are
  * the truth. While the session is open and saving is not stopped by a failure, a ticker looks every [SAVE_INTERVAL_MS]
  * (counted from the start of the last write): when the fields differ from the last snapshot the store acknowledged (or
- * from the loaded draft before any save), it queues a save job. [flush] and [finish] queue one at once, and so do
- * [close] and [send] by what they are. A job reads the fields when it starts to run, not when it was queued; when they
- * equal the acknowledged snapshot it writes nothing and is finished. The first meaningful edit of a new draft (text,
+ * from the loaded draft before any save), it queues a save job. [flush] decides at once (a job when the fields differ
+ * or a write is in flight), [finish] queues its last job, and [close] and [send] are jobs by what they are. A job reads
+ * the fields when it starts to run, not when it was queued; when they equal the acknowledged snapshot it writes nothing
+ * and is finished. The first meaningful edit of a new draft (text,
  * title or description not blank) is saved at once when [wake] notices it; the ticker covers a missed notice. Without
  * an id nothing is saved until something is authored; with one, every difference is saved, a cleared draft too.
  *
@@ -138,6 +137,12 @@ internal class DraftSession(
         if (accepting && !over) jobs.trySend(job)
     }
 
+    /** Runs [load] as a job, after every cleared session's writer that still drains has finished. */
+    fun load(load: suspend () -> Unit) = run {
+        lane?.awaitDrained(loop)
+        load()
+    }
+
     /** Revision 0 is [base]: the stored draft of [id], or a new draft when [id] is null. The ticker starts. */
     fun start(id: String?, base: PostDraft) {
         check(!started) { "The session has started" }
@@ -165,14 +170,22 @@ internal class DraftSession(
         if (id == null && !writing && !queued && needsSave()) queueSave()
     }
 
-    /** A save job now, without waiting for the ticker, unless saving is stopped. */
+    /**
+     * Decided now: a save job when the fields differ from what the store holds, or when a write is in flight (its
+     * answer can change what the store holds). The job reads the fields again when it runs.
+     */
     fun flush() {
         if (!started || over || !automatic || queued) return
-        queueSave()
+        take()
+        if (writing || needsSave()) queueSave()
     }
 
-    /** The owner is gone: one last save job, then the writer finishes what it accepted and takes nothing more. */
+    /**
+     * The owner is gone: one last save job, then the writer finishes what it accepted and takes nothing more. In the
+     * same call the writer enters the lane's set of writers that drain, whatever it holds or knows.
+     */
     fun finish() {
+        lane?.draining(loop)
         if (!accepting) return
         if (started && !over && automatic) {
             val asked = failures
@@ -183,7 +196,6 @@ internal class DraftSession(
         }
         accepting = false
         stopTicker()
-        id?.let { lane?.draining(it, loop) }
         jobs.close()
     }
 
@@ -286,7 +298,6 @@ internal class DraftSession(
             failed()
             return null
         }
-        if (target == null && !accepting) lane?.draining(saved, loop)   // a draining session learns its id
         id = saved
         acked = draft
         if (!automatic) {
