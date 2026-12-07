@@ -9,8 +9,9 @@
     <string name="home_close_search">Close search</string>
     <string name="home_clear">Clear</string>
     <string name="home_no_posts">No posts yet</string>
-    <string name="home_empty_help">Posts on your site appear here. Pull down to check again.</string>
-    <string name="home_no_matches">No posts match \"%1$s\"</string>
+    <string name="home_empty_help">Write the first one with the New post button, or pull down to check again.</string>
+    <string name="home_no_matches">No posts match “%1$s”</string>
+    <string name="home_search_help">Search looks through the titles, text and tags of the posts on this phone.</string>
     <string name="home_draft">Draft</string>
     <string name="home_not_downloaded">Not downloaded</string>
     <plurals name="home_photos">

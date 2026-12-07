@@ -25,11 +25,14 @@ Each record gives a module or asset, its license, the accompanying files and the
 - androidx.lifecycle:* Apache-2.0 APACHE-LICENSE-2.0 https://android.googlesource.com/platform/frameworks/support
 - androidx.navigationevent:* Apache-2.0 APACHE-LICENSE-2.0 https://android.googlesource.com/platform/frameworks/support
 - androidx.profileinstaller:* Apache-2.0 APACHE-LICENSE-2.0 https://android.googlesource.com/platform/frameworks/support
+- androidx.room:* Apache-2.0 APACHE-LICENSE-2.0 https://android.googlesource.com/platform/frameworks/support
 - androidx.savedstate:* Apache-2.0 APACHE-LICENSE-2.0 https://android.googlesource.com/platform/frameworks/support
+- androidx.sqlite:* Apache-2.0 APACHE-LICENSE-2.0 https://android.googlesource.com/platform/frameworks/support
 - androidx.startup:* Apache-2.0 APACHE-LICENSE-2.0 https://android.googlesource.com/platform/frameworks/support
 - androidx.tracing:* Apache-2.0 APACHE-LICENSE-2.0 https://android.googlesource.com/platform/frameworks/support
 - androidx.versionedparcelable:* Apache-2.0 APACHE-LICENSE-2.0 https://android.googlesource.com/platform/frameworks/support
 - androidx.window:* Apache-2.0 APACHE-LICENSE-2.0 https://android.googlesource.com/platform/frameworks/support
+- androidx.work:* Apache-2.0 APACHE-LICENSE-2.0 https://android.googlesource.com/platform/frameworks/support
 - com.google.guava:listenablefuture Apache-2.0 APACHE-LICENSE-2.0 https://github.com/google/guava
 - com.googlecode.javaewah:JavaEWAH Apache-2.0 APACHE-LICENSE-2.0 https://github.com/lemire/javaewah
 - commons-codec:commons-codec Apache-2.0 APACHE-LICENSE-2.0,COMMONS-CODEC-NOTICE https://github.com/apache/commons-codec

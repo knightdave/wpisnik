@@ -242,7 +242,7 @@ class SiteStore internal constructor(
     private fun clearedSinceAllocation(generation: String): Boolean = allocatedAt[generation]?.let { it != clears } == true
 
     // Unlike !exists, notExists is false when existence cannot be determined.
-    private fun recordIsAbsent(): Boolean = try {
+    internal fun recordIsAbsent(): Boolean = try {
         Files.notExists(record.toPath(), NOFOLLOW_LINKS)
     } catch (_: SecurityException) {
         false
