@@ -70,13 +70,14 @@ class OutboxActions(
 
     /**
      * Clears an attention other than Uncertain of this item only, after WorkManager confirmed a run, which may wait behind
-     * a run that is backing off. False when the run was not confirmed (nothing changes) or the outbox refused. Call off
-     * the main thread.
+     * a run that is backing off. False when the run was not confirmed (nothing changes) or the outbox refused, and
+     * false at once, with no scheduler call and no store write, while a Retry or Send again of [id] is in flight,
+     * whoever asked for it. Call off the main thread.
      */
-    fun retry(id: String): Boolean = scheduled { outbox.retry(id) }
+    fun retry(id: String, expected: Attention): Boolean = alone(id) { scheduled { outbox.retry(id, expected) } }
 
     /** Like [retry], for Uncertain only: the item is sent as new. Call off the main thread. */
-    fun sendAgain(id: String): Boolean = scheduled { outbox.sendAgain(id) }
+    fun sendAgain(id: String): Boolean = alone(id) { scheduled { outbox.sendAgain(id) } }
 
     /**
      * Opens a queued item for editing: it becomes Unfinished under the same id, or nothing changes and the answer says
@@ -86,6 +87,20 @@ class OutboxActions(
 
     /** Deletes an unclaimed item in any state. Call off the main thread. */
     fun discard(id: String): Boolean = outbox.discard(id)
+
+    // The items whose Retry or Send again is in flight, whoever asked for it: a row on Home, Home's cure, or a cure on
+    // the process's scope after Settings or a repair. Any thread may call, so under its own lock.
+    private val inFlight = HashSet<String>()
+
+    /** [call] unless a Retry or Send again of [id] is in flight already; then false at once. */
+    private inline fun alone(id: String, call: () -> Boolean): Boolean {
+        if (!synchronized(inFlight) { inFlight.add(id) }) return false
+        try {
+            return call()
+        } finally {
+            synchronized(inFlight) { inFlight.remove(id) }
+        }
+    }
 
     /** A confirmed run, then [change]; when it changed the record, one more run. */
     private inline fun scheduled(change: () -> Boolean): Boolean {

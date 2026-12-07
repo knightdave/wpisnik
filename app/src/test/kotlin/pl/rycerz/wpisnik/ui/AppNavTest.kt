@@ -13,6 +13,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
@@ -57,6 +58,20 @@ import pl.rycerz.wpisnik.outbox.OutboxState
 import pl.rycerz.wpisnik.ui.composer.ComposerViewModel
 import pl.rycerz.wpisnik.ui.composer.draftLane
 import pl.rycerz.wpisnik.workedExample
+import org.robolectric.shadows.ShadowSystemClock
+import pl.rycerz.wpisnik.core.git.HostKeyOffer
+import pl.rycerz.wpisnik.core.git.HostKeyTrust
+import pl.rycerz.wpisnik.core.post.PostFile
+import pl.rycerz.wpisnik.data.SiteSetup
+import pl.rycerz.wpisnik.data.SiteStore
+import pl.rycerz.wpisnik.data.trustForTest
+import pl.rycerz.wpisnik.outbox.Attention
+import pl.rycerz.wpisnik.outbox.Destination
+import pl.rycerz.wpisnik.outbox.Outbox
+import pl.rycerz.wpisnik.outbox.QueueResult
+import java.time.OffsetDateTime
+import kotlinx.coroutines.runBlocking
+import java.util.concurrent.atomic.AtomicReference
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -427,6 +442,192 @@ class AppNavTest {
         for (route in listOf(Route.Repair, Route.Home, Route.Composer(), Route.Settings)) {
             assertEquals(Route.AddSite, guard(route, hasSite = false))
             assertEquals(route, guard(route, hasSite = true))
+        }
+    }
+
+    /** Answers Connect for a key the phone trusts: the repository can be pushed to and filters. */
+    private class Reachable(private val trust: HostKeyTrust, private val offer: HostKeyOffer) : Publisher {
+        override fun check(): CheckResult {
+            if (!trust.accept(offer)) throw GitError.HostKeyRejected(offer)
+            return CheckResult("main", listOf("main"), canPush = true, filterSupported = true)
+        }
+        override fun sync(allowFullTip: Boolean, progress: (SyncProgress) -> Unit): SyncResult = throw GitError.NoConnection(null)
+        override fun list(prefix: String) = emptyList<TreeEntry>()
+        override fun read(path: String): ByteArray? = null
+        override fun fetch(paths: List<String>): Map<String, ByteArray> = error("unexpected call: fetch")
+        override fun publish(changes: List<Change>, author: Identity): PublishResult = error("unexpected call: publish")
+        override fun close() = Unit
+    }
+
+    /** A queued post that a run stopped with [reason]. */
+    private fun stopped(text: String, reason: Attention): String {
+        val outbox = app.container.outbox
+        val draft = PostDraft("$text\n", "src/content/post", language = "en")
+        val time = OffsetDateTime.parse("2026-12-02T14:05:12+01:00")
+        val id = outbox.saveDraft(null, draft)!!
+        val queued = outbox.queue(id, draft, PostFile.prepare(workedExample, draft, time), time,
+            Destination(ready.address.url, "main"), emptyList())
+        assertTrue(queued is QueueResult.Queued)
+        ShadowSystemClock.advanceBy(Outbox.UNDO_WINDOW)
+        val run = outbox.beginRun()!!
+        assertEquals(listOf(id), outbox.claim(run, 20, Long.MAX_VALUE).map { it.id })
+        assertTrue(outbox.attention(run, id, reason, clearMark = false))
+        outbox.endRun(run)
+        return id
+    }
+
+    private fun stateOf(id: String) = items.single { it.id == id }.state
+
+    /** A repair that is adopted retries what it cures, on the process's own scope; a first setup retries nothing. */
+    @Test fun anAdoptedRepairRetriesTheCuredItemsAFirstSetupDoesNot() {
+        val c = app.container
+        val offer = HostKeyOffer("git.example.org", 22, "ssh-ed25519", "SHA256:" + "A".repeat(43))
+        c.hostKeys.trustForTest(offer)
+        app.setupFactory = { cc -> SiteSetup(cc.siteStore, cc.hostKeys) { _, _, trust -> Reachable(trust, offer) } }
+        val keyMissing = stopped("Fog on the pass this morning.", Attention.KeyNotOnServer)
+        val elsewhere = stopped("Rain over the old bridge.", Attention.OtherDestination)
+        val first = ready.copy(generation = c.siteStore.newGeneration().name)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitRoute("AddSite")
+            // A first setup: Where posts go adopts the site and Home opens.
+            scenario.onActivity { ViewModelProvider(it)[NavHolder::class.java].nav!!.go(Route.Folders(first)) }
+            awaitRoute("Folders")
+            rule.waitUntil(10_000) { rule.onAllNodes(hasText("Done") and hasClickAction()).fetchSemanticsNodes().isNotEmpty() }
+            rule.target("Done").performClick()
+            awaitRoute("Home")
+            app.awaitProcessWork()
+            rule.waitForIdle()
+            assertEquals(OutboxState.NeedsAttention(Attention.KeyNotOnServer), stateOf(keyMissing))
+            assertEquals(emptyList<String>(), app.scheduler.calls.filter { it.startsWith("afterSend") })
+            // A repair: the key is trusted, so Connect is adopted at once and a new Home opens.
+            scenario.onActivity { ViewModelProvider(it)[NavHolder::class.java].nav!!.go(Route.Repair) }
+            awaitRoute("Repair")
+            rule.waitUntil(10_000) { rule.onAllNodes(hasTestTag("public-key")).fetchSemanticsNodes().isNotEmpty() }
+            rule.target("Connect").performClick()
+            awaitRoute("Home")
+            rule.waitUntil(10_000) { stateOf(keyMissing) is OutboxState.Waiting }
+            app.awaitProcessWork()
+            assertEquals(OutboxState.NeedsAttention(Attention.OtherDestination), stateOf(elsewhere))
+            assertEquals(listOf(Route.Home), scenario.nav().routes)
+        }
+    }
+
+    /** Like [Reachable], and tells when its connection closes, which is the end of Connect's work with the server. */
+    private class Closing(trust: HostKeyTrust, offer: HostKeyOffer, private val closed: () -> Unit) : Publisher by Reachable(trust, offer) {
+        override fun close() = closed()
+    }
+
+    /** True while some thread waits for the site store's lock inside [SiteStore.update]. */
+    private fun anUpdateWaitsForTheStore(): Boolean = Thread.getAllStackTraces().any { (thread, frames) ->
+        thread.state == Thread.State.BLOCKED &&
+            frames.any { it.className == SiteStore::class.java.name && it.methodName == "update" }
+    }
+
+    /**
+     * The repair's cure is handed to the process right after the adoption is stored: Back that clears the repair entry
+     * between the stored update and the return to the main thread does not lose it, and nothing navigates. Two gates
+     * keep the update and its return apart: the store's lock, held until the adoption's update is seen waiting for it,
+     * and the main looper, which runs the return only when this thread idles it.
+     */
+    @Test fun anAdoptionsCureSurvivesTheEntryClearedBeforeItsReturn() {
+        val c = app.container
+        val offer = HostKeyOffer("git.example.org", 22, "ssh-ed25519", "SHA256:" + "A".repeat(43))
+        c.hostKeys.trustForTest(offer)
+        val keyMissing = stopped("Fog on the pass this morning.", Attention.KeyNotOnServer)
+        assertTrue(c.siteStore.save(Site(ready.address.url, "main", workedExample, generation = c.siteStore.newGeneration().name)))
+        val before = c.siteStore.load()!!.generation
+        // When Connect closes its connection, another thread takes the site store's lock, so the adoption's update waits.
+        val taken = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val failure = AtomicReference<Throwable?>()
+        var holder: Thread? = null
+        app.setupFactory = { cc ->
+            SiteSetup(cc.siteStore, cc.hostKeys) { _, _, trust ->
+                Closing(trust, offer) {
+                    holder = thread {
+                        try {
+                            synchronized(cc.siteStore) {
+                                taken.countDown()
+                                check(release.await(30, TimeUnit.SECONDS)) { "the store was never released" }
+                            }
+                        } catch (t: Throwable) {
+                            failure.set(t)
+                        }
+                    }
+                    check(taken.await(10, TimeUnit.SECONDS)) { "the store's lock was not taken" }
+                }
+            }
+        }
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                awaitRoute("Home")
+                val nav = scenario.nav()
+                scenario.onActivity { nav.go(Route.Repair) }
+                awaitRoute("Repair")
+                rule.waitUntil(10_000) { rule.onAllNodes(hasTestTag("public-key")).fetchSemanticsNodes().isNotEmpty() }
+                rule.target("Connect").performClick()
+                rule.waitUntil(10_000) { taken.count == 0L }
+                // The main thread hands Connect's answer to the adoption once it has arrived; its update then waits for
+                // the lock.
+                rule.waitUntil(10_000) {
+                    rule.waitForIdle()
+                    anUpdateWaitsForTheStore()
+                }
+                release.countDown()
+                val held = checkNotNull(holder)
+                held.join(10_000)
+                assertFalse("the holding thread did not finish", held.isAlive)
+                failure.get()?.let { throw AssertionError("the holding thread failed", it) }
+                // Stored on disk. From here on this thread does not idle the main looper, so the return has not run.
+                rule.waitUntil(10_000) { c.siteStore.load()?.generation != before }
+                assertEquals(listOf(Route.Home, Route.Repair), nav.routes)
+                // Back clears the repair entry before its return.
+                assertTrue(nav.back())
+                rule.waitForIdle()
+                assertEquals(listOf(Route.Home), nav.routes)
+                rule.waitUntil(10_000) { stateOf(keyMissing) is OutboxState.Waiting }
+                app.awaitProcessWork()
+            }
+        } finally {
+            release.countDown()
+        }
+    }
+
+    /**
+     * The composer writes the author through the application's settings queue: an older write waiting there does not land
+     * over the newer one made in the composer.
+     */
+    @Test fun theComposersAuthorWriteKeepsTheUsersOrder() {
+        val c = app.container
+        assertTrue(c.siteStore.save(Site(ready.address.url, "main", workedExample)))
+        ActivityScenario.launch(MainActivity::class.java).use {
+            openComposer()
+            rule.onNodeWithTag("composer-text").performTextInput("Fog on the pass this morning.")
+            rule.waitUntil(10_000) { items.size == 1 }
+            val slow = CountDownLatch(1)
+            try {
+                c.settingsStorage.submit { slow.await(30, TimeUnit.SECONDS) }
+                val older = c.settingsStorage.submit { c.siteStore.update { it.copy(author = Identity("Older Name", "older@example.invalid")) } }
+                // Send waits for the live check of what was typed.
+                rule.waitUntil(10_000) { rule.onAllNodes(hasText("Send") and hasClickAction() and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+                rule.target("Send").performClick()
+                rule.waitUntil(10_000) { rule.onAllNodes(hasTestTag("author-name")).fetchSemanticsNodes().isNotEmpty() }
+                rule.onNodeWithTag("author-name").performTextInput("Ola")
+                rule.onNodeWithTag("author-email").performTextInput("ola@example.invalid")
+                rule.onNode(hasText("Save") and hasClickAction()).performClick()
+                rule.waitForIdle()
+                // The newer write waits behind the older one.
+                assertNull(c.siteStore.load()!!.author)
+                slow.countDown()
+                rule.waitUntil(10_000) { older.isCompleted }
+                assertTrue(runBlocking { older.await() })
+                rule.waitUntil(10_000) { c.siteStore.load()?.author == Identity("Ola", "ola@example.invalid") }
+                // The composer goes on with its Send: the post is queued and Home is back.
+                awaitRoute("Home")
+                assertEquals(Identity("Ola", "ola@example.invalid"), c.siteStore.load()!!.author)
+            } finally {
+                slow.countDown()
+            }
         }
     }
 }

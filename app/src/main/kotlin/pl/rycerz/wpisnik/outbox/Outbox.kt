@@ -294,13 +294,16 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         return true
     }
 
-    /** Clears an attention other than Uncertain of this item only and resets its failure count; the mark stays. */
+    /**
+     * Clears an attention other than Uncertain of this item only and resets its failure count; the mark stays. Only while
+     * the stored attention still equals [expected], the cause the caller looked at: a cause that changed meanwhile stays.
+     */
     @Synchronized
-    fun retry(id: String): Boolean {
+    fun retry(id: String, expected: Attention): Boolean {
         val current = records[id] ?: return false
         val queued = current.queued ?: return false
         val attention = current.attention
-        if (attention == null || attention is Attention.Uncertain || id in claims) return false
+        if (attention == null || attention is Attention.Uncertain || attention != expected || id in claims) return false
         return rewrite(current.copy(queued = queued.copy(failures = 0), attention = null))
     }
 

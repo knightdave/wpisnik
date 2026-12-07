@@ -65,6 +65,7 @@ import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -1125,7 +1126,7 @@ class ComposerScreenTest {
                         siteGate?.await(30, TimeUnit.SECONDS)
                         Site("git@git.example.org:ola/blog.git", "main", workedExample)
                     },
-                    saveAuthor = { true },
+                    saveAuthor = { CompletableDeferred(true) },
                     cure = {},
                     usedTags = { emptyList() },
                     defaultLanguage = null,

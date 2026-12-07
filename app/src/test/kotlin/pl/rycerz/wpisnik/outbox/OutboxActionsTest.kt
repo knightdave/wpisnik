@@ -242,7 +242,7 @@ class OutboxActionsTest {
         val before = tree()
 
         scheduler.confirms = false
-        assertFalse(actions.retry(refused))
+        assertFalse(actions.retry(refused, Attention.PushRefused("Posts are closed today")))
         assertFalse(actions.sendAgain(uncertain))
         assertEquals(List(2) { "afterSend PT0S" }, scheduler.calls)
         assertEquals(attention, ids.map { state(it) })
@@ -253,7 +253,7 @@ class OutboxActionsTest {
         scheduler.confirms = true
         val seen = mutableListOf<OutboxState>()
         scheduler.onAfterSend = { seen += state(refused) }
-        assertTrue(actions.retry(refused))
+        assertTrue(actions.retry(refused, Attention.PushRefused("Posts are closed today")))
         assertEquals(listOf(attention[0], Waiting(null)), seen)
         assertEquals(listOf(Waiting(null), attention[1], attention[2]), ids.map { state(it) })
         seen.clear()

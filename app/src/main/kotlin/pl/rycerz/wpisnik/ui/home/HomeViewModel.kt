@@ -7,6 +7,7 @@ import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineName
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -25,6 +26,7 @@ import kotlinx.coroutines.time.delay
 import kotlinx.coroutines.withContext
 import pl.rycerz.wpisnik.core.git.GitError
 import pl.rycerz.wpisnik.core.git.HostKeyOffer
+import pl.rycerz.wpisnik.core.git.Identity
 import pl.rycerz.wpisnik.core.git.Publisher
 import pl.rycerz.wpisnik.core.site.SiteProfile
 import pl.rycerz.wpisnik.data.CredentialsUnreadable
@@ -32,9 +34,14 @@ import pl.rycerz.wpisnik.data.HostKeyStore
 import pl.rycerz.wpisnik.data.PostCache
 import pl.rycerz.wpisnik.data.PostMeta
 import pl.rycerz.wpisnik.data.redirectHost
+import pl.rycerz.wpisnik.outbox.Attention
+import pl.rycerz.wpisnik.outbox.EditResult
 import pl.rycerz.wpisnik.outbox.OutboxActions
 import pl.rycerz.wpisnik.outbox.OutboxItem
 import pl.rycerz.wpisnik.outbox.OutboxState
+import pl.rycerz.wpisnik.outbox.eachCured
+import pl.rycerz.wpisnik.outbox.forEachThenThrow
+import pl.rycerz.wpisnik.ui.composer.AuthorAsk
 
 private val PROJECTION = CoroutineName("HomeProjection")
 
@@ -58,6 +65,8 @@ data class HomeState(
     val outbox: List<OnPhoneRow> = emptyList(),
     val unreadable: Int = 0,
     val online: Boolean = true,
+    val working: Set<String> = emptySet(),   // the rows whose call runs: their action shows a ring, nothing on them takes a press
+    val author: AuthorAsk? = null,           // the author dialog on Home, asked for by a row's action Author
 )
 
 class HomeViewModel(
@@ -68,6 +77,9 @@ class HomeViewModel(
     siteName: String,
     private val actions: OutboxActions,
     private val online: StateFlow<Boolean>,
+    // Hands the site's author to the application's settings queue and returns its answer to wait for. Called on the
+    // main thread, in the Save handler, so the write takes its place in the queue at the tap.
+    private val saveAuthor: (Identity) -> Deferred<Boolean>,
     private val io: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(HomeState(siteName, emptyList()))
@@ -166,6 +178,154 @@ class HomeViewModel(
         .mapNotNull { (it.state as? OutboxState.Waiting)?.undoUntil }
         .filter { it - elapsed > 0 }
         .minOrNull()
+
+    // The card's calls (E.3). Each runs off the main thread. A call reserves every item it acts on when it is asked for
+    // and releases each on that item's own answer, or when the call's job ends, however it ends (cancelled before it
+    // started included); a call for an item another call holds is not started. The store rechecks every call, so an
+    // answer that changed nothing simply leaves the row showing the item's current state. Nothing here catches what the
+    // store or the scheduler throws: their expected failures are the answers of the single calls, and an unexpected
+    // error is not hidden.
+
+    /** True while a call holds the item [id]: its row takes no press. */
+    fun isWorking(id: String): Boolean = synchronized(reserved) { id in reserved }
+
+    /**
+     * Opens the item [id] for editing: `OutboxActions.edit` decides, and only its answer Opened calls [open] with the id,
+     * on the main thread. Every other answer opens nothing.
+     */
+    fun edit(id: String, open: (String) -> Unit) = call(id) {
+        if (withContext(io) { actions.edit(id) } is EditResult.Opened) open(id)
+    }
+
+    /**
+     * Retry acts on the cause [shown] on the row of [id], not on one post: that item and every item whose reason equals it
+     * (the same kind and the same data) are retried one by one, each released on its own answer. The store clears an item
+     * only while its reason still equals [shown], so a cause that changed after the row was drawn stays. An item another
+     * call holds is left to that call, and nothing starts while [id] itself is held. Clearing the model starts no further
+     * retry; an unexpected error in one item does not keep the others from theirs, and is thrown after them.
+     */
+    fun retry(id: String, shown: Attention?) {
+        if (shown == null) return
+        val owner = Any()
+        val taken = reserve(actions.items.value.filter { it.id == id || reasonOf(it) == shown }.map { it.id }, owner, id)
+        if (taken.isEmpty()) return
+        holdUntilDone(taken, owner, viewModelScope.launch {
+            withContext(io) {
+                taken.forEachThenThrow { each ->
+                    ensureActive()
+                    try {
+                        actions.retry(each, shown)
+                    } finally {
+                        release(listOf(each), owner)
+                    }
+                }
+            }
+        })
+    }
+
+    fun sendAgain(id: String) = call(id) { withContext(io) { actions.sendAgain(id) } }
+
+    /** Asked and confirmed on the screen; the store refuses an item a run holds, and then nothing changes. */
+    fun discard(id: String) = call(id) { withContext(io) { actions.discard(id) } }
+
+    /** The author dialog for the row [id]'s action Author; one ask at a time. */
+    fun openAuthor(id: String) {
+        if (state.value.author != null || isWorking(id)) return
+        authorRow = id
+        mutableState.update { it.copy(author = AuthorAsk(nextEditId++, saving = false, failed = false)) }
+    }
+
+    /**
+     * Saves the author typed in the ask [editId], as Settings does: it is handed to [saveAuthor] at once, in this
+     * handler, so the write lands in the order the user made it, also when the dialog is dismissed or the model is
+     * cleared before the answer; the answer is false when the author was not stored. A failure keeps the dialog, which
+     * keeps what was typed (it is keyed by the edit id). Once the author is stored the dialog closes and the items it
+     * may have cured are retried, each reserved like a Retry's. The asking row works until the write answers. An answer
+     * for an ask that was dismissed changes no dialog.
+     */
+    fun saveAuthor(editId: Long, name: String, email: String) {
+        val author = Identity(name.trim(), email.trim())
+        val ask = state.value.author ?: return
+        val row = authorRow ?: return
+        if (ask.editId != editId || ask.saving || author.name.isBlank() || '@' !in author.email) return
+        val owner = Any()
+        if (reserve(listOf(row), owner, row).isEmpty()) return
+        mutableState.update { it.copy(author = ask.copy(saving = true, failed = false)) }
+        val written = saveAuthor(author)
+        holdUntilDone(listOf(row), owner, viewModelScope.launch {
+            val saved = written.await()
+            release(listOf(row), owner)
+            if (!saved) {
+                mutableState.update {
+                    if (it.author?.editId == editId) it.copy(author = ask.copy(saving = false, failed = true)) else it
+                }
+                return@launch
+            }
+            mutableState.update { if (it.author?.editId == editId) it.copy(author = null) else it }
+            withContext(io) {
+                actions.eachCured { id, reason ->
+                    ensureActive()
+                    val each = Any()
+                    if (reserve(listOf(id), each, id).isNotEmpty()) {
+                        try {
+                            actions.retry(id, reason)
+                        } finally {
+                            release(listOf(id), each)
+                        }
+                    }
+                }
+            }
+        })
+    }
+
+    /** Cancel, Back or a tap outside: always closes the ask [editId], also while it saves. */
+    fun dismissAuthor(editId: Long) {
+        mutableState.update { if (it.author?.editId == editId) it.copy(author = null) else it }
+    }
+
+    private var nextEditId = 0L
+    private var authorRow: String? = null
+
+    private fun reasonOf(item: OutboxItem): Attention? = (item.state as? OutboxState.NeedsAttention)?.reason
+
+    // The items the card's calls hold, each with the call that holds it, so that a late release never frees another
+    // call's hold. Reserved on the main thread (the cure reserves on io), released wherever an answer or a job ends:
+    // under its own lock. The state's working set is published under the same lock, so in the order of the changes.
+    private val reserved = HashMap<String, Any>()
+
+    /** Reserves for [owner] the ones of [ids] no call holds, and returns them in order; none while [required] is held. */
+    private fun reserve(ids: List<String>, owner: Any, required: String): List<String> = synchronized(reserved) {
+        if (required in reserved) return emptyList()
+        val taken = ids.filter { it !in reserved }
+        for (id in taken) reserved[id] = owner
+        if (taken.isNotEmpty()) publishWorking()
+        taken
+    }
+
+    /** Releases the ones of [ids] that [owner] still holds. */
+    private fun release(ids: List<String>, owner: Any) = synchronized(reserved) {
+        val mine = ids.filter { reserved[it] === owner }
+        for (id in mine) reserved.remove(id)
+        if (mine.isNotEmpty()) publishWorking()
+    }
+
+    // Under the lock of [reserved].
+    private fun publishWorking() {
+        val working = reserved.keys.toSet()
+        mutableState.update { it.copy(working = working) }
+    }
+
+    /** Whatever [owner] still holds of [ids] is released when [job] ends, also when it was cancelled before it started. */
+    private fun holdUntilDone(ids: List<String>, owner: Any, job: Job) {
+        job.invokeOnCompletion { release(ids, owner) }
+    }
+
+    /** Runs [body] for the row [id] unless a call holds it; the row works until [body]'s job ends, however it ends. */
+    private fun call(id: String, body: suspend () -> Unit) {
+        val owner = Any()
+        if (reserve(listOf(id), owner, id).isEmpty()) return
+        holdUntilDone(listOf(id), owner, viewModelScope.launch { body() })
+    }
 
     fun openSearch() {
         mutableState.update { current ->
