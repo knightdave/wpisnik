@@ -25,11 +25,27 @@ object PostRules {
 
     data class Hashtags(val body: String, val tags: List<String>)
 
+    /** One whitespace-separated token of a line, as UTF-16 offsets [start] until [end]; [tag] is set for a hashtag. */
+    data class Token(val start: Int, val end: Int, val tag: String?)
+
+    /**
+     * The last top-level block of a text when Markdown makes it a paragraph: the units from the start of its first line
+     * to the end of its last, whether the text's start or a blank line sets it apart, and its tokens in order.
+     */
+    data class LastParagraph(val start: Int, val end: Int, val setApart: Boolean, val tokens: List<Token>)
+
+    /**
+     * What one parse says about a text's hashtag block. [tags] and [bodyEnd] are what [splitHashtags] answers: the
+     * block's tags, and the length of the body kept before it; without a block, no tags and the text's length.
+     */
+    data class TagBlock(val paragraph: LastParagraph?, val bodyEnd: Int, val tags: List<String>)
+
     private const val ELLIPSIS = "..."
     private const val MAX_TAG_LENGTH = 64
     private val markdown = Parser.builder().build()
     private val markdownWithLines = Parser.builder().includeSourceSpans(IncludeSourceSpans.BLOCKS).build()
     private val whitespace = Regex("[\\s\\p{Z}]+")
+    private val token = Regex("[^\\s\\p{Z}]+")
     private val sentenceEnd = Regex("(?<![.!?\u2026])[.!?\u2026]++(?= |\\z)")
     // Same language as #[\p{L}\p{M}\p{Nd}_]*\p{L}[\p{L}\p{M}\p{Nd}_]*, written so that matching stays linear.
     private val hashtag = Regex("#[\\p{M}\\p{Nd}_]*+\\p{L}[\\p{L}\\p{M}\\p{Nd}_]*+")
@@ -51,21 +67,54 @@ object PostRules {
     }
 
     fun splitHashtags(body: String): Hashtags {
-        val unchanged = Hashtags(body, emptyList())
-        // The tag block is the document's last top-level block, and Markdown decides that it is a paragraph.
-        val paragraph = markdownWithLines.parse(body).lastChild as? Paragraph ?: return unchanged
+        val block = tagBlock(body, markdownWithLines.parse(body))
+        return if (block.tags.isEmpty()) Hashtags(body, emptyList())
+        else Hashtags(body.substring(0, block.bodyEnd), block.tags)
+    }
+
+    /**
+     * The hashtag block of [body] from [document], its parse by a parser with this file's options and source spans of
+     * at least [IncludeSourceSpans.BLOCKS], so a caller that parses anyway need not parse again. [splitHashtags] is
+     * built on it and keeps the rule in one place: the block is the last top-level block, a paragraph set apart by a
+     * blank line or the text's start, whose every token is a hashtag.
+     */
+    fun tagBlock(body: String, document: Node): TagBlock {
+        val none = TagBlock(null, body.length, emptyList())
+        val paragraph = document.lastChild as? Paragraph ?: return none
         val lines = lines(body)
-        val first = paragraph.sourceSpans.firstOrNull()?.lineIndex ?: return unchanged
+        val first = paragraph.sourceSpans.firstOrNull()?.lineIndex ?: return none
         val last = paragraph.sourceSpans.last().lineIndex
-        if (first < 0 || last > lines.lastIndex) return unchanged
-        if (first > 0 && !lines[first - 1].blank) return unchanged   // a paragraph right under a heading is not set apart
-        val tokens = (first..last).flatMap { line -> lines[line].text.split(whitespace).filter { it.isNotEmpty() } }
-        if (tokens.isEmpty() || !tokens.all { it.length <= MAX_TAG_LENGTH + 1 && hashtag.matches(it) }) return unchanged
-        val tags = tokens.map { Normalizer.normalize(it.substring(1), Normalizer.Form.NFC).lowercase(Locale.ROOT) }.distinct()
+        if (first < 0 || first > last || last > lines.lastIndex) return none
+        val setApart = first == 0 || lines[first - 1].blank   // a paragraph right under a heading is not set apart
+        val tokens = (first..last).flatMap { index ->
+            val line = lines[index]
+            token.findAll(line.text).map {
+                Token(line.start + it.range.first, line.start + it.range.last + 1, tagOf(it.value))
+            }
+        }
+        val found = LastParagraph(lines[first].start, lines[last].start + lines[last].text.length, setApart, tokens)
+        if (!setApart || tokens.isEmpty() || tokens.any { it.tag == null }) {
+            return TagBlock(found, body.length, emptyList())
+        }
         var kept = first - 1
         while (kept >= 0 && lines[kept].blank) kept--
-        return Hashtags(if (kept < 0) "" else body.substring(0, lines[kept].next), tags)
+        return TagBlock(found, if (kept < 0) 0 else lines[kept].next, tokens.mapNotNull { it.tag }.distinct())
     }
+
+    /** The tag a token publishes when it is a hashtag: its [tagKey] without the `#`. Null for any other token. */
+    fun tagOf(token: String): String? {
+        if (token.length > MAX_TAG_LENGTH + 1 || !hashtag.matches(token)) return null
+        return tagKey(token.substring(1))
+    }
+
+    /**
+     * The one key tags are published and compared by: NFC, lower case, then NFC again. A result of the first two steps
+     * that was already NFC comes out byte for byte the same; a lower-cased letter that can compose anew (J and a
+     * combining caron give U+01F0) is composed, so the key is idempotent. A tag whose lower-case form was not NFC is
+     * now published composed; posts already on the site are not rewritten.
+     */
+    fun tagKey(tag: String): String =
+        Normalizer.normalize(Normalizer.normalize(tag, Normalizer.Form.NFC).lowercase(Locale.ROOT), Normalizer.Form.NFC)
 
     fun slug(title: String, max: Int = 60): String {
         val lower = combiningMarks.replace(Normalizer.normalize(title, Normalizer.Form.NFD), "").lowercase()
@@ -169,12 +218,12 @@ object PostRules {
         }
     }
 
-    private class Line(val text: String, val next: Int) {
+    private class Line(val start: Int, val text: String, val next: Int) {
         /** Blank as Markdown defines it: nothing but spaces and tabs. A line of other whitespace is content. */
         val blank: Boolean get() = text.all { it == ' ' || it == '\t' }
     }
 
-    /** Lines without their terminators (\r\n, \n or \r); [Line.next] is the offset after the terminator. */
+    /** Lines without their terminators (\r\n, \n or \r), from [Line.start]; [Line.next] is the offset after the terminator. */
     private fun lines(text: String): List<Line> = buildList {
         var start = 0
         while (start < text.length) {
@@ -185,7 +234,7 @@ object PostRules {
                 text[end] == '\r' && end + 1 < text.length && text[end + 1] == '\n' -> end + 2
                 else -> end + 1
             }
-            add(Line(text.substring(start, end), next))
+            add(Line(start, text.substring(start, end), next))
             start = next
         }
     }

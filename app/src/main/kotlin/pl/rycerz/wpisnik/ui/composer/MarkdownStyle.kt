@@ -1,0 +1,383 @@
+package pl.rycerz.wpisnik.ui.composer
+
+import androidx.compose.foundation.text.input.OutputTransformation
+import androidx.compose.foundation.text.input.TextFieldBuffer
+import androidx.compose.material3.ColorScheme
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import org.commonmark.node.BlockQuote
+import org.commonmark.node.Code
+import org.commonmark.node.Delimited
+import org.commonmark.node.Emphasis
+import org.commonmark.node.FencedCodeBlock
+import org.commonmark.node.Heading
+import org.commonmark.node.Image
+import org.commonmark.node.Link
+import org.commonmark.node.LinkReferenceDefinition
+import org.commonmark.node.ListItem
+import org.commonmark.node.Node
+import org.commonmark.node.SourceSpan
+import org.commonmark.node.StrongEmphasis
+import org.commonmark.node.ThematicBreak
+import org.commonmark.parser.IncludeSourceSpans
+import org.commonmark.parser.Parser
+import pl.rycerz.wpisnik.core.post.PostRules
+import pl.rycerz.wpisnik.ui.theme.WpisnikTypography
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * D.11's style-only transformation of the composer's text: it adds styles and never changes a character or the
+ * selection. Bold is weight 700 and italic the italic face, each over the whole span with its delimiters; a heading's
+ * lines are 20 sp, weight 700; the paragraph of hashtags at the end, as the post will publish it, is
+ * [ColorScheme.primary]. The marks it colours [ColorScheme.onSurfaceVariant] are the delimiters of bold and italic, a
+ * heading's `#` runs and setext underline, a link's or image's brackets with the address and title (the link text
+ * keeps the field's colour, an autolink's `<` and `>`), link reference definitions, inline code's backtick runs, block
+ * quote and list markers, thematic breaks and code fences. Escapes, hard line breaks, HTML and code content get no
+ * style. A mark is coloured only where the text shows the delimiter at the place the parse gives; nothing is guessed.
+ * A link's closing bracket and what follows it are marked only when the label's end is mapped whole. A marker that
+ * follows a tab inside a container (a quote inside a quote after a tab) may stay unstyled.
+ */
+fun markdownStyle(scheme: ColorScheme): OutputTransformation = MarkdownStyle(scheme)
+
+private class MarkdownStyle(private val scheme: ColorScheme) : OutputTransformation {
+    private val mark = SpanStyle(color = scheme.onSurfaceVariant)
+    private val strong = SpanStyle(fontWeight = FontWeight.Bold)
+    private val emphasis = SpanStyle(fontStyle = FontStyle.Italic)
+    // The heading of the text is the serif title role: 20 sp, weight 700; the field keeps its 28 sp line height.
+    private val heading = SpanStyle(fontSize = WpisnikTypography.titleLarge.fontSize,
+        fontWeight = WpisnikTypography.titleLarge.fontWeight)
+    private val tags = SpanStyle(color = scheme.primary)
+
+    override fun TextFieldBuffer.transformOutput() {
+        for (span in analysis(toString()).spans) {
+            val style = when (span.role) {
+                MarkdownRole.Mark -> mark
+                MarkdownRole.Strong -> strong
+                MarkdownRole.Emphasis -> emphasis
+                MarkdownRole.Heading -> heading
+                MarkdownRole.Tags -> tags
+            }
+            addStyle(style, span.start, span.end)
+        }
+    }
+
+    override fun equals(other: Any?) = other is MarkdownStyle && other.scheme == scheme
+
+    override fun hashCode() = scheme.hashCode()
+}
+
+internal enum class MarkdownRole { Mark, Strong, Emphasis, Heading, Tags }
+
+/** A style for the UTF-16 units [start] until [end] of the text; never empty, never splitting a surrogate pair. */
+internal data class MarkdownSpan(val role: MarkdownRole, val start: Int, val end: Int)
+
+/** One parse of the composer's text and what the editor reads from it: the styles and the hashtag block. */
+internal class PostAnalysis(val text: String, val spans: List<MarkdownSpan>, val tags: PostRules.TagBlock)
+
+private val styleParser = Parser.builder().includeSourceSpans(IncludeSourceSpans.BLOCKS_AND_INLINES).build()
+
+/**
+ * The analysis of the text seen last, shared by the field's transformation and the tag suggestions, so a text is
+ * parsed once however often it is styled, a suggestion is asked for it or its cursor moves. Only the post's text uses
+ * it. Entries are immutable; two threads at worst both parse.
+ */
+@Volatile private var lastAnalysis: PostAnalysis? = null
+
+/**
+ * The analysis of [text], parsed only when it differs from the text seen last. Every Markdown parse of the editor's
+ * styling and tag suggestions goes through [parse]; nothing else in them calls a commonmark parser or
+ * [PostRules.splitHashtags]. The view model's live check is the one other parsing caller in this package: off the
+ * main thread, once per checked revision (edits are debounced by 300 ms; loading schedules a check at once), it asks
+ * PostRules and PostFile, which parse on their own.
+ */
+internal fun analysis(text: String): PostAnalysis {
+    val cached = lastAnalysis
+    if (cached != null && cached.text == text) return cached
+    return analyze(text).also { lastAnalysis = it }
+}
+
+/** How many times the editor has called its parser; tests read it to hold the editor to one parse per text. */
+internal val markdownParses = AtomicInteger()
+
+/** The editor's only call of a Markdown parser, counted. */
+private fun parse(text: String): Node {
+    markdownParses.incrementAndGet()
+    return styleParser.parse(text)
+}
+
+/** One parse with source spans, from which [PostRules.tagBlock] reads the hashtag block. A failure gives nothing. */
+private fun analyze(text: String): PostAnalysis = try {
+    val document = parse(text)
+    val tags = PostRules.tagBlock(text, document)
+    PostAnalysis(text, SpanFinder(text).find(document, tags), tags)
+} catch (_: RuntimeException) {
+    PostAnalysis(text, emptyList(), PostRules.TagBlock(null, text.length, emptyList()))
+} catch (_: StackOverflowError) {
+    PostAnalysis(text, emptyList(), PostRules.TagBlock(null, text.length, emptyList()))
+}
+
+/** The styles of [text] from its [document], parsed elsewhere; tests use it to style trees they changed by hand. */
+internal fun markdownSpans(text: String, document: Node): List<MarkdownSpan> =
+    SpanFinder(text).find(document, PostRules.tagBlock(text, document))
+
+private class SpanFinder(private val text: String) {
+    private val out = ArrayList<MarkdownSpan>()
+    private val lineStarts = lineStarts(text)
+
+    fun find(document: Node, block: PostRules.TagBlock): List<MarkdownSpan> {
+        walk(document)
+        // The publication rule's block: from its first token to its last.
+        val paragraph = block.paragraph
+        if (block.tags.isNotEmpty() && paragraph != null && paragraph.tokens.isNotEmpty()) {
+            add(MarkdownRole.Tags, paragraph.tokens.first().start, paragraph.tokens.last().end)
+        }
+        return out
+    }
+
+    /** Pre-order walk without recursion, so no text can exhaust the stack. Each node costs its own lines only. */
+    private fun walk(root: Node) {
+        var node: Node = root.firstChild ?: return
+        while (true) {
+            visit(node)
+            val child = node.firstChild
+            if (child != null) {
+                node = child
+                continue
+            }
+            var up: Node = node
+            while (up.next == null) {
+                up = up.parent ?: return
+                if (up === root) return
+            }
+            node = up.next
+        }
+    }
+
+    private fun visit(node: Node) {
+        when (node) {
+            is Heading -> {
+                val lines = ranges(node)
+                for ((start, end) in lines) add(MarkdownRole.Heading, start, end)
+                headingMarks(node, lines)
+            }
+            is StrongEmphasis -> delimited(node, MarkdownRole.Strong)
+            is Emphasis -> delimited(node, MarkdownRole.Emphasis)
+            is Link -> linkMarks(node, "[")
+            is Image -> linkMarks(node, "![")
+            is BlockQuote -> for ((start, end) in ranges(node)) quoteMarker(start, end)
+            is ListItem -> ranges(node).firstOrNull()?.let { (start, end) -> listMarker(start, end) }
+            is ThematicBreak, is LinkReferenceDefinition ->
+                for ((start, end) in ranges(node)) add(MarkdownRole.Mark, start, end)
+            is FencedCodeBlock -> fences(node)
+            is Code -> codeMarks(ranges(node))
+        }
+    }
+
+    /** Bold or italic over the whole node; its delimiters marked where the text shows them at the node's two ends. */
+    private fun <T> delimited(node: T, role: MarkdownRole) where T : Node, T : Delimited {
+        val lines = ranges(node)
+        if (lines.isEmpty()) return
+        for ((start, end) in lines) add(role, start, end)
+        val open = node.openingDelimiter.orEmpty()
+        val close = node.closingDelimiter.orEmpty()
+        val (start, firstEnd) = lines.first()
+        val (lastStart, end) = lines.last()
+        val opened = open.isNotEmpty() && start + open.length <= firstEnd && text.startsWith(open, start)
+        val closeAt = end - close.length
+        val closed = close.isNotEmpty() && closeAt >= lastStart && text.startsWith(close, closeAt) &&
+            (lines.size > 1 || closeAt >= start + open.length)
+        if (opened) add(MarkdownRole.Mark, start, start + open.length)
+        if (closed) add(MarkdownRole.Mark, closeAt, end)
+    }
+
+    /** An ATX heading's opening and closing `#` runs, or a setext heading's underline. */
+    private fun headingMarks(node: Heading, lines: List<Pair<Int, Int>>) {
+        if (lines.isEmpty()) return
+        if (lines.size > 1) {
+            val (start, end) = trimmed(lines.last())
+            if (start >= end) return
+            val underline = text[start]
+            if ((underline == '=' || underline == '-') && (start until end).all { text[it] == underline }) {
+                add(MarkdownRole.Mark, start, end)
+            }
+            return
+        }
+        val (lineStart, lineEnd) = lines.first()
+        val open = skipIndent(lineStart, lineEnd)
+        var opened = open
+        while (opened < lineEnd && text[opened] == '#') opened++
+        if (opened - open != node.level) return
+        add(MarkdownRole.Mark, open, opened)
+        var end = lineEnd
+        while (end > opened && (text[end - 1] == ' ' || text[end - 1] == '\t')) end--
+        var close = end
+        while (close > opened && text[close - 1] == '#') close--
+        if (close < end && (close == opened || text[close - 1] == ' ' || text[close - 1] == '\t')) {
+            add(MarkdownRole.Mark, close, end)
+        }
+    }
+
+    /**
+     * A link's or image's opening bracket, then everything from the label's closing bracket on: the address and title,
+     * or a reference. The closing bracket's place is certain only at the end of the label's last child when every span
+     * of that child maps whole (none dropped, none cut at a line's end), or right after the opening for an empty label,
+     * and only where the text has `]` there and that bracket closes the link: an address or a reference follows, or
+     * the link ends. Otherwise only the opening is marked. An autolink's `<` and `>` are its only marks.
+     */
+    private fun linkMarks(node: Node, opener: String) {
+        val lines = ranges(node)
+        if (lines.isEmpty()) return
+        val (start, firstEnd) = lines.first()
+        val (lastStart, end) = lines.last()
+        if (node is Link && text[start] == '<') {
+            add(MarkdownRole.Mark, start, start + 1)
+            if (end - 1 > start && end - 1 >= lastStart && text[end - 1] == '>') add(MarkdownRole.Mark, end - 1, end)
+            return
+        }
+        if (start + opener.length > firstEnd || !text.startsWith(opener, start)) return
+        add(MarkdownRole.Mark, start, start + opener.length)
+        val label = node.lastChild
+        val labelEnd = if (label == null) start + opener.length else wholeRanges(label)?.last()?.second ?: return
+        if (labelEnd >= text.length || text[labelEnd] != ']') return
+        val after = labelEnd + 1
+        if (after != end && (after >= text.length || (text[after] != '(' && text[after] != '['))) return
+        for ((lineStart, lineEnd) in lines) {
+            val from = maxOf(lineStart, labelEnd)
+            if (from < lineEnd) add(MarkdownRole.Mark, from, lineEnd)
+        }
+    }
+
+    /** The `>` that starts a quote's line; a lazy continuation line has none. */
+    private fun quoteMarker(start: Int, end: Int) {
+        val at = skipIndent(start, end)
+        if (at < end && text[at] == '>') add(MarkdownRole.Mark, at, at + 1)
+    }
+
+    /** A bullet (`-`, `+`, `*`) or an ordered marker (up to 9 digits, then `.` or `)`), then a space or the end. */
+    private fun listMarker(start: Int, end: Int) {
+        val at = skipIndent(start, end)
+        if (at >= end) return
+        var markerEnd = if (text[at] == '-' || text[at] == '+' || text[at] == '*') at + 1 else {
+            var digits = at
+            while (digits < end && digits - at < 9 && text[digits] in '0'..'9') digits++
+            if (digits == at || digits >= end || (text[digits] != '.' && text[digits] != ')')) return
+            digits + 1
+        }
+        if (markerEnd < end && text[markerEnd] != ' ' && text[markerEnd] != '\t') return
+        add(MarkdownRole.Mark, at, markerEnd)
+    }
+
+    /** The opening fence line with its info string, and the closing fence when the block has one. */
+    private fun fences(node: FencedCodeBlock) {
+        val lines = ranges(node)
+        val fence = node.fenceCharacter?.firstOrNull() ?: return
+        fun fenceLine(range: Pair<Int, Int>) {
+            val at = skipIndent(range.first, range.second)
+            if (at < range.second && text[at] == fence) add(MarkdownRole.Mark, at, range.second)
+        }
+        lines.firstOrNull()?.let(::fenceLine)
+        if (node.closingFenceLength != null && lines.size > 1) fenceLine(lines.last())
+    }
+
+    /** The backtick runs that open and close an inline code span, which may run over several lines; equal or none. */
+    private fun codeMarks(lines: List<Pair<Int, Int>>) {
+        if (lines.isEmpty()) return
+        val (start, firstEnd) = lines.first()
+        val (lastStart, end) = lines.last()
+        var open = start
+        while (open < firstEnd && text[open] == '`') open++
+        var close = end
+        while (close > (if (lines.size == 1) open else lastStart) && text[close - 1] == '`') close--
+        if (open == start || open - start != end - close) return
+        add(MarkdownRole.Mark, start, open)
+        add(MarkdownRole.Mark, close, end)
+    }
+
+    /** After up to three spaces of indentation. */
+    private fun skipIndent(start: Int, end: Int): Int {
+        var at = start
+        while (at < end && at - start < 3 && text[at] == ' ') at++
+        return at
+    }
+
+    private fun trimmed(range: Pair<Int, Int>): Pair<Int, Int> {
+        var (start, end) = range
+        while (start < end && (text[start] == ' ' || text[start] == '\t')) start++
+        while (end > start && (text[end - 1] == ' ' || text[end - 1] == '\t')) end--
+        return start to end
+    }
+
+    private fun add(role: MarkdownRole, start: Int, end: Int) {
+        val from = outsidePair(start, back = true)
+        val to = outsidePair(end, back = false)
+        if (from < to) out += MarkdownSpan(role, from, to)
+    }
+
+    /** An offset that splits a surrogate pair moves to the pair's edge, so a style covers whole characters. */
+    private fun outsidePair(at: Int, back: Boolean): Int {
+        val inside = at in 1 until text.length && text[at - 1].isHighSurrogate() && text[at].isLowSurrogate()
+        return if (!inside) at else if (back) at - 1 else at + 1
+    }
+
+    /**
+     * A node's source spans as UTF-16 ranges of the text. commonmark counts by line and by unit within the line; a span
+     * on a line the text does not have is dropped, and one reaching past its line is cut at the line's end.
+     */
+    private fun ranges(node: Node): List<Pair<Int, Int>> = node.sourceSpans.mapNotNull { range(it, whole = false) }
+
+    /**
+     * A node's ranges only when every one of its spans maps whole; null when one is missing, dropped or cut. The
+     * styling's contract is that the tree is the parser's own tree of the same text: a node without spans, or with a
+     * span that does not fit the text, is refused, while a span that fits but is shorter than its node is not something
+     * the parser emits, and is not detected.
+     */
+    private fun wholeRanges(node: Node): List<Pair<Int, Int>>? {
+        val spans = node.sourceSpans
+        if (spans.isEmpty()) return null
+        return spans.map { range(it, whole = true) ?: return null }
+    }
+
+    /** One span as a range; [whole] refuses a span that reaches past its line instead of cutting it. */
+    private fun range(span: SourceSpan, whole: Boolean): Pair<Int, Int>? {
+        val line = span.lineIndex
+        if (line < 0 || line >= lineStarts.size - 1 || span.columnIndex < 0 || span.length <= 0) return null
+        val lineStart = lineStarts[line]
+        val lineEnd = lineEnd(line).toLong()
+        val from = lineStart.toLong() + span.columnIndex
+        val to = from + span.length
+        if (whole && to > lineEnd) return null
+        val start = from.coerceAtMost(lineEnd).toInt()
+        val end = to.coerceAtMost(lineEnd).toInt()
+        return if (start < end) start to end else null
+    }
+
+    /** The end of [line] without its terminator. */
+    private fun lineEnd(line: Int): Int {
+        var end = lineStarts[line + 1]
+        if (end > lineStarts[line] && text[end - 1] == '\n') end--
+        if (end > lineStarts[line] && text[end - 1] == '\r') end--
+        return end
+    }
+}
+
+/**
+ * The offset of every line's first unit, as commonmark splits lines (\r\n, \n or \r), then the text's length. A text
+ * ending in a terminator has an empty last line, as in commonmark.
+ */
+private fun lineStarts(text: String): IntArray {
+    val starts = ArrayList<Int>()
+    starts += 0
+    var i = 0
+    while (i < text.length) {
+        val c = text[i]
+        if (c == '\n' || c == '\r') {
+            i += if (c == '\r' && i + 1 < text.length && text[i + 1] == '\n') 2 else 1
+            starts += i
+        } else {
+            i++
+        }
+    }
+    starts += text.length
+    return starts.toIntArray()
+}
