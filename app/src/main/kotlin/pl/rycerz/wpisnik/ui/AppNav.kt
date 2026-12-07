@@ -187,13 +187,14 @@ fun AppNav(container: AppContainer) {
 
 @Composable
 private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelStoreOwner) {
-    val stored by produceState<Pair<Site, PostCache>?>(null, container, owner) {
+    val stored by produceState<Triple<Site, PostCache, StateFlow<Boolean>>?>(null, container, owner) {
         value = withContext(Dispatchers.IO) {
-            container.siteStore.load()?.let { it to container.postCache(it) }
+            // The first read of online registers the network callback, here off the main thread.
+            container.siteStore.load()?.let { Triple(it, container.postCache(it), container.online) }
         }
         if (value == null && nav.isTop(owner)) nav.replaceAll(Route.AddSite)
     }
-    val (site, cache) = stored ?: return
+    val (site, cache, online) = stored ?: return
     val model = viewModel {
         HomeViewModel(
             profile = { container.siteStore.load()?.takeIf { it.generation == site.generation }?.profile },
@@ -201,8 +202,12 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
             hostKeys = container.hostKeys,
             open = container::openPublisher,
             siteName = container.siteName(site),
+            actions = container.outboxActions,
+            online = online,
         )
     }
+    // The clock may have run while no timer could fire.
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) { model.onResume() }
     LaunchedEffect(nav, owner, model) {
         // The pin the user just approved must reach disk before another SSH observation.
         // Consume the return after waiting so recreation cannot lose the reload.

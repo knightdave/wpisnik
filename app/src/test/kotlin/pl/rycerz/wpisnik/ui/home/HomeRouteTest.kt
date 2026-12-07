@@ -14,10 +14,13 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.text.TextRange
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.espresso.Espresso.pressBack
+import java.io.File
+import java.time.OffsetDateTime
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -32,6 +35,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSystemClock
 import pl.rycerz.wpisnik.MainActivity
 import pl.rycerz.wpisnik.TestWpisnikApp
 import pl.rycerz.wpisnik.core.git.Change
@@ -47,11 +51,17 @@ import pl.rycerz.wpisnik.core.git.RemoteAddress
 import pl.rycerz.wpisnik.core.git.SyncProgress
 import pl.rycerz.wpisnik.core.git.SyncResult
 import pl.rycerz.wpisnik.core.git.TreeEntry
+import pl.rycerz.wpisnik.core.post.PostDraft
+import pl.rycerz.wpisnik.core.post.PostFile
 import pl.rycerz.wpisnik.data.ConnectOutcome
 import pl.rycerz.wpisnik.data.HostKeyStore
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.trustForTest
 import pl.rycerz.wpisnik.data.SiteSetup
+import pl.rycerz.wpisnik.outbox.Attention
+import pl.rycerz.wpisnik.outbox.Destination
+import pl.rycerz.wpisnik.outbox.Outbox
+import pl.rycerz.wpisnik.outbox.QueueResult
 import pl.rycerz.wpisnik.ui.NavHolder
 import pl.rycerz.wpisnik.ui.NavState
 import pl.rycerz.wpisnik.ui.Route
@@ -368,6 +378,55 @@ class HomeRouteTest {
             assertEquals(TextRange(10), field.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
             rule.waitUntil(10_000) { rule.onAllNodes(hasText("Harbour notes")).fetchSemanticsNodes().isEmpty() }
             rule.onNodeWithText("Harbour ferry").assertExists()
+        }
+    }
+
+    // The state after the main thread has run what was posted to it (a projection publishes there).
+    private fun settled(model: HomeViewModel): HomeState {
+        rule.waitForIdle()
+        return model.state.value
+    }
+
+    private fun action(model: HomeViewModel) = settled(model).outbox.singleOrNull()?.action
+
+    // A store change on disk that nothing announces reaches Home's rows only by a new projection: resume makes one.
+    @Test fun resumingTheRouteReprojects() {
+        val c = app.container
+        val files = mapOf("src/content/post/a.md" to "---\ntitle: Harbour notes\n---\n\nRain.\n")
+        app.publisherFactory = { FakeSite(files, { true }, offer) }
+        assertTrue(c.siteStore.save(Site(address, null, workedExample)))
+        val draft = PostDraft("Rain over the old bridge.\n", "src/content/post", language = "en")
+        val time = OffsetDateTime.parse("2026-12-02T14:05:12+01:00")
+        val id = c.outbox.saveDraft(null, draft)!!
+        val queued = c.outbox.queue(id, draft, PostFile.prepare(workedExample, draft, time), time, Destination(address, "main"),
+            emptyList())
+        assertTrue(queued is QueueResult.Queued)
+        ShadowSystemClock.advanceBy(Outbox.UNDO_WINDOW)
+        val run = c.outbox.beginRun()!!
+        assertEquals(listOf(id), c.outbox.claim(run, 20, Long.MAX_VALUE).map { it.id })
+        assertTrue(c.outbox.attention(run, id, Attention.KeyChanged(offer.host, offer.port), clearMark = false))
+        c.outbox.endRun(run)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitFor(hasText("Harbour notes"))
+            lateinit var model: HomeViewModel
+            scenario.onActivity {
+                model = ViewModelProvider(ViewModelProvider(it)[NavHolder::class.java].nav!!.topOwner)[HomeViewModel::class.java]
+            }
+            rule.waitUntil(10_000) { !settled(model).refreshing && action(model) == RowAction.Retry }
+            scenario.moveToState(Lifecycle.State.STARTED) // paused
+            // Projections run one at a time, in order: once the online round trip shows, any asked for before it are done.
+            app.online.value = false
+            rule.waitUntil(10_000) { !settled(model).online }
+            app.online.value = true
+            rule.waitUntil(10_000) { settled(model).online }
+            // Another store on the same files sees the key change: Home's store announces nothing.
+            HostKeyStore(File(c.siteDir, "host-keys.json")).apply {
+                trustForTest(offer)
+                accept(offer.copy(fingerprint = "SHA256:" + "B".repeat(43)))
+            }
+            assertEquals(RowAction.Retry, action(model))
+            scenario.moveToState(Lifecycle.State.RESUMED)
+            rule.waitUntil(10_000) { action(model) == RowAction.Settings }
         }
     }
 }
