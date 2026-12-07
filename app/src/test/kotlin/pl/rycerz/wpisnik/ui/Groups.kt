@@ -209,8 +209,9 @@ internal class TextFact(
 )
 
 /**
- * Owner's words that the screen shows on purpose as a preview cut to [lines] lines with an ellipsis: the one node that
- * [node] finds, which must hold exactly [text] and declare exactly that line limit.
+ * Owner's words that the screen shows on purpose as a preview of at most [lines] lines, cut with an ellipsis when they do
+ * not fit: the one node that [node] finds, which must have a measured text, hold exactly [text] and declare exactly that
+ * line limit.
  */
 internal class Preview(val node: SemanticsMatcher, val text: String, val lines: Int)
 
@@ -237,18 +238,26 @@ internal fun ComposeTestRule.textFacts(): List<TextFact> {
  * no line past its box, inside its parent, and no two texts of one window overlap. What is shown of a text is its whole
  * box, or, inside scrolling containers, its box cut only by their viewports: the fold of a list is no fault, a crop inside
  * the viewport is.
- * [previews] name the owner's words the screen cuts on purpose (the composer's collapsed title line, an automatic value):
- * each is one node with its expected text, laid out to its declared number of lines, and only that last line may end in
- * the ellipsis that stands for the rest.
+ * [previews] name the owner's words the screen may cut on purpose (the composer's collapsed title line, an automatic
+ * value): each is one measured node with its expected text and its declared line limit; shown whole it may take fewer
+ * lines, and when it is cut only its declared last line may end in the ellipsis that stands for the rest.
  */
 internal fun ComposeTestRule.assertTextsWhole(vararg previews: Preview) {
     val problems = mutableListOf<String>()
     val byNode = mutableMapOf<Int, Preview>()
     for (preview in previews) {
         val found = onAllNodes(preview.node, useUnmergedTree = true).fetchSemanticsNodes()
-        if (found.size == 1) byNode[found.single().id] = preview else problems += "the preview ${preview.node.description} finds ${found.size} nodes"
+        when {
+            found.size != 1 -> problems += "the preview ${preview.node.description} finds ${found.size} nodes"
+            SemanticsActions.GetTextLayoutResult !in found.single().config ->
+                problems += "the preview ${preview.node.description} finds a node without a measured text"
+            else -> byNode[found.single().id] = preview
+        }
     }
     val facts = textFacts()
+    for ((id, preview) in byNode) {
+        if (facts.none { it.node.id == id }) problems += "the preview ${preview.node.description} has no measured text"
+    }
     fun scrolls(node: SemanticsNode) = SemanticsActions.ScrollBy in node.config
     for (fact in facts) {
         val node = fact.node
@@ -263,7 +272,10 @@ internal fun ComposeTestRule.assertTextsWhole(vararg previews: Preview) {
             if (fact.text != preview.text) problems += "the preview holds $what, not \"${preview.text}\""
             if (layout.layoutInput.overflow != TextOverflow.Ellipsis) problems += "$what is a preview without an ellipsis"
             if (layout.layoutInput.maxLines != preview.lines) problems += "$what has a limit of ${layout.layoutInput.maxLines} lines, not ${preview.lines}"
-            if (layout.lineCount != preview.lines) problems += "$what takes ${layout.lineCount} lines, not its ${preview.lines}"
+            // Shown whole it may take fewer lines; cut, it must fill its limit and end in the ellipsis on that last line.
+            val cut = layout.didOverflowHeight || (0 until layout.lineCount).any(layout::isLineEllipsized) ||
+                (layout.lineCount > 0 && layout.getLineEnd(last) < fact.text.length)
+            if (cut && !cutOnPurpose) problems += "$what is cut, but not at the ellipsis of its line ${preview.lines}"
         }
         for (line in 0 until layout.lineCount) {
             if (layout.isLineEllipsized(line) && !(cutOnPurpose && line == last)) problems += "$what: line $line is ellipsized"
@@ -287,7 +299,11 @@ internal fun ComposeTestRule.assertTextsWhole(vararg previews: Preview) {
         val expected = viewports.fold(box) { room, viewport -> room.intersect(viewport) }
         val shown = fact.shown
         if (expected.width <= 0f || expected.height <= 0f) {
-            if (viewports.isEmpty()) problems += "$what is not shown: $box"
+            if (viewports.isEmpty()) {
+                problems += "$what is not shown: $box"
+            } else if (shown.width > 0f && shown.height > 0f) {
+                problems += "$what is drawn at $shown, outside its viewport, where nothing of it may show"
+            }
         } else if (shown.width <= 0f || shown.height <= 0f) {
             problems += "$what is not shown, though $expected of it is inside its viewport"
         } else if (abs(shown.left - expected.left) > 0.5f || abs(shown.right - expected.right) > 0.5f ||
