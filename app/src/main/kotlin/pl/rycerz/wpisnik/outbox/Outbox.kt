@@ -98,8 +98,8 @@ internal class Claim(val id: String, val layout: PostFile.Layout, val renderedPa
  * Every change finishes on disk and in memory before [items] emits, so an observer that calls back sees a settled store.
  *
  * Durability: an attempt mark is followed by a sync of [dir] that must succeed before anything is published. Discard,
- * Undo, sent, attention and Damaged sync [dir] before the payload is removed and the change is shown; a failed sync is
- * ignored there. Drafts and queuing are not synced: a power cut within seconds may undo them.
+ * Undo, sent, attention (also Failed at the failure limit) and Damaged sync [dir] before the payload is removed and the
+ * change is shown; a failed sync is ignored there. Drafts and queuing are not synced: a power cut within seconds may undo them.
  *
  * Size: a record is read and rewritten up to 1 MiB, but created or queued only up to 64 KiB less, so that every later
  * transition (the mark, a refusal message) still fits.
@@ -398,13 +398,25 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         return update(current.copy(queued = current.queued!!.copy(attempt = null)), held)
     }
 
-    /** The new failure count; null: the record could not be written. The claim stays. */
+    /**
+     * Counts one more failure and answers the new count. Below [limit] only the count is written and the claim stays. At
+     * [limit] the same record write also stores attention Failed, keeping the mark, and ends the claim; the folder is then
+     * synced as for any attention. Null: nothing was written and the claim stays.
+     */
     @Synchronized
-    internal fun countFailure(run: Run, id: String): Int? {
+    internal fun countFailure(run: Run, id: String, limit: Int): Int? {
+        require(limit >= 1) { "The limit must be at least 1" }
         val (current, _) = held(run, id)
         val queued = current.queued!!
         val count = queued.failures + 1
-        return if (rewrite(current.copy(queued = queued.copy(failures = count)))) count else null
+        if (count < limit) return if (rewrite(current.copy(queued = queued.copy(failures = count)))) count else null
+        val record = current.copy(queued = queued.copy(failures = count), attention = Attention.Failed)
+        if (!writeRecord(record)) return null
+        files.sync(dir)
+        records[id] = record
+        claims.remove(id)
+        publish()
+        return count
     }
 
     /** Deletes the record, the commit point of sending, then the payload. False: the record is still there. */

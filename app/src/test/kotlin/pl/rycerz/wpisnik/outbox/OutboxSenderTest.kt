@@ -1,5 +1,9 @@
 package pl.rycerz.wpisnik.outbox
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -48,6 +52,8 @@ import pl.rycerz.wpisnik.outbox.OutboxState.Waiting
 import pl.rycerz.wpisnik.workedExample
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.Path
 import java.time.Duration
 import java.time.OffsetDateTime
 import java.util.Collections
@@ -65,8 +71,10 @@ class OutboxSenderTest {
     private class Death : Error("the process ends here")
 
     /**
-     * A scripted publisher: [sync] answers [tip], [list] and [read] show [tree], [publish] runs the next [script] step
-     * or lands the changes as the real one does. Every network call is recorded in [calls].
+     * A scripted publisher modelling a local ref: [tip] is what [syncedTip] reads, [tree] is the tree at it. [sync] answers
+     * it; [advance] moves it as a sync, a check or a rebuild inside publish does when another writer moved the branch.
+     * [publish] runs the next [script] step, or [land]s the changes as the real one does on the tip it holds. Every
+     * network call is recorded in [calls].
      */
     private class FakePublisher(@Volatile var tip: String) : Publisher {
         val tree = LinkedHashMap<String, TreeEntry>()
@@ -78,6 +86,8 @@ class OutboxSenderTest {
         val script = ArrayDeque<(List<Change>) -> PublishResult>()
         @Volatile var syncFailure: Exception? = null
         @Volatile var onSync: () -> Unit = {}
+        @Volatile var onCheck: () -> Unit = {}
+        @Volatile var onClose: () -> Unit = {}
         @Volatile var check: () -> CheckResult = { CheckResult("main", listOf("main"), canPush = true, filterSupported = true) }
         @Volatile var closed = 0
         private var commits = 0
@@ -89,20 +99,45 @@ class OutboxSenderTest {
 
         fun bytesAt(path: String): ByteArray? = blobs[path]
 
-        /** What the real publisher does on success: one commit per change on the tip, which moves. */
-        fun land(changes: List<Change>): PublishResult.Done {
+        private fun commit(): String = "%040x".format(++commits)
+
+        /** Another writer changed the branch by [change], and this publisher's ref followed. */
+        fun advance(change: () -> Unit = {}) {
+            change()
+            tip = commit()
+        }
+
+        /**
+         * What the real publisher does on the tip it holds: Stale for the first change whose expect does not hold or
+         * whose path has a file above it, else one commit per change, and the ref moves.
+         */
+        fun land(changes: List<Change>): PublishResult {
+            val staged = LinkedHashMap(tree)
+            for ((index, change) in changes.withIndex()) {
+                for ((path, expected) in change.expect) {
+                    val actual = staged[path]?.blobId
+                    if (actual != expected) return PublishResult.Stale(index, path, actual)
+                }
+                for (path in change.writes.keys) {
+                    val blocker = path.indices.filter { path[it] == '/' }.map { path.substring(0, it) }.firstOrNull { it in staged }
+                    if (blocker != null) return PublishResult.Stale(index, blocker, staged.getValue(blocker).blobId)
+                }
+                for ((path, bytes) in change.writes) staged[path] = TreeEntry(path, Publishers.blobId(bytes), REGULAR)
+            }
             val ids = changes.map { change ->
                 change.writes.forEach { (path, bytes) -> put(path, bytes) }
-                "%040x".format(++commits)
+                commit()
             }
             tip = ids.last()
             return PublishResult.Done(ids, tip, 1)
         }
 
         override fun syncedBranch(): String? = branch
+        override fun syncedTip(): String? = tip
 
         override fun check(): CheckResult {
             calls += "check"
+            onCheck()
             return check.invoke()
         }
 
@@ -127,7 +162,28 @@ class OutboxSenderTest {
 
         override fun close() {
             closed++
+            onClose()
         }
+    }
+
+    /** The real file operations, with points where a test fails one or interrupts the thread during one. */
+    private class SeamFiles : OutboxFiles {
+        /** True fails the write: atomicWrite's false, nothing replaced. */
+        @Volatile var onWrite: (File, ByteArray) -> Boolean = { _, _ -> false }
+        /** True fails the folder sync. */
+        @Volatile var onSync: () -> Boolean = { false }
+        @Volatile var onRead: (Path) -> Unit = {}
+
+        override fun list(dir: Path): List<Path> = DiskFiles.list(dir)
+
+        override fun read(file: Path): ByteArray {
+            onRead(file)
+            return DiskFiles.read(file)
+        }
+
+        override fun write(file: File, bytes: ByteArray): Boolean = !onWrite(file, bytes) && DiskFiles.write(file, bytes)
+        override fun delete(path: Path): Boolean = DiskFiles.delete(path)
+        override fun sync(dir: File): Boolean = !onSync() && DiskFiles.sync(dir)
     }
 
     private val second = 1_000_000_000L
@@ -140,7 +196,7 @@ class OutboxSenderTest {
     private fun text(n: Int) = "Rain over the old bridge, day $n.\n"
     private fun bytes(n: Int) = "---\ntitle: \"Rain $n\"\npublishDate: \"2026-12-02T13:05:12.000Z\"\n---\n\n${text(n)}".encodeToByteArray()
     private fun blob(n: Int) = Publishers.blobId(bytes(n))
-    private fun path(n: Int, suffix: String = "") = "src/content/post/rain-$n$suffix.md"
+    private fun path(n: Int, suffix: String = "", folder: String = layout.folder) = "$folder/rain-$n$suffix.md"
     private fun at(n: Int): OffsetDateTime = sentAt.plusMinutes(n.toLong())
     private fun site(profile: SiteProfile = workedExample, address: String = this.address) =
         Site(address, null, profile, author, resolvedBranch = "main")
@@ -153,9 +209,14 @@ class OutboxSenderTest {
         val root: File = tmp.newFolder(name)
         val dir = File(root, "outbox")
         @Volatile var now = 7L * 24 * 3600 * second
+        @Volatile var clock: () -> Long = { now }
         val sleeps = mutableListOf<Duration>()
-        val outbox = Outbox(dir) { now }
-        val sites = SiteStore(File(root, "site"))
+        var onSleep: () -> Unit = {}
+        val files = SeamFiles()
+        private var ids = 0x1000L
+        val outbox = Outbox(dir, { clock() }, { "%016x".format(ids++) }, files)
+        @Volatile var readSite: (Path) -> ByteArray = Files::readAllBytes
+        val sites = SiteStore(File(root, "site"), {}, { readSite(it) })
         val keys = HostKeyStore(File(root, "host-keys.json"))
         val cache = PostCache(File(root, "post-cache.json"))
         val publisher = FakePublisher(tip)
@@ -170,7 +231,7 @@ class OutboxSenderTest {
         }
 
         fun sender() = OutboxSender(outbox, sites, keys, { onAuth(); authFailure?.let { throw it }; Auth.SshKey(ByteArray(0)) }, { cache },
-            { _, _, _ -> opened++; publisher }, limits) { sleeps += it; now += it.toNanos() }
+            { _, _, _ -> opened++; publisher }, limits) { sleeps += it; now += it.toNanos(); onSleep() }
 
         /** One run; afterwards no item is claimed and the publisher it opened is closed. */
         fun run(): SendRun = sender().run().also { settled() }
@@ -180,11 +241,13 @@ class OutboxSenderTest {
             assertEquals(opened, publisher.closed)
         }
 
-        fun queue(n: Int, destination: Destination = Destination(address, "main"), draftRule: DraftRule? = null): String {
-            val draft = PostDraft(text(n), layout.folder, draft = draftRule != null)
+        fun queue(n: Int, destination: Destination = Destination(address, "main"), draftRule: DraftRule? = null,
+            folder: String = layout.folder): String {
+            val draft = PostDraft(text(n), folder, draft = draftRule != null)
             val id = outbox.saveDraft(null, draft)!!
-            val prepared = PostFile.Prepared(layout, path(n), bytes(n), "post: Rain $n", "Rain $n", draftRule)
-            assertEquals(QueueResult.Queued(path(n)), outbox.queue(id, draft, prepared, at(n), destination, emptyList()))
+            val prepared = PostFile.Prepared(layout.copy(folder = folder), path(n, folder = folder), bytes(n), "post: Rain $n", "Rain $n",
+                draftRule)
+            assertEquals(QueueResult.Queued(path(n, folder = folder)), outbox.queue(id, draft, prepared, at(n), destination, emptyList()))
             return id
         }
 
@@ -209,6 +272,12 @@ class OutboxSenderTest {
         fun failures(id: String) = queued(id).getValue("failures").jsonPrimitive.int
         fun pathOf(id: String) = queued(id).getValue("path").jsonPrimitive.content
         fun payload(id: String, n: Int) = File(dir, "$id/${blob(n)}").readBytes()
+        fun hasAttention(id: String) = record(id).getValue("attention") !is JsonNull
+
+        /** The user presses Retry as soon as [id] shows [state], inside the store's change, while the run goes on. */
+        fun retryWhen(id: String, state: OutboxState): Job = CoroutineScope(Dispatchers.Unconfined).launch {
+            outbox.items.collect { items -> if (items.firstOrNull { it.id == id }?.state == state) outbox.retry(id) }
+        }
     }
 
     @Test fun nothingToClaimIsFinished() {
@@ -435,13 +504,16 @@ class OutboxSenderTest {
         val e = Env("stale-own")
         val id = e.queuedPastGrace(1).single()
         val foreign = "Someone else's post.\n".encodeToByteArray()
-        e.publisher.script += { _ ->
-            e.publisher.put(path(1), foreign)    // what the publisher saw on the base it rebuilt on
-            PublishResult.Stale(0, path(1), Publishers.blobId(foreign))
+        var rebuilt = ""
+        e.publisher.script += { changes ->
+            // Another writer took the name; the publisher synced, rebuilt on the moved tip and found it there.
+            e.publisher.advance { e.publisher.put(path(1), foreign) }
+            rebuilt = e.publisher.tip
+            e.publisher.land(changes)
         }
         e.publisher.script += { changes ->
-            // The mark on the old name was cleared before the rename, then the new name was marked.
-            assertEquals(Attempt(e.tip, path(1, "-2"), blob(1)), e.attempt(id))
+            // The mark on the old name was cleared before the rename, then the new name was marked on the moved tip.
+            assertEquals(Attempt(rebuilt, path(1, "-2"), blob(1)), e.attempt(id))
             e.publisher.land(changes)
         }
         assertEquals(SendRun.Finished, e.run())
@@ -454,9 +526,8 @@ class OutboxSenderTest {
         val busy = f.queuedPastGrace(1).single()
         repeat(4) {
             f.publisher.script += { changes ->
-                val p = changes.single().path()
-                f.publisher.put(p, foreign)
-                PublishResult.Stale(0, p, Publishers.blobId(foreign))
+                f.publisher.advance { f.publisher.put(changes.single().path(), foreign) }
+                f.publisher.land(changes)
             }
         }
         assertEquals(SendRun.Finished, f.run())
@@ -468,20 +539,33 @@ class OutboxSenderTest {
 
     @Test fun staleConflictIsKeptForTheUser() {
         val e = Env("stale-conflict")
-        val (first, second) = e.queuedPastGrace(1, 2)
-        val blocker = Publishers.blobId("a file\n".encodeToByteArray())
-        e.publisher.script += { _ -> PublishResult.Stale(1, "src/content", blocker) }
+        val notes = "notes"
+        val first = e.queue(1, folder = notes)              // the survivor lives outside the blocked folder
+        val blocked = e.queue(2)
+        e.now += 5 * second
+        val file = "a file\n".encodeToByteArray()
+        val blocker = Publishers.blobId(file)
+        var rebuilt = ""
         e.publisher.script += { changes ->
-            assertEquals(Attempt(e.tip, path(1), blob(1)), e.attempt(first))
-            assertNull(e.attempt(second))
+            // Another writer put a file where the post folder must be; the rebuild on the moved tip meets it.
+            e.publisher.advance { e.publisher.put("src/content", file) }
+            rebuilt = e.publisher.tip
+            e.publisher.land(changes)
+        }
+        e.publisher.script += { changes ->
+            assertEquals(Attempt(rebuilt, path(1, folder = notes), blob(1)), e.attempt(first))
+            assertNull(e.attempt(blocked))
             e.publisher.land(changes)
         }
         assertEquals(SendRun.Finished, e.run())
-        assertEquals(listOf(listOf(path(1), path(2)), listOf(path(1))), e.publisher.published.map { p -> p.map { it.path() } })
-        assertEquals(NeedsAttention(Attention.Stale("src/content", blocker)), e.state(second))
-        assertNull(e.attempt(second))
-        assertEquals(path(2), e.pathOf(second))
+        assertEquals(listOf(listOf(path(1, folder = notes), path(2)), listOf(path(1, folder = notes))),
+            e.publisher.published.map { p -> p.map { it.path() } })
+        assertEquals(NeedsAttention(Attention.Stale("src/content", blocker)), e.state(blocked))
+        assertNull(e.attempt(blocked))
+        assertEquals(path(2), e.pathOf(blocked))
         assertTrue(e.gone(first))
+        assertArrayEquals(bytes(1), e.publisher.bytesAt(path(1, folder = notes)))
+        assertArrayEquals(file, e.publisher.bytesAt("src/content"))
     }
 
     @Test fun batchesAreBounded() {
@@ -621,13 +705,14 @@ class OutboxSenderTest {
         assertEquals(listOf("sync", "publish", "check"), counted.first.publisher.calls)
         assertCounted(failing("other", IllegalStateException("the cache holds another remote"), atSync = true), count = 1, mark = false)
 
-        // A Stale that names no item of the batch, or a path outside it, is not believed: counted, the mark stays.
+        // A Stale that names no item of the batch, or a path outside it, still proves nothing was pushed: the marks go,
+        // and the answer counts as unexpected.
         for ((name, stale) in listOf("stale-index" to PublishResult.Stale(1, path(1), null),
             "stale-path" to PublishResult.Stale(0, "src/content/pos", null))) {
             val g = Env(name)
             val item = g.queuedPastGrace(1).single()
             g.publisher.script += { stale }
-            assertCounted(Triple(g, item, g.run()), count = 1, mark = true)
+            assertCounted(Triple(g, item, g.run()), count = 1, mark = false)
             assertEquals(name, listOf("sync", "publish"), g.publisher.calls)
         }
 
@@ -794,6 +879,42 @@ class OutboxSenderTest {
         assertEquals(SendRun.Finished, n.run())
         assertTrue(n.gone(counted))
         assertEquals(2, n.publisher.published.size)
+
+        // With the store's seam: the second mark of a batch fails after the first was written, or the folder sync after
+        // the second mark's record was written. Nothing is published; the next run (tip equal to the base) clears the
+        // marks and publishes once.
+        fun marking(file: File, bytes: ByteArray, id: String) = file.name == "$id.json" && bytes.decodeToString().contains("\"attempt\":{")
+        val w = Env("second-mark-fails")
+        val (w1, w2) = w.queuedPastGrace(1, 2)
+        w.files.onWrite = { file, bytes -> marking(file, bytes, w2) }
+        assertEquals(SendRun.Retry, w.run())
+        assertEquals(emptyList<List<Change>>(), w.publisher.published)
+        assertEquals(Attempt(w.tip, path(1), blob(1)), w.attempt(w1))
+        assertNull(w.attempt(w2))
+        w.files.onWrite = { _, _ -> false }
+        assertEquals(SendRun.Finished, w.run())
+        assertEquals(listOf(listOf(path(1), path(2))), w.publisher.published.map { p -> p.map { it.path() } })
+        assertTrue(w.gone(w1) && w.gone(w2))
+
+        val y = Env("mark-sync-fails")
+        val (y1, y2) = y.queuedPastGrace(1, 2)
+        var armed = false
+        y.files.onWrite = { file, bytes -> if (marking(file, bytes, y2)) armed = true; false }
+        y.files.onSync = { armed.also { armed = false } }
+        assertEquals(SendRun.Retry, y.run())
+        assertEquals(emptyList<List<Change>>(), y.publisher.published)
+        assertEquals(Attempt(y.tip, path(1), blob(1)), y.attempt(y1))
+        assertEquals(Attempt(y.tip, path(2), blob(2)), y.attempt(y2))
+        y.files.onWrite = { _, _ -> false }
+        y.files.onSync = { false }
+        y.publisher.script += { changes ->
+            // Both marks were cleared on the unchanged tip, then written again for this push.
+            assertEquals(Attempt(y.tip, path(1), blob(1)), y.attempt(y1))
+            y.publisher.land(changes)
+        }
+        assertEquals(SendRun.Finished, y.run())
+        assertEquals(listOf(listOf(path(1), path(2))), y.publisher.published.map { p -> p.map { it.path() } })
+        assertTrue(y.gone(y1) && y.gone(y2))
     }
 
     @Test fun claimsAreReleasedAfterAnyOutcome() {
@@ -842,6 +963,229 @@ class OutboxSenderTest {
             ids.forEach { assertTrue(name, e.gone(it)) }
         }
     }
+
+    @Test fun retryDuringTheRunIsNotJudgedByTheSameRun() {
+        // The push of p lands, its answer is lost, and check() finds no write access: ReadOnly keeps the mark. The user
+        // presses Retry at once, while the run is still going. The run must not judge that mark against its own sync.
+        val e = Env("retried")
+        e.limits = SendLimits(maxItems = 1)
+        val id = e.queuedPastGrace(1).single()
+        e.publisher.script += { changes ->
+            e.publisher.land(changes)
+            throw GitError.Unexpected(IOException("the answer was lost"))
+        }
+        val watching = AtomicReference<Job>()
+        e.publisher.check = {
+            watching.set(e.retryWhen(id, NeedsAttention(Attention.ReadOnly)))
+            CheckResult("main", listOf("main"), canPush = false, filterSupported = true)
+        }
+        try {
+            assertEquals(SendRun.Retry, e.run())
+        } finally {
+            watching.get()?.cancel()
+        }
+        assertEquals(Waiting(null), e.state(id))
+        assertEquals(Attempt(e.tip, path(1), blob(1)), e.attempt(id))
+        assertEquals(listOf(path(1)), e.publisher.published.map { it.single().path() })
+        // The next run reconciles against its own sync: the blob is at p.
+        e.publisher.check = { CheckResult("main", listOf("main"), canPush = true, filterSupported = true) }
+        assertEquals(SendRun.Finished, e.run())
+        assertTrue(e.gone(id))
+        assertEquals(1, e.publisher.published.size)
+
+        // An item this run marked comes back in a later batch of the same run: released, the run ends.
+        val f = Env("retried-after-stale")
+        f.limits = SendLimits(maxItems = 1)
+        val (first, waiting) = f.queuedPastGrace(1, 2)
+        f.publisher.script += { _ -> PublishResult.Stale(0, "src", null) }
+        val retried = f.retryWhen(first, NeedsAttention(Attention.Stale("src", null)))
+        try {
+            assertEquals(SendRun.Retry, f.run())
+        } finally {
+            retried.cancel()
+        }
+        assertEquals(1, f.publisher.published.size)
+        assertEquals(Waiting(null), f.state(first))
+        assertEquals(Waiting(null), f.state(waiting))
+    }
+
+    @Test fun aFailedPublishEndsTheRun() {
+        val e = Env("failed-publish")
+        val ids = (1..25).map { e.queue(it) }
+        e.now += 5 * second
+        e.limits = SendLimits(maxItems = 20)
+        e.publisher.script += { throw GitError.PushRefused("Posts are closed today") }
+        assertEquals(SendRun.Retry, e.run())
+        assertEquals(List(20) { NeedsAttention(Attention.PushRefused("Posts are closed today")) }, ids.take(20).map { e.state(it) })
+        assertEquals(List(5) { Waiting(null) }, ids.drop(20).map { e.state(it) })
+        assertEquals(listOf("sync", "publish", "check"), e.publisher.calls)
+    }
+
+    @Test fun sameBlobAtThePathIsDelivered() {
+        // An unmarked item whose path already holds its blob as a regular file: delivered, not renamed.
+        val e = Env("same-blob")
+        val id = e.queuedPastGrace(1).single()
+        e.publisher.put(path(1), bytes(1))
+        val changes = e.cache.changes.value
+        assertEquals(SendRun.Finished, e.run())
+        assertEquals(listOf("sync"), e.publisher.calls)
+        assertTrue(e.gone(id))
+        assertTrue(e.cache.changes.value > changes)
+
+        // A link, or another blob, at the path is a taken name as before.
+        val taken: List<Pair<String, (FakePublisher) -> Unit>> = listOf(
+            "same-blob-link" to { p -> p.put(path(1), bytes(1), LINK) },
+            "other-blob" to { p -> p.put(path(1), bytes(9)) },
+        )
+        for ((name, tree) in taken) {
+            val f = Env(name)
+            val item = f.queuedPastGrace(1).single()
+            tree(f.publisher)
+            assertEquals(name, SendRun.Finished, f.run())
+            assertEquals(name, listOf(path(1, "-2")), f.publisher.published.single().map { it.path() })
+            assertTrue(name, f.gone(item))
+        }
+
+        // Stale on its own path, and the relisted tree holds its blob there: delivered, no -2.
+        val g = Env("same-blob-stale")
+        val late = g.queuedPastGrace(1).single()
+        g.publisher.script += { changes ->
+            g.publisher.advance { g.publisher.put(path(1), bytes(1)) }    // an earlier push of this post landed late
+            g.publisher.land(changes)
+        }
+        assertEquals(SendRun.Finished, g.run())
+        assertEquals(1, g.publisher.published.size)
+        assertTrue(g.gone(late))
+    }
+
+    @Test fun markBaseIsTheRealTip() {
+        // A publish that answers Stale after its rebuild moved the ref: the next mark names the moved tip.
+        val e = Env("moved-by-stale")
+        val (first, other) = e.queuedPastGrace(1, 2)
+        var moved = ""
+        e.publisher.script += { changes ->
+            e.publisher.advance { e.publisher.put(path(1), bytes(9)) }
+            moved = e.publisher.tip
+            e.publisher.land(changes)
+        }
+        e.publisher.script += { changes ->
+            assertEquals(Attempt(moved, path(1, "-2"), blob(1)), e.attempt(first))
+            assertEquals(Attempt(moved, path(2), blob(2)), e.attempt(other))
+            e.publisher.land(changes)
+        }
+        assertEquals(SendRun.Finished, e.run())
+        assertEquals(2, e.publisher.published.size)
+
+        // check() moved the ref after a refused publish: no later mark is made on the tip from before it.
+        val f = Env("moved-by-check")
+        f.limits = SendLimits(maxItems = 1)
+        val (refused, next) = f.queuedPastGrace(1, 2)
+        f.publisher.script += { throw GitError.PushRefused("Posts are closed today") }
+        f.publisher.onCheck = { f.publisher.advance { f.publisher.put("README.md", "moved\n".encodeToByteArray()) } }
+        var checked = ""
+        f.publisher.script += { changes ->
+            assertEquals(Attempt(checked, path(2), blob(2)), f.attempt(next))
+            f.publisher.land(changes)
+        }
+        assertEquals(SendRun.Retry, f.run())
+        checked = f.publisher.tip
+        f.publisher.onCheck = {}
+        assertEquals(SendRun.Finished, f.run())
+        assertEquals(NeedsAttention(Attention.PushRefused("Posts are closed today")), f.state(refused))
+        assertTrue(f.gone(next))
+    }
+
+    @Test fun siteIsReadForEveryBatch() {
+        val rule = DraftRule("draft", "true", "false")
+        val e = Env("site-per-batch", site = site(workedExample.withRule(rule)))
+        e.limits = SendLimits(maxItems = 1)
+        val first = e.queue(1)
+        val plain = e.queue(2)
+        val draft = e.queue(3, draftRule = rule)
+        e.now += 5 * second
+        val renamed = Identity("Ola Kowalska", "ola.k@example.org")
+        e.publisher.script += { changes ->
+            // The author and the draft rule change while batch one pushes.
+            assertTrue(e.sites.update { it.copy(author = renamed, profile = it.profile.withRule(null)) })
+            e.publisher.land(changes)
+        }
+        assertEquals(SendRun.Finished, e.run())
+        assertEquals(listOf(author, renamed), e.publisher.authors)
+        assertTrue(e.gone(first) && e.gone(plain))
+        assertEquals(NeedsAttention(Attention.DraftRuleChanged), e.state(draft))
+
+        // A record that cannot be read: Retry, no attention.
+        val u = Env("site-unreadable")
+        val kept = u.queuedPastGrace(1).single()
+        u.readSite = { throw IOException("the read failed") }
+        assertEquals(SendRun.Retry, u.run())
+        assertEquals(Waiting(null), u.state(kept))
+        assertFalse(u.hasAttention(kept))
+        assertEquals(0, u.opened)
+
+        // A record that appears between two batches is used by the second.
+        val a = Env("site-appears", site = null)
+        val early = a.queuedPastGrace(1).single()
+        val later = a.queue(2)
+        a.onSleep = { assertTrue(a.sites.create(site())) }
+        assertEquals(SendRun.Finished, a.run())
+        assertEquals(NeedsAttention(Attention.OtherDestination), a.state(early))
+        assertTrue(a.gone(later))
+    }
+
+    @Test fun graceEndBetweenTheTwoReads() {
+        // claim reads the clock just before the grace period ends, nanosUntilClaimable just after it.
+        val e = Env("grace-race")
+        val id = e.queue(1)
+        val deadline = e.now + 5 * second
+        var late = false
+        e.clock = {
+            if (!late && Thread.currentThread().stackTrace.any { it.methodName.startsWith("nanosUntilClaimable") }) late = true
+            if (late) deadline + 1 else deadline - 1
+        }
+        val answer = e.run()
+        assertTrue(answer.toString(), e.gone(id) || answer == SendRun.Retry)
+        assertTrue(late)
+    }
+
+    /** A stop leaves run() as an InterruptedException, or as the failure it caused with the thread still interrupted. */
+    private fun assertStopped(thrown: Exception) {
+        val interrupted = Thread.interrupted()
+        assertTrue(thrown.toString(), thrown is InterruptedException || interrupted)
+    }
+
+    @Test fun stopsAreRethrown() {
+        // An interrupt during the payload read.
+        val p = Env("stop-payload")
+        val read = p.queuedPastGrace(1).single()
+        p.files.onRead = { file -> if (file.parent.fileName.toString() == read) Thread.currentThread().interrupt() }
+        assertStopped(assertThrows(Exception::class.java) { p.sender().run() })
+        p.settled()
+        assertEquals(Waiting(null), p.state(read))
+        assertFalse(p.hasAttention(read))
+
+        // An interrupt during claim, while it writes Damaged for a lost payload.
+        val c = Env("stop-claim")
+        val lost = c.queuedPastGrace(1).single()
+        assertTrue(File(c.dir, "$lost/${blob(1)}").delete())
+        c.files.onWrite = { _, _ -> Thread.currentThread().interrupt(); false }
+        assertStopped(assertThrows(Exception::class.java) { c.sender().run() })
+        c.settled()
+        assertEquals(Waiting(null), c.state(lost))
+        assertFalse(c.hasAttention(lost))
+
+        // An InterruptedException from closing the publisher.
+        val k = Env("stop-close")
+        val closing = k.queuedPastGrace(1).single()
+        k.publisher.onClose = { throw InterruptedException() }
+        assertThrows(InterruptedException::class.java) { k.sender().run() }
+        k.settled()
+        assertTrue(k.gone(closing))
+        val next = k.outbox.beginRun()                         // the run ended, close or not
+        assertNotNull(next)
+        k.outbox.endRun(next!!)
+    }
+
 }
 
 private const val REGULAR = 0x81A4   // 100644 in octal: a regular file

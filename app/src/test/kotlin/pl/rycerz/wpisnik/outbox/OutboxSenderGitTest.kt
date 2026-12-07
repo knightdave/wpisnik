@@ -183,6 +183,18 @@ class OutboxSenderGitTest {
         assertTrue(app.outbox.items.value.none { it.id == id })
     }
 
+    @Test fun lateReceiveIsNotPublishedTwice() {
+        val app = App()
+        val id = app.queue("Rain over the old bridge", rain)
+        now += 5 * second
+        // An earlier push of this very post lands while this run pushes: the same bytes at the same path.
+        server.moveMainDuringNextPush("site", rain, post("Rain over the old bridge"))
+        assertEquals(SendRun.Finished, app.sender.run())
+        assertEquals(1, server.git("site", "log", "--format=%H", "--", rain).lines().size)
+        assertEquals(emptyList<String>(), server.git("site", "ls-tree", "-r", "--name-only", "main").lines().filter { it.endsWith("-2.md") })
+        assertTrue(app.outbox.items.value.none { it.id == id })
+    }
+
     @Test fun movedBranchIsRebuiltOnTheNewTip() {
         val app = App()
         app.queue("Rain over the old bridge", rain)

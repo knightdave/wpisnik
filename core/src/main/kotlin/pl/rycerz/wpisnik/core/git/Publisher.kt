@@ -49,6 +49,8 @@ interface Publisher : AutoCloseable {
     fun hasLocalTip(): Boolean = true
     /** The branch this repository syncs, as stored by its first sync; null before it. The default is for test fakes. */
     fun syncedBranch(): String? = null
+    /** The commit the local tracking ref of the synced branch points at; null before the first sync. No network. */
+    fun syncedTip(): String? = null
     /** Entries at the synced tip whose path starts with prefix. Empty before the first sync. */
     fun list(prefix: String = ""): List<TreeEntry>
     /** Content at the synced tip; null when the path does not exist; throws NotLocal when the filter left the blob out. */

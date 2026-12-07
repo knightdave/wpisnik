@@ -342,6 +342,21 @@ class JGitPublisherWriteTest(transport: String) : JGitPublisherTestBase(transpor
         Publishers.open(dir, remote(), trustAll).use { assertEquals("main", it.syncedBranch()) }
     }
 
+    // The sender marks an attempt with the commit the publisher will really build on
+    @Test fun syncedTipIsTheLocalTip() {
+        Publishers.open(tmp.newFolder(), remote(), trustAll).use { p ->
+            assertNull(p.syncedTip())
+            val synced = p.sync()
+            assertEquals(synced.tip, p.syncedTip())
+            val done = p.publish(listOf(change("post: New 1", mapOf("src/content/post/new-1.md" to post(1)))), author) as PublishResult.Done
+            assertEquals(done.tip, p.syncedTip())
+            val moved = server.commitDirect("site", "README.md", "moved by another writer\n".toByteArray())
+            assertEquals(done.tip, p.syncedTip())                                                  // a read, no network
+            p.check()
+            assertEquals(moved, p.syncedTip())
+        }
+    }
+
     @Test fun gcNeverRunsAndNewObjectsStayLoose() {
         val dir = tmp.newFolder(); val img = image(3)
         synced(dir).use { it.publish(listOf(change("post: New 1", mapOf("public/media/new/c.webp" to img))), author) }

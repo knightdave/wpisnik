@@ -409,7 +409,7 @@ class OutboxTest {
             { o.repath(a, id, p2) },
             { o.markAttempt(a, id, Attempt("5".repeat(40), p, goldenBlob)) },
             { o.clearAttempt(a, id) },
-            { o.countFailure(a, id) },
+            { o.countFailure(a, id, 5) },
             { o.payload(a, claimA) },
             { o.claim(a, 20, all) },
             { o.endRun(a) },
@@ -539,13 +539,13 @@ class OutboxTest {
         now += 5 * second
         val run = o.beginRun()!!
         val claims = o.claim(run, 20, all)
-        assertEquals(1, o.countFailure(run, a))
-        assertEquals(2, o.countFailure(run, a))
+        assertEquals(1, o.countFailure(run, a, 5))
+        assertEquals(2, o.countFailure(run, a, 5))
         assertTrue(o.attention(run, a, Attention.KeyNotOnServer, clearMark = false))
         assertTrue(o.attention(run, b, Attention.KeyNotOnServer, clearMark = false))
         // Attention ends the claim: release lets go of nothing, other members refuse the item.
         o.release(run, a)
-        assertThrows(IllegalStateException::class.java) { o.countFailure(run, a) }
+        assertThrows(IllegalStateException::class.java) { o.countFailure(run, a, 5) }
         assertEquals(NeedsAttention(Attention.KeyNotOnServer), o.item(a).state)
         val mark = Attempt("4".repeat(40), claims[2].path, claims[2].blob)
         assertNotNull(o.markAttempt(run, u, mark))
@@ -569,7 +569,7 @@ class OutboxTest {
         val back = again.claim(run2, 20, all)
         assertEquals(listOf(a, u), back.map { it.id })
         assertNull(back[1].attempt)
-        assertEquals(1, again.countFailure(run2, a))
+        assertEquals(1, again.countFailure(run2, a, 5))
         assertFalse(again.retry(a))
     }
 
@@ -593,7 +593,7 @@ class OutboxTest {
             assertEquals(QueueResult.WriteFailed, o.queueDraft(d))
             assertNull(o.repath(run, q, p2))
             assertNull(o.markAttempt(run, q, Attempt("6".repeat(40), p, goldenBlob)))
-            assertNull(o.countFailure(run, q))
+            assertNull(o.countFailure(run, q, 5))
             assertFalse(o.attention(run, q, Attention.Failed, clearMark = false))
             assertFalse(o.sent(run, q))
             assertFalse(o.discard(d))
@@ -959,10 +959,10 @@ class OutboxTest {
             o.claim(run, 20, all)
             f.fail = { it == rec(id) }
             assertNull(o.repath(run, id, p2))
-            assertNull(o.countFailure(run, id))
+            assertNull(o.countFailure(run, id, 5))
             f.fail = { false }
             assertEquals(p, fresh(where).item(id).queued!!.path)
-            assertEquals(1, o.countFailure(run, id))
+            assertEquals(1, o.countFailure(run, id, 5))
         }
     }
 
@@ -1048,6 +1048,45 @@ class OutboxTest {
             o.endRun(run)
             assertTrue(o.discard(id))
         }
+    }
+
+    @Test fun countFailureAtTheLimitParksTheItemInOneWrite() {
+        val f = FaultyFiles()
+        val o = open(files = f)
+        val id = o.queued()
+        now += 5 * second
+        val run = o.beginRun()!!
+        val claim = o.claim(run, 20, all).single()
+        val mark = Attempt("c".repeat(40), claim.path, claim.blob)
+        assertNotNull(o.markAttempt(run, id, mark))
+        for (n in 1..4) {
+            assertEquals(n, o.countFailure(run, id, 5))
+            assertEquals(Sending, o.item(id).state)
+        }
+        // A failed write at the limit changes neither the count nor the state, and the claim stays.
+        val before = record(id).readBytes()
+        f.fail = { it == rec(id) }
+        assertNull(o.countFailure(run, id, 5))
+        assertArrayEquals(before, record(id).readBytes())
+        assertEquals(Sending, o.item(id).state)
+        f.fail = { false }
+        f.log.clear()
+        assertEquals(5, o.countFailure(run, id, 5))
+        // One record write holds the count and Failed; the folder is synced as for any attention.
+        assertEquals(listOf(rec(id), "sync"), f.log)
+        assertEquals(NeedsAttention(Attention.Failed), o.item(id).state)
+        val text = record(id).readText()
+        assertTrue(text.contains("\"failures\":5"))
+        assertTrue(text.contains("\"attention\":{\"type\":\"failed\"}"))
+        // The claim is over; the mark stays for the next run to reconcile.
+        assertThrows(IllegalStateException::class.java) { o.countFailure(run, id, 5) }
+        o.endRun(run)
+        val again = fresh()
+        assertEquals(NeedsAttention(Attention.Failed), again.item(id).state)
+        assertTrue(again.retry(id))
+        val next = again.beginRun()!!
+        assertEquals(mark, again.claim(next, 20, all).single().attempt)
+        again.endRun(next)
     }
 
     @Test fun markStaysUnlessTheSenderClearsIt() {
