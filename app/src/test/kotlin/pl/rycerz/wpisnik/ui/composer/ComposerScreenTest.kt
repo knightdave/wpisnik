@@ -14,6 +14,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.key as composeKey
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
@@ -28,6 +29,7 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyAncestor
@@ -47,13 +49,17 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -65,7 +71,6 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
@@ -173,7 +178,7 @@ class ComposerScreenTest {
         colors = MaterialTheme.colorScheme
         view = LocalView.current
         ComposerScreen(
-            state, text, title, description, gate,
+            state, text, title, description, gate, frozen = { false },
             onClose = { calls += "close" },
             onFolder = { calls += "folder:$it" },
             onLanguage = { calls += "language:$it" },
@@ -268,16 +273,30 @@ class ComposerScreenTest {
         Screen(base.copy(autoTitle = FOG_TITLE, canSend = true, message = ComposerMessage.SendFailed), field(FOG))
     }
 
-    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    // The font scale is set before the activity exists, so the screen is composed once, at that scale, as on a phone.
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi", fontScale = 2f)
     fun goldenPolishLarge() {
-        RuntimeEnvironment.setFontScale(2f)
         rule.shot("composer-pl-large") { Screen(polish.copy(draft = true), field(FERRY)) }
+        node("composer-text").assertIsFocused()
     }
 
-    @Test @Config(qualifiers = "pl-w360dp-h400dp-xhdpi")
+    @Test @Config(qualifiers = "pl-w360dp-h400dp-xhdpi", fontScale = 2f)
     fun goldenPolishLargeShort() {
-        RuntimeEnvironment.setFontScale(2f)
         rule.shot("composer-pl-large-short") { Screen(polish.copy(draft = true), field("Prom spóźnił się dwie godziny.")) }
+        node("composer-text").assertIsFocused()
+    }
+
+    // Send while busy keeps its width and colours: the ring takes the icon's place, or stands over the hidden label.
+    @Test fun goldenSending() = rule.shot("composer-sending", atMillis = 3000) {
+        Screen(base.copy(autoTitle = FOG_TITLE, busy = Busy.Sending), field(FOG))
+    }
+
+    @Test fun goldenSendingDraft() = rule.shot("composer-sending-draft", atMillis = 3000) {
+        Screen(base.copy(autoTitle = FOG_TITLE, draft = true, busy = Busy.Sending), field(FOG))
+    }
+
+    @Test fun goldenSaveFailed() = rule.shot("composer-save-failed") {
+        Screen(base.copy(autoTitle = FOG_TITLE, canSend = true, message = ComposerMessage.SaveFailed), field(FOG))
     }
 
     // ---- Semantics (R8) ----
@@ -322,9 +341,18 @@ class ComposerScreenTest {
         rule.onAllNodes(hasClickAction() and hasAnyAncestor(hasTestTag("composer-title-line")), useUnmergedTree = true).assertCountEquals(0)
         line.assertTarget48().performClick()
         assertEquals(listOf("toggle"), calls)
-        // With no text yet it says where the title will come from.
+        // The automatic title is the owner's words, muted, in the serif face of a note.
+        val auto = rule.onNode(hasText(FOG_TITLE) and hasAnyAncestor(hasTestTag("composer-title-line")), useUnmergedTree = true)
+        assertEquals(FontFamily.Serif, auto.textLayout().layoutInput.style.fontFamily)
+        assertEquals(17f, auto.textLayout().layoutInput.style.fontSize.value, 0f)
+        // With no text yet it says where the title will come from, in the app's voice: sans, bodyMedium, muted.
         rule.runOnIdle { state = base }
         assertEquals(listOf("Title", "From the first sentence"), line.fetchSemanticsNode().config[SemanticsProperties.Text].map { it.text })
+        val hint = rule.onNode(hasText("From the first sentence") and hasAnyAncestor(hasTestTag("composer-title-line")), useUnmergedTree = true)
+            .textLayout().layoutInput.style
+        assertEquals(FontFamily.Default, hint.fontFamily)
+        assertEquals(14f, hint.fontSize.value, 0f)
+        assertEquals(colors!!.onSurfaceVariant, hint.color)
         // A typed title has no "automatic" state, and its preview is in the text colour.
         rule.runOnIdle { title.edit { append("What I pack") } }
         val typed = line.fetchSemanticsNode().config
@@ -469,9 +497,8 @@ class ComposerScreenTest {
     }
 
     /** Polish wraps from font scale 1.3 even with a short folder name. */
-    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi", fontScale = 1.3f)
     fun headerWrapsInPolishAtFontScaleOnePointThree() {
-        RuntimeEnvironment.setFontScale(1.3f)
         setScreen(polish, field(FERRY))
         assertEquals(2, headerLines("Zamknij", "Język"))
     }
@@ -566,50 +593,125 @@ class ComposerScreenTest {
         assertEquals(true, node("composer-text").fetchSemanticsNode().config.getOrNull(SemanticsProperties.Focused))
     }
 
+    /** While sending, Send shows its ring and keeps its colours, but takes no tap. */
     @Test fun sendShowsItsBusyStateWhileSending() {
         setScreen(base.copy(autoTitle = FOG_TITLE, busy = Busy.Sending), field(FOG))
-        val send = rule.target("Send").assertIsEnabled()
+        val send = rule.target("Send").assertIsNotEnabled()
         assertEquals("Sending", send.fetchSemanticsNode().config[SemanticsProperties.StateDescription])
         rule.onNode(hasTestTag("composer-sending") and hasAnyAncestor(hasTestTag("composer-bottom")), useUnmergedTree = true).assertIsDisplayed()
         send.performClick()
-        assertEquals(listOf("send"), calls)
+        assertEquals(emptyList<String>(), calls)
     }
 
-    @Test fun messagesAreSnackbarsAndSaveFailedOffersRetry() {
-        var state by mutableStateOf(base.copy(autoTitle = FOG_TITLE, message = ComposerMessage.CannotSendHere))
+    /** Send keeps its width when it turns busy: in place of the icon, or over the label that stays in the layout unseen. */
+    @Test fun sendKeepsItsWidthWhenBusy() {
+        var state by mutableStateOf(base.copy(autoTitle = FOG_TITLE, canSend = true))
         rule.setContent { WpisnikTheme(dark = false, dynamicColor = false) { Screen(state, field(FOG)) } }
-        rule.onNodeWithText("This post cannot be sent to this folder. Check Where posts go in Settings.").assertIsDisplayed()
-        rule.onAllNodes(hasText("Retry")).assertCountEquals(0)
-        rule.mainClock.advanceTimeBy(5_000)
-        rule.waitUntil(10_000) { "shown" in calls }
+        for ((draft, label) in listOf(false to "Send", true to "Send as draft")) {
+            rule.runOnIdle { state = state.copy(draft = draft, busy = null) }
+            val idle = bounds(rule.target(label))
+            rule.runOnIdle { state = state.copy(busy = Busy.Sending) }
+            val busy = bounds(rule.target(label))
+            assertEquals("$label keeps its width", idle.width, busy.width, 0.5f)
+            assertEquals("$label keeps its place", idle.left, busy.left, 0.5f)
+            val ring = bounds(rule.onNode(hasTestTag("composer-sending"), useUnmergedTree = true))
+            if (draft) {
+                assertEquals("the ring stands centred over the label", busy.center.x, ring.center.x, 1f)
+            } else {
+                assertEquals("the ring takes the icon's place, 20 dp from the end", busy.right - dp(20f), ring.right, 1f)
+            }
+        }
+    }
+
+    /** A title or description of only white space is automatic: its block shows the value it will get. */
+    @Test fun blankTitleAndDescriptionShowTheirAutomaticValues() {
+        setScreen(
+            base.copy(fieldsOpen = true, autoTitle = FOG_TITLE, autoDescription = "We waited an hour with tea from the flask."),
+            field(FOG), title = field("  "), description = field(" "),
+        )
+        fun texts(tag: String) = node(tag).fetchSemanticsNode().config[SemanticsProperties.Text].map { it.text }
+        assertTrue(texts("composer-title").toString(), FOG_TITLE in texts("composer-title"))
+        assertTrue(texts("composer-title").toString(), "automatic" in texts("composer-title"))
+        assertTrue(texts("composer-description").toString(), "We waited an hour with tea from the flask." in texts("composer-description"))
+    }
+
+    /** The placeholder starts 3 dp after the text's own start, so the caret does not touch its first letter. */
+    @Test fun placeholderStandsClearOfTheCaret() {
+        setScreen(base, field())
+        val fieldLeft = bounds(node("composer-text")).left
+        val placeholder = bounds(rule.onNode(hasText("Write your post") and hasAnyAncestor(hasTestTag("composer-text")), useUnmergedTree = true))
+        assertEquals(fieldLeft + dp(19f), placeholder.left, 0.5f)
+    }
+
+    /**
+     * Ordinary messages are snackbars without action, reported shown once they are on screen. SaveFailed is drawn for
+     * as long as the state holds it, with Retry, which is disabled while a write runs.
+     */
+    @Test fun messagesAreSnackbarsAndSaveFailedOffersRetry() {
+        var state by mutableStateOf(base.copy(autoTitle = FOG_TITLE))
+        rule.setContent { WpisnikTheme(dark = false, dynamicColor = false) { Screen(state, field(FOG)) } }
         for ((message, sentence) in listOf(
+            ComposerMessage.CannotSendHere to "This post cannot be sent to this folder. Check Where posts go in Settings.",
             ComposerMessage.NoFreeName to "Change the title to get another file name.",
             ComposerMessage.SendFailed to "Could not save the post. Try again.",
         )) {
             calls.clear()
-            rule.runOnIdle { state = state.copy(message = null) }
             rule.runOnIdle { state = state.copy(message = message) }
             rule.onNodeWithText(sentence).assertIsDisplayed()
             rule.onAllNodes(hasText("Retry")).assertCountEquals(0)
-            rule.mainClock.advanceTimeBy(5_000)
-            rule.waitUntil(10_000) { "shown" in calls }
+            assertEquals("$message is reported shown once on screen", listOf("shown"), calls)
+            rule.runOnIdle { state = state.copy(message = null) }
+            rule.mainClock.advanceTimeBy(10_000)
+            rule.onAllNodes(hasText(sentence)).assertCountEquals(0)
         }
         calls.clear()
         rule.runOnIdle { state = state.copy(message = ComposerMessage.SaveFailed) }
-        rule.onNodeWithText("Could not save the post. Try again.").assertIsDisplayed()
+        rule.onNodeWithText("Could not save the post.").assertIsDisplayed()
         rule.mainClock.advanceTimeBy(10_000)
         // Kept: it has no timeout and is not reported shown.
-        rule.onNodeWithText("Could not save the post. Try again.").assertIsDisplayed()
-        assertFalse("shown" in calls)
-        rule.target("Retry").performClick()
+        rule.onNodeWithText("Could not save the post.").assertIsDisplayed()
+        assertEquals(emptyList<String>(), calls)
+        rule.target("Retry").assertIsEnabled().performClick()
         assertEquals(listOf("retry"), calls)
-        // The retry runs; when it fails the state still holds SaveFailed and the snackbar comes back.
-        rule.runOnIdle { state = state.copy(busy = Busy.Saving) }
-        rule.onAllNodes(hasText("Retry")).assertCountEquals(0)
-        rule.runOnIdle { state = state.copy(busy = null) }
+        // Retry stays while the state holds SaveFailed; while a write runs it is disabled.
         rule.target("Retry").assertIsDisplayed()
+        rule.runOnIdle { state = state.copy(busy = Busy.Saving) }
+        rule.target("Retry").assertIsDisplayed().assertIsNotEnabled()
+        rule.runOnIdle { state = state.copy(busy = null) }
+        rule.target("Retry").assertIsEnabled()
         rule.runOnIdle { state = state.copy(message = null) }
-        rule.onAllNodes(hasText("Could not save the post. Try again.")).assertCountEquals(0)
+        rule.onAllNodes(hasText("Could not save the post.")).assertCountEquals(0)
+        rule.onAllNodes(hasText("Retry")).assertCountEquals(0)
+    }
+
+    /** A message reported shown is not shown again when the screen is composed anew from the same state (a rotation). */
+    @Test fun ordinaryMessageIsNotShownAgainAfterRotation() {
+        var state by mutableStateOf(base.copy(autoTitle = FOG_TITLE, canSend = true, message = ComposerMessage.NoFreeName))
+        var composition by mutableStateOf(0)
+        val text = field(FOG)
+        rule.setContent {
+            WpisnikTheme(dark = false, dynamicColor = false) {
+                composeKey(composition) {
+                    ComposerScreen(
+                        state, text, noTitle, noDescription, open, frozen = { false },
+                        onClose = {}, onFolder = {}, onLanguage = {}, onDraft = {}, onToggleFields = {}, onSuggestion = {},
+                        onSend = {}, onAuthorSave = { _, _ -> }, onAuthorDismiss = {},
+                        onMessageShown = {
+                            calls += "shown"
+                            state = state.copy(message = null)
+                        },
+                        onRetrySave = {},
+                    )
+                }
+            }
+        }
+        rule.onNodeWithText("Change the title to get another file name.").assertIsDisplayed()
+        assertEquals(listOf("shown"), calls)
+        rule.runOnIdle { composition++ }
+        rule.onAllNodes(hasText("Change the title to get another file name.")).assertCountEquals(0)
+        rule.mainClock.advanceTimeBy(10_000)
+        rule.onAllNodes(hasText("Change the title to get another file name.")).assertCountEquals(0)
+        assertEquals(listOf("shown"), calls)
     }
 
     @Test fun authorDialogIsTheSharedOneKeyedByTheAsk() {
@@ -618,6 +720,10 @@ class ComposerScreenTest {
         rule.assertNamedDialog("Author")
         assertEquals(320f, rule.assertSharedDialog(colors!!.surfaceContainerLowest), 0.5f)
         rule.onNode(hasText("Every post is saved under a name. Set yours once.") and hasAnyAncestor(isDialog())).assertIsDisplayed()
+        // Opened with an empty name, the Name field has focus; the sentence breaks into balanced lines.
+        rule.onNodeWithTag("author-name").assertIsFocused()
+        val sentence = rule.onNode(hasText("Every post is saved under a name. Set yours once.") and hasAnyAncestor(isDialog()), useUnmergedTree = true)
+        assertEquals(LineBreak.Heading, sentence.textLayout().layoutInput.style.lineBreak)
         rule.assertInsidePanel("Cancel")
         rule.assertInsidePanel("Save")
         rule.onNodeWithTag("author-name").performTextInput("Ola")
@@ -655,9 +761,8 @@ class ComposerScreenTest {
         }
     }
 
-    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi", fontScale = 2f)
     fun largePolishTextIsWholeAndSendStaysOnScreen() {
-        RuntimeEnvironment.setFontScale(2f)
         setScreen(polish.copy(draft = true), field(FERRY))
         assertEquals(2, headerLines("Zamknij", "Język"))
         assertNotCutAcross("composer-header")
@@ -673,9 +778,8 @@ class ComposerScreenTest {
         for (target in listOf("Zamknij", "Folder: wpisy", "Język: PL", "Widoczność: Szkic", "Wyślij jako szkic")) rule.target(target).assertTarget48()
     }
 
-    @Test @Config(qualifiers = "pl-w360dp-h400dp-xhdpi")
+    @Test @Config(qualifiers = "pl-w360dp-h400dp-xhdpi", fontScale = 2f)
     fun shortWindowStillShowsALineOfTextAboveTheBottomRow() {
-        RuntimeEnvironment.setFontScale(2f)
         setScreen(polish.copy(draft = true), field("Prom spóźnił się dwie godziny."))
         val text = node("composer-text")
         // The field's node holds its 14 dp top padding; its first line must end above the bottom row.
@@ -699,30 +803,31 @@ class ComposerScreenTest {
         io.shutdown()
     }
 
-    private fun model(): ComposerViewModel = ViewModelProvider(owner, viewModelFactory {
-        initializer {
-            ComposerViewModel(
-                outbox = fake,
-                site = {
-                    siteGate?.await(30, TimeUnit.SECONDS)
-                    Site("git@git.example.org:ola/blog.git", "main", workedExample)
-                },
-                saveAuthor = { true },
-                cure = {},
-                usedTags = { emptyList() },
-                defaultLanguage = null,
-                id = null,
-                io = io.asCoroutineDispatcher(),
-            )
-        }
-    })[ComposerViewModel::class.java]
+    private fun model(io: CoroutineDispatcher = this.io.asCoroutineDispatcher()): ComposerViewModel =
+        ViewModelProvider(owner, viewModelFactory {
+            initializer {
+                ComposerViewModel(
+                    outbox = fake,
+                    site = {
+                        siteGate?.await(30, TimeUnit.SECONDS)
+                        Site("git@git.example.org:ola/blog.git", "main", workedExample)
+                    },
+                    saveAuthor = { true },
+                    cure = {},
+                    usedTags = { emptyList() },
+                    defaultLanguage = null,
+                    id = null,
+                    io = io,
+                )
+            }
+        })[ComposerViewModel::class.java]
 
     private fun setModel(vm: ComposerViewModel) = rule.setContent {
         WpisnikTheme(dark = false, dynamicColor = false) {
             val state by vm.state.collectAsState()
             view = LocalView.current
             ComposerScreen(
-                state, vm.text, vm.title, vm.description, vm.gate,
+                state, vm.text, vm.title, vm.description, vm.gate, vm::frozenNow,
                 onClose = vm::close, onFolder = vm::chooseFolder, onLanguage = vm::chooseLanguage, onDraft = vm::chooseDraft,
                 onToggleFields = vm::toggleFields, onSuggestion = vm::takeSuggestion, onSend = vm::send,
                 onAuthorSave = vm::saveAuthorAndSend, onAuthorDismiss = vm::dismissAuthor, onMessageShown = vm::messageShown,
@@ -731,61 +836,99 @@ class ComposerScreenTest {
         }
     }
 
-    private fun key(code: Int, meta: Int = 0) = rule.runOnIdle {
+    private val all = listOf("composer-text", "composer-title", "composer-description")
+
+    private fun fieldOf(vm: ComposerViewModel, tag: String) = when (tag) {
+        "composer-text" -> vm.text
+        "composer-title" -> vm.title
+        else -> vm.description
+    }
+
+    /** Dispatches one hardware key, down and up, to the screen's view, in the current main-thread turn. */
+    private fun sendKey(code: Int, meta: Int = 0) {
         val t = android.os.SystemClock.uptimeMillis()
         view.dispatchKeyEvent(HardwareKey(t, KeyEvent.ACTION_DOWN, code, meta))
         view.dispatchKeyEvent(HardwareKey(t, KeyEvent.ACTION_UP, code, meta))
     }
+
+    private fun key(code: Int, meta: Int = 0) = rule.runOnIdle { sendKey(code, meta) }
 
     private fun focus(tag: String) {
         rule.onNodeWithTag(tag).performSemanticsAction(SemanticsActions.RequestFocus)
         rule.waitForIdle()
     }
 
-    /** Hardware typing, Ctrl+Z and Ctrl+Shift+Z into [tags] change nothing; a stale input connection commits nothing. */
-    private fun assertRefused(vm: ComposerViewModel, tags: List<String>) {
-        val fields = mapOf("composer-text" to vm.text, "composer-title" to vm.title, "composer-description" to vm.description)
+    private fun expectText(what: String, state: TextFieldState, text: String) =
+        rule.runOnIdle { assertEquals(what, text, state.text.toString()) }
+
+    /** The three shortcuts that change a field's history: Undo, Redo and Redo by Ctrl+Y. */
+    private val history = listOf(Triple("Undo", KeyEvent.KEYCODE_Z, CTRL), Triple("Redo", KeyEvent.KEYCODE_Z, CTRL or SHIFT),
+        Triple("Redo by Ctrl+Y", KeyEvent.KEYCODE_Y, CTRL))
+
+    /**
+     * While the editor is editable, by hardware keys: each of [tags] ends holding "a" with one Undo step ("a" itself) and
+     * one Redo step (a "b" typed before it, then undone). On the way Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y are each shown to
+     * change the field, so a refusal later is the freeze's doing and not an empty history.
+     */
+    private fun prepareHistory(vm: ComposerViewModel, tags: List<String> = all) {
         for (tag in tags) {
-            val state = fields.getValue(tag)
-            val before = state.text.toString()
+            val state = fieldOf(vm, tag)
             focus(tag)
-            rule.onNodeWithTag(tag).assert(SemanticsMatcher.expectValue(SemanticsProperties.IsEditable, false))
-            key(KeyEvent.KEYCODE_X)
+            key(KeyEvent.KEYCODE_A)
+            key(KeyEvent.KEYCODE_DPAD_LEFT)
+            key(KeyEvent.KEYCODE_B)
+            expectText("$tag takes typing", state, "ba")
             key(KeyEvent.KEYCODE_Z, CTRL)
+            expectText("Undo works in $tag while editable", state, "a")
             key(KeyEvent.KEYCODE_Z, CTRL or SHIFT)
-            view.onCreateInputConnection(EditorInfo())?.let { input -> rule.runOnIdle { input.commitText("y", 1) } }
-            rule.runOnIdle { assertEquals("$tag while frozen", before, state.text.toString()) }
+            expectText("Redo works in $tag while editable", state, "ba")
+            key(KeyEvent.KEYCODE_Z, CTRL)
+            expectText("Undo again in $tag", state, "a")
+            key(KeyEvent.KEYCODE_Y, CTRL)
+            expectText("Ctrl+Y redoes in $tag while editable", state, "ba")
+            key(KeyEvent.KEYCODE_Z, CTRL)
+            expectText("one step each way in $tag", state, "a")
         }
     }
 
-    /** Loaded, the three fields typed into by hardware keys (which works), and Undo then Redo shown to work too. */
-    private fun typedModel(): ComposerViewModel {
-        val vm = model()
+    /** Loaded, with the title and description blocks open. */
+    private fun loadedModel(io: CoroutineDispatcher = this.io.asCoroutineDispatcher()): ComposerViewModel {
+        val vm = model(io)
         setModel(vm)
         await("loaded") { vm.state.value.loaded }
         rule.runOnIdle { vm.toggleFields() }
-        for ((tag, state) in listOf("composer-title" to vm.title, "composer-description" to vm.description, "composer-text" to vm.text)) {
-            focus(tag)
-            key(KeyEvent.KEYCODE_F)
-            key(KeyEvent.KEYCODE_O)
-            rule.runOnIdle { assertTrue("$tag takes typing", state.text.endsWith("fo")) }
-        }
-        key(KeyEvent.KEYCODE_Z, CTRL)
-        rule.runOnIdle { assertTrue("Undo works while editable", vm.text.text.toString() != "fo") }
-        key(KeyEvent.KEYCODE_Z, CTRL or SHIFT)
-        rule.runOnIdle { assertEquals("Redo works while editable", "fo", vm.text.text.toString()) }
         return vm
     }
 
-    /** The gate alone: an input connection commit in the same main-thread turn that freezes the editor gets nothing in. */
-    private fun assertGateRefusesInTheSameTurn(vm: ComposerViewModel, freeze: () -> Unit) {
-        focus("composer-text")
+    /**
+     * In the frozen state now: each of [tags] is read-only, and after each key (typing, Ctrl+Z, Ctrl+Shift+Z, Ctrl+Y)
+     * it still has focus and still holds [text]. A stale input connection commits nothing either.
+     */
+    private fun assertRefused(vm: ComposerViewModel, tags: List<String> = all, text: String = "a") {
+        for (tag in tags) {
+            val state = fieldOf(vm, tag)
+            focus(tag)
+            rule.onNodeWithTag(tag).assert(SemanticsMatcher.expectValue(SemanticsProperties.IsEditable, false))
+            for ((what, code, meta) in listOf(Triple("typing", KeyEvent.KEYCODE_X, 0)) + history) {
+                key(code, meta)
+                rule.onNodeWithTag(tag).assertIsFocused()
+                expectText("$what into $tag while frozen", state, text)
+            }
+            view.onCreateInputConnection(EditorInfo())?.let { input -> rule.runOnIdle { input.commitText("y", 1) } }
+            expectText("an input connection commit into $tag while frozen", state, text)
+        }
+    }
+
+    /** The gate alone: an input connection commit into [tag], in the same main-thread turn that freezes the editor, gets nothing in. */
+    private fun assertGateRefusesInTheSameTurn(vm: ComposerViewModel, tag: String, freeze: () -> Unit) {
+        focus(tag)
         val input = checkNotNull(view.onCreateInputConnection(EditorInfo()))
-        val before = vm.text.text.toString()
+        val state = fieldOf(vm, tag)
+        val before = state.text.toString()
         rule.runOnUiThread {
             freeze()
             input.commitText("y", 1)
-            assertEquals("the gate", before, vm.text.text.toString())
+            assertEquals("the gate, $tag", before, state.text.toString())
         }
     }
 
@@ -808,58 +951,125 @@ class ComposerScreenTest {
         rule.waitForIdle()
     }
 
+    /** Before the load nothing can be typed, and there is no history yet: the view model clears it when it loads. */
     @Test fun frozenBeforeLoadRefusesTypingUndoAndRedo() {
         siteGate = CountDownLatch(1)
         val vm = model()
         setModel(vm)
         rule.runOnIdle { vm.toggleFields() }
         assertFalse(vm.state.value.loaded)
-        assertRefused(vm, listOf("composer-text", "composer-title"))
+        assertRefused(vm, listOf("composer-text", "composer-title"), text = "")
         siteGate!!.countDown()
         await("loaded") { vm.state.value.loaded }
         focus("composer-text")
         key(KeyEvent.KEYCODE_F)
-        rule.runOnIdle { assertEquals("f", vm.text.text.toString()) }
+        expectText("typing after the load", vm.text, "f")
     }
 
     @Test fun frozenWhileClosingRefusesTypingUndoAndRedo() {
-        val vm = typedModel()
+        val vm = loadedModel()
+        prepareHistory(vm)
         await("idle") { vm.state.value.busy == null }
         fake.hold = CountDownLatch(1)
-        assertGateRefusesInTheSameTurn(vm) { vm.close() }
+        assertGateRefusesInTheSameTurn(vm, "composer-text") { vm.close() }
         assertEquals(Busy.Closing, vm.state.value.busy)
-        assertRefused(vm, listOf("composer-text", "composer-title", "composer-description"))
+        assertRefused(vm)
     }
 
     @Test fun frozenWhileSendingRefusesTypingUndoAndRedo() {
-        val vm = typedModel()
+        val vm = loadedModel()
+        prepareHistory(vm)
         idle(400)
         await("can send") { vm.state.value.canSend }
         fake.hold = CountDownLatch(1)
-        assertGateRefusesInTheSameTurn(vm) { vm.send() }
+        assertGateRefusesInTheSameTurn(vm, "composer-title") { vm.send() }
         assertEquals(Busy.Sending, vm.state.value.busy)
-        assertRefused(vm, listOf("composer-text", "composer-title", "composer-description"))
+        assertRefused(vm)
     }
 
     @Test fun frozenWhileSavingRefusesTypingUndoAndRedo() {
         fake.saveFails = true
-        val vm = typedModel()
+        val vm = loadedModel()
+        prepareHistory(vm)
         await("SaveFailed") { vm.state.value.message == ComposerMessage.SaveFailed }
         fake.saveFails = false
         fake.hold = CountDownLatch(1)
-        assertGateRefusesInTheSameTurn(vm) { vm.retrySave() }
+        assertGateRefusesInTheSameTurn(vm, "composer-description") { vm.retrySave() }
         assertEquals(Busy.Saving, vm.state.value.busy)
-        assertRefused(vm, listOf("composer-text", "composer-title", "composer-description"))
+        assertRefused(vm)
     }
 
     @Test fun frozenUnderTheAuthorDialogRefusesTypingUndoAndRedo() {
         fake.answer = SendOutcome.NoAuthor
-        val vm = typedModel()
+        val vm = loadedModel()
+        prepareHistory(vm)
         idle(400)
         await("can send") { vm.state.value.canSend }
         rule.runOnIdle { vm.send() }
         await("the author dialog") { vm.state.value.author != null }
         rule.assertNamedDialog("Author")
-        assertRefused(vm, listOf("composer-text", "composer-title", "composer-description"))
+        assertRefused(vm)
+    }
+
+    /** Closed and not busy: a failed close, then a retry that saves and closes. */
+    @Test fun closedRefusesTypingUndoAndRedo() {
+        val vm = loadedModel()
+        prepareHistory(vm)
+        await("idle") { vm.state.value.busy == null }
+        fake.saveFails = true
+        rule.runOnIdle { vm.close() }
+        await("the close failed") { vm.state.value.message == ComposerMessage.SaveFailed && vm.state.value.busy == null }
+        fake.saveFails = false
+        rule.runOnIdle { vm.retrySave() }
+        await("closed") { vm.state.value.closed }
+        assertNull(vm.state.value.busy)
+        assertRefused(vm)
+    }
+
+    /**
+     * A hardware Undo or Redo in the same main-thread turn as the freeze, before the fields are read-only, changes
+     * nothing: the screen asks the view model whether it is frozen when the key arrives. Each freeze is a retry of a
+     * failed save, held until the key is checked, then failing again, so the next freeze can follow.
+     */
+    @Test fun sameTurnHistoryCannotChangeFrozenDraft() {
+        fake.saveFails = true
+        val vm = loadedModel()
+        val tags = listOf("composer-text", "composer-title", "composer-description")
+        prepareHistory(vm, tags)
+        await("SaveFailed") { vm.state.value.message == ComposerMessage.SaveFailed }
+        for (tag in tags) {
+            val state = fieldOf(vm, tag)
+            focus(tag)
+            for ((what, code, meta) in history) {
+                await("editable") { vm.state.value.busy == null }
+                rule.onNodeWithTag(tag).assert(SemanticsMatcher.expectValue(SemanticsProperties.IsEditable, true))
+                val held = CountDownLatch(1)
+                fake.hold = held
+                rule.runOnUiThread {
+                    vm.retrySave()
+                    assertTrue(vm.frozenNow())
+                    sendKey(code, meta)
+                    assertEquals("$what in the turn of the freeze, $tag", "a", state.text.toString())
+                }
+                rule.onNodeWithTag(tag).assertIsFocused()
+                expectText("$what in the turn of the freeze, $tag, afterwards", state, "a")
+                held.countDown()
+            }
+        }
+    }
+
+    /** A retry that fails before the screen ever saw Saving keeps Retry: it is drawn from the state, not consumed. */
+    @Test fun fastFailedRetryKeepsRetryVisible() {
+        fake.saveFails = true
+        // The outbox calls run inline, so the retry is over before the screen is composed again.
+        val vm = loadedModel(io = Dispatchers.Unconfined)
+        focus("composer-text")
+        key(KeyEvent.KEYCODE_F)
+        await("SaveFailed") { vm.state.value.message == ComposerMessage.SaveFailed }
+        val retry = rule.target("Retry").assertIsEnabled()
+        retry.performClick()
+        assertEquals(ComposerMessage.SaveFailed, vm.state.value.message)
+        assertNull(vm.state.value.busy)
+        rule.target("Retry").assertIsDisplayed().assertIsEnabled()
     }
 }

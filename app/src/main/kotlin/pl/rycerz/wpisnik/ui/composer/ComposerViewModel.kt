@@ -111,6 +111,12 @@ class ComposerViewModel(
         }
     }
 
+    /**
+     * Whether the editor is frozen at this moment: the test [gate] uses. The screen asks it when a hardware Undo or Redo
+     * arrives, which does not pass the gate and can come before the fields are read-only.
+     */
+    fun frozenNow(): Boolean = frozen()
+
     private val _state = MutableStateFlow(
         ComposerState(loaded = false, folders = emptyList(), folder = "", folderKnown = false, languageShown = false,
             languages = emptyList(), language = null, visibilityShown = false, draftAllowed = false, draft = false,

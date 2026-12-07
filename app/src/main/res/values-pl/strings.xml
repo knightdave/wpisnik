@@ -91,6 +91,7 @@
     <string name="composer_required">Twoja strona wymaga tego pola.</string>
     <string name="composer_author_help">Każdy wpis jest zapisywany z nazwą autora. Ustaw ją raz.</string>
     <string name="composer_send_failed">Nie udało się zapisać wpisu. Spróbuj ponownie.</string>
+    <string name="composer_save_failed">Nie udało się zapisać wpisu.</string>
     <string name="composer_cannot_send_here">Tego wpisu nie można wysłać do tego folderu. Sprawdź „Gdzie trafiają wpisy” w ustawieniach.</string>
 
 

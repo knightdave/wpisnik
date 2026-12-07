@@ -38,10 +38,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.SuggestionChipDefaults
 import androidx.compose.material3.Surface
@@ -52,23 +51,32 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.error
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -78,6 +86,8 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import pl.rycerz.wpisnik.R
 import pl.rycerz.wpisnik.ui.parts.AuthorDialog
 import pl.rycerz.wpisnik.ui.parts.WpisnikIcons
@@ -90,7 +100,8 @@ import java.util.Locale
  * The composer (E.2): the header (D.9), one scrolling column with the title line or the opened blocks (D.10) and the
  * text (D.11), the tag suggestions (D.12) and the bottom row with Send (D.13). [gate] is the view model's input gate;
  * it stands on all three fields, which are also read-only while the editor is frozen, because the keyboard's Undo and
- * Redo do not pass an input transformation.
+ * Redo do not pass an input transformation. Read-only reaches the fields a frame after the freeze, so each field also
+ * refuses the hardware Undo and Redo shortcuts while [frozen] (asked when the key arrives) is true.
  */
 @Composable
 fun ComposerScreen(
@@ -99,6 +110,7 @@ fun ComposerScreen(
     title: TextFieldState,
     description: TextFieldState,
     gate: InputTransformation,
+    frozen: () -> Boolean,
     onClose: () -> Unit,
     onFolder: (String) -> Unit,
     onLanguage: (String) -> Unit,
@@ -113,9 +125,13 @@ fun ComposerScreen(
 ) {
     val colors = MaterialTheme.colorScheme
     // The view model's gate refuses the same states; read-only also stops the keyboard's Undo and Redo.
-    val frozen = !state.loaded || state.busy != null || state.author != null || state.closed
+    val readOnly = !state.loaded || state.busy != null || state.author != null || state.closed
+    val lock = FieldLock(gate, readOnly, frozen)
     val snackbar = remember { SnackbarHostState() }
-    Messages(state.message, idle = state.busy == null, snackbar, onMessageShown, onRetrySave)
+    val saveFailed = state.message == ComposerMessage.SaveFailed
+    OrdinaryMessages(state.message.takeUnless { saveFailed }, snackbar, onMessageShown)
+    // SaveFailed takes the snackbar's place; an ordinary snackbar still on screen goes, so it cannot come back later.
+    LaunchedEffect(saveFailed) { if (saveFailed) snackbar.currentSnackbarData?.dismiss() }
     Scaffold(
         modifier = Modifier.fillMaxSize().imePadding(),
         containerColor = colors.background,
@@ -126,9 +142,11 @@ fun ComposerScreen(
                 BottomRow(state, hairline = state.suggestions.isEmpty(), onSend)
             }
         },
-        snackbarHost = { SnackbarHost(snackbar) },
+        snackbarHost = {
+            if (saveFailed) SaveFailedBar(retryEnabled = state.busy == null, onRetrySave) else SnackbarHost(snackbar)
+        },
     ) { padding ->
-        Fields(state, text, title, description, gate, frozen, onToggleFields, Modifier.padding(padding))
+        Fields(state, text, title, description, lock, onToggleFields, Modifier.padding(padding))
     }
     state.author?.let { ask ->
         AuthorDialog(
@@ -145,42 +163,61 @@ fun ComposerScreen(
 }
 
 /**
- * Snackbars without action (D.6), except SaveFailed: it offers Retry and stays for as long as the state holds it. It is
- * shown whenever the composer is not busy, so after a Retry that did not save it comes back.
+ * The ordinary messages: snackbars without action (D.6), each shown once. The snackbar runs in the screen's own scope,
+ * so the message is reported shown as soon as it is on screen and leaves the state then; a rotation does not show it
+ * again. A message that is not on screen yet when the screen goes stays in the state and is shown by the next one.
  */
 @Composable
-private fun Messages(
-    message: ComposerMessage?,
-    idle: Boolean,
-    host: SnackbarHostState,
-    onMessageShown: () -> Unit,
-    onRetrySave: () -> Unit,
-) {
+private fun OrdinaryMessages(message: ComposerMessage?, host: SnackbarHostState, onMessageShown: () -> Unit) {
     val text = message?.let { stringResource(it.text()) }
-    val retry = stringResource(R.string.home_retry)
     val shown by rememberUpdatedState(onMessageShown)
-    val retrySave by rememberUpdatedState(onRetrySave)
-    LaunchedEffect(message, text, idle) {
-        when {
-            text == null -> Unit
-            message == ComposerMessage.SaveFailed -> if (idle) {
-                // A Retry makes the composer busy, which ends this effect; it runs again when the retry is over.
-                if (host.showSnackbar(text, retry, duration = SnackbarDuration.Indefinite) == SnackbarResult.ActionPerformed) {
-                    retrySave()
-                }
-            }
-            else -> {
-                host.showSnackbar(text)
-                shown()
-            }
-        }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(message, text) {
+        if (text == null) return@LaunchedEffect
+        scope.launch { host.showSnackbar(text) }
+        snapshotFlow { host.currentSnackbarData?.visuals?.message }.first { it == text }
+        shown()
     }
+}
+
+/**
+ * SaveFailed (D.6): drawn for as long as the state holds it, as the stock snackbar draws, with Retry. Retry is disabled
+ * while a write runs and is never consumed by a tap, so a retry that fails again leaves it in place.
+ */
+@Composable
+private fun SaveFailedBar(retryEnabled: Boolean, onRetrySave: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Snackbar(
+        modifier = Modifier.padding(12.dp).semantics { liveRegion = LiveRegionMode.Polite },
+        action = {
+            TextButton(
+                onClick = onRetrySave,
+                enabled = retryEnabled,
+                colors = ButtonDefaults.textButtonColors(
+                    contentColor = colors.inversePrimary,
+                    disabledContentColor = colors.inverseOnSurface.copy(alpha = 0.38f),
+                ),
+            ) { Text(stringResource(R.string.home_retry)) }
+        },
+    ) { Text(stringResource(R.string.composer_save_failed)) }
 }
 
 private fun ComposerMessage.text(): Int = when (this) {
     ComposerMessage.CannotSendHere -> R.string.composer_cannot_send_here
     ComposerMessage.NoFreeName -> R.string.home_att_no_name_help
-    ComposerMessage.SendFailed, ComposerMessage.SaveFailed -> R.string.composer_send_failed
+    ComposerMessage.SendFailed -> R.string.composer_send_failed
+    ComposerMessage.SaveFailed -> R.string.composer_save_failed
+}
+
+/**
+ * What every field gets from the freeze: the view model's [gate], [readOnly] as composed, and [frozen], asked when a key
+ * arrives, for the hardware Undo and Redo shortcuts that read-only does not stop until the next frame.
+ */
+private class FieldLock(val gate: InputTransformation, val readOnly: Boolean, val frozen: () -> Boolean)
+
+/** Refuses Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y before the field sees them while the editor is frozen. */
+private fun Modifier.historyLock(lock: FieldLock): Modifier = onPreviewKeyEvent { event ->
+    event.isCtrlPressed && (event.key == Key.Z || event.key == Key.Y) && lock.frozen()
 }
 
 /** The folder button stands when there is a folder to choose, or when the draft's folder is not a listed one (Decision 5). */
@@ -378,8 +415,7 @@ private fun Fields(
     text: TextFieldState,
     title: TextFieldState,
     description: TextFieldState,
-    gate: InputTransformation,
-    frozen: Boolean,
+    lock: FieldLock,
     onToggleFields: () -> Unit,
     modifier: Modifier,
 ) {
@@ -401,17 +437,17 @@ private fun Fields(
             .testTag("composer-fields"),
     ) {
         if (state.fieldsOpen) {
-            TitleBlock(state, title, gate, frozen, onToggleFields)
-            if (state.hasDescription) DescriptionBlock(state, description, gate, frozen)
+            TitleBlock(state, title, lock, onToggleFields)
+            if (state.hasDescription) DescriptionBlock(state, description, lock)
         } else {
             TitleLine(state, title, onToggleFields)
         }
         val placeholder = stringResource(R.string.composer_placeholder)
         BasicTextField(
             state = text,
-            modifier = Modifier.fillMaxWidth().focusRequester(focus).testTag("composer-text"),
-            readOnly = frozen,
-            inputTransformation = gate,
+            modifier = Modifier.fillMaxWidth().focusRequester(focus).historyLock(lock).testTag("composer-text"),
+            readOnly = lock.readOnly,
+            inputTransformation = lock.gate,
             outputTransformation = remember(colors) { markdownStyle(colors) },
             textStyle = PostType.text.copy(color = colors.onSurface),
             cursorBrush = SolidColor(colors.primary),
@@ -422,7 +458,8 @@ private fun Fields(
                     // The field's label: shown while the text is empty, and read with the field always, as a stock
                     // text field reads its label.
                     if (text.text.isEmpty()) {
-                        Text(placeholder, style = PostType.text, color = colors.onSurfaceVariant)
+                        // 3 dp clear of the caret, which stands at the text's start; typed text starts at 16 dp.
+                        Text(placeholder, modifier = Modifier.padding(start = 3.dp), style = PostType.text, color = colors.onSurfaceVariant)
                     } else {
                         Box(Modifier.semantics { this.text = AnnotatedString(placeholder) })
                     }
@@ -438,7 +475,13 @@ private fun Fields(
 private fun TitleLine(state: ComposerState, title: TextFieldState, onToggleFields: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val automatic = title.text.isBlank()
-    val preview = if (automatic) state.autoTitle.ifBlank { stringResource(R.string.composer_title_auto) } else title.text.toString()
+    // Before there is a first sentence the line speaks in the app's voice; the automatic title is the owner's words.
+    val hint = automatic && state.autoTitle.isBlank()
+    val preview = when {
+        hint -> stringResource(R.string.composer_title_auto)
+        automatic -> state.autoTitle
+        else -> title.text.toString()
+    }
     val automaticWord = stringResource(R.string.composer_automatic)
     Column {
         Row(
@@ -454,7 +497,7 @@ private fun TitleLine(state: ComposerState, title: TextFieldState, onToggleField
             Text(
                 preview,
                 modifier = Modifier.weight(1f),
-                style = PostType.note,
+                style = if (hint) MaterialTheme.typography.bodyMedium else PostType.note,
                 color = if (automatic) colors.onSurfaceVariant else colors.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -471,8 +514,7 @@ private fun TitleLine(state: ComposerState, title: TextFieldState, onToggleField
 private fun TitleBlock(
     state: ComposerState,
     title: TextFieldState,
-    gate: InputTransformation,
-    frozen: Boolean,
+    lock: FieldLock,
     onToggleFields: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -494,10 +536,10 @@ private fun TitleBlock(
                 rightMarked = error is FieldError.TitleTooLong,
                 error = error,
                 automaticText = state.autoTitle.ifBlank { stringResource(R.string.composer_title_auto) },
+                automaticStyle = if (state.autoTitle.isBlank()) MaterialTheme.typography.bodyMedium else null,
                 automaticLines = Int.MAX_VALUE,
                 style = MaterialTheme.typography.titleLarge,
-                gate = gate,
-                frozen = frozen,
+                lock = lock,
                 padding = PaddingValues(start = 16.dp, top = 8.dp, end = if (canHide) 52.dp else 16.dp, bottom = 10.dp),
                 modifier = Modifier.testTag("composer-title"),
             )
@@ -517,7 +559,7 @@ private fun TitleBlock(
 
 /** D.10 opened: the Description block; automatic text shows at most three lines until the field has focus. */
 @Composable
-private fun DescriptionBlock(state: ComposerState, description: TextFieldState, gate: InputTransformation, frozen: Boolean) {
+private fun DescriptionBlock(state: ComposerState, description: TextFieldState, lock: FieldLock) {
     val error = state.errors[ComposerField.Description]
     var focused by remember { mutableStateOf(false) }
     Column {
@@ -528,10 +570,10 @@ private fun DescriptionBlock(state: ComposerState, description: TextFieldState, 
             rightMarked = false,
             error = error,
             automaticText = state.autoDescription,
+            automaticStyle = null,
             automaticLines = if (focused) Int.MAX_VALUE else 3,
             style = PostType.excerpt,
-            gate = gate,
-            frozen = frozen,
+            lock = lock,
             padding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 10.dp),
             modifier = Modifier.onFocusChanged { focused = it.isFocused }
                 .testTag("composer-description"),
@@ -552,10 +594,10 @@ private fun Block(
     rightMarked: Boolean,
     error: FieldError?,
     automaticText: String,
+    automaticStyle: TextStyle?,
     automaticLines: Int,
     style: TextStyle,
-    gate: InputTransformation,
-    frozen: Boolean,
+    lock: FieldLock,
     padding: PaddingValues,
     modifier: Modifier,
 ) {
@@ -564,9 +606,9 @@ private fun Block(
     val sentence = error?.sentence()
     BasicTextField(
         state = field,
-        modifier = Modifier.fillMaxWidth().then(modifier).semantics { if (sentence != null) error(sentence) },
-        readOnly = frozen,
-        inputTransformation = gate,
+        modifier = Modifier.fillMaxWidth().then(modifier).historyLock(lock).semantics { if (sentence != null) error(sentence) },
+        readOnly = lock.readOnly,
+        inputTransformation = lock.gate,
         textStyle = style.copy(color = colors.onSurface),
         cursorBrush = SolidColor(colors.primary),
         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
@@ -584,11 +626,12 @@ private fun Block(
                     }
                 }
                 Box {
-                    // Clearing a field makes it automatic again: the value it will get shows in its place.
-                    if (field.text.isEmpty()) {
+                    // Clearing a field makes it automatic again (white space alone too, as the post is made): the
+                    // value it will get shows in its place.
+                    if (field.text.isBlank()) {
                         Text(
                             automaticText,
-                            style = style,
+                            style = automaticStyle ?: style,
                             color = colors.onSurfaceVariant,
                             maxLines = automaticLines,
                             overflow = TextOverflow.Ellipsis,
@@ -671,11 +714,13 @@ private fun BottomRow(state: ComposerState, hairline: Boolean, onSend: () -> Uni
 }
 
 /**
- * Send, or Send as draft without its icon. From the tap until the answer it shows a progress indicator and keeps its
- * colours, so it never looks idle while sending. While a field is marked, its state names that field and why.
+ * Send, or Send as draft without its icon. While sending it takes no tap but keeps its colours and its width: a
+ * progress ring takes the icon's place, or, for Send as draft, stands centred over the label, which stays in the layout
+ * unseen. While a field is marked, its state names that field and why.
  */
 @Composable
 private fun SendButton(state: ComposerState, onSend: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
     val sending = state.busy == Busy.Sending
     val label = stringResource(if (state.draft) R.string.composer_send_draft else R.string.composer_send)
     val marks = ComposerField.entries.mapNotNull { field ->
@@ -689,23 +734,34 @@ private fun SendButton(state: ComposerState, onSend: () -> Unit) {
     }
     Button(
         onClick = onSend,
-        enabled = state.canSend || sending,
+        enabled = state.canSend && !sending,
         modifier = Modifier.testTag("composer-send").semantics { if (described != null) stateDescription = described },
-        contentPadding = PaddingValues(start = 24.dp, end = if (state.draft && !sending) 24.dp else 20.dp, top = 8.dp, bottom = 8.dp),
+        colors = if (sending) {
+            ButtonDefaults.buttonColors(disabledContainerColor = colors.primary, disabledContentColor = colors.onPrimary)
+        } else ButtonDefaults.buttonColors(),
+        contentPadding = PaddingValues(start = 24.dp, end = if (state.draft) 24.dp else 20.dp, top = 8.dp, bottom = 8.dp),
     ) {
-        Text(label, style = MaterialTheme.typography.labelLarge)
-        if (sending) {
+        if (state.draft) {
+            Box(contentAlignment = Alignment.Center) {
+                Text(label, modifier = Modifier.alpha(if (sending) 0f else 1f), style = MaterialTheme.typography.labelLarge)
+                if (sending) Ring()
+            }
+        } else {
+            Text(label, style = MaterialTheme.typography.labelLarge)
             Spacer(Modifier.width(8.dp))
-            CircularProgressIndicator(
-                modifier = Modifier.size(18.dp).testTag("composer-sending"),
-                color = LocalContentColor.current,
-                strokeWidth = 2.dp,
-            )
-        } else if (!state.draft) {
-            Spacer(Modifier.width(8.dp))
-            Icon(WpisnikIcons.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+            if (sending) Ring() else Icon(WpisnikIcons.Send, contentDescription = null, modifier = Modifier.size(18.dp))
         }
     }
+}
+
+/** The 18 dp progress ring of a busy Send, in the button's content colour. */
+@Composable
+private fun Ring() {
+    CircularProgressIndicator(
+        modifier = Modifier.size(18.dp).testTag("composer-sending"),
+        color = LocalContentColor.current,
+        strokeWidth = 2.dp,
+    )
 }
 
 @Composable

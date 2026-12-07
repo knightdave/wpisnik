@@ -85,6 +85,7 @@
     <string name="composer_required">Your site needs this field.</string>
     <string name="composer_author_help">Every post is saved under a name. Set yours once.</string>
     <string name="composer_send_failed">Could not save the post. Try again.</string>
+    <string name="composer_save_failed">Could not save the post.</string>
     <string name="composer_cannot_send_here">This post cannot be sent to this folder. Check Where posts go in Settings.</string>
 
 

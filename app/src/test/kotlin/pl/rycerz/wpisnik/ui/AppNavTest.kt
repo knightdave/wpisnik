@@ -5,6 +5,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
@@ -37,15 +38,29 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import pl.rycerz.wpisnik.MainActivity
 import pl.rycerz.wpisnik.TestWpisnikApp
+import pl.rycerz.wpisnik.core.git.Change
+import pl.rycerz.wpisnik.core.git.CheckResult
+import pl.rycerz.wpisnik.core.git.GitError
+import pl.rycerz.wpisnik.core.git.Identity
+import pl.rycerz.wpisnik.core.git.PublishResult
+import pl.rycerz.wpisnik.core.git.Publisher
+import pl.rycerz.wpisnik.core.git.Publishers
 import pl.rycerz.wpisnik.core.git.RemoteAddress
+import pl.rycerz.wpisnik.core.git.SyncProgress
+import pl.rycerz.wpisnik.core.git.SyncResult
+import pl.rycerz.wpisnik.core.git.TreeEntry
+import pl.rycerz.wpisnik.core.post.PostDraft
+import pl.rycerz.wpisnik.data.PostCache
 import pl.rycerz.wpisnik.data.ConnectOutcome
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.outbox.OutboxState
 import pl.rycerz.wpisnik.ui.composer.ComposerViewModel
 import pl.rycerz.wpisnik.ui.composer.draftLane
 import pl.rycerz.wpisnik.workedExample
+import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import kotlin.coroutines.EmptyCoroutineContext
 
 @RunWith(RobolectricTestRunner::class)
@@ -164,6 +179,68 @@ class AppNavTest {
             awaitRoute("Home")
             assertEquals(listOf(Route.Home), scenario.nav().routes)
             assertEquals(1, items.size)
+        }
+    }
+
+    /** Serves posts from memory, for filling a post cache; it never connects. */
+    private class TaggedSite(private val files: Map<String, String>) : Publisher {
+        override fun check(): CheckResult = throw GitError.NoConnection(null)
+        override fun sync(allowFullTip: Boolean, progress: (SyncProgress) -> Unit): SyncResult = throw GitError.NoConnection(null)
+        override fun list(prefix: String) = files.filterKeys { it.startsWith(prefix) }.map { (path, text) ->
+            TreeEntry(path, Publishers.blobId(text.encodeToByteArray()), 0x81A4)
+        }
+        override fun read(path: String) = files[path]?.encodeToByteArray()
+        override fun fetch(paths: List<String>): Map<String, ByteArray> = error("unexpected call: fetch")
+        override fun publish(changes: List<Change>, author: Identity): PublishResult = error("unexpected call: publish")
+        override fun close() = Unit
+    }
+
+    /**
+     * The composer is built only once the tags used before are in memory, so a stored draft whose cursor ends a hashtag
+     * offers them as soon as it shows, with no other edit, even when the cache is read slowly.
+     */
+    @Test fun cachedTagsAppearAfterSlowLoadWithoutAnotherEdit() {
+        val c = app.container
+        val site = Site(ready.address.url, "main", workedExample, generation = c.siteStore.newGeneration().name)
+        assertTrue(c.siteStore.save(site))
+        val posts = mapOf(
+            "src/content/post/ferry.md" to "---\ntitle: \"Ferry\"\ntags: [\"prom\", \"przystan\"]\n---\n\nThe ferry was late.\n",
+            "src/content/post/harbour.md" to "---\ntitle: \"Harbour\"\ntags: [\"prom\"]\n---\n\nRain over the harbour.\n",
+        )
+        // Written through another instance, so the container's cache still has to read its file.
+        PostCache(File(c.siteStore.generationDir(site), "post-cache.json")).update(TaggedSite(posts), workedExample)
+        val id = checkNotNull(c.outboxActions.saveDraft(null, PostDraft("Fog on the pass this morning.\n\n#pr", "src/content/post", language = "en")))
+        val cache = c.postCache(site)
+        val reading = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        // The cache's first read waits for its lock, which this thread holds until released.
+        thread {
+            synchronized(cache) {
+                reading.countDown()
+                release.await(30, TimeUnit.SECONDS)
+            }
+        }
+        assertTrue(reading.await(10, TimeUnit.SECONDS))
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                awaitRoute("Home")
+                scenario.onActivity { ViewModelProvider(it)[NavHolder::class.java].nav!!.go(Route.Composer(id)) }
+                awaitRoute("Composer")
+                // Time for an editor built without the tags to load its draft and look for suggestions.
+                val end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(500)
+                while (System.nanoTime() < end) {
+                    rule.waitForIdle()
+                    Thread.sleep(20)
+                }
+                rule.onAllNodes(hasText("#prom")).assertCountEquals(0)
+                release.countDown()
+                rule.waitUntil(10_000) { rule.onAllNodes(hasText("#prom") and hasClickAction()).fetchSemanticsNodes().isNotEmpty() }
+                rule.target("#przystan").assertExists()
+                assertEquals("Fog on the pass this morning.\n\n#pr",
+                    rule.onNodeWithTag("composer-text").fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+            }
+        } finally {
+            release.countDown()
         }
     }
 

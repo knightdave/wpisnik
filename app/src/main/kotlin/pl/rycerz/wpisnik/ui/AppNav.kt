@@ -438,42 +438,51 @@ private fun FoldersRoute(container: AppContainer, nav: NavState, owner: ViewMode
     )
 }
 
-/** The cached posts' tags, one entry per use: read once per composer entry, off the main thread, then kept in memory. */
+/**
+ * The cached posts' tags, one entry per use: read once per composer entry, off the main thread, then kept in memory.
+ * Null until they are read.
+ */
 private class UsedTags(container: AppContainer) : ViewModel() {
-    private var tags = emptyList<String>()   // main thread only
+    private val read = MutableStateFlow<List<String>?>(null)
+    val tags: StateFlow<List<String>?> = read.asStateFlow()
 
     init {
         viewModelScope.launch {
-            tags = withContext(Dispatchers.IO) {
+            read.value = withContext(Dispatchers.IO) {
                 container.siteStore.load()?.let { site -> container.postCache(site).posts().flatMap { it.tags } }.orEmpty()
             }
         }
     }
-
-    fun current(): List<String> = tags
 }
 
 /**
- * One composer entry (E.2). Back and Close only ask the composer to close; the entry leaves once the composer says it
- * is closed (after a confirmed save, a discard, a queued Send, or a draft that could not be opened), and only while it
- * is on top. Going to the background saves the newest edits.
+ * One composer entry (E.2). The composer is built once the tags used before are in memory, as Home waits for its site
+ * and cache, so its first suggestion already has them. Back and Close only ask the composer to close; the entry leaves
+ * once the composer says it is closed (after a confirmed save, a discard, a queued Send, or a draft that could not be
+ * opened), and only while it is on top. Going to the background saves the newest edits.
  */
 @Composable
 private fun ComposerRoute(container: AppContainer, nav: NavState, owner: ViewModelStoreOwner, id: String?) {
-    val used = viewModel { UsedTags(container) }
+    val entry = viewModel { UsedTags(container) }
+    val used = entry.tags.collectAsState().value
+    if (used == null) {
+        // Nothing is open yet, so there is nothing to keep: Back leaves at once.
+        BackHandler { if (nav.isTop(owner) && !nav.back()) nav.replaceAll(Route.Home) }
+        return
+    }
     val model = viewModel {
         ComposerViewModel(
             outbox = container.outboxActions.asComposerOutbox(),
             site = container.siteStore::load,
             saveAuthor = { author -> container.siteStore.update { it.copy(author = author) } },
             cure = container.outboxActions::retryCured,
-            usedTags = used::current,
+            usedTags = { used },
             defaultLanguage = container.prefs.defaultLanguage.value,
             id = id,
         )
     }
     BackHandler(onBack = model::close)
-    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { model.onBackground() }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { if (nav.isTop(owner)) model.onBackground() }
     val state by model.state.collectAsState()
     LaunchedEffect(nav, owner, state.closed) {
         if (state.closed && nav.isTop(owner) && !nav.back()) nav.replaceAll(Route.Home)
@@ -484,6 +493,7 @@ private fun ComposerRoute(container: AppContainer, nav: NavState, owner: ViewMod
         title = model.title,
         description = model.description,
         gate = model.gate,
+        frozen = model::frozenNow,
         onClose = model::close,
         onFolder = model::chooseFolder,
         onLanguage = model::chooseLanguage,
