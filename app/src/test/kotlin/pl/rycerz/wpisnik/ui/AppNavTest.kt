@@ -226,12 +226,9 @@ class AppNavTest {
                 awaitRoute("Home")
                 scenario.onActivity { ViewModelProvider(it)[NavHolder::class.java].nav!!.go(Route.Composer(id)) }
                 awaitRoute("Composer")
-                // Time for an editor built without the tags to load its draft and look for suggestions.
-                val end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(500)
-                while (System.nanoTime() < end) {
-                    rule.waitForIdle()
-                    Thread.sleep(20)
-                }
+                // No editor exists while the read is held.
+                rule.waitForIdle()
+                rule.onAllNodesWithTag("composer-text").assertCountEquals(0)
                 rule.onAllNodes(hasText("#prom")).assertCountEquals(0)
                 release.countDown()
                 rule.waitUntil(10_000) { rule.onAllNodes(hasText("#prom") and hasClickAction()).fetchSemanticsNodes().isNotEmpty() }

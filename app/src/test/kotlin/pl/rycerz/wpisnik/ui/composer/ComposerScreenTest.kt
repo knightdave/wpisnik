@@ -14,6 +14,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.key as composeKey
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
@@ -39,6 +40,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isPopup
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -644,10 +646,10 @@ class ComposerScreenTest {
     }
 
     /**
-     * Ordinary messages are snackbars without action, reported shown once they are on screen. SaveFailed is drawn for
-     * as long as the state holds it, with Retry, which is disabled while a write runs.
+     * Every message is a bar drawn from the state in the one slot above the bottom row: the ordinary ones without a
+     * button, SaveFailed with Retry, which stays for as long as the state holds it and is disabled while a write runs.
      */
-    @Test fun messagesAreSnackbarsAndSaveFailedOffersRetry() {
+    @Test fun messagesAreBarsAndSaveFailedOffersRetry() {
         var state by mutableStateOf(base.copy(autoTitle = FOG_TITLE))
         rule.setContent { WpisnikTheme(dark = false, dynamicColor = false) { Screen(state, field(FOG)) } }
         for ((message, sentence) in listOf(
@@ -655,13 +657,11 @@ class ComposerScreenTest {
             ComposerMessage.NoFreeName to "Change the title to get another file name.",
             ComposerMessage.SendFailed to "Could not save the post. Try again.",
         )) {
-            calls.clear()
             rule.runOnIdle { state = state.copy(message = message) }
             rule.onNodeWithText(sentence).assertIsDisplayed()
+            assertTrue("$sentence stands above the bottom row", bounds(rule.onNodeWithText(sentence)).bottom <= bounds(node("composer-bottom")).top)
             rule.onAllNodes(hasText("Retry")).assertCountEquals(0)
-            assertEquals("$message is reported shown once on screen", listOf("shown"), calls)
             rule.runOnIdle { state = state.copy(message = null) }
-            rule.mainClock.advanceTimeBy(10_000)
             rule.onAllNodes(hasText(sentence)).assertCountEquals(0)
         }
         calls.clear()
@@ -684,34 +684,181 @@ class ComposerScreenTest {
         rule.onAllNodes(hasText("Retry")).assertCountEquals(0)
     }
 
-    /** A message reported shown is not shown again when the screen is composed anew from the same state (a rotation). */
-    @Test fun ordinaryMessageIsNotShownAgainAfterRotation() {
-        var state by mutableStateOf(base.copy(autoTitle = FOG_TITLE, canSend = true, message = ComposerMessage.NoFreeName))
-        var composition by mutableStateOf(0)
-        val text = field(FOG)
-        rule.setContent {
+    // The messages' state, held here as the view model holds it: messageShown() clears whatever message is current.
+    private var messages by mutableStateOf(base)
+    private val messageText = field(FOG)
+
+    /** The screen on [messages] with the clock in the test's hand; [restoration] recreates it as a rotation does. */
+    private fun setMessages(start: ComposerState, restoration: StateRestorationTester? = null) {
+        messages = start
+        rule.mainClock.autoAdvance = false
+        val content: @Composable () -> Unit = {
             WpisnikTheme(dark = false, dynamicColor = false) {
-                composeKey(composition) {
-                    ComposerScreen(
-                        state, text, noTitle, noDescription, open, frozen = { false },
-                        onClose = {}, onFolder = {}, onLanguage = {}, onDraft = {}, onToggleFields = {}, onSuggestion = {},
-                        onSend = {}, onAuthorSave = { _, _ -> }, onAuthorDismiss = {},
-                        onMessageShown = {
-                            calls += "shown"
-                            state = state.copy(message = null)
-                        },
-                        onRetrySave = {},
-                    )
-                }
+                ComposerScreen(
+                    messages, messageText, noTitle, noDescription, open, frozen = { false },
+                    onClose = {}, onFolder = {}, onLanguage = {}, onDraft = {}, onToggleFields = {}, onSuggestion = {},
+                    onSend = {}, onAuthorSave = { _, _ -> }, onAuthorDismiss = {},
+                    onMessageShown = {
+                        calls += "shown:${messages.message}"
+                        messages = messages.copy(message = null)
+                    },
+                    onRetrySave = { calls += "retry" },
+                )
             }
         }
-        rule.onNodeWithText("Change the title to get another file name.").assertIsDisplayed()
-        assertEquals(listOf("shown"), calls)
-        rule.runOnIdle { composition++ }
-        rule.onAllNodes(hasText("Change the title to get another file name.")).assertCountEquals(0)
-        rule.mainClock.advanceTimeBy(10_000)
-        rule.onAllNodes(hasText("Change the title to get another file name.")).assertCountEquals(0)
-        assertEquals(listOf("shown"), calls)
+        if (restoration != null) restoration.setContent(content) else rule.setContent(content)
+        frames()
+    }
+
+    /** Sets the message as the view model does, and lets the screen draw it. */
+    private fun say(message: ComposerMessage?) {
+        messages = messages.copy(message = message)
+        Snapshot.sendApplyNotifications()
+        frames()
+    }
+
+    /** Moves the test's clock on to [until] (milliseconds of the clock), then draws two frames. */
+    private fun frames(until: Long = rule.mainClock.currentTime) {
+        val now = rule.mainClock.currentTime
+        if (until > now) rule.mainClock.advanceTimeBy(until - now)
+        rule.mainClock.advanceTimeByFrame()
+        rule.mainClock.advanceTimeByFrame()
+    }
+
+    private val sendHere = "This post cannot be sent to this folder. Check Where posts go in Settings."
+    private val noName = "Change the title to get another file name."
+
+    private fun shown(sentence: String) = rule.onAllNodes(hasText(sentence)).fetchSemanticsNodes().size
+
+    /** A message is acknowledged once, after the standard short snackbar time on screen, and not before. */
+    @Test fun messageIsAcknowledgedOnceAfterItsTime() {
+        setMessages(base.copy(autoTitle = FOG_TITLE, message = ComposerMessage.CannotSendHere))
+        val start = rule.mainClock.currentTime
+        assertEquals(1, shown(sendHere))
+        frames(start + 3_800)
+        assertEquals("not before its time", emptyList<String>(), calls)
+        assertEquals(1, shown(sendHere))
+        frames(start + 4_200)
+        assertEquals(listOf("shown:CannotSendHere"), calls)
+        assertEquals(0, shown(sendHere))
+        frames(start + 15_000)
+        assertEquals("once", listOf("shown:CannotSendHere"), calls)
+    }
+
+    /** A second message replaces the first at once and starts its own time; only the second is acknowledged. */
+    @Test fun secondMessageReplacesTheFirstAndOnlyItIsAcknowledged() {
+        setMessages(base.copy(autoTitle = FOG_TITLE, message = ComposerMessage.CannotSendHere))
+        val first = rule.mainClock.currentTime
+        frames(first + 2_000)
+        say(ComposerMessage.NoFreeName)
+        val second = rule.mainClock.currentTime
+        assertEquals(0, shown(sendHere))
+        assertEquals(1, shown(noName))
+        // The first one's time passes: nothing is acknowledged for it.
+        frames(first + 4_500)
+        assertEquals(emptyList<String>(), calls)
+        assertEquals(1, shown(noName))
+        frames(second + 4_200)
+        assertEquals(listOf("shown:NoFreeName"), calls)
+        assertEquals(0, shown(noName))
+        // The same message set again while it is shown changes nothing: its time runs on.
+        say(ComposerMessage.NoFreeName)
+        val third = rule.mainClock.currentTime
+        frames(third + 2_000)
+        say(ComposerMessage.NoFreeName)
+        frames(third + 3_800)
+        assertEquals(listOf("shown:NoFreeName"), calls)
+        frames(third + 4_200)
+        assertEquals(listOf("shown:NoFreeName", "shown:NoFreeName"), calls)
+    }
+
+    /** SaveFailed replaces an ordinary message; after a Retry that saves, nothing that was replaced comes back. */
+    @Test fun saveFailedReplacingAMessageLeavesNothingAfterRetry() {
+        setMessages(base.copy(autoTitle = FOG_TITLE, canSend = true, message = ComposerMessage.CannotSendHere))
+        frames(rule.mainClock.currentTime + 500)
+        say(ComposerMessage.NoFreeName)
+        frames(rule.mainClock.currentTime + 500)
+        say(ComposerMessage.SaveFailed)
+        assertEquals(0, shown(sendHere))
+        assertEquals(0, shown(noName))
+        assertEquals(1, shown("Could not save the post."))
+        rule.target("Retry").performSemanticsAction(SemanticsActions.OnClick)
+        // The retry saved: the view model clears SaveFailed.
+        say(null)
+        repeat(20) {
+            frames(rule.mainClock.currentTime + 500)
+            assertEquals(0, shown(sendHere))
+            assertEquals(0, shown(noName))
+            assertEquals(0, shown("Could not save the post."))
+        }
+        assertEquals(listOf("retry"), calls)
+    }
+
+    /** A rotation with a message in the state draws it again and starts its time again; it is acknowledged once. */
+    @Test fun rotationWithAMessageShowsItAndAcknowledgesItOnce() {
+        val restoration = StateRestorationTester(rule)
+        setMessages(base.copy(autoTitle = FOG_TITLE, message = ComposerMessage.NoFreeName), restoration)
+        frames(rule.mainClock.currentTime + 2_500)
+        assertEquals(emptyList<String>(), calls)
+        rotate(restoration)
+        val again = rule.mainClock.currentTime
+        assertEquals(1, shown(noName))
+        // Its time started again with the new screen: 2.5 s before plus 3.8 s after is past one time, but not this one's.
+        frames(again + 3_800)
+        assertEquals(emptyList<String>(), calls)
+        assertEquals(1, shown(noName))
+        frames(again + 4_200)
+        assertEquals(listOf("shown:NoFreeName"), calls)
+        assertEquals(0, shown(noName))
+        // Acknowledged, it left the state: the next rotation shows nothing.
+        rotate(restoration)
+        frames(rule.mainClock.currentTime + 5_000)
+        assertEquals(0, shown(noName))
+        assertEquals(listOf("shown:NoFreeName"), calls)
+    }
+
+    /** The composition is disposed and composed again with its saved state, as on a rotation; the clock moves by frames only. */
+    private fun rotate(restoration: StateRestorationTester) {
+        rule.mainClock.autoAdvance = true
+        restoration.emulateSavedInstanceStateRestore()
+        rule.mainClock.autoAdvance = false
+        frames()
+    }
+
+    /**
+     * Busy Send is one accessible button: its label, disabled, and the state "Sending". The ring is decoration, with no
+     * progress stop of its own. Accessibility services get the unmerged nodes: the label of Send as draft, skipped in
+     * drawing, is still a node they read (visible), where a label drawn with alpha zero would be left out.
+     */
+    @Test fun busySendHasOneNamedSendingButton() {
+        var state by mutableStateOf(base.copy(autoTitle = FOG_TITLE, busy = Busy.Sending, draft = true))
+        rule.setContent { WpisnikTheme(dark = false, dynamicColor = false) { Screen(state, field(FOG)) } }
+        val provider = { checkNotNull(view.accessibilityNodeProvider) }
+        for ((draft, label) in listOf(true to "Send as draft", false to "Send")) {
+            rule.runOnIdle { state = state.copy(draft = draft) }
+            val send = rule.onNodeWithTag("composer-send").fetchSemanticsNode()
+            assertEquals(listOf(label), send.config[SemanticsProperties.Text].map { it.text })
+            assertTrue("$label is disabled", SemanticsProperties.Disabled in send.config)
+            assertEquals("Sending", send.config[SemanticsProperties.StateDescription])
+            assertFalse("$label has no progress of its own", SemanticsProperties.ProgressBarRangeInfo in send.config)
+            rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo), useUnmergedTree = true)
+                .assertCountEquals(0)
+            // What Android's accessibility services get: the button, and the nodes under it.
+            val button = rule.runOnIdle { provider().createAccessibilityNodeInfo(send.id)!! }
+            assertTrue("$label is one stop", button.isScreenReaderFocusable)
+            assertFalse(button.isEnabled)
+            assertEquals("Sending", button.stateDescription?.toString())
+            assertTrue(button.isVisibleToUser)
+            val inside = mutableListOf<android.view.accessibility.AccessibilityNodeInfo>()
+            fun collect(node: SemanticsNode) = node.children.forEach { child ->
+                rule.runOnIdle { provider().createAccessibilityNodeInfo(child.id) }?.let { inside += it }
+            }
+            collect(rule.onNodeWithTag("composer-send", useUnmergedTree = true).fetchSemanticsNode())
+            val named = inside.filter { it.text?.toString() == label }
+            assertEquals("$label is read once", 1, named.size)
+            assertTrue("$label is read: its node is visible to accessibility", named.single().isVisibleToUser)
+            assertTrue("no node under $label is a progress stop", inside.none { it.rangeInfo != null || it.isScreenReaderFocusable })
+        }
     }
 
     @Test fun authorDialogIsTheSharedOneKeyedByTheAsk() {

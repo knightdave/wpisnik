@@ -39,8 +39,6 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.SuggestionChipDefaults
 import androidx.compose.material3.Surface
@@ -51,13 +49,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -68,12 +64,14 @@ import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.liveRegion
@@ -86,8 +84,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import pl.rycerz.wpisnik.R
 import pl.rycerz.wpisnik.ui.parts.AuthorDialog
 import pl.rycerz.wpisnik.ui.parts.WpisnikIcons
@@ -127,11 +124,6 @@ fun ComposerScreen(
     // The view model's gate refuses the same states; read-only also stops the keyboard's Undo and Redo.
     val readOnly = !state.loaded || state.busy != null || state.author != null || state.closed
     val lock = FieldLock(gate, readOnly, frozen)
-    val snackbar = remember { SnackbarHostState() }
-    val saveFailed = state.message == ComposerMessage.SaveFailed
-    OrdinaryMessages(state.message.takeUnless { saveFailed }, snackbar, onMessageShown)
-    // SaveFailed takes the snackbar's place; an ordinary snackbar still on screen goes, so it cannot come back later.
-    LaunchedEffect(saveFailed) { if (saveFailed) snackbar.currentSnackbarData?.dismiss() }
     Scaffold(
         modifier = Modifier.fillMaxSize().imePadding(),
         containerColor = colors.background,
@@ -142,9 +134,7 @@ fun ComposerScreen(
                 BottomRow(state, hairline = state.suggestions.isEmpty(), onSend)
             }
         },
-        snackbarHost = {
-            if (saveFailed) SaveFailedBar(retryEnabled = state.busy == null, onRetrySave) else SnackbarHost(snackbar)
-        },
+        snackbarHost = { MessageBar(state.message, retryEnabled = state.busy == null, onRetrySave, onMessageShown) },
     ) { padding ->
         Fields(state, text, title, description, lock, onToggleFields, Modifier.padding(padding))
     }
@@ -162,44 +152,46 @@ fun ComposerScreen(
     }
 }
 
-/**
- * The ordinary messages: snackbars without action (D.6), each shown once. The snackbar runs in the screen's own scope,
- * so the message is reported shown as soon as it is on screen and leaves the state then; a rotation does not show it
- * again. A message that is not on screen yet when the screen goes stays in the state and is shown by the next one.
- */
-@Composable
-private fun OrdinaryMessages(message: ComposerMessage?, host: SnackbarHostState, onMessageShown: () -> Unit) {
-    val text = message?.let { stringResource(it.text()) }
-    val shown by rememberUpdatedState(onMessageShown)
-    val scope = rememberCoroutineScope()
-    LaunchedEffect(message, text) {
-        if (text == null) return@LaunchedEffect
-        scope.launch { host.showSnackbar(text) }
-        snapshotFlow { host.currentSnackbarData?.visuals?.message }.first { it == text }
-        shown()
-    }
-}
+/** The stock snackbar's short time, before the accessibility settings lengthen it. */
+private const val MESSAGE_TIME_MS = 4_000L
 
 /**
- * SaveFailed (D.6): drawn for as long as the state holds it, as the stock snackbar draws, with Retry. Retry is disabled
- * while a write runs and is never consumed by a tap, so a retry that fails again leaves it in place.
+ * The composer's one message bar (D.6), a function of the state, drawn as the stock snackbar draws in the slot above
+ * the bottom row. SaveFailed has Retry, disabled while a write runs, and no time limit. Every other message has no
+ * button and, after the standard short snackbar time on screen, is reported shown once. The time belongs to the
+ * message's value: a new message replaces the bar and starts its own time, the same message set again runs on, and a
+ * screen composed anew (a rotation) draws a message still in the state and starts its time again.
  */
 @Composable
-private fun SaveFailedBar(retryEnabled: Boolean, onRetrySave: () -> Unit) {
+private fun MessageBar(message: ComposerMessage?, retryEnabled: Boolean, onRetrySave: () -> Unit, onMessageShown: () -> Unit) {
+    if (message == null) return
     val colors = MaterialTheme.colorScheme
+    val saveFailed = message == ComposerMessage.SaveFailed
+    if (!saveFailed) {
+        val shown by rememberUpdatedState(onMessageShown)
+        val time = LocalAccessibilityManager.current?.calculateRecommendedTimeoutMillis(
+            MESSAGE_TIME_MS, containsIcons = false, containsText = true, containsControls = false,
+        ) ?: MESSAGE_TIME_MS
+        LaunchedEffect(message) {
+            delay(time)
+            shown()
+        }
+    }
     Snackbar(
         modifier = Modifier.padding(12.dp).semantics { liveRegion = LiveRegionMode.Polite },
-        action = {
-            TextButton(
-                onClick = onRetrySave,
-                enabled = retryEnabled,
-                colors = ButtonDefaults.textButtonColors(
-                    contentColor = colors.inversePrimary,
-                    disabledContentColor = colors.inverseOnSurface.copy(alpha = 0.38f),
-                ),
-            ) { Text(stringResource(R.string.home_retry)) }
-        },
-    ) { Text(stringResource(R.string.composer_save_failed)) }
+        action = if (saveFailed) {
+            {
+                TextButton(
+                    onClick = onRetrySave,
+                    enabled = retryEnabled,
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = colors.inversePrimary,
+                        disabledContentColor = colors.inverseOnSurface.copy(alpha = 0.38f),
+                    ),
+                ) { Text(stringResource(R.string.home_retry)) }
+            }
+        } else null,
+    ) { Text(stringResource(message.text())) }
 }
 
 private fun ComposerMessage.text(): Int = when (this) {
@@ -715,8 +707,9 @@ private fun BottomRow(state: ComposerState, hairline: Boolean, onSend: () -> Uni
 
 /**
  * Send, or Send as draft without its icon. While sending it takes no tap but keeps its colours and its width: a
- * progress ring takes the icon's place, or, for Send as draft, stands centred over the label, which stays in the layout
- * unseen. While a field is marked, its state names that field and why.
+ * progress ring takes the icon's place, or, for Send as draft, stands centred over the label, which keeps its place
+ * and stays the button's name but is not drawn. The ring is decoration; the button's state says Sending. While a field
+ * is marked, the state names that field and why.
  */
 @Composable
 private fun SendButton(state: ComposerState, onSend: () -> Unit) {
@@ -743,7 +736,12 @@ private fun SendButton(state: ComposerState, onSend: () -> Unit) {
     ) {
         if (state.draft) {
             Box(contentAlignment = Alignment.Center) {
-                Text(label, modifier = Modifier.alpha(if (sending) 0f else 1f), style = MaterialTheme.typography.labelLarge)
+                // Not alpha: a node drawn fully transparent is left out by accessibility services.
+                Text(
+                    label,
+                    modifier = Modifier.drawWithContent { if (!sending) drawContent() },
+                    style = MaterialTheme.typography.labelLarge,
+                )
                 if (sending) Ring()
             }
         } else {
@@ -754,11 +752,11 @@ private fun SendButton(state: ComposerState, onSend: () -> Unit) {
     }
 }
 
-/** The 18 dp progress ring of a busy Send, in the button's content colour. */
+/** The 18 dp progress ring of a busy Send, in the button's content colour; decoration, with no progress stop of its own. */
 @Composable
 private fun Ring() {
     CircularProgressIndicator(
-        modifier = Modifier.size(18.dp).testTag("composer-sending"),
+        modifier = Modifier.size(18.dp).testTag("composer-sending").clearAndSetSemantics {},
         color = LocalContentColor.current,
         strokeWidth = 2.dp,
     )

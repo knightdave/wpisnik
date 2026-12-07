@@ -114,10 +114,10 @@ fun AuthorDialog(
 ) {
     var name by rememberSaveable(editKey) { mutableStateOf(initialName) }
     var email by rememberSaveable(editKey) { mutableStateOf(initialEmail) }
+    // The first focus is given once per edit, remembered as the typed values are: a recreation does not pull it back.
+    var focusGiven by rememberSaveable(editKey) { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     val title = stringResource(R.string.settings_author)
-    val nameFocus = remember { FocusRequester() }
-    LaunchedEffect(editKey) { if (name.isEmpty()) nameFocus.requestFocus() }
     WpisnikDialog(onDismiss) {
         // Named by its title for accessibility services, as a stock AlertDialog names itself; 12 dp as WpisnikDialog's column.
         Column(Modifier.semantics { paneTitle = title }, verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -134,6 +134,7 @@ fun AuthorDialog(
                     style = MaterialTheme.typography.bodyMedium.copy(lineBreak = LineBreak.Heading),
                 )
             }
+            val nameFocus = remember { FocusRequester() }
             OutlinedTextField(
                 value = name,
                 enabled = !saving,
@@ -143,6 +144,12 @@ fun AuthorDialog(
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
                 modifier = Modifier.fillMaxWidth().focusRequester(nameFocus).testTag("author-name"),
             )
+            // Asked here, in the dialog's own window, where the field is attached: an empty, enabled Name takes it.
+            LaunchedEffect(editKey) {
+                if (focusGiven) return@LaunchedEffect
+                focusGiven = true
+                if (name.isEmpty() && !saving) nameFocus.requestFocus()
+            }
             OutlinedTextField(
                 value = email,
                 enabled = !saving,

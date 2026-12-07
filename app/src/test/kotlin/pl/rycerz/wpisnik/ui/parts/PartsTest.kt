@@ -15,6 +15,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.test.junit4.StateRestorationTester
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.assertIsNotFocused
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -289,6 +297,38 @@ class PartsTest {
             assertEquals(1, dismissed)
             assertEquals(emptyList<Pair<String, String>>(), saved)
         }
+    }
+
+    /**
+     * The Name field gets the first focus once per edit, asked inside the dialog where the field lives: when the dialog
+     * opens with an empty name, not again after a recreation that found the user in Email, and not for a filled name.
+     */
+    @Test fun emptyNameGetsInitialFocusOnlyOncePerEdit() {
+        val restoration = StateRestorationTester(rule)
+        var edit by mutableStateOf(1L to "")
+        restoration.setContent {
+            WpisnikTheme(dark = false, dynamicColor = false) {
+                AuthorDialog(
+                    editKey = edit.first, initialName = edit.second, initialEmail = "", saving = false, failed = false,
+                    sentence = null, onDismiss = {}, onSave = { _, _ -> },
+                )
+            }
+        }
+        val name = rule.onNodeWithTag("author-name")
+        val email = rule.onNodeWithTag("author-email")
+        name.assertIsFocused()
+        email.performSemanticsAction(SemanticsActions.RequestFocus)
+        email.assertIsFocused()
+        restoration.emulateSavedInstanceStateRestore()
+        name.assertIsNotFocused()
+        // A new edit with a filled name asks for nothing.
+        email.performSemanticsAction(SemanticsActions.RequestFocus)
+        rule.runOnIdle { edit = 2L to "Ola" }
+        name.assertIsNotFocused()
+        email.assertIsFocused()
+        // A new edit with an empty name gets its first focus.
+        rule.runOnIdle { edit = 3L to "" }
+        name.assertIsFocused()
     }
 
     /** A long site name stays whole on one line in Polish at twice the font size: the title shrinks instead of being cut. */
