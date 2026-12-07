@@ -84,20 +84,31 @@ private val styleParser = Parser.builder().includeSourceSpans(IncludeSourceSpans
  */
 @Volatile private var lastAnalysis: PostAnalysis? = null
 
-/** The analysis of [text], parsed only when it differs from the text seen last. */
+/**
+ * The analysis of [text], parsed only when it differs from the text seen last. Every Markdown parse of the editor's
+ * styling and tag suggestions goes through [parse]; nothing else in them calls a commonmark parser or
+ * [PostRules.splitHashtags]. The view model's live check is the one other parsing caller in this package: off the
+ * main thread, once per checked revision, 300 ms after the last edit, it asks PostRules and PostFile, which parse on
+ * their own.
+ */
 internal fun analysis(text: String): PostAnalysis {
     val cached = lastAnalysis
     if (cached != null && cached.text == text) return cached
     return analyze(text).also { lastAnalysis = it }
 }
 
-/** How many texts have been parsed for the editor; tests read it to hold the editor to one parse per text. */
+/** How many times the editor has called its parser; tests read it to hold the editor to one parse per text. */
 internal val markdownParses = AtomicInteger()
+
+/** The editor's only call of a Markdown parser, counted. */
+private fun parse(text: String): Node {
+    markdownParses.incrementAndGet()
+    return styleParser.parse(text)
+}
 
 /** One parse with source spans, from which [PostRules.tagBlock] reads the hashtag block. A failure gives nothing. */
 private fun analyze(text: String): PostAnalysis = try {
-    markdownParses.incrementAndGet()
-    val document = styleParser.parse(text)
+    val document = parse(text)
     val tags = PostRules.tagBlock(text, document)
     PostAnalysis(text, SpanFinder(text).find(document, tags), tags)
 } catch (_: RuntimeException) {
@@ -315,7 +326,12 @@ private class SpanFinder(private val text: String) {
      */
     private fun ranges(node: Node): List<Pair<Int, Int>> = node.sourceSpans.mapNotNull { range(it, whole = false) }
 
-    /** A node's ranges only when every one of its spans maps whole; null when one is missing, dropped or cut. */
+    /**
+     * A node's ranges only when every one of its spans maps whole; null when one is missing, dropped or cut. The
+     * styling's contract is that the tree is the parser's own tree of the same text: a node without spans, or with a
+     * span that does not fit the text, is refused, while a span that fits but is shorter than its node is not something
+     * the parser emits, and is not detected.
+     */
     private fun wholeRanges(node: Node): List<Pair<Int, Int>>? {
         val spans = node.sourceSpans
         if (spans.isEmpty()) return null

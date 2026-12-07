@@ -101,11 +101,20 @@ object PostRules {
         return TagBlock(found, if (kept < 0) 0 else lines[kept].next, tokens.mapNotNull { it.tag }.distinct())
     }
 
-    /** The tag a token publishes when it is a hashtag: NFC, lower case, without its `#`. Null for any other token. */
+    /** The tag a token publishes when it is a hashtag: its [tagKey] without the `#`. Null for any other token. */
     fun tagOf(token: String): String? {
         if (token.length > MAX_TAG_LENGTH + 1 || !hashtag.matches(token)) return null
-        return Normalizer.normalize(token.substring(1), Normalizer.Form.NFC).lowercase(Locale.ROOT)
+        return tagKey(token.substring(1))
     }
+
+    /**
+     * The one key tags are published and compared by: NFC, lower case, then NFC again. A result of the first two steps
+     * that was already NFC comes out byte for byte the same; a lower-cased letter that can compose anew (J and a
+     * combining caron give U+01F0) is composed, so the key is idempotent. A tag whose lower-case form was not NFC is
+     * now published composed; posts already on the site are not rewritten.
+     */
+    fun tagKey(tag: String): String =
+        Normalizer.normalize(Normalizer.normalize(tag, Normalizer.Form.NFC).lowercase(Locale.ROOT), Normalizer.Form.NFC)
 
     fun slug(title: String, max: Int = 60): String {
         val lower = combiningMarks.replace(Normalizer.normalize(title, Normalizer.Form.NFD), "").lowercase()

@@ -280,6 +280,22 @@ class PostRulesTest {
             tagBlock(text).paragraph!!.tokens)
     }
 
+    @Test fun aTagWhoseLowerCaseComposesIsPublishedOnce() {
+        // J and a combining caron lower-case to j and the caron, which compose to U+01F0: one tag, published composed.
+        assertSplit("#J\u030C #\u01F0", "", listOf("\u01F0"))
+    }
+
+    @Test fun tagKeyIsIdempotent() {
+        // J with a combining caron, capital I with dot above, a word ending in capital sigma, a decomposed Polish word.
+        for (tag in listOf("J\u030C", "\u0130", "\u039F\u0394\u039F\u03A3", "Z\u0307o\u0301\u0142w")) {
+            val key = PostRules.tagKey(tag)
+            assertEquals(tag, key, PostRules.tagKey(key))
+        }
+        assertEquals("\u01F0", PostRules.tagKey("J\u030C"))
+        assertEquals("\u017C\u00F3\u0142w", PostRules.tagKey("Z\u0307o\u0301\u0142w"))
+        assertEquals("", PostRules.tagKey(""))
+    }
+
     @Test fun tagOfAToken() {
         assertEquals("zażółć", PostRules.tagOf("#Zażółć"))
         assertEquals("zażółć", PostRules.tagOf("#Zaz\u0307o\u0301\u0142c\u0301"))

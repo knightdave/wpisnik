@@ -2,6 +2,7 @@ package pl.rycerz.wpisnik.ui.composer
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import pl.rycerz.wpisnik.core.post.PostRules
 
 class TagsTest {
     private val rain = "Rain over the old bridge."
@@ -65,6 +66,11 @@ class TagsTest {
         assertEquals(emptyList<String>(), atEnd("#J\u030C #", used))
         assertEquals(emptyList<String>(), atEnd("Rain.\n\n#\u01F0 #", used))
         assertEquals(listOf("\u01F0"), atEnd("Rain.\n\n#bridge #\u01F0", listOf("J\u030C")))
+        // The chip taken for "#J" and the caron is published as the same string the chip showed.
+        val typed = "Rain.\n\n#J\u030C"
+        val chip = atEnd(typed, used).single()
+        val (taken, _) = applyTag(typed, typed.length, chip)
+        assertEquals(listOf(chip), PostRules.splitHashtags(taken).tags)
     }
 
     @Test fun usedTagsThatAreNoHashtagAreLeftOut() {
