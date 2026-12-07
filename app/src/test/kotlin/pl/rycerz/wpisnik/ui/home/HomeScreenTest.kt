@@ -77,6 +77,8 @@ import androidx.compose.runtime.key
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.toSize
 import androidx.compose.ui.test.hasAnyAncestor
@@ -97,6 +99,13 @@ import pl.rycerz.wpisnik.ui.assertInsidePanel
 import pl.rycerz.wpisnik.ui.assertNamedDialog
 import pl.rycerz.wpisnik.ui.assertSharedDialog
 import pl.rycerz.wpisnik.ui.captureWindows
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.view.accessibility.AccessibilityManager
+import androidx.compose.ui.test.isPopup
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.text.style.TextOverflow
+import org.robolectric.Shadows
+import pl.rycerz.wpisnik.ui.theme.PostType
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -809,6 +818,7 @@ class HomeScreenTest {
         cardShown = false
         rule.waitForIdle()
         rule.onNode(isDialog()).assertDoesNotExist()
+        rule.onAllNodes(isPopup()).assertCountEquals(0)
     }
 
     @Composable
@@ -831,7 +841,11 @@ class HomeScreenTest {
         )
     }
 
-    /** The wallpaper scheme of home-dynamic. */
+    /**
+     * home-dynamic's wallpaper scheme plus the container roles the card uses (its ground, the waiting and sending chips,
+     * the outline chips), which that scheme leaves at Material's defaults. A copy, not shared with goldenDynamic: that
+     * golden draws no card, and its picture must not change when the card's roles do.
+     */
     private val cardWallpaper = lightColorScheme(
         primary = Color(0xFF884400),
         background = Color(0xFFFFF0E0),
@@ -842,6 +856,11 @@ class HomeScreenTest {
         outlineVariant = Color(0xFFE4D3C4),
         tertiaryContainer = Color(0xFFE8DEF8),
         onTertiaryContainer = Color(0xFF1D192B),
+        surfaceContainer = Color(0xFFF5E4D3),
+        surfaceContainerHighest = Color(0xFFE6D4C2),
+        primaryContainer = Color(0xFFFFDBC8),
+        onPrimaryContainer = Color(0xFF6E3810),
+        outline = Color(0xFF84746A),
     )
 
     @Test fun goldenOutbox() = rule.shot("home-outbox", atMillis = ringAt) { CardScreen(home.copy(outbox = fourStates())) }
@@ -961,6 +980,10 @@ class HomeScreenTest {
         // The action's label ends on the inset.
         val fix = rule.onNode(hasText("Fix") and !hasClickAction(), useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
         assertEquals("Fix ends on the inset", end, fix.right, 1f)
+        // At this size a row's text takes at most two lines.
+        for (text in listOf(ferry, bay, valley, tent)) {
+            assertEquals(text, 2, rule.onNode(hasText(text), useUnmergedTree = true).textLayout().layoutInput.maxLines)
+        }
     }
 
     /** A card that comes while the list is at its start is shown there; one that comes while the list is scrolled moves nothing. */
@@ -978,28 +1001,83 @@ class HomeScreenTest {
         s = home.copy(outbox = refused())
         rule.waitForIdle()
         assertEquals("the post stays where it was", before, rule.onNodeWithText(posts.last().text).fetchSemanticsNode().boundsInRoot)
+        // A search whose query does not change, its results scrolled down and back to their start: the card is brought
+        // into view in the list that is shown.
+        s = home.copy(searching = true, query = "o", posts = posts.take(6))
+        rule.waitForIdle()
+        list.performTouchInput { swipeUp() }
+        rule.waitForIdle()
+        list.performTouchInput { swipeDown() }
+        rule.waitForIdle()
+        s = s.copy(outbox = refused())
+        rule.waitForIdle()
+        assertEquals("the card at the top of the search results", list.fetchSemanticsNode().boundsInRoot.top + dp(4f), bounds("outbox-card").top, 0.5f)
+        // While a drag is in progress at the start, nothing is requested: the drag goes on and the list keeps its first item.
+        s = home
+        rule.waitForIdle()
+        list.performScrollToIndex(0)
+        val top = list.fetchSemanticsNode().boundsInRoot.top
+        list.performTouchInput {
+            down(center)
+            moveBy(Offset(0f, viewConfiguration.touchSlop + 40f))
+        }
+        s = home.copy(outbox = refused())
+        rule.waitForIdle()
+        val first = rule.onAllNodesWithTag("site-row", useUnmergedTree = true).fetchSemanticsNodes().minOf { it.boundsInRoot.top }
+        assertEquals("the first post still heads the list", top, first, 0.5f)
+        list.performTouchInput { up() }
     }
 
-    /** One stop per row: its text, chip, Draft chip, language and sentence in this order; the menu and the action after it. */
+    /**
+     * One stop per row: its text, chip, Draft chip, language and sentence in this order. A screen reader then takes More
+     * options and then the action: the order read from the accessibility traversal relations the platform is given.
+     */
     @Test fun rowTextOrder() {
+        // A screen reader is on, so the traversal relations are written into the accessibility nodes.
+        Shadows.shadowOf(RuntimeEnvironment.getApplication().getSystemService(AccessibilityManager::class.java)).apply {
+            setEnabledAccessibilityServiceList(listOf(AccessibilityServiceInfo()))
+            setEnabled(true)
+            setTouchExplorationEnabled(true)
+        }
         val shown = cardRows(failed(1, Attention.ReadOnly, ferryText, title = ferry, language = "en", draft = true))
-        rule.setContent { WpisnikTheme { CardScreen(home.copy(outbox = shown)) } }
+        lateinit var host: View
+        rule.setContent {
+            host = LocalView.current
+            WpisnikTheme { CardScreen(home.copy(outbox = shown)) }
+        }
         val row = rule.onNode(hasText(ferry) and hasClickAction()).fetchSemanticsNode()
         assertEquals(
             listOf(ferry, "Key cannot publish", "Draft", "EN", "This key can read the site but not publish to it."),
             row.config[SemanticsProperties.Text].map { it.text },
         )
-        // A screen reader reads a node before the nodes inside it, and these, in layout order, after it.
-        val inside = row.children.map { it.config.getOrElseNullable(SemanticsProperties.ContentDescription) { null } ?: it.config[SemanticsProperties.Text].map { t -> t.text } }
-        assertEquals(listOf(listOf("More options"), listOf("Fix")), inside)
-        val card = rule.onNodeWithTag("outbox-card", useUnmergedTree = true).fetchSemanticsNode()
-        for (node in listOf(card) + card.descendants()) {
-            assertFalse("node ${node.id} sets a traversal index", SemanticsProperties.TraversalIndex in node.config)
-        }
-        val fix = row.children.last().boundsInRoot
-        val chip = rule.onNode(hasText("Key cannot publish"), useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
-        assertTrue("Fix $fix stands at the end of the chip's line $chip", fix.left >= chip.right && fix.top <= chip.top)
+        val more = rule.target("More options").fetchSemanticsNode().id
+        val fix = rule.target("Fix").fetchSemanticsNode().id
+        val afterRow = rule.runOnIdle { traversalAfter(host, row.id) }
+        assertTrue("More options $more and then Fix $fix follow the row ${row.id}: $afterRow", more in afterRow && fix in afterRow && afterRow.indexOf(more) < afterRow.indexOf(fix))
+        val afterFix = rule.runOnIdle { traversalAfter(host, fix) }
+        assertFalse("the row ${row.id} comes again after Fix: $afterFix", row.id in afterFix || more in afterFix)
     }
+
+    /**
+     * The nodes a screen reader visits after [from], following the traversal relations the platform's accessibility nodes
+     * carry (each node names the node visited after it).
+     */
+    private fun traversalAfter(host: View, from: Int): List<Int> {
+        val provider = checkNotNull(host.accessibilityNodeProvider) { "no accessibility nodes" }
+        val after = mutableListOf<Int>()
+        var id = from
+        while (after.size < 1000) {
+            val info = provider.createAccessibilityNodeInfo(id) ?: break
+            val next = info.extras.getInt(traversalBeforeKey, Int.MIN_VALUE)
+            if (next == Int.MIN_VALUE || next in after || next == from) break
+            after += next
+            id = next
+        }
+        return after
+    }
+
+    /** Where Compose writes, for tests, the node a screen reader visits after this one. */
+    private val traversalBeforeKey = "android.view.accessibility.extra.EXTRA_DATA_TEST_TRAVERSALBEFORE_VAL"
 
     @Test fun siteRowsHaveNoClick() {
         rule.setContent { WpisnikTheme { CardScreen(home.copy(posts = posts.take(2), outbox = fourStates())) } }
@@ -1029,15 +1107,35 @@ class HomeScreenTest {
     }
 
     @Test fun everyCardAndDialogButtonIs48Dp() {
-        rule.setContent { WpisnikTheme { CardScreen(home.copy(outbox = refused())) } }
+        val calls = CardCalls()
+        rule.setContent { WpisnikTheme { CardScreen(home.copy(outbox = refused()), calls) } }
         rule.target("Retry").assertTarget48()
-        rule.target("More options").assertTarget48().performClick()
+        rule.target("More options").assertTarget48()
+        assertTwoTargets("Retry")
+        // A press on the lower edge of the dots opens the menu and does not reach the action.
+        rule.target("More options").performTouchInput { click(Offset(width / 2f, height - 1.dp.toPx())) }
+        rule.runOnIdle { assertTrue("the press reached the action: ${calls.actions}", calls.actions.isEmpty()) }
         rule.target("Edit").assertTarget48()
         rule.target("Discard").assertTarget48().performClick()
         for (button in listOf("Cancel", "Discard")) {
             rule.onNode(hasText(button) and hasClickAction() and hasAnyAncestor(isDialog())).assertTarget48()
         }
         closeCard()
+    }
+
+    /**
+     * The 48 dp targets of the row's [action] and of the dots of its row (named [dotsName]) stand apart: neither covers any
+     * part of the other.
+     */
+    private fun assertTwoTargets(action: String, dotsName: String = "More options") {
+        val button = rule.target(action).fetchSemanticsNode()
+        val dots = rule.onAllNodes(hasClickAction() and hasContentDescription(dotsName)).fetchSemanticsNodes()
+            .filter { it.boundsInRoot.top <= button.boundsInRoot.top }.maxBy { it.boundsInRoot.top }
+        assertFalse("the dots ${dots.boundsInRoot} and $action ${button.boundsInRoot} overlap", dots.boundsInRoot.overlaps(button.boundsInRoot))
+        assertFalse(
+            "the dots' touch area ${dots.touchBoundsInRoot} and $action's ${button.touchBoundsInRoot} overlap",
+            dots.touchBoundsInRoot.overlaps(button.touchBoundsInRoot),
+        )
     }
 
     /** The shared dialog (ui/Groups.kt), with Discard in the error colour and Cancel in the primary one. */
@@ -1054,6 +1152,18 @@ class HomeScreenTest {
         rule.assertDialogTitleWhole(discardTitle)
         assertEquals(320f, rule.assertSharedDialog(colors!!.surfaceContainerLowest), 0.5f)
         for (button in listOf("Cancel", "Discard")) rule.assertInsidePanel(button)
+        // The post it asks about, in the owner's face, between the title and the sentence.
+        val title = rule.onNode(hasText(discardTitle) and hasAnyAncestor(isDialog())).fetchSemanticsNode().boundsInRoot
+        val words = rule.onNode(hasText(ferry) and hasAnyAncestor(isDialog()), useUnmergedTree = true)
+        val wordsBox = words.fetchSemanticsNode().boundsInRoot
+        val sentence = rule.onNode(hasText(discardText) and hasAnyAncestor(isDialog())).fetchSemanticsNode().boundsInRoot
+        assertTrue("the post's words $wordsBox stand between the title $title and the sentence $sentence", title.bottom <= wordsBox.top && wordsBox.bottom <= sentence.top)
+        val wordsLayout = words.textLayout()
+        assertEquals(PostType.note.fontFamily, wordsLayout.layoutInput.style.fontFamily)
+        assertEquals(PostType.note.fontSize, wordsLayout.layoutInput.style.fontSize)
+        assertEquals(colors!!.onSurface, wordsLayout.layoutInput.style.color)
+        assertEquals(2, wordsLayout.layoutInput.maxLines)
+        assertEquals(TextOverflow.Ellipsis, wordsLayout.layoutInput.overflow)
         val window = rule.onNode(isDialog())
         val origin = window.fetchSemanticsNode().boundsInRoot
         val pixels = window.captureToImage().toPixelMap()
@@ -1198,6 +1308,7 @@ class HomeScreenTest {
         val calls = CardCalls()
         val shown = refused()
         rule.setContent { WpisnikTheme { CardScreen(home.copy(outbox = shown), calls) } }
+        assertEquals("at this size the server's words take at most three lines", 3, rule.onNode(hasText(hook), useUnmergedTree = true).textLayout().layoutInput.maxLines)
         rule.target("Retry").performClick()
         rule.runOnIdle { assertEquals(shown, calls.actions) }
         // The part of the button past the inset and the part of the dots above the first line take a press too.
@@ -1209,18 +1320,36 @@ class HomeScreenTest {
         closeCard()
     }
 
-    /** The question survives a recreation and goes, for good, when its row leaves the state. */
+    /**
+     * The question survives a recreation. It stays while its row still offers Discard, and goes, for good, when the row
+     * under its id stops offering it (a waiting post that started sending) or leaves the state.
+     */
     @Test fun theDialogSurvivesRestorationAndClosesWhenItsRowLeaves() {
         val calls = CardCalls()
         val restoration = StateRestorationTester(rule)
-        var s by mutableStateOf(home.copy(outbox = refused()))
+        val waiting = cardRows(item(1, OutboxState.Waiting(null), valley, language = "en"))
+        val failedNow = cardRows(failed(1, Attention.Failed, valley, language = "en"))
+        val sending = cardRows(item(1, OutboxState.Sending, valley, language = "en"))
+        assertEquals(listOf(RowMenu.EditDiscard, RowMenu.EditDiscard, RowMenu.None), listOf(waiting, failedNow, sending).map { it.single().menu })
+        var s by mutableStateOf(home.copy(outbox = waiting))
         restoration.setContent { WpisnikTheme { CardScreen(s, calls) } }
         askDiscard()
         restoration.emulateSavedInstanceStateRestore()
         rule.assertNamedDialog(discardTitle)
+        // From one state that offers Discard to another: the question stays.
+        s = home.copy(outbox = failedNow)
+        rule.assertNamedDialog(discardTitle)
+        // The same id now sends and offers no Discard: the question goes and does not come back with the menu.
+        s = home.copy(outbox = sending)
+        rule.onNode(isDialog()).assertDoesNotExist()
+        s = home.copy(outbox = waiting)
+        rule.onNodeWithTag("outbox-card", useUnmergedTree = true).assertExists()
+        rule.onNode(isDialog()).assertDoesNotExist()
+        // The row leaves the state: the question goes and does not come back with the row.
+        askDiscard()
         s = home
         rule.onNode(isDialog()).assertDoesNotExist()
-        s = home.copy(outbox = refused())
+        s = home.copy(outbox = waiting)
         rule.onNodeWithTag("outbox-card", useUnmergedTree = true).assertExists()
         rule.onNode(isDialog()).assertDoesNotExist()
         rule.runOnIdle { assertTrue(calls.none()) }
@@ -1294,6 +1423,11 @@ class HomeScreenTest {
             assertFalse("${node.config[SemanticsProperties.Text]} at $shown shares the line of Napraw $button", shown.top < button.bottom - dp(8f) && shown.bottom > button.top)
         }
         assertCardLabelsWhole()
+        assertTwoTargets("Napraw", dotsName = "Więcej opcji")
+        // Above font scale 1.3 a row's text takes up to three lines, as a site row's does.
+        for (text in listOf(ferry, bay, valley, tent)) {
+            assertEquals(text, 3, rule.onNode(hasText(text), useUnmergedTree = true).textLayout().layoutInput.maxLines)
+        }
     }
 
     /** English at twice the font size: the refused chip takes two lines inside itself, the action stands under it. */
@@ -1306,5 +1440,11 @@ class HomeScreenTest {
         val button = rule.target("Retry").assertTarget48().fetchSemanticsNode().boundsInRoot
         assertTrue("Retry $button stands under its chip $chip", button.top >= chip.bottom - 0.5f)
         assertCardLabelsWhole()
+        assertTwoTargets("Retry")
+        // The server's words, the one explanation of a refusal, are whole: up to six lines above font scale 1.3.
+        val words = rule.onNode(hasText(hook), useUnmergedTree = true).textLayout()
+        assertEquals(6, words.layoutInput.maxLines)
+        assertFalse("the server's words overflow", words.hasVisualOverflow)
+        assertEquals("the server's words are laid out whole", hook.length, words.getLineEnd(words.lineCount - 1, visibleEnd = true))
     }
 }

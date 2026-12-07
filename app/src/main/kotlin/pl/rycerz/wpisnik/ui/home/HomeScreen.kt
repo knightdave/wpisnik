@@ -132,19 +132,24 @@ fun HomeScreen(
     }
     // What is still on the phone: the card under the banner, present while there is a row or an unreadable record.
     val card = state.outbox.isNotEmpty() || state.unreadable > 0
-    // Discard asks first. The question names its row by id, so it survives a rotation, and it goes when the row does.
+    // Discard asks first. The question names its row by id, so it survives a rotation. It holds only while the row under
+    // that id still offers Discard, and goes for good when it does not (a waiting post that started sending) or leaves.
     var discarding by rememberSaveable { mutableStateOf<String?>(null) }
-    val asked = discarding?.let { id -> state.outbox.firstOrNull { it.id == id } }
+    val asked = discarding?.let { id -> state.outbox.firstOrNull { it.id == id && it.menu != RowMenu.None } }
     LaunchedEffect(asked == null) { if (asked == null) discarding = null }
     val homeList = rememberLazyListState()
     val searchList = rememberLazyListState()
-    // A list keeps its first visible item in place when an item comes above it. The card, when it comes while the list is
-    // at its start, is shown there and not above the view: asked before the measure that adds it.
+    // A list keeps its first visible item in place when an item comes above it. The card, when it comes while the shown
+    // list (Home's or the search results) is at its start and not being scrolled, is shown there and not above the view:
+    // asked before the measure that adds it. A drag in progress is left alone.
     val seen = remember { CardSeen(card) }
     SideEffect {
         if (seen.card != card) {
             seen.card = card
-            if (card && homeList.firstVisibleItemIndex == 0 && homeList.firstVisibleItemScrollOffset == 0) homeList.requestScrollToItem(0)
+            val shown = if (state.searching) searchList else homeList
+            if (card && shown.firstVisibleItemIndex == 0 && shown.firstVisibleItemScrollOffset == 0 && !shown.isScrollInProgress) {
+                shown.requestScrollToItem(0)
+            }
         }
     }
     if (state.searching) {
@@ -227,6 +232,7 @@ fun HomeScreen(
     }
     if (asked != null) {
         DiscardDialog(
+            text = asked.text,
             phoneOnly = asked.phoneOnlyDiscard,
             onCancel = { discarding = null },
             onDiscard = {

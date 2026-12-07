@@ -36,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -130,6 +131,8 @@ private fun CardRow(
     onDiscard: (String) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    // Large text takes more lines, as a site row's text does above the same scale (D.2), so ordinary words stay whole.
+    val large = LocalDensity.current.fontScale > 1.3f
     val reach = if (row.tap == RowTap.None) {
         Modifier.semantics(mergeDescendants = true) {}
     } else {
@@ -142,7 +145,7 @@ private fun CardRow(
                 modifier = Modifier.weight(1f).testTag(OUTBOX_ROW_TAG),
                 color = colors.onSurface,
                 style = if (row.titled) PostType.title else PostType.note,
-                maxLines = 2,
+                maxLines = if (large) 3 else 2,
                 overflow = TextOverflow.Ellipsis,
             )
             if (row.menu != RowMenu.None) {
@@ -165,7 +168,7 @@ private fun CardRow(
                 modifier = Modifier.padding(top = 8.dp),
                 color = colors.onSurfaceVariant,
                 style = PostType.codeSmall,
-                maxLines = 3,
+                maxLines = if (large) 6 else 3,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -174,7 +177,8 @@ private fun CardRow(
 
 /**
  * The three dots and their menu (D.14): Edit and Discard, or Discard alone. The button is 48 dp to press and is laid out
- * as drawn: its top on the row's top edge, its icon ending on the 16 dp inset, taking only the first line's height.
+ * as drawn: its top on the row's top edge, its icon ending on the 16 dp inset. It takes the first line's height, and on a
+ * row with an action its whole height, so the action's 48 dp target starts under its own and never covers it.
  * The menu opens under it, at its end.
  */
 @Composable
@@ -185,7 +189,7 @@ private fun RowMenuButton(row: OnPhoneRow, onEdit: (String) -> Unit, onDiscard: 
             val button = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
             val top = 10.dp.roundToPx()
             val end = 12.dp.roundToPx()
-            val below = 14.dp.roundToPx()
+            val below = if (row.action != null) 0 else 14.dp.roundToPx()
             layout((button.width - end).coerceAtLeast(0), (button.height - top - below).coerceAtLeast(0)) {
                 button.placeRelative(0, -top)
             }
@@ -302,18 +306,20 @@ private fun RowAction.label(): Int = when (this) {
 }
 
 /**
- * Discard asks first (E.3): Cancel first, Discard last in the error colour (D.15). [phoneOnly]: the post may already be on
- * the site, so the text says that only the copy on this phone goes.
+ * Discard asks first (E.3): the post's [text] in the owner's face, so it is clear which post goes, then Cancel first and
+ * Discard last in the error colour (D.15). [phoneOnly]: the post may already be on the site, so the sentence says that
+ * only the copy on this phone goes.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun DiscardDialog(phoneOnly: Boolean, onCancel: () -> Unit, onDiscard: () -> Unit) {
+internal fun DiscardDialog(text: String, phoneOnly: Boolean, onCancel: () -> Unit, onDiscard: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val title = stringResource(R.string.home_discard_title)
     WpisnikDialog(onCancel) {
         // Named by its title for accessibility services, as a stock AlertDialog names itself; 12 dp as WpisnikDialog's column.
         Column(Modifier.semantics { paneTitle = title }, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(title, modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
+            Text(text, color = colors.onSurface, style = PostType.note, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(
                 stringResource(if (phoneOnly) R.string.home_discard_text_phone else R.string.home_discard_text),
                 color = colors.onSurfaceVariant,
