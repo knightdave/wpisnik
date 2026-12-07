@@ -10,6 +10,9 @@ scan_scenario_names() {
         scenario-key) printf '%s\n' 'add-site-shown key-card trust-dialog key-not-known' ;;
         scenario-read) printf '%s\n' 'no-second-dialog folders preview home-list search home-after-restart' ;;
         scenario-offline) printf '%s\n' 'home-offline search-offline' ;;
+        scenario-send) printf '%s\n' 'composer-open author-asked queued-with-undo sent-row' ;;
+        scenario-queued) printf '%s\n' 'composer-offline waiting-snackbar waiting-chip' ;;
+        scenario-delivered) printf '%s\n' 'sent-after-reconnect both-rows' ;;
         *) return 2 ;;
     esac
 }
@@ -155,7 +158,8 @@ _scan_threadtime() {
         }
 
         function rule_pubkey(   expected_keys) {
-            expected_keys = (phase == "scenario-read" || phase == "scenario-offline") ? 0 : 1
+            # Of the scenario phases, only the key phase records a public key.
+            expected_keys = (phase ~ /^scenario-/ && phase != "scenario-key") ? 0 : 1
             if (phase ~ /^scenario-/ && key_records != expected_keys) return "HARNESS_ERROR pubkey"
             return keys == expected_keys ? "" : "HARNESS_ERROR pubkey"
         }
@@ -196,7 +200,8 @@ scan_log() {
         case $2 in
             keygen) names=keygen ;;
             run) names=$(scan_run_names) ;;
-            scenario-key|scenario-read|scenario-offline) names=$(scan_scenario_names "$2") ;;
+            scenario-key|scenario-read|scenario-offline|scenario-send|scenario-queued|scenario-delivered)
+                names=$(scan_scenario_names "$2") ;;
         esac
     fi
     if [[ -z $names ]]; then

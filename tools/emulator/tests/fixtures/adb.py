@@ -433,14 +433,17 @@ elif args[0] == 'shell':
         print('Status: ' + read('launch-status', 'ok'))
     elif tokens[:2] == ['am', 'instrument']:
         assert exists('scenario-fixture'), args
-        phase = ['key', 'read', 'offline'][int(read('scenario-tick')) - 1]
+        # One clock call precedes each instrumented phase, in the scenario's order.
+        phase = read('scenario-phases', 'key read offline').split()[int(read('scenario-tick')) - 1]
+        written = phase in ('send', 'queued', 'delivered')
+        scenario = 'WriteAndSendScenario' if written else 'SetupAndReadScenario'
         nonce = tokens[9]
         assert re.fullmatch(rf'[0-9]{{8}}-[0-9]{{6}}-[0-9a-f]{{4}}-scenario-{phase}', nonce), nonce
         address = tokens[12]
         match = re.fullmatch(r'ssh://fixture@127[.]0[.]0[.]1:(18[0-9]{3})/(.*)/servers/srv/site[.]git', address)
         assert match and tokens == [
             'am', 'instrument', '-w', '-r',
-            '-e', 'class', app + '.SetupAndReadScenario#' + phase,
+            '-e', 'class', f'{app}.{scenario}#{phase}',
             '-e', 'nonce', nonce, '-e', 'address', address, '-e', 'hostFp', 'SHA256:dGVzdA==',
             '-e', 'posts', '12', instr + '/androidx.test.runner.AndroidJUnitRunner',
         ], tokens
@@ -448,8 +451,29 @@ elif args[0] == 'shell':
         mappings = list(dev.glob('reverse-tcp:*'))
         assert len(mappings) == (0 if phase == 'offline' else 2), mappings
         remove('stopped')
+        if written:
+            # The synthetic app pushes what this phase sends to the fixture's site.git.
+            subprocess.run(['bash', str(root / 'repo/tools/emulator/git-servers.sh'), 'site',
+                            '/' + match[2] + '/servers', phase], check=True, stdout=subprocess.DEVNULL)
         put('scenario-buffer', read('scenario-buffer') + read(f'{phase}.log').replace('synthetic-nonce', nonce))
         print(read(f'{phase}.instrument'), end='')
+    elif tokens[:3] == ['cmd', 'connectivity', 'airplane-mode']:
+        assert exists('scenario-fixture') and tokens[3:] in (['enable'], ['disable']), tokens
+        put('airplane', tokens[3])
+        # The default network follows after the given number of reads.
+        put('network-lag', read('network-settle', '0'))
+    elif cmd == 'dumpsys connectivity':
+        assert exists('scenario-fixture'), args
+        lag = int(read('network-lag', '0'))
+        put('network-lag', str(max(lag - 1, 0)))
+        offline_now = read('airplane') == 'enable'
+        if lag > 0 or exists('network-kept'):
+            offline_now = read('network-state', 'online') == 'offline'
+        else:
+            put('network-state', 'offline' if offline_now else 'online')
+        print('NetworkProviders for: synthetic')
+        print('Active default network: ' + ('none' if offline_now else '100'))
+        print('Current Networks:')
     elif tokens[:6] == ['cmd', 'package', 'compile', '-m', 'speed', '-f']:
         assert len(tokens) == 7 and exists(tokens[6]), tokens
         print('Success')
