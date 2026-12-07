@@ -15,8 +15,9 @@ the app's screen tests and verifies their screenshots. Keep every app test that
 captures a screenshot in `pl.rycerz.wpisnik.ui` or a subpackage, so hosted CI
 verifies its baseline. The `app-apk` shard assembles the APKs and runs the
 checks that read them. The `android` shard runs
-the remaining Gradle tasks and script self-tests. The four device self-test shards each get a fresh loopback-only
-Docker container. Locally the default runs all groups in a private network
+the remaining Gradle tasks and script self-tests. The five device self-test shards, `phases`, `driver`,
+`interruptions`, `revisions-pixel` and `scenario`, each get a fresh loopback-only Docker container.
+Locally the default runs all groups in a private network
 namespace; set `WPISNIK_TEST_NETWORK=docker` to use the container instead.
 
 ## Check staged changes for secrets

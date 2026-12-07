@@ -825,10 +825,15 @@ _setup_read_verdict() {
     esac
 }
 
+# setup_read_phase <phase> [<instrumentation class>]: one instrumented scenario phase.
 setup_read_phase() {
-    local phase=$1 nonce=$RUN_ID-scenario-$1 path=$OUT/$IMAGE-scenario-$1
+    local phase=$1 class=${2:-SetupAndReadScenario} nonce=$RUN_ID-scenario-$1 path=$OUT/$IMAGE-scenario-$1
     local app=pl.rycerz.wpisnik tester=pl.rycerz.wpisnik.devicetest
     local epoch t0 listing app_uid tester_uid result scan_rc=0 instrument_rc=0
+    case $class in
+        SetupAndReadScenario|WriteAndSendScenario) ;;
+        *) _gate_harness scenario-class; return ;;
+    esac
     # A freshly booted emulator can draw the activity behind its lock screen.
     dadb shell 'input keyevent KEYCODE_WAKEUP && wm dismiss-keyguard' >/dev/null ||
         { _gate_harness prepare-screen; return; }
@@ -844,8 +849,8 @@ setup_read_phase() {
         return
     fi
 
-    dadb --timeout 600 shell 'am instrument -w -r -e class pl.rycerz.wpisnik.devicetest.SetupAndReadScenario#%s -e nonce %s -e address %s -e hostFp %s -e posts %s pl.rycerz.wpisnik.devicetest.test/androidx.test.runner.AndroidJUnitRunner' \
-        "$phase" "$nonce" "ssh://$GIT_USER@127.0.0.1:$SSH_PORT$SRV/site.git" "$HOST_FP" "$POSTS" \
+    dadb --timeout 600 shell 'am instrument -w -r -e class pl.rycerz.wpisnik.devicetest.%s#%s -e nonce %s -e address %s -e hostFp %s -e posts %s pl.rycerz.wpisnik.devicetest.test/androidx.test.runner.AndroidJUnitRunner' \
+        "$class" "$phase" "$nonce" "ssh://$GIT_USER@127.0.0.1:$SSH_PORT$SRV/site.git" "$HOST_FP" "$POSTS" \
         >"$path.instrument.txt" 2>&1 || instrument_rc=$?
     dadb shell 'am force-stop %s' "$app" >/dev/null || { _gate_harness adb force-stop; return; }
     if ! dadb logcat -d -v threadtime -T "$t0" "--uid=$app_uid,$tester_uid" >"$path.txt" ||
@@ -904,17 +909,20 @@ _setup_read_key() {
     return "$rc"
 }
 
-_setup_read_read() {
-    local result list rc=0 port="(^|[[:space:]])tcp:($SSH_PORT|$HTTP_PORT)($|[[:space:]])"
-    result=$(setup_read_phase read) || rc=$?
-    if (( rc < 2 )); then
-        if ! dadb reverse --remove "tcp:$SSH_PORT" >/dev/null ||
-            ! dadb reverse --remove "tcp:$HTTP_PORT" >/dev/null ||
-            ! list=$(dadb reverse --list) || [[ $list =~ $port ]]; then
-            _gate_harness reverse
-            return
-        fi
+# Remove both reverse port mappings and verify that neither is left.
+_scenario_unreverse() {
+    local list port="(^|[[:space:]])tcp:($SSH_PORT|$HTTP_PORT)($|[[:space:]])"
+    if ! dadb reverse --remove "tcp:$SSH_PORT" >/dev/null ||
+        ! dadb reverse --remove "tcp:$HTTP_PORT" >/dev/null ||
+        ! list=$(dadb reverse --list) || [[ $list =~ $port ]]; then
+        _gate_harness reverse
     fi
+}
+
+_setup_read_read() {
+    local result rc=0
+    result=$(setup_read_phase read) || rc=$?
+    if (( rc < 2 )); then _scenario_unreverse || return; fi
     printf '%s\n' "$result" || return 2
     return "$rc"
 }
@@ -929,28 +937,25 @@ _setup_read_offline() {
     return "$rc"
 }
 
-setup_read_steps() {
-    local step result rc worst=0
-    local -a step_command
+# _scenario_steps <step runner> <after hook>|- <step>...: run the steps in order
+# and record one outcome for each. The hook runs in this shell after each step
+# and may replace its result and rc. A harness error ends the scenario.
+_scenario_steps() {
+    local runner=$1 after=$2 step result rc worst=0
     local SSH_PORT HTTP_PORT SRV HOST_FP POSTS GIT_USER
+    shift 2
     # shellcheck source=/dev/null
     source "$S/env" || { _gate_harness servers; return; }
-    for step in install compile key read offline; do
-        case $step in
-            install) step_command=(_setup_read_install) ;;
-            compile) step_command=(compile_speed scenario 1 pl.rycerz.wpisnik) ;;
-            key) step_command=(_setup_read_key) ;;
-            read) step_command=(_setup_read_read) ;;
-            offline) step_command=(_setup_read_offline) ;;
-        esac
+    for step; do
         rc=0
-        result=$("${step_command[@]}") || rc=$?
+        result=$("$runner" "$step") || rc=$?
         # Install and compile report success through their status alone.
         if [[ $rc == 0 && -z $result && ( $step == install || $step == compile ) ]]; then
             result=PASS
         elif ! _setup_read_verdict "$rc" "$result"; then
             result='HARNESS_ERROR step-result' rc=2
         fi
+        if [[ $after != - ]]; then "$after" "$step"; fi
         printf '%s-scenario-%s %s\n' "$IMAGE" "$step" "$result" >>"$OUT/summary.txt" ||
             { _gate_harness evidence; return; }
         if (( rc > worst )); then worst=$rc; fi
@@ -958,3 +963,324 @@ setup_read_steps() {
     done
     return "$worst"
 }
+
+_setup_read_step() {
+    case $1 in
+        install) _setup_read_install ;;
+        compile) compile_speed scenario 1 pl.rycerz.wpisnik ;;
+        key) _setup_read_key ;;
+        read) _setup_read_read ;;
+        offline) _setup_read_offline ;;
+        *) _gate_harness step ;;
+    esac
+}
+
+setup_read_steps() { _scenario_steps _setup_read_step - install compile key read offline; }
+
+# The write and send scenario reads the fixture's site.git itself. Every Git
+# command runs bounded, with a cleared environment and its own empty HOME.
+# A failed command is a harness error, never a failed check.
+_gate_server_git() (
+    local git_home
+    mkdir -p -- "$HOME/tmp" && git_home=$(mktemp -d -- "$HOME/tmp/wpisnik-server-git.XXXXXX") || return 2
+    trap 'rmdir -- "$git_home"' EXIT
+    bounded 30 env -i PATH="$PATH" HOME="$git_home" LC_ALL=C GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+        GIT_TERMINAL_PROMPT=0 GIT_NO_REPLACE_OBJECTS=1 git --git-dir="$SRV/site.git" "$@"
+)
+
+_gate_server_oid() { [[ $1 =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; }
+
+_gate_server_tip() {
+    local tip
+    tip=$(_gate_server_git rev-parse --verify --end-of-options 'refs/heads/main^{commit}') &&
+        _gate_server_oid "$tip" || return 2
+    printf '%s\n' "$tip"
+}
+
+# _gate_server_absent <commit> <path>...: 0 when a successful tree read lists
+# none of the paths, 1 when it lists any, 2 when the read fails.
+_gate_server_absent() {
+    local listing
+    listing=$(_gate_server_git ls-tree "$1" "${@:2}") || return 2
+    [[ -z $listing ]]
+}
+
+# _gate_server_pinned <commit> <path>: 0 when main is exactly the commit and
+# the path is absent from it, 1 when it is not, 2 when a read fails.
+_gate_server_pinned() {
+    local tip rc=0
+    tip=$(_gate_server_tip) || return 2
+    _gate_server_absent "$tip" "$2" || rc=$?
+    if (( rc == 2 )); then return 2; fi
+    (( rc == 0 )) && [[ $tip == "$1" ]]
+}
+
+# read -d '' keeps every byte but NUL and succeeds only when it meets a NUL:
+# _gate_server_bytes <file> <name> fails on a NUL, else sets <name> to all of it.
+# shellcheck disable=SC2034 # A name reference: the read sets the caller's variable.
+_gate_server_bytes() {
+    local -n bytes=$2
+    if IFS= read -r -d '' bytes <"$1"; then return 1; fi
+    return 0
+}
+
+# The commit object's message must start with exactly this subject paragraph.
+_gate_server_subject() {
+    local LC_ALL=C object paragraph
+    _gate_server_bytes "$1" object || return 1
+    [[ $object == *$'\n\n'* ]] || return 1
+    paragraph=${object#*$'\n\n'}
+    paragraph=${paragraph%%$'\n\n'*}
+    [[ ${paragraph%$'\n'} == "$2" ]]
+}
+
+# The exact header lines the app writes into each post for this fixture's
+# folder, learned from the fixture's posts (mkrepo.sh): title and description
+# in double quotes (from PostRules.autoTitle and autoDescription of the body),
+# publishDate as a plain iso-z date, tags as an empty inline list; no language
+# and no draft key. <date> stands for the date value.
+_write_send_header() {
+    case $1 in
+        src/content/post/ferry-at-dawn.md)
+            printf '%s\n' '---' 'title: "Ferry at dawn"' 'description: "Ferry at dawn. The harbour was quiet."' \
+                'publishDate: <date>' 'tags: []' '---' '' ;;
+        src/content/post/rain-on-the-pier.md)
+            printf '%s\n' '---' 'title: "Rain on the pier"' 'description: "Rain on the pier. Nobody fished."' \
+                'publishDate: <date>' 'tags: []' '---' '' ;;
+        *) return 1 ;;
+    esac
+}
+
+# _gate_server_body <file> <path> <body>: the file is exactly the header lines
+# of that path (LF only, the date in iso-z form) followed by the body bytes.
+_gate_server_body() {
+    local LC_ALL=C content line expected
+    local date='^publishDate: [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
+    local -a header
+    mapfile -t header < <(_write_send_header "$2") && (( ${#header[@]} == 7 )) || return 1
+    _gate_server_bytes "$1" content || return 1
+    for expected in "${header[@]}"; do
+        [[ $content == *$'\n'* ]] || return 1
+        line=${content%%$'\n'*}
+        content=${content#*$'\n'}
+        if [[ $expected == 'publishDate: <date>' ]]; then
+            [[ $line =~ $date ]] || return 1
+        else
+            [[ $line == "$expected" ]] || return 1
+        fi
+    done
+    [[ $content == "$3" ]]
+}
+
+# _gate_server_post <start> <base> <count> <path> <subject> <body>: main is
+# one new commit on <base>, <count> commits after <start>, that adds exactly
+# <path> as a regular file with this body. Prints nothing when it holds and
+# keeps the verified commit in the scenario's directory.
+_gate_server_post() {
+    local start=$1 base=$2 count=$3 path=$4 subject=$5 body=$6 tip answer oid
+    local blob=$scenario_dir/blob commit=$scenario_dir/commit
+    tip=$(_gate_server_tip) || { _gate_harness server-read; return; }
+    answer=$(_gate_server_git rev-list --count "$start..$tip") || { _gate_harness server-read; return; }
+    [[ $answer == "$count" ]] || { _gate_check_failed server-post; return; }
+    answer=$(_gate_server_git rev-list --parents -n 1 "$tip") || { _gate_harness server-read; return; }
+    [[ $answer == "$tip $base" ]] || { _gate_check_failed server-post; return; }
+    _gate_server_git cat-file commit "$tip" >"$commit" || { _gate_harness server-read; return; }
+    _gate_server_subject "$commit" "$subject" || { _gate_check_failed server-post; return; }
+    answer=$(_gate_server_git diff-tree -r --no-renames --name-only "$base" "$tip") || { _gate_harness server-read; return; }
+    [[ $answer == "$path" ]] || { _gate_check_failed server-post; return; }
+    answer=$(_gate_server_git ls-tree "$tip" "$path") || { _gate_harness server-read; return; }
+    oid=${answer#100644 blob }
+    oid=${oid%%$'\t'*}
+    if ! _gate_server_oid "$oid" || [[ $answer != "100644 blob $oid"$'\t'"$path" ]]; then
+        _gate_check_failed server-post
+        return
+    fi
+    _gate_server_git cat-file blob "$oid" >"$blob" || { _gate_harness server-read; return; }
+    _gate_server_body "$blob" "$path" "$body" || { _gate_check_failed server-post; return; }
+    printf '%s\n' "$tip" >"$scenario_dir/verified" || { _gate_harness evidence; return; }
+}
+
+# Fixed limit for the emulator's default network to go or come back. The
+# selftest redefines this private helper inside a subshell on a fake device.
+_write_send_network_limit() { printf '20\n'; }
+
+# _write_send_network none|online: poll dumpsys until the active default
+# network is gone or present again, within the limit.
+_write_send_network() {
+    local want=$1 deadline remaining answer state
+    deadline=$((SECONDS + $(_write_send_network_limit)))
+    while (( (remaining = deadline - SECONDS) > 0 )); do
+        answer=$(dadb --timeout "$remaining" shell 'dumpsys connectivity') || return 1
+        state=$(LC_ALL=C awk '
+            { sub(/^[[:space:]]+/, ""); sub(/[[:space:]]+$/, "") }
+            index($0, "Active default network: ") == 1 { count++; value = substr($0, 25) }
+            END { if (count == 1) print value }
+        ' <<<"$answer") || return 1
+        if [[ $want == none && $state == none ]] || [[ $want == online && $state =~ ^[0-9]+$ ]]; then
+            return 0
+        fi
+        sleep 1
+    done
+    return 1
+}
+
+# A saved commit id from the scenario's directory.
+_write_send_saved() {
+    local id
+    id=$(<"$scenario_dir/$1") && _gate_server_oid "$id" || return 1
+    printf '%s\n' "$id"
+}
+
+_write_send_send() {
+    local result start answer rc=0 ferry=src/content/post/ferry-at-dawn.md
+    start=$(_gate_server_tip) || { _gate_harness server-read; return; }
+    _gate_server_absent "$start" "$ferry" src/content/post/rain-on-the-pier.md || rc=$?
+    case $rc in
+        0) ;;
+        1) _gate_harness server-start; return ;;
+        *) _gate_harness server-read; return ;;
+    esac
+    printf '%s\n' "$start" >"$scenario_dir/start" || { _gate_harness evidence; return; }
+    result=$(setup_read_phase send WriteAndSendScenario) || rc=$?
+    if (( rc == 0 )); then
+        answer=$(_gate_server_post "$start" "$start" 1 "$ferry" 'post: Ferry at dawn' \
+            'Ferry at dawn. The harbour was quiet.') || rc=$?
+        if (( rc != 0 )); then result=$answer; fi
+    fi
+    printf '%s\n' "$result" || return 2
+    return "$rc"
+}
+
+# The runner holds the send's verdict and the commit it verified
+# (scenario_send, scenario_pin, set by _write_send_after); nothing is read back
+# from a file. Only after a failed send does queued pin the tip it finds, and
+# the runner reads that pin once, right after this step. A pinned post
+# replaced before the phase is the step's first failure, but the phase still
+# runs so delivered meets the state it expects.
+_write_send_queued() {
+    local result pin verified=yes replaced=no rc=0 pinned=0 rain=src/content/post/rain-on-the-pier.md
+    case ${scenario_send-} in
+        passed)
+            pin=${scenario_pin-}
+            _gate_server_oid "$pin" || { _gate_harness server-read; return; } ;;
+        failed)
+            verified=no
+            pin=$(_gate_server_tip) || { _gate_harness server-read; return; } ;;
+        *) _gate_harness server-read; return ;;
+    esac
+    if [[ $verified == no ]]; then
+        printf '%s\n' "$pin" >"$scenario_dir/pin" || { _gate_harness evidence; return; }
+    else
+        # Another child of the start in place of the verified post.
+        _gate_server_pinned "$pin" "$rain" || pinned=$?
+        if (( pinned == 2 )); then _gate_harness server-read; return; fi
+        if (( pinned != 0 )); then replaced=yes pinned=0; fi
+    fi
+    # Armed before the enable: the scenario's exit switches airplane mode off again.
+    : >"$scenario_dir/airplane" || { _gate_harness evidence; return; }
+    if ! dadb shell 'cmd connectivity airplane-mode enable' >/dev/null || ! _write_send_network none; then
+        _gate_harness offline
+        return
+    fi
+    result=$(setup_read_phase queued WriteAndSendScenario) || rc=$?
+    if (( rc == 0 )); then
+        _gate_server_pinned "$pin" "$rain" || pinned=$?
+        if (( pinned == 2 )); then _gate_harness server-read; return; fi
+        if (( pinned != 0 )); then result='CHECK_FAILED sent-offline' rc=1; fi
+    fi
+    if (( rc < 2 )) && [[ $replaced == yes ]]; then result='CHECK_FAILED server-post' rc=1; fi
+    printf '%s\n' "$result" || return 2
+    return "$rc"
+}
+
+_write_send_delivered() {
+    local result start=${scenario_start-} pin=${scenario_pin-} answer rc=0
+    if ! _gate_server_oid "$start" || ! _gate_server_oid "$pin"; then
+        _gate_harness server-read
+        return
+    fi
+    if ! dadb shell 'cmd connectivity airplane-mode disable' >/dev/null || ! _write_send_network online; then
+        _gate_harness online
+        return
+    fi
+    rm -f -- "$scenario_dir/airplane" || { _gate_harness evidence; return; }
+    result=$(setup_read_phase delivered WriteAndSendScenario) || rc=$?
+    if (( rc == 0 )); then
+        answer=$(_gate_server_post "$start" "$pin" 2 src/content/post/rain-on-the-pier.md 'post: Rain on the pier' \
+            'Rain on the pier. Nobody fished.') || rc=$?
+        if (( rc != 0 )); then result=$answer; fi
+    fi
+    if (( rc < 2 )); then
+        _scenario_unreverse || return
+        compile_speed scenario 2 pl.rycerz.wpisnik || return
+    fi
+    printf '%s\n' "$result" || return 2
+    return "$rc"
+}
+
+_write_send_step() {
+    case $1 in
+        install) _setup_read_install ;;
+        compile) compile_speed scenario 1 pl.rycerz.wpisnik ;;
+        key) _setup_read_key ;;
+        # The reverse mappings stay: the app sends through them later.
+        read) setup_read_phase read ;;
+        send) _write_send_send ;;
+        queued) _write_send_queued ;;
+        delivered) _write_send_delivered ;;
+        *) _gate_harness step ;;
+    esac
+}
+
+# Runs in the scenario's runner after each step: it reads what the step saved
+# once and keeps it in the runner's variables, which later steps inherit.
+# The send's verdict is the runner's own; a saved commit that cannot be read
+# turns the step into a harness error.
+_write_send_after() {
+    case $1:$rc in
+        send:0)
+            if ! scenario_start=$(_write_send_saved start) || ! scenario_pin=$(_write_send_saved verified); then
+                result='HARNESS_ERROR server-read' rc=2
+                return
+            fi
+            scenario_send=passed ;;
+        send:1)
+            scenario_start=$(_write_send_saved start) || { result='HARNESS_ERROR server-read' rc=2; return; }
+            scenario_send=failed ;;
+        queued:[01])
+            if [[ $scenario_send == failed ]] && ! scenario_pin=$(_write_send_saved pin); then
+                result='HARNESS_ERROR server-read' rc=2
+            fi ;;
+    esac
+}
+
+# On every way out: airplane mode off again if it may still be on, then the
+# scenario's directory removed. Neither changes the scenario's verdict; what
+# could not be done is said on stderr.
+_write_send_leave() {
+    [[ -n ${scenario_dir-} ]] || return 0
+    if [[ -e $scenario_dir/airplane ]] && ! dadb shell 'cmd connectivity airplane-mode disable' >/dev/null 2>&1; then
+        printf '%s\n' 'write-send cleanup: airplane mode could not be switched off' >&2
+    fi
+    if ! bounded 30 find "$scenario_dir" -depth -delete 2>/dev/null || [[ -e $scenario_dir ]]; then
+        printf 'write-send cleanup: %s could not be removed\n' "$scenario_dir" >&2
+    fi
+}
+
+# The scenario's scratch files (the start, the verified commit, the pin, Git
+# objects read back) live in its own directory, not with the evidence.
+# A subshell: its traps and scenario_dir stay inside, and the exit trap sees both.
+write_send_steps() (
+    rc=0 scenario_dir='' scenario_start='' scenario_send='' scenario_pin=''
+    # Guarded before the directory exists: the cleanup skips what is not there yet.
+    trap _write_send_leave EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    if ! mkdir -p -- "$HOME/tmp" || ! scenario_dir=$(mktemp -d -- "$HOME/tmp/wpisnik-write-send.XXXXXX"); then
+        _gate_harness scratch
+        exit 2
+    fi
+    _scenario_steps _write_send_step _write_send_after install compile key read send queued delivered || rc=$?
+    exit "$rc"
+)
