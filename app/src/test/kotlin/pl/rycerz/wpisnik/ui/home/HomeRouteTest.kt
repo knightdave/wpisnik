@@ -68,6 +68,21 @@ import pl.rycerz.wpisnik.ui.NavState
 import pl.rycerz.wpisnik.ui.Route
 import pl.rycerz.wpisnik.ui.target
 import pl.rycerz.wpisnik.workedExample
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasNoClickAction
+import androidx.compose.ui.test.isDialog
+import androidx.compose.runtime.snapshots.Snapshot
+import kotlin.concurrent.thread
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import pl.rycerz.wpisnik.outbox.Attempt
+import pl.rycerz.wpisnik.outbox.OutboxState
+import pl.rycerz.wpisnik.outbox.Run
+import pl.rycerz.wpisnik.ui.assertNamedDialog
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [37], application = TestWpisnikApp::class)
@@ -443,4 +458,365 @@ class HomeRouteTest {
             rule.waitUntil(10_000) { action(model) == RowAction.Settings }
         }
     }
+
+    // What the card's taps, menu entries and actions do (Task 11b3). The items are made through the container's outbox,
+    // the store the screen's calls reach, and every answer is waited for through the app's real io.
+
+    private val c get() = app.container
+    private val queuedAt = OffsetDateTime.parse("2026-12-02T14:05:12+01:00")
+    private fun items() = c.outboxActions.items.value
+    private fun state(id: String) = items().singleOrNull { it.id == id }?.state
+    private fun post(text: String) = PostDraft("$text\n", "src/content/post", language = "en")
+
+    /** Queued, its Undo period over. Make stopped items first: stopping one claims every claimable item. */
+    private fun queued(text: String): String {
+        val draft = post(text)
+        val id = c.outbox.saveDraft(null, draft)!!
+        val queued = c.outbox.queue(id, draft, PostFile.prepare(workedExample, draft, queuedAt), queuedAt,
+            Destination(address, "main"), emptyList())
+        assertTrue(queued is QueueResult.Queued)
+        ShadowSystemClock.advanceBy(Outbox.UNDO_WINDOW)
+        return id
+    }
+
+    /** Queued, then stopped by a run with [reason]. */
+    private fun stopped(text: String, reason: Attention): String {
+        val id = queued(text)
+        val run = c.outbox.beginRun()!!
+        assertEquals(listOf(id), c.outbox.claim(run, 20, Long.MAX_VALUE).map { it.id })
+        assertTrue(c.outbox.attention(run, id, reason, clearMark = false))
+        c.outbox.endRun(run)
+        return id
+    }
+
+    private fun launchHome(): ActivityScenario<MainActivity> {
+        assertTrue(c.siteStore.save(Site(address, null, workedExample)))
+        return ActivityScenario.launch(MainActivity::class.java)
+    }
+
+    /** Home's model, read while Home is the top entry. */
+    private fun ActivityScenario<MainActivity>.homeModel(): HomeViewModel {
+        lateinit var model: HomeViewModel
+        onActivity { model = ViewModelProvider(ViewModelProvider(it)[NavHolder::class.java].nav!!.topOwner)[HomeViewModel::class.java] }
+        return model
+    }
+
+    private fun row(text: String) = hasText(text) and hasClickAction()
+    private fun inRow(text: String, control: SemanticsMatcher) = control and hasClickAction() and hasAnyAncestor(hasText(text))
+
+    private fun awaitComposer() {
+        waitFor(hasTestTag("route-Composer"))
+        waitFor(hasTestTag("composer-text") and hasSetTextAction())
+    }
+
+    private fun composerText() = rule.onNodeWithTag("composer-text").fetchSemanticsNode().config[SemanticsProperties.EditableText].text
+
+    /**
+     * Every call the card started has answered, and the main thread has run what followed: an answer reaches the model
+     * on the main thread, which runs what was posted to it only while the rule idles it.
+     */
+    private fun settle(model: HomeViewModel) = rule.waitUntil(10_000) { settled(model).working.isEmpty() }
+
+    /**
+     * The most composer entries the stack held at once while [body] ran, seen at every applied state change: a composer
+     * that opened and closed again by itself (it could not load its item) still counts.
+     */
+    private fun ActivityScenario<MainActivity>.composersDuring(body: () -> Unit): Int {
+        val nav = nav()
+        val most = AtomicInteger()
+        val watch = Snapshot.registerApplyObserver { _, _ ->
+            val open = nav.routes.count { it is Route.Composer }
+            most.accumulateAndGet(open) { a, b -> maxOf(a, b) }
+        }
+        try {
+            body()
+        } finally {
+            watch.dispose()
+        }
+        return most.get()
+    }
+
+    /** Holds the outbox's lock on another thread: the store's calls wait for it, as they would behind a slow disk. */
+    private inner class Held {
+        private val taken = CountDownLatch(1)
+        private val go = CountDownLatch(1)
+        @Volatile private var change: () -> Unit = {}
+        private val holder = thread {
+            synchronized(c.outbox) {
+                taken.countDown()
+                go.await(30, TimeUnit.SECONDS)
+                change()
+            }
+        }
+
+        init {
+            assertTrue(taken.await(10, TimeUnit.SECONDS))
+        }
+
+        /** Runs [under] while still holding the lock, then lets the waiting calls in. */
+        fun release(under: () -> Unit = {}) {
+            change = under
+            go.countDown()
+            holder.join(10_000)
+        }
+    }
+
+    @Test @Config(qualifiers = PHONE) fun editOpensTheSameId() {
+        val id = stopped("Fog on the pass this morning.", Attention.OtherDestination)
+        launchHome().use { scenario ->
+            waitFor(row("Fog on the pass this morning."))
+            // The action Edit of a post that was queued for another site.
+            rule.target("Edit").performScrollTo().performClick()
+            awaitComposer()
+            assertEquals(listOf(Route.Home, Route.Composer(id)), scenario.nav().routes)
+            assertEquals(listOf(id), items().map { it.id })
+            assertEquals(OutboxState.Unfinished, state(id))
+            assertEquals("Fog on the pass this morning.\n", composerText())
+        }
+    }
+
+    @Test @Config(qualifiers = PHONE) fun tapOnAnUnfinishedRowOpensIt() {
+        val id = c.outbox.saveDraft(null, post("Notes from the ferry."))!!
+        launchHome().use { scenario ->
+            waitFor(row("Notes from the ferry."))
+            rule.onNode(row("Notes from the ferry.")).performScrollTo().performClick()
+            awaitComposer()
+            assertEquals(listOf(Route.Home, Route.Composer(id)), scenario.nav().routes)
+            assertEquals(listOf(id), items().map { it.id })
+            assertEquals("Notes from the ferry.\n", composerText())
+        }
+    }
+
+    @Test @Config(qualifiers = PHONE) fun editRefusedOpensNothing() {
+        val claimed = queued("Fog on the pass this morning.")
+        val attempted = queued("Rain over the old bridge.")
+        launchHome().use { scenario ->
+            waitFor(row("Fog on the pass this morning."))
+            waitFor(row("Rain over the old bridge."))
+            val home = scenario.homeModel()
+            // A run claims the item while Edit waits for the store, which answers Claimed.
+            var run: Run? = null
+            val claimedOpened = scenario.composersDuring {
+            Held().apply {
+                rule.onNode(inRow("Fog on the pass this morning.", hasContentDescription("More options"))).performScrollTo().performClick()
+                rule.target("Edit").performClick()
+                release { run = c.outbox.beginRun()!!.also { assertEquals(listOf(claimed), c.outbox.claim(it, 1, Long.MAX_VALUE).map { it.id }) } }
+            }
+            settle(home)
+            }
+            assertEquals("no composer opened for a claimed item", 0, claimedOpened)
+            assertEquals(listOf(Route.Home), scenario.nav().routes)
+            assertEquals(OutboxState.Sending, state(claimed))
+            // The row shows the item in flight: no tap and no menu.
+            rule.onNode(hasText("Fog on the pass this morning.")).assert(hasNoClickAction())
+            rule.onAllNodes(inRow("Fog on the pass this morning.", hasContentDescription("More options"))).assertCountEquals(0)
+            c.outbox.endRun(run!!)
+            // An attempt mark is stored while Edit waits: the store answers Attempted.
+            val attemptedOpened = scenario.composersDuring {
+            Held().apply {
+                rule.onNode(row("Rain over the old bridge.")).performScrollTo().performClick()
+                release {
+                    val marking = c.outbox.beginRun()!!
+                    val claim = c.outbox.claim(marking, 20, Long.MAX_VALUE).single { it.id == attempted }
+                    assertNotNull(c.outbox.markAttempt(marking, attempted, Attempt("7".repeat(40), claim.path, claim.blob)))
+                    c.outbox.endRun(marking)
+                }
+            }
+            settle(home)
+            }
+            assertEquals("no composer opened for an attempted item", 0, attemptedOpened)
+            assertEquals(listOf(Route.Home), scenario.nav().routes)
+            assertTrue(items().all { it.queued != null })
+            waitFor(hasText("This post may already be on the site it was queued for. Look there first, then discard it here."))
+            rule.onNode(hasText("Rain over the old bridge.")).assert(hasNoClickAction())
+        }
+    }
+
+    /**
+     * One composer per request, and only while Home is on top: a second tap on a working row, a tap after a rotation
+     * while the first call runs, and a late answer for another row never open a second composer.
+     */
+    @Test @Config(qualifiers = PHONE) fun aSecondTapOpensOneComposer() {
+        val first = queued("Fog on the pass this morning.")
+        val second = queued("Rain over the old bridge.")
+        launchHome().use { scenario ->
+            waitFor(row("Fog on the pass this morning."))
+            waitFor(row("Rain over the old bridge."))
+            val home = scenario.homeModel()
+            val held = Held()
+            rule.onNode(row("Fog on the pass this morning.")).performScrollTo().performClick()
+            rule.onNode(row("Fog on the pass this morning.")).performScrollTo().performClick()
+            assertEquals(setOf(first), home.state.value.working)
+            scenario.recreate()
+            waitFor(row("Fog on the pass this morning."))
+            rule.onNode(row("Fog on the pass this morning.")).performScrollTo().performClick()
+            // A tap on another row: its answer comes after the first one has opened the composer.
+            rule.onNode(row("Rain over the old bridge.")).performScrollTo().performClick()
+            assertEquals(setOf(first, second), home.state.value.working)
+            val most = scenario.composersDuring {
+                held.release()
+                awaitComposer()
+                settle(home)
+            }
+            assertEquals("the stack never held two composers", 1, most)
+            val routes = scenario.nav().routes
+            assertEquals(2, routes.size)
+            assertEquals(Route.Home, routes.first())
+            val opened = checkNotNull((routes.last() as Route.Composer).id)
+            assertTrue(opened == first || opened == second)
+            assertEquals(OutboxState.Unfinished, state(opened))
+            assertEquals(2, items().size)
+        }
+    }
+
+    @Test @Config(qualifiers = PHONE) fun retryRetriesEveryEqualReason() {
+        val same = listOf("Fog on the pass.", "Rain over the old bridge.", "Wind on the pier.").map {
+            stopped(it, Attention.PushRefused("hook declined"))
+        }
+        val other = stopped("Snow at the harbour.", Attention.PushRefused("branch is protected"))
+        launchHome().use { scenario ->
+            waitFor(row("Snow at the harbour."))
+            waitFor(row("Fog on the pass."))
+            val home = scenario.homeModel()
+            // One Retry per cause, on the newest row of each.
+            rule.onAllNodes(hasText("Retry") and hasClickAction()).assertCountEquals(2)
+            rule.onNode(inRow("Wind on the pier.", hasText("Retry"))).performScrollTo().performClick()
+            settle(home)
+            for (id in same) assertTrue("$id", state(id) is OutboxState.Waiting)
+            assertEquals(OutboxState.NeedsAttention(Attention.PushRefused("branch is protected")), state(other))
+            // Three retries: for each a confirmed run and one more after the write.
+            assertEquals(6, app.scheduler.calls.count { it == "afterSend PT0S" })
+            assertEquals(listOf(Route.Home), scenario.nav().routes)
+        }
+    }
+
+    @Test @Config(qualifiers = PHONE) fun sendAgainSendsThatItem() {
+        val unsure = stopped("Fog on the pass.", Attention.Uncertain("src/content/post/fog.md"))
+        val other = stopped("Rain over the old bridge.", Attention.Uncertain("src/content/post/rain.md"))
+        launchHome().use { scenario ->
+            waitFor(hasText("Fog on the pass."))
+            waitFor(hasText("Rain over the old bridge."))
+            val home = scenario.homeModel()
+            rule.onNode(inRow("Fog on the pass.", hasText("Send again"))).performScrollTo().performClick()
+            settle(home)
+            assertTrue(state(unsure) is OutboxState.Waiting)
+            assertEquals(OutboxState.NeedsAttention(Attention.Uncertain("src/content/post/rain.md")), state(other))
+            assertEquals(listOf(Route.Home), scenario.nav().routes)
+        }
+    }
+
+    @Test @Config(qualifiers = PHONE) fun discardAsksAndRechecks() {
+        val kept = queued("Rain over the old bridge.")
+        val gone = c.outbox.saveDraft(null, post("Notes from the ferry."))!!
+        launchHome().use { scenario ->
+            waitFor(row("Rain over the old bridge."))
+            waitFor(row("Notes from the ferry."))
+            val home = scenario.homeModel()
+            val confirm = hasText("Discard") and hasClickAction() and hasAnyAncestor(isDialog())
+            // Confirmed: the item is gone.
+            rule.onNode(inRow("Notes from the ferry.", hasContentDescription("More options"))).performScrollTo().performClick()
+            rule.target("Discard").performClick()
+            rule.onNode(confirm).performClick()
+            settle(home)
+            assertNull(state(gone))
+            rule.waitUntil(10_000) { rule.onAllNodes(hasText("Notes from the ferry.")).fetchSemanticsNodes().isEmpty() }
+            // A run claims the item between the confirmation and the call: the store refuses, and nothing changes.
+            rule.onNode(inRow("Rain over the old bridge.", hasContentDescription("More options"))).performScrollTo().performClick()
+            rule.target("Discard").performClick()
+            var run: Run? = null
+            Held().apply {
+                rule.onNode(confirm).performClick()
+                release { run = c.outbox.beginRun()!!.also { assertEquals(listOf(kept), c.outbox.claim(it, 20, Long.MAX_VALUE).map { it.id }) } }
+            }
+            settle(home)
+            assertEquals(OutboxState.Sending, state(kept))
+            c.outbox.endRun(run!!)
+            rule.waitUntil(10_000) { state(kept) is OutboxState.Waiting }
+            waitFor(row("Rain over the old bridge."))
+            assertEquals(listOf(Route.Home), scenario.nav().routes)
+        }
+    }
+
+    @Test @Config(qualifiers = PHONE) fun uncertainDiscardSaysPhoneCopy() {
+        val unsure = stopped("Fog on the pass.", Attention.Uncertain("src/content/post/fog.md"))
+        launchHome().use { scenario ->
+            waitFor(hasText("Fog on the pass."))
+            val home = scenario.homeModel()
+            rule.target("More options").performScrollTo().performClick()
+            rule.onAllNodes(hasText("Edit") and hasClickAction()).assertCountEquals(0)
+            rule.target("Discard").performClick()
+            rule.onNode(hasText("This removes the copy on this phone. If the post reached your site, it stays there.")
+                and hasAnyAncestor(isDialog())).assertExists()
+            rule.onNode(hasText("Discard") and hasClickAction() and hasAnyAncestor(isDialog())).performClick()
+            settle(home)
+            assertNull(state(unsure))
+            assertEquals(listOf(Route.Home), scenario.nav().routes)
+        }
+    }
+
+    @Test @Config(qualifiers = PHONE) fun fixOpensRepair() {
+        stopped("Fog on the pass.", Attention.KeyNotOnServer)
+        launchHome().use { scenario ->
+            waitFor(row("Fog on the pass."))
+            rule.target("Fix").performScrollTo().performClick()
+            waitFor(hasTestTag("route-Repair"))
+            assertEquals(listOf(Route.Home, Route.Repair), scenario.nav().routes)
+        }
+    }
+
+    @Test @Config(qualifiers = PHONE) fun settingsActionOpensSettings() {
+        c.hostKeys.trustForTest(offer)
+        assertFalse(c.hostKeys.accept(offer.copy(fingerprint = "SHA256:" + "B".repeat(43))))
+        stopped("Fog on the pass.", Attention.KeyChanged(offer.host, offer.port))
+        launchHome().use { scenario ->
+            waitFor(row("Fog on the pass."))
+            val action = hasText("Settings") and hasClickAction() and !hasContentDescription("Settings")
+            waitFor(action)
+            rule.onNode(action).performScrollTo().performClick()
+            waitFor(hasTestTag("route-Settings"))
+            assertEquals(listOf(Route.Home, Route.Settings), scenario.nav().routes)
+        }
+    }
+
+    /** The author on Home: the shared dialog; a failed save keeps it and its values; a saved author retries what it cures. */
+    @Test @Config(qualifiers = PHONE) fun authorOnHomeSavesAndRetriesCured() {
+        assumeFalse(System.getProperty("user.name") == "root")
+        val noAuthor = listOf("Fog on the pass.", "Rain over the old bridge.").map { stopped(it, Attention.NoAuthor) }
+        val failedToo = stopped("Wind on the pier.", Attention.Failed)
+        val unsure = stopped("Snow at the harbour.", Attention.Uncertain("src/content/post/snow.md"))
+        launchHome().use { scenario ->
+            waitFor(row("Fog on the pass."))
+            val home = scenario.homeModel()
+            // Author's action says Fix; only the newest row of the cause carries it.
+            rule.target("Fix").performScrollTo().performClick()
+            rule.assertNamedDialog("Author")
+            rule.onNode(hasText("Every post is saved under a name. Set yours once.") and hasAnyAncestor(isDialog())).assertExists()
+            rule.onNodeWithTag("author-name").performTextInput("Ola")
+            rule.onNodeWithTag("author-email").performTextInput("ola@example.invalid")
+            val save = hasText("Save") and hasClickAction() and hasAnyAncestor(isDialog())
+            assertTrue(c.siteDir.setWritable(false))
+            try {
+                rule.onNode(save).performClick()
+                waitFor(hasText("Could not save the author. Try again."))
+                settle(home)
+                rule.assertNamedDialog("Author")
+                assertEquals("Ola", rule.onNodeWithTag("author-name").fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+                assertEquals("ola@example.invalid", rule.onNodeWithTag("author-email").fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+                assertNull(c.siteStore.load()!!.author)
+                for (id in noAuthor) assertEquals(OutboxState.NeedsAttention(Attention.NoAuthor), state(id))
+            } finally {
+                c.siteDir.setWritable(true)
+            }
+            rule.onNode(save).performClick()
+            rule.waitUntil(10_000) { rule.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() }
+            settle(home)
+            assertEquals(Identity("Ola", "ola@example.invalid"), c.siteStore.load()!!.author)
+            for (id in noAuthor + failedToo) assertTrue("$id", state(id) is OutboxState.Waiting)
+            assertEquals(OutboxState.NeedsAttention(Attention.Uncertain("src/content/post/snow.md")), state(unsure))
+            assertEquals(listOf(Route.Home), scenario.nav().routes)
+        }
+    }
 }
+
+/** A phone's window, for the card's route tests: its rows stand clear of the new-post button. */
+private const val PHONE = "w360dp-h760dp-xhdpi"

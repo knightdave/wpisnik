@@ -66,6 +66,7 @@
     <string name="home_att_resend_help">Otwórz wpis i wyślij go ponownie.</string>
     <string name="home_att_no_name_help">Zmień tytuł, aby uzyskać inną nazwę pliku.</string>
     <string name="home_att_attempt_help">Ten wpis może już być na stronie, do której czekał. Sprawdź ją, a potem odrzuć go tutaj.</string>
+    <string name="home_att_refused_help">Ponów, gdy usuniesz przyczynę podaną niżej przez serwer.</string>
 
     <string name="composer_folder">Folder: %1$s</string>
     <string name="composer_language">Język: %1$s</string>

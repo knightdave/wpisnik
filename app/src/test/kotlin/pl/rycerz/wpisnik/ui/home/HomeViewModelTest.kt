@@ -62,6 +62,9 @@ import pl.rycerz.wpisnik.outbox.Destination
 import pl.rycerz.wpisnik.outbox.Outbox
 import pl.rycerz.wpisnik.outbox.OutboxActions
 import pl.rycerz.wpisnik.outbox.QueueResult
+import pl.rycerz.wpisnik.outbox.OutboxState
+import pl.rycerz.wpisnik.ui.composer.AuthorAsk
+import pl.rycerz.wpisnik.ui.composer.TestIo
 import pl.rycerz.wpisnik.ui.parts.ChipKind
 import pl.rycerz.wpisnik.workedExample
 
@@ -147,9 +150,14 @@ class HomeViewModelTest {
         }
     }
     private val sentAt = OffsetDateTime.parse("2026-12-02T14:05:12+01:00")
+    private val scheduler = RecordingScheduler()
     private val actions by lazy {
-        OutboxActions(outbox, SiteStore(File(tmp.root, "site")), { cache }, RecordingScheduler()) { sentAt }
+        OutboxActions(outbox, SiteStore(File(tmp.root, "site")), { cache }, scheduler) { sentAt }
     }
+    // The author writes and cures the model asked for, each with whether it ran on [TestIo].
+    private val authorWrites = mutableListOf<Pair<Identity, Boolean>>()
+    private var authorAnswer: () -> Boolean = { true }
+    private val cures = mutableListOf<Boolean>()
     private val online = MutableStateFlow(true)
 
     /** Passes dispatches on and counts those of the model's projections, which run under their own coroutine name. */
@@ -210,6 +218,11 @@ class HomeViewModelTest {
         siteName = "blog",
         actions = actions,
         online = online,
+        saveAuthor = { author ->
+            authorWrites += author to TestIo.active
+            authorAnswer()
+        },
+        cure = { cures += TestIo.active },
         io = io,
     ).also { m = it }
 
@@ -818,5 +831,183 @@ class HomeViewModelTest {
         advanceUntilIdle()
         assertEquals(5_000, currentTime)
         assertEquals(before + 1, projections)
+    }
+
+    // The card's calls (Task 11b3). The io here is TestIo: it marks what it runs and can hold it, as a slow disk would.
+
+    private fun TestScope.cardVm(): TestIo {
+        val io = TestIo(StandardTestDispatcher(testScheduler))
+        vm(Fake(files), io = io)
+        advanceUntilIdle()
+        return io
+    }
+
+    private fun state(id: String) = actions.items.value.singleOrNull { it.id == id }?.state
+
+    /** Queued, its Undo period over: the row opens with Edit. */
+    private fun editable(text: String): String = waiting(text).also { jump += Outbox.UNDO_WINDOW.toNanos() }
+
+    @Test fun workingStartsWithTheCallAndEndsWithItsAnswer() = outboxTest {
+        val id = editable("Rain over the old bridge.")
+        val io = cardVm()
+        val opened = mutableListOf<String>()
+        io.hold()
+        m.edit(id) { opened += it }
+        // Working from the tap on, while the store has not been asked yet.
+        assertEquals(setOf(id), m.state.value.working)
+        runCurrent()
+        assertEquals(setOf(id), m.state.value.working)
+        assertTrue(state(id) is OutboxState.Waiting)
+        io.release()
+        advanceUntilIdle()
+        assertEquals(OutboxState.Unfinished, state(id))
+        assertEquals(listOf(id), opened)
+        assertEquals(emptySet<String>(), m.state.value.working)
+    }
+
+    @Test fun workingEndsWhenTheCallFails() = outboxTest {
+        val refused = failed("Fog over the harbour.", Attention.Failed)
+        val noAuthor = failed("Wind on the pier.", Attention.NoAuthor)
+        val claimed = editable("Rain over the old bridge.")
+        val io = cardVm()
+        // The run is not confirmed: the retry changes nothing, the row stops working.
+        scheduler.confirms = false
+        io.hold()
+        m.retry(refused)
+        assertEquals(setOf(refused), m.state.value.working)
+        io.release()
+        advanceUntilIdle()
+        assertEquals(OutboxState.NeedsAttention(Attention.Failed), state(refused))
+        assertEquals(emptySet<String>(), m.state.value.working)
+        // A run holds the item: Edit answers Claimed and opens nothing.
+        val run = outbox.beginRun()!!
+        assertEquals(listOf(claimed), outbox.claim(run, 20, Long.MAX_VALUE).map { it.id })
+        val opened = mutableListOf<String>()
+        m.edit(claimed) { opened += it }
+        advanceUntilIdle()
+        assertEquals(emptyList<String>(), opened)
+        assertEquals(emptySet<String>(), m.state.value.working)
+        outbox.endRun(run)
+        // A write that throws ends the working state too, and the dialog says it failed.
+        authorAnswer = { throw java.io.IOException("disk") }
+        m.openAuthor(noAuthor)
+        val ask = checkNotNull(m.state.value.author)
+        m.saveAuthor(ask.editId, "Ola", "ola@example.invalid")
+        assertEquals(setOf(noAuthor), m.state.value.working)
+        advanceUntilIdle()
+        assertEquals(AuthorAsk(ask.editId, saving = false, failed = true), m.state.value.author)
+        assertEquals(emptySet<String>(), m.state.value.working)
+        assertEquals(emptyList<Boolean>(), cures)
+    }
+
+    /** Every store call, the author's write and the cure run on the io dispatcher, never on the main one. */
+    @Test fun theCardsCallsRunOffTheMainThread() = outboxTest {
+        val refused = failed("Fog over the harbour.", Attention.Failed)
+        val unsure = failed("Rain over the old bridge.", Attention.Uncertain("src/content/post/rain.md"))
+        val noAuthor = failed("Wind on the pier.", Attention.NoAuthor)
+        val draft = unfinished("Notes from the ferry.")
+        val io = cardVm()
+        val scheduled = mutableListOf<Boolean>()
+        scheduler.onAfterSend = { scheduled += TestIo.active }
+        m.retry(refused)
+        advanceUntilIdle()
+        m.sendAgain(unsure)
+        advanceUntilIdle()
+        assertTrue(state(refused) is OutboxState.Waiting)
+        assertTrue(state(unsure) is OutboxState.Waiting)
+        assertEquals(listOf(true, true, true, true), scheduled)
+        // Edit and Discard wait for io: held there, the store is not asked.
+        io.hold()
+        m.discard(draft)
+        runCurrent()
+        assertEquals(OutboxState.Unfinished, state(draft))
+        io.release()
+        advanceUntilIdle()
+        assertNull(state(draft))
+        m.openAuthor(noAuthor)
+        m.saveAuthor(checkNotNull(m.state.value.author).editId, " Ola ", " ola@example.invalid ")
+        advanceUntilIdle()
+        assertEquals(listOf(Identity("Ola", "ola@example.invalid") to true), authorWrites)
+        assertEquals(listOf(true), cures)
+        assertNull(m.state.value.author)
+    }
+
+    @Test fun aSecondRequestForAWorkingRowIsIgnored() = outboxTest {
+        val refused = failed("Fog over the harbour.", Attention.Failed)
+        val id = editable("Rain over the old bridge.")
+        val io = cardVm()
+        val opened = mutableListOf<String>()
+        io.hold()
+        m.edit(id) { opened += it }
+        m.edit(id) { opened += it }
+        m.discard(id)
+        m.retry(refused)
+        m.retry(refused)
+        m.sendAgain(refused)
+        assertEquals(setOf(id, refused), m.state.value.working)
+        io.release()
+        advanceUntilIdle()
+        assertEquals(listOf(id), opened)
+        assertEquals(OutboxState.Unfinished, state(id))
+        // One retry: a confirmed run, the write, one more run.
+        assertEquals(listOf("afterSend PT0S", "afterSend PT0S"), scheduler.calls.toList())
+        assertEquals(emptySet<String>(), m.state.value.working)
+    }
+
+    /** Retry acts on the cause: every item with an equal reason (the same kind and the same words) is retried. */
+    @Test fun retryRetriesEveryItemWithAnEqualReason() = outboxTest {
+        val same = List(3) { failed("Fog over the harbour $it.", Attention.PushRefused("hook declined")) }
+        val otherWords = failed("Rain over the old bridge.", Attention.PushRefused("branch is protected"))
+        val otherKind = failed("Wind on the pier.", Attention.Failed)
+        val io = cardVm()
+        io.hold()
+        m.retry(same.last())
+        assertEquals(same.toSet(), m.state.value.working)
+        io.release()
+        advanceUntilIdle()
+        for (id in same) assertTrue(state(id) is OutboxState.Waiting)
+        assertEquals(OutboxState.NeedsAttention(Attention.PushRefused("branch is protected")), state(otherWords))
+        assertEquals(OutboxState.NeedsAttention(Attention.Failed), state(otherKind))
+        assertEquals(emptySet<String>(), m.state.value.working)
+    }
+
+    /**
+     * The author dialog on Home: one ask at a time, keyed by its edit id; a failed save keeps it open, Cancel always
+     * closes it, and a saved author closes it and runs the cure once.
+     */
+    @Test fun theAuthorAskOnHome() = outboxTest {
+        val noAuthor = failed("Wind on the pier.", Attention.NoAuthor)
+        cardVm()
+        m.openAuthor(noAuthor)
+        val first = checkNotNull(m.state.value.author)
+        assertEquals(AuthorAsk(first.editId, saving = false, failed = false), first)
+        m.openAuthor(noAuthor)
+        assertEquals(first, m.state.value.author)
+        authorAnswer = { false }
+        m.saveAuthor(first.editId, "Ola", "ola@example.invalid")
+        assertEquals(AuthorAsk(first.editId, saving = true, failed = false), m.state.value.author)
+        advanceUntilIdle()
+        assertEquals(AuthorAsk(first.editId, saving = false, failed = true), m.state.value.author)
+        assertEquals(emptyList<Boolean>(), cures)
+        // A blank name or an address without an at sign is not written.
+        m.saveAuthor(first.editId, " ", "ola@example.invalid")
+        m.saveAuthor(first.editId, "Ola", "ola.example.invalid")
+        advanceUntilIdle()
+        assertEquals(1, authorWrites.size)
+        m.dismissAuthor(first.editId)
+        assertNull(m.state.value.author)
+        m.openAuthor(noAuthor)
+        val second = checkNotNull(m.state.value.author)
+        assertTrue(second.editId != first.editId)
+        authorAnswer = { true }
+        // An answer meant for a dismissed ask changes nothing.
+        m.saveAuthor(first.editId, "Ola", "ola@example.invalid")
+        advanceUntilIdle()
+        assertEquals(1, authorWrites.size)
+        m.saveAuthor(second.editId, "Ola", "ola@example.invalid")
+        advanceUntilIdle()
+        assertNull(m.state.value.author)
+        assertEquals(listOf(true), cures)
+        assertEquals(emptySet<String>(), m.state.value.working)
     }
 }

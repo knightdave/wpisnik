@@ -9,6 +9,9 @@ import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Runnable
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
@@ -19,6 +22,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeFalse
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -58,6 +62,8 @@ class SettingsViewModelTest {
     }
 
     private val models = ViewModelStore()
+    // Each cure, and whether it ran on the storage worker's dispatcher rather than the main one.
+    private val cures = mutableListOf<Boolean>()
 
     @Before fun main() = Dispatchers.setMain(StandardTestDispatcher())
 
@@ -67,10 +73,12 @@ class SettingsViewModelTest {
     }
 
     private fun TestScope.vm(hostKeys: HostKeyStore = keys): SettingsViewModel {
+        val storage = StandardTestDispatcher(testScheduler)
         val factory = viewModelFactory {
             initializer {
                 SettingsViewModel(
-                    AppPrefs(ctx), sites, hostKeys, SettingsStorageQueue(StandardTestDispatcher(testScheduler)),
+                    AppPrefs(ctx), sites, hostKeys, SettingsStorageQueue(Marking(storage)),
+                    cure = { cures += onWorker.get() },
                 ) { "blog" }
             }
         }
@@ -78,6 +86,62 @@ class SettingsViewModelTest {
     }
 
     private val SettingsViewModel.loaded get() = requireNotNull(state.value)
+
+    /** Marks what it runs, so a cure can tell that it ran on the storage worker. */
+    private class Marking(private val inner: CoroutineDispatcher) : CoroutineDispatcher() {
+        override fun dispatch(context: CoroutineContext, block: Runnable) = inner.dispatch(context, Runnable {
+            onWorker.set(true)
+            try {
+                block.run()
+            } finally {
+                onWorker.set(false)
+            }
+        })
+    }
+
+    private companion object {
+        val onWorker: ThreadLocal<Boolean> = ThreadLocal.withInitial { false }
+    }
+
+    /**
+     * After a key is pinned and after the author is saved, the items a pin or an author cures are retried, once, on the
+     * storage worker; a pin that does not answer PINNED and an author that is not saved retry nothing.
+     */
+    @Test fun pinAndAuthorRetryCuredItems() = runTest {
+        val m = vm()
+        val shown = m.loaded.keyChallenge!!
+        val c = b.copy(fingerprint = "SHA256:" + "C".repeat(43))
+        assertFalse(keys.accept(c))
+        assertEquals(HostKeyStore.PinResult.STALE, m.trustNewKey(shown).await())
+        assertEquals(emptyList<Boolean>(), cures)
+        val blocker = File(tmp.root, "hk.json.tmp/child")
+        assertTrue(blocker.parentFile!!.mkdir())
+        assertTrue(blocker.createNewFile())
+        assertEquals(HostKeyStore.PinResult.WRITE_FAILED, m.trustNewKey(m.loaded.keyChallenge!!).await())
+        assertEquals(emptyList<Boolean>(), cures)
+        assertTrue(blocker.delete())
+        assertEquals(HostKeyStore.PinResult.PINNED, m.trustNewKey(m.loaded.keyChallenge!!).await())
+        assertEquals(listOf(true), cures)
+
+        m.openAuthor()
+        val edit = m.loaded.authorEdit!!
+        // The site record cannot be replaced: the save fails.
+        assumeFalse(System.getProperty("user.name") == "root")
+        assertTrue(tmp.root.setWritable(false))
+        try {
+            m.saveAuthor(edit.id, "Ola", "ola@example.invalid")
+            runCurrent()
+            assertEquals(AuthorSaveStatus.Failed, m.loaded.authorEdit!!.status)
+            assertEquals(listOf(true), cures)
+        } finally {
+            assertTrue(tmp.root.setWritable(true))
+        }
+        m.saveAuthor(edit.id, "Ola", "ola@example.invalid")
+        runCurrent()
+        assertNull(m.loaded.authorEdit)
+        assertEquals(Identity("Ola", "ola@example.invalid"), sites.load()!!.author)
+        assertEquals(listOf(true, true), cures)
+    }
 
     @Test fun stateReflectsSiteKeysAndPrefs() = runTest {
         val s = vm().loaded

@@ -113,8 +113,10 @@ private fun reasonOf(attention: Attention, hasMismatch: (String, Int) -> Boolean
     Attention.NoAuthor -> Reason(R.string.home_att_no_author, says(R.string.composer_author_help), RowAction.Author)
     is Attention.Redirected -> Reason(R.string.home_att_redirected,
         attention.host?.let { UiText(R.string.home_redirected_host, listOf(it)) } ?: says(R.string.home_redirected), RowAction.Retry)
-    is Attention.PushRefused ->
-        Reason(R.string.home_server_refused, null, RowAction.Retry, server = attention.message.takeIf { it.isNotBlank() })
+    // The server's words say what is wrong; the sentence above them says what to do, and needs them below it.
+    is Attention.PushRefused -> attention.message.takeIf { it.isNotBlank() }.let { words ->
+        Reason(R.string.home_server_refused, words?.let { says(R.string.home_att_refused_help) }, RowAction.Retry, server = words)
+    }
     Attention.NotFound -> Reason(R.string.home_att_not_found, says(R.string.setup_not_found), RowAction.Retry)
     Attention.NoFilter -> Reason(R.string.home_att_no_filter, says(R.string.setup_no_filter), RowAction.Retry)
     Attention.Failed -> Reason(R.string.home_att_failed, null, RowAction.Retry)

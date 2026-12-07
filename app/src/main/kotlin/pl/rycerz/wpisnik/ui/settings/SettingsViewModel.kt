@@ -57,6 +57,8 @@ internal class SettingsViewModel(
     private val sites: SiteStore,
     private val hostKeys: HostKeyStore,
     private val storage: SettingsStorageQueue,
+    // Blocking: retries what a fixed cause held (retryCured). Run on the storage queue, which outlives this screen.
+    private val cure: () -> Unit,
     private val siteName: (Site) -> String,
 ) : ViewModel() {
     private val _state = MutableStateFlow<SettingsState?>(null)
@@ -121,6 +123,16 @@ internal class SettingsViewModel(
                     },
                 )
             }
+            // Posts that waited for an author go out again.
+            if (saved) cureQuietly()
+        }
+    }
+
+    // A cure that fails leaves the items as they are, for the next cure or Retry; the answer of the write stands.
+    private fun cureQuietly() {
+        try {
+            cure()
+        } catch (_: Exception) {
         }
     }
 
@@ -132,6 +144,8 @@ internal class SettingsViewModel(
     fun trustNewKey(shown: HostKeyStore.Challenge) = storage.submit {
         val result = hostKeys.pin(shown)
         refreshState(failedTrust = shown.offered.takeIf { result == HostKeyStore.PinResult.WRITE_FAILED })
+        // Posts the changed key stopped go out again, once the new key is trusted.
+        if (result == HostKeyStore.PinResult.PINNED) cureQuietly()
         result
     }
 

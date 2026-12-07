@@ -99,6 +99,10 @@ import pl.rycerz.wpisnik.ui.assertInsidePanel
 import pl.rycerz.wpisnik.ui.assertNamedDialog
 import pl.rycerz.wpisnik.ui.assertSharedDialog
 import pl.rycerz.wpisnik.ui.captureWindows
+import pl.rycerz.wpisnik.ui.composer.AuthorAsk
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.view.accessibility.AccessibilityManager
 import androidx.compose.ui.test.isPopup
@@ -153,6 +157,12 @@ class HomeScreenTest {
             onFix = { calls += "fix" },
             onNewPost = { calls += "new" },
             today = LocalDate.of(2026, 12, 2),
+            onOutboxTap = { calls += "tap" },
+            onOutboxAction = { calls += "action" },
+            onOutboxEdit = { calls += "edit" },
+            onOutboxDiscard = { calls += "discard" },
+            onAuthorSave = { _, _, _ -> calls += "author" },
+            onAuthorDismiss = { calls += "author dismissed" },
         )
     }
 
@@ -805,8 +815,9 @@ class HomeScreenTest {
         val actions = mutableListOf<OnPhoneRow>()
         val edits = mutableListOf<String>()
         val discards = mutableListOf<String>()
+        val authors = mutableListOf<String>()
         val other = mutableListOf<String>()
-        fun none() = taps.isEmpty() && actions.isEmpty() && edits.isEmpty() && discards.isEmpty() && other.isEmpty()
+        fun none() = taps.isEmpty() && actions.isEmpty() && edits.isEmpty() && discards.isEmpty() && authors.isEmpty() && other.isEmpty()
     }
 
     /** While false, Home is out of the composition, and with it every menu and dialog window it opened. */
@@ -837,6 +848,8 @@ class HomeScreenTest {
             onOutboxAction = { calls.actions += it },
             onOutboxEdit = { calls.edits += it },
             onOutboxDiscard = { calls.discards += it },
+            onAuthorSave = { id, name, email -> calls.authors += "save $id $name $email" },
+            onAuthorDismiss = { calls.authors += "dismiss $it" },
         )
     }
 
@@ -1147,9 +1160,10 @@ class HomeScreenTest {
             }
         }
         askDiscard()
+        val scheme = checkNotNull(colors)
         rule.assertNamedDialog(discardTitle)
         rule.assertDialogTitleWhole(discardTitle)
-        assertEquals(320f, rule.assertSharedDialog(colors!!.surfaceContainerLowest), 0.5f)
+        assertEquals(320f, rule.assertSharedDialog(scheme.surfaceContainerLowest), 0.5f)
         for (button in listOf("Cancel", "Discard")) rule.assertInsidePanel(button)
         // The post it asks about, in the owner's face, between the title and the sentence.
         val title = rule.onNode(hasText(discardTitle) and hasAnyAncestor(isDialog())).fetchSemanticsNode().boundsInRoot
@@ -1160,7 +1174,7 @@ class HomeScreenTest {
         val wordsLayout = words.textLayout()
         assertEquals(PostType.note.fontFamily, wordsLayout.layoutInput.style.fontFamily)
         assertEquals(PostType.note.fontSize, wordsLayout.layoutInput.style.fontSize)
-        assertEquals(colors!!.onSurface, wordsLayout.layoutInput.style.color)
+        assertEquals(scheme.onSurface, wordsLayout.layoutInput.style.color)
         assertEquals(2, wordsLayout.layoutInput.maxLines)
         assertEquals(TextOverflow.Ellipsis, wordsLayout.layoutInput.overflow)
         val window = rule.onNode(isDialog())
@@ -1172,8 +1186,8 @@ class HomeScreenTest {
             for (x in (box.left - origin.left).toInt() until (box.right - origin.left).toInt()) {
                 for (y in (box.top - origin.top).toInt() until (box.bottom - origin.top).toInt()) {
                     val c = pixels[x, y]
-                    if (near(c, colors!!.error)) seen += "error"
-                    if (near(c, colors!!.primary)) seen += "primary"
+                    if (near(c, scheme.error)) seen += "error"
+                    if (near(c, scheme.primary)) seen += "primary"
                 }
             }
             return seen
@@ -1356,8 +1370,9 @@ class HomeScreenTest {
 
     /**
      * Every chip label, the card's label and every button label in the card is laid out whole, drawn inside its own box
-     * and between the card's 16 dp insets; every chip lies between the insets and every button inside the card. Row texts (at most two lines) and server words are
-     * not labels. Positions are where the nodes are laid out, so a row under the fold is checked too.
+     * and between the card's 16 dp insets; every chip lies between the insets and every button inside the card. Row texts
+     * (two lines, three above font scale 1.3) and server words are not labels. Positions are where the nodes are laid out,
+     * so a row under the fold is checked too.
      */
     private fun assertCardLabelsWhole() {
         val card = rule.onNodeWithTag("outbox-card", useUnmergedTree = true).fetchSemanticsNode()
@@ -1445,5 +1460,90 @@ class HomeScreenTest {
         assertEquals(6, words.layoutInput.maxLines)
         assertFalse("the server's words overflow", words.hasVisualOverflow)
         assertEquals("the server's words are laid out whole", hook.length, words.getLineEnd(words.lineCount - 1, visibleEnd = true))
+    }
+
+    // A row whose call runs (Task 11b3): its action shows a ring in its label's place, keeps its width, takes no press
+    // and is spoken as busy; its dots and its tap do nothing.
+
+    @Test fun goldenWorking() = rule.shot("home-outbox-working", atMillis = ringAt) {
+        val shown = refused()
+        CardScreen(home.copy(outbox = shown, working = setOf(shown.single().id)))
+    }
+
+    @Test fun aWorkingRowIsBusyAndTakesNoPress() {
+        val calls = CardCalls()
+        val shown = refused()
+        val row = shown.single()
+        var s by mutableStateOf(home.copy(outbox = shown))
+        rule.setContent { WpisnikTheme { CardScreen(s, calls) } }
+        val action = rule.onNode(hasText("Retry") and hasClickAction())
+        val idle = action.fetchSemanticsNode().boundsInRoot
+        val busy = SemanticsMatcher.expectValue(SemanticsProperties.ProgressBarRangeInfo, ProgressBarRangeInfo.Indeterminate)
+        action.assertIsEnabled().assert(!busy)
+        rule.onNodeWithTag("outbox-working", useUnmergedTree = true).assertDoesNotExist()
+        s = home.copy(outbox = shown, working = setOf(row.id))
+        rule.waitForIdle()
+        // The action keeps its place and width and its name; a ring stands in its label's place.
+        val working = action.assertIsNotEnabled().assert(busy).fetchSemanticsNode().boundsInRoot
+        assertEquals(idle, working)
+        val ring = rule.onNodeWithTag("outbox-working", useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val label = rule.onNode(hasText("Retry") and !hasClickAction(), useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertEquals("the ring is centred on the label", label.center.x, ring.center.x, 1f)
+        assertEquals("the ring is centred on the label", label.center.y, ring.center.y, 1f)
+        // The row itself is spoken as busy too.
+        rule.onNode(hasText(ferry) and hasClickAction()).assertIsNotEnabled().assert(busy)
+        // Nothing on the row takes a press: the action, the dots, the row.
+        action.performClick()
+        rule.target("More options").assertIsNotEnabled().performClick()
+        rule.onNode(hasText(ferry) and hasClickAction()).performClick()
+        rule.waitForIdle()
+        rule.onNode(hasText("Edit") and hasClickAction()).assertDoesNotExist()
+        assertTrue(calls.toString(), calls.none())
+        // The call returned: everything works again.
+        s = home.copy(outbox = shown)
+        rule.waitForIdle()
+        action.assertIsEnabled().assert(!busy).performClick()
+        rule.runOnIdle { assertEquals(listOf(row), calls.actions) }
+        rule.onNodeWithTag("outbox-working", useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    /** A working row without an action: its dots and its tap do nothing and it is spoken as busy. */
+    @Test fun aWorkingRowWithoutAnActionTakesNoPress() {
+        val calls = CardCalls()
+        val shown = cardRows(item(1, OutboxState.Unfinished, tent, language = "pl"))
+        rule.setContent { WpisnikTheme { CardScreen(home.copy(outbox = shown, working = setOf(shown.single().id)), calls) } }
+        val busy = SemanticsMatcher.expectValue(SemanticsProperties.ProgressBarRangeInfo, ProgressBarRangeInfo.Indeterminate)
+        rule.onNode(hasText(tent) and hasClickAction()).assertIsNotEnabled().assert(busy).performClick()
+        rule.target("More options").assertIsNotEnabled().performClick()
+        rule.waitForIdle()
+        rule.onNode(hasText("Discard") and hasClickAction()).assertDoesNotExist()
+        assertTrue(calls.toString(), calls.none())
+    }
+
+    /** The author dialog on Home: the shared one with the composer's sentence, keyed by its edit id. */
+    @Test fun theAuthorDialogOnHome() {
+        val calls = CardCalls()
+        var s by mutableStateOf(home.copy(outbox = cardRows(failed(1, Attention.NoAuthor, valley, language = "en"))))
+        rule.setContent { WpisnikTheme { CardScreen(s, calls) } }
+        rule.onNode(isDialog()).assertDoesNotExist()
+        s = s.copy(author = AuthorAsk(7, saving = false, failed = false))
+        rule.assertNamedDialog("Author")
+        rule.onNode(hasText("Every post is saved under a name. Set yours once.") and hasAnyAncestor(isDialog())).assertIsDisplayed()
+        rule.onNodeWithTag("author-name").performTextInput("Ola")
+        rule.onNodeWithTag("author-email").performTextInput("ola@example.invalid")
+        rule.onNode(hasText("Save") and hasClickAction() and hasAnyAncestor(isDialog())).performClick()
+        rule.runOnIdle { assertEquals(listOf("save 7 Ola ola@example.invalid"), calls.authors) }
+        // While saving, Save is off and Cancel still works.
+        s = s.copy(author = AuthorAsk(7, saving = true, failed = false))
+        rule.onNode(hasText("Save") and hasClickAction() and hasAnyAncestor(isDialog())).assertIsNotEnabled()
+        rule.onNode(hasText("Cancel") and hasClickAction() and hasAnyAncestor(isDialog())).assertIsEnabled().performClick()
+        rule.runOnIdle { assertEquals(listOf("save 7 Ola ola@example.invalid", "dismiss 7"), calls.authors) }
+        // A failed save keeps what was typed.
+        s = s.copy(author = AuthorAsk(7, saving = false, failed = true))
+        rule.onNodeWithText("Could not save the author. Try again.").assertIsDisplayed()
+        assertEquals("Ola", rule.onNodeWithTag("author-name").fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+        s = s.copy(author = null)
+        rule.onNode(isDialog()).assertDoesNotExist()
+        closeCard()
     }
 }

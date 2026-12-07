@@ -25,6 +25,7 @@ import kotlinx.coroutines.time.delay
 import kotlinx.coroutines.withContext
 import pl.rycerz.wpisnik.core.git.GitError
 import pl.rycerz.wpisnik.core.git.HostKeyOffer
+import pl.rycerz.wpisnik.core.git.Identity
 import pl.rycerz.wpisnik.core.git.Publisher
 import pl.rycerz.wpisnik.core.site.SiteProfile
 import pl.rycerz.wpisnik.data.CredentialsUnreadable
@@ -32,9 +33,12 @@ import pl.rycerz.wpisnik.data.HostKeyStore
 import pl.rycerz.wpisnik.data.PostCache
 import pl.rycerz.wpisnik.data.PostMeta
 import pl.rycerz.wpisnik.data.redirectHost
+import pl.rycerz.wpisnik.outbox.Attention
+import pl.rycerz.wpisnik.outbox.EditResult
 import pl.rycerz.wpisnik.outbox.OutboxActions
 import pl.rycerz.wpisnik.outbox.OutboxItem
 import pl.rycerz.wpisnik.outbox.OutboxState
+import pl.rycerz.wpisnik.ui.composer.AuthorAsk
 
 private val PROJECTION = CoroutineName("HomeProjection")
 
@@ -58,6 +62,8 @@ data class HomeState(
     val outbox: List<OnPhoneRow> = emptyList(),
     val unreadable: Int = 0,
     val online: Boolean = true,
+    val working: Set<String> = emptySet(),   // the rows whose call runs: their action shows a ring, nothing on them takes a press
+    val author: AuthorAsk? = null,           // the author dialog on Home, asked for by a row's action Author
 )
 
 class HomeViewModel(
@@ -68,6 +74,8 @@ class HomeViewModel(
     siteName: String,
     private val actions: OutboxActions,
     private val online: StateFlow<Boolean>,
+    private val saveAuthor: (Identity) -> Boolean, // blocking: writes the site's author
+    private val cure: () -> Unit,                  // blocking: retries what a fixed cause held (retryCured)
     private val io: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(HomeState(siteName, emptyList()))
@@ -166,6 +174,112 @@ class HomeViewModel(
         .mapNotNull { (it.state as? OutboxState.Waiting)?.undoUntil }
         .filter { it - elapsed > 0 }
         .minOrNull()
+
+    // The card's calls (E.3). Each runs off the main thread and marks its rows working from the request until its answer,
+    // also when it failed; a request for a row that is already working is ignored. The store rechecks every call, so an
+    // answer that changed nothing simply leaves the row showing the item's current state.
+
+    /**
+     * Opens the item [id] for editing: `OutboxActions.edit` decides, and only its answer Opened calls [open] with the id,
+     * on the main thread. Every other answer opens nothing.
+     */
+    fun edit(id: String, open: (String) -> Unit) = call(setOf(id)) {
+        if (withContext(io) { actions.edit(id) } is EditResult.Opened) open(id)
+    }
+
+    /**
+     * Retry acts on the cause, not on one post: every item whose reason equals that of [id] (the same kind and the same
+     * data) is retried, each checked again right before, since every retry waits for the scheduler.
+     */
+    fun retry(id: String) {
+        val reason = reasonOf(id) ?: return
+        // A row of the same cause that is busy with another call is left to that call.
+        val equal = actions.items.value.filter { reasonOf(it) == reason }.map { it.id }.toSet() - state.value.working
+        call(equal, required = id) {
+            withContext(io) {
+                for (each in equal) if (reasonOf(each) == reason) actions.retry(each)
+            }
+        }
+    }
+
+    fun sendAgain(id: String) = call(setOf(id)) { withContext(io) { actions.sendAgain(id) } }
+
+    /** Asked and confirmed on the screen; the store refuses an item a run holds, and then nothing changes. */
+    fun discard(id: String) = call(setOf(id)) { withContext(io) { actions.discard(id) } }
+
+    /** The author dialog for the row [id]'s action Author; one ask at a time. */
+    fun openAuthor(id: String) {
+        val current = state.value
+        if (current.author != null || id in current.working) return
+        authorRow = id
+        mutableState.update { it.copy(author = AuthorAsk(nextEditId++, saving = false, failed = false)) }
+    }
+
+    /**
+     * Saves the author typed in the ask [editId], as Settings does, then runs the cure. A failure keeps the dialog, which
+     * keeps what was typed (it is keyed by the edit id). The dialog closes once the author is stored; the asking row
+     * works until the cure has run. An answer for an ask that was dismissed changes no dialog.
+     */
+    fun saveAuthor(editId: Long, name: String, email: String) {
+        val author = Identity(name.trim(), email.trim())
+        val current = state.value
+        val ask = current.author ?: return
+        val row = authorRow
+        if (ask.editId != editId || ask.saving || author.name.isBlank() || '@' !in author.email || row in current.working) return
+        mutableState.update { it.copy(author = ask.copy(saving = true, failed = false)) }
+        call(setOfNotNull(row)) {
+            // One block on io: once the author is stored, nothing can stop the cure that follows it.
+            val saved = withContext(io) {
+                val stored = try {
+                    saveAuthor(author)
+                } catch (_: Exception) {
+                    false
+                }
+                if (stored) {
+                    mutableState.update { if (it.author?.editId == editId) it.copy(author = null) else it }
+                    cure()
+                }
+                stored
+            }
+            if (!saved) mutableState.update {
+                if (it.author?.editId == editId) it.copy(author = ask.copy(saving = false, failed = true)) else it
+            }
+        }
+    }
+
+    /** Cancel, Back or a tap outside: always closes the ask [editId], also while it saves. */
+    fun dismissAuthor(editId: Long) {
+        mutableState.update { if (it.author?.editId == editId) it.copy(author = null) else it }
+    }
+
+    private var nextEditId = 0L
+    private var authorRow: String? = null
+
+    private fun reasonOf(id: String): Attention? = actions.items.value.firstOrNull { it.id == id }?.let(::reasonOf)
+
+    private fun reasonOf(item: OutboxItem): Attention? = (item.state as? OutboxState.NeedsAttention)?.reason
+
+    /**
+     * Runs [body] for the rows [ids] unless [required] (by default every one of them) is working already. The rows work
+     * until [body] ends, however it ends; a failure inside it is the answer "nothing changed".
+     */
+    private fun call(ids: Set<String>, required: String? = null, body: suspend () -> Unit) {
+        val working = state.value.working
+        if (required?.let { it in working } ?: ids.any { it in working }) return
+        val taken = ids - working
+        mutableState.update { it.copy(working = it.working + taken) }
+        viewModelScope.launch {
+            try {
+                body()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // The store or the scheduler failed: the item stays as it is, and the row shows it.
+            } finally {
+                mutableState.update { it.copy(working = it.working - taken) }
+            }
+        }
+    }
 
     fun openSearch() {
         mutableState.update { current ->

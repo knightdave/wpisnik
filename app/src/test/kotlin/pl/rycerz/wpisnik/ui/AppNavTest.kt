@@ -57,6 +57,17 @@ import pl.rycerz.wpisnik.outbox.OutboxState
 import pl.rycerz.wpisnik.ui.composer.ComposerViewModel
 import pl.rycerz.wpisnik.ui.composer.draftLane
 import pl.rycerz.wpisnik.workedExample
+import org.robolectric.shadows.ShadowSystemClock
+import pl.rycerz.wpisnik.core.git.HostKeyOffer
+import pl.rycerz.wpisnik.core.git.HostKeyTrust
+import pl.rycerz.wpisnik.core.post.PostFile
+import pl.rycerz.wpisnik.data.SiteSetup
+import pl.rycerz.wpisnik.data.trustForTest
+import pl.rycerz.wpisnik.outbox.Attention
+import pl.rycerz.wpisnik.outbox.Destination
+import pl.rycerz.wpisnik.outbox.Outbox
+import pl.rycerz.wpisnik.outbox.QueueResult
+import java.time.OffsetDateTime
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -427,6 +438,73 @@ class AppNavTest {
         for (route in listOf(Route.Repair, Route.Home, Route.Composer(), Route.Settings)) {
             assertEquals(Route.AddSite, guard(route, hasSite = false))
             assertEquals(route, guard(route, hasSite = true))
+        }
+    }
+
+    /** Answers Connect for a key the phone trusts: the repository can be pushed to and filters. */
+    private class Reachable(private val trust: HostKeyTrust, private val offer: HostKeyOffer) : Publisher {
+        override fun check(): CheckResult {
+            if (!trust.accept(offer)) throw GitError.HostKeyRejected(offer)
+            return CheckResult("main", listOf("main"), canPush = true, filterSupported = true)
+        }
+        override fun sync(allowFullTip: Boolean, progress: (SyncProgress) -> Unit): SyncResult = throw GitError.NoConnection(null)
+        override fun list(prefix: String) = emptyList<TreeEntry>()
+        override fun read(path: String): ByteArray? = null
+        override fun fetch(paths: List<String>): Map<String, ByteArray> = error("unexpected call: fetch")
+        override fun publish(changes: List<Change>, author: Identity): PublishResult = error("unexpected call: publish")
+        override fun close() = Unit
+    }
+
+    /** A queued post that a run stopped with [reason]. */
+    private fun stopped(text: String, reason: Attention): String {
+        val outbox = app.container.outbox
+        val draft = PostDraft("$text\n", "src/content/post", language = "en")
+        val time = OffsetDateTime.parse("2026-12-02T14:05:12+01:00")
+        val id = outbox.saveDraft(null, draft)!!
+        val queued = outbox.queue(id, draft, PostFile.prepare(workedExample, draft, time), time,
+            Destination(ready.address.url, "main"), emptyList())
+        assertTrue(queued is QueueResult.Queued)
+        ShadowSystemClock.advanceBy(Outbox.UNDO_WINDOW)
+        val run = outbox.beginRun()!!
+        assertEquals(listOf(id), outbox.claim(run, 20, Long.MAX_VALUE).map { it.id })
+        assertTrue(outbox.attention(run, id, reason, clearMark = false))
+        outbox.endRun(run)
+        return id
+    }
+
+    private fun stateOf(id: String) = items.single { it.id == id }.state
+
+    /** A repair that is adopted retries what it cures, on the process's own scope; a first setup retries nothing. */
+    @Test fun anAdoptedRepairRetriesTheCuredItemsAFirstSetupDoesNot() {
+        val c = app.container
+        val offer = HostKeyOffer("git.example.org", 22, "ssh-ed25519", "SHA256:" + "A".repeat(43))
+        c.hostKeys.trustForTest(offer)
+        app.setupFactory = { cc -> SiteSetup(cc.siteStore, cc.hostKeys) { _, _, trust -> Reachable(trust, offer) } }
+        val keyMissing = stopped("Fog on the pass this morning.", Attention.KeyNotOnServer)
+        val elsewhere = stopped("Rain over the old bridge.", Attention.OtherDestination)
+        val first = ready.copy(generation = c.siteStore.newGeneration().name)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitRoute("AddSite")
+            // A first setup: Where posts go adopts the site and Home opens.
+            scenario.onActivity { ViewModelProvider(it)[NavHolder::class.java].nav!!.go(Route.Folders(first)) }
+            awaitRoute("Folders")
+            rule.waitUntil(10_000) { rule.onAllNodes(hasText("Done") and hasClickAction()).fetchSemanticsNodes().isNotEmpty() }
+            rule.target("Done").performClick()
+            awaitRoute("Home")
+            app.awaitProcessWork()
+            rule.waitForIdle()
+            assertEquals(OutboxState.NeedsAttention(Attention.KeyNotOnServer), stateOf(keyMissing))
+            assertEquals(emptyList<String>(), app.scheduler.calls.filter { it.startsWith("afterSend") })
+            // A repair: the key is trusted, so Connect is adopted at once and a new Home opens.
+            scenario.onActivity { ViewModelProvider(it)[NavHolder::class.java].nav!!.go(Route.Repair) }
+            awaitRoute("Repair")
+            rule.waitUntil(10_000) { rule.onAllNodes(hasTestTag("public-key")).fetchSemanticsNodes().isNotEmpty() }
+            rule.target("Connect").performClick()
+            awaitRoute("Home")
+            rule.waitUntil(10_000) { stateOf(keyMissing) is OutboxState.Waiting }
+            app.awaitProcessWork()
+            assertEquals(OutboxState.NeedsAttention(Attention.OtherDestination), stateOf(elsewhere))
+            assertEquals(listOf(Route.Home), scenario.nav().routes)
         }
     }
 }

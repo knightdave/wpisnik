@@ -46,6 +46,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import pl.rycerz.wpisnik.AppContainer
+import pl.rycerz.wpisnik.WpisnikApp
 import pl.rycerz.wpisnik.R
 import pl.rycerz.wpisnik.core.post.PostFile
 import pl.rycerz.wpisnik.core.site.Folder
@@ -59,6 +60,7 @@ import pl.rycerz.wpisnik.ui.composer.ComposerViewModel
 import pl.rycerz.wpisnik.ui.composer.asComposerOutbox
 import pl.rycerz.wpisnik.ui.home.HomeScreen
 import pl.rycerz.wpisnik.ui.home.HomeViewModel
+import pl.rycerz.wpisnik.ui.home.RowAction
 import pl.rycerz.wpisnik.ui.settings.SettingsScreen
 import pl.rycerz.wpisnik.ui.settings.SettingsViewModel
 import pl.rycerz.wpisnik.ui.setup.AddSiteScreen
@@ -213,6 +215,8 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
             siteName = container.siteName(site),
             actions = container.outboxActions,
             online = online,
+            saveAuthor = { author -> container.siteStore.update { it.copy(author = author) } },
+            cure = { container.outboxActions.retryCured() },
         )
     }
     // The clock may have run while no timer could fire.
@@ -224,6 +228,11 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
         if (nav.isTop(owner) && nav.consumeReturn(owner)) model.reload()
     }
     val state by model.state.collectAsState()
+    // The store's answer Opened opens the composer, once, and only while this Home is the top entry. The model calls
+    // this when its edit answers, from its own scope: the navigation state and this entry outlive a recreation, so an
+    // answer that arrives after a rotation still opens one composer, and one that arrives when Home is no longer on top
+    // (another answer opened the composer, or the user left) opens nothing.
+    val openDraft: (String) -> Unit = { id -> if (nav.isTop(owner)) nav.go(Route.Composer(id)) }
     Box(Modifier.fillMaxSize().testTag("route-Home")) {
         HomeScreen(
             state = state,
@@ -235,6 +244,22 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
             onFix = { if (nav.isTop(owner)) nav.go(Route.Repair) },
             onNewPost = { if (nav.isTop(owner)) nav.go(Route.Composer()) },
             today = container.clock().toLocalDate(),
+            onOutboxTap = { row -> model.edit(row.id, openDraft) },
+            onOutboxAction = { row ->
+                when (row.action) {
+                    RowAction.Fix -> if (nav.isTop(owner)) nav.go(Route.Repair)
+                    RowAction.Settings -> if (nav.isTop(owner)) nav.go(Route.Settings)
+                    RowAction.Author -> model.openAuthor(row.id)
+                    RowAction.Retry -> model.retry(row.id)
+                    RowAction.SendAgain -> model.sendAgain(row.id)
+                    RowAction.Edit -> model.edit(row.id, openDraft)
+                    null -> Unit
+                }
+            },
+            onOutboxEdit = { id -> model.edit(id, openDraft) },
+            onOutboxDiscard = model::discard,
+            onAuthorSave = model::saveAuthor,
+            onAuthorDismiss = model::dismissAuthor,
         )
     }
 }
@@ -242,7 +267,10 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
 @Composable
 private fun SettingsRoute(container: AppContainer, nav: NavState, owner: ViewModelStoreOwner) {
     val model = viewModel {
-        SettingsViewModel(container.prefs, container.siteStore, container.hostKeys, container.settingsStorage, container::siteName)
+        SettingsViewModel(
+            container.prefs, container.siteStore, container.hostKeys, container.settingsStorage, { container.outboxActions.retryCured() },
+            container::siteName,
+        )
     }
     LaunchedEffect(nav, owner, model) {
         if (nav.consumeReturn(owner)) model.reload()
@@ -278,6 +306,8 @@ private fun SetupRoute(container: AppContainer, nav: NavState, owner: ViewModelS
         stored ?: return
     } else null
 
+    // Work of the process: a cure started at an adoption outlives this entry, which the adoption replaces.
+    val process = (LocalContext.current.applicationContext as WpisnikApp).processScope
     val model = viewModel {
         AddSiteViewModel(
             credentials = container.credentials,
@@ -294,6 +324,8 @@ private fun SetupRoute(container: AppContainer, nav: NavState, owner: ViewModelS
                         } else null
                     }
                 }
+                // The repair cured what the key, the sign-in or the server's trust held: those items go out again.
+                if (adopted) process.launch { container.outboxActions.retryCured() }
                 if (adopted && nav.isTop(owner)) nav.replaceAll(Route.Home)
                 adopted
             },

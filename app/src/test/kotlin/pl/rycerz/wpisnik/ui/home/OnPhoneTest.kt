@@ -74,7 +74,7 @@ class OnPhoneTest {
         Case(Attention.NoAuthor, R.string.home_att_no_author, text(R.string.composer_author_help), null, RowAction.Author),
         Case(Attention.Redirected("blog.example.org"), R.string.home_att_redirected,
             text(R.string.home_redirected_host, "blog.example.org"), null, RowAction.Retry),
-        Case(Attention.PushRefused("Posts are closed today"), R.string.home_server_refused, null, "Posts are closed today",
+        Case(Attention.PushRefused("Posts are closed today"), R.string.home_server_refused, text(R.string.home_att_refused_help), "Posts are closed today",
             RowAction.Retry),
         Case(Attention.NotFound, R.string.home_att_not_found, text(R.string.setup_not_found), null, RowAction.Retry),
         Case(Attention.NoFilter, R.string.home_att_no_filter, text(R.string.setup_no_filter), null, RowAction.Retry),
@@ -139,6 +139,28 @@ class OnPhoneTest {
         assertNull(repeated.action)
         assertEquals(RowTap.Edit, repeated.tap)
         assertEquals(RowMenu.EditDiscard, repeated.menu)
+    }
+
+    /** A refused push says what to do: the sentence, the server's words under it, and Retry; a repeat shows the chip alone. */
+    @Test fun aRefusedPushSaysWhatToDo() {
+        val older = failed(Attention.PushRefused("remote: pre-receive hook declined"))
+        val newer = failed(Attention.PushRefused("remote: pre-receive hook declined"))
+        val blank = failed(Attention.PushRefused(" "))
+        val byId = rows(older, newer, blank).associateBy { it.id }
+        val first = byId.getValue(newer.id)
+        assertEquals(R.string.home_server_refused, first.chipLabel)
+        assertEquals(text(R.string.home_att_refused_help), first.sentence)
+        assertEquals("remote: pre-receive hook declined", first.server)
+        assertEquals(RowAction.Retry, first.action)
+        val repeat = byId.getValue(older.id)
+        assertNull(repeat.sentence)
+        assertNull(repeat.server)
+        assertNull(repeat.action)
+        // Without words there is nothing below for the sentence to point at: chip and Retry.
+        val silent = byId.getValue(blank.id)
+        assertNull(silent.sentence)
+        assertNull(silent.server)
+        assertEquals(RowAction.Retry, silent.action)
     }
 
     @Test fun keyChangedWithoutMismatchOffersRetry() {
