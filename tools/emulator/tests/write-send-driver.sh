@@ -43,6 +43,7 @@ write_send_device() {
         capture-fail) touch "$dev/frame-capture-fail" ;;
         launch-refused) touch "$dev/frame-launch-refused" ;;
         launch-failed) touch "$dev/frame-launch-failed" ;;
+        launch-alias) touch "$dev/frame-launch-alias" ;;
         # The read of frame 2 fails and so does the step's first removal.
         hook-interrupted) printf '2\n' >"$dev/frame-read-fail" && touch "$dev/frame-rm-fail-once" ;;
         airplane-interrupted) touch "$dev/network-kept" ;;
@@ -219,23 +220,29 @@ frame_clean() {
         find "$base/out" -mindepth 1 -maxdepth 1 -name '*frame*' ! -name 'newest-scenario-frame-[1-6].png' -print; } 2>&1) ||
         left="find failed: $left"
     [[ -z $left ]] || fail_case "$1 left scratch files: $left"
+    # First the list of published frames, then the bytes of exactly those.
     for file in "$base/out"/newest-scenario-frame-*.png; do
         [[ -e $file ]] || continue
         n=${file##*-frame-}
-        n=${n%.png}
-        published+="$n "
-        printf '\x89PNG\r\n\x1a\nsynthetic frame %s' "$n" | cmp -s -- - "$file" || fail_case "$1 published a partial frame $n"
+        published+="${n%.png} "
     done
-    [[ $published == "$2" ]] || fail_case "$1 published frames [$published], expected [$2]"
+    if [[ $published != "$2" ]]; then
+        fail_case "$1 published frames [$published], expected [$2]"
+        return
+    fi
+    for n in $2; do
+        printf '\x89PNG\r\n\x1a\nsynthetic frame %s' "$n" | cmp -s -- - "$base/out/newest-scenario-frame-$n.png" ||
+            fail_case "$1 published a partial frame $n"
+    done
 }
 
 before_frame='install compile'
-for fault in capture-fail not-png launch-refused launch-failed interrupted hook-interrupted airplane-interrupted; do
+for fault in capture-fail not-png launch-refused launch-failed launch-alias interrupted hook-interrupted airplane-interrupted; do
     status=2 passed=$before_frame frames='' airplane=untouched
     case $fault in
         capture-fail) last='frame HARNESS_ERROR frame capture' ;;
         not-png) last='frame HARNESS_ERROR frame decode 4' frames='1 2 3 ' ;;
-        launch-refused|launch-failed) last='frame HARNESS_ERROR frame launch' ;;
+        launch-refused|launch-failed|launch-alias) last='frame HARNESS_ERROR frame launch' ;;
         interrupted) status=143 last='' frames='1 ' ;;
         hook-interrupted) last='frame HARNESS_ERROR frame read 2 (captures may remain)' frames='1 ' ;;
         airplane-interrupted)
@@ -254,6 +261,8 @@ for fault in capture-fail not-png launch-refused launch-failed interrupted hook-
         line_is 'cmd connectivity airplane-mode enable' "$t/adb.calls"
         line_is 'cmd connectivity airplane-mode disable' "$t/adb.calls"
         [[ $(<"$dev/airplane") == disable ]] || fail_case "frame-$fault left airplane mode on"
+        # The signal really came during the restoration, whose first attempt it cut.
+        [[ -e $t/frame/$fault/signalled ]] || fail_case "frame-$fault signal not delivered during the restoration"
     fi
     frame_clean "$fault" "$frames"
     case $fault in
@@ -269,6 +278,20 @@ for fault in capture-fail not-png launch-refused launch-failed interrupted hook-
                 fail_case 'frame-hook-interrupted device removals' ;;
     esac
 done
+
+# The EXIT action ignores the three signals before its first other command, so
+# no signal at the hook's entry can run the old exit trap inside it.
+exit_action=$(
+    unset GATE_TEST_REMOTE GATE_TEST_PIXEL
+    export HOME=$t/exit-action
+    mkdir -p -- "$HOME"
+    _scenario_steps() { trap -p EXIT; }
+    write_send_steps
+) || fail_case "exit action: write_send_steps failed"
+eval "action=( $exit_action )"
+[[ ${action[0]-} == trap && ${action[3]-} == EXIT && ${action[2]-} == "trap '' HUP INT TERM; "* ]] ||
+    fail_case "exit action does not start by ignoring HUP, INT and TERM: $exit_action"
+left=$(find "$t/exit-action/tmp" -mindepth 1 -print 2>&1) && [[ -z $left ]] || fail_case "exit action left scratch: $left"
 
 # Precedence: an early check failure, then a harness error. The run reports the harness error.
 driver_case write-send-precedence

@@ -470,6 +470,9 @@ elif args[0] == 'shell':
         # captures; the start's output and status come back apart from theirs.
         assert exists('scenario-fixture') and read('night') == 'no' and exists('stopped'), args
         launch, launch_status, capture_status = 'Starting: Intent { cmp=pl.rycerz.wpisnik/.MainActivity }', 0, 0
+        if exists('frame-launch-alias'):
+            # Another component whose name only starts like the app's.
+            launch = 'Starting: Intent { cmp=pl.rycerz.wpisnik/.MainActivityAlias }'
         if exists('frame-launch-refused'):
             # A refused launch with a zero status.
             launch += ('\nError type 3\nError: Activity class {pl.rycerz.wpisnik/pl.rycerz.wpisnik.MainActivity}'

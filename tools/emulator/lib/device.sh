@@ -1253,7 +1253,7 @@ _write_send_frame() {
             failure='frame capture'
         elif [[ ${BASH_REMATCH[1]} != 0 ]] || ! LC_ALL=C awk '
                 /^(Error|Warning)/ { refused = 1 }
-                index($0, "Starting: Intent {") == 1 && index($0, "cmp=pl.rycerz.wpisnik/.MainActivity") { started = 1 }
+                index($0, "Starting: Intent {") == 1 && $0 ~ /cmp=pl\.rycerz\.wpisnik\/\.MainActivity[ }]/ { started = 1 }
                 END { exit !(started && !refused) }
             ' <<<"$launch"; then
             failure='frame launch'
@@ -1328,37 +1328,30 @@ _write_send_after() {
     esac
 }
 
-# On every way out, ignoring further signals: the frame captures removed from
-# the device and airplane mode switched off again if either may remain, then
-# the scenario's directory removed. None of it changes the scenario's verdict
-# or status; what could not be done is said on stderr.
+# On every way out: the frame captures removed from the device and airplane
+# mode switched off again if either may remain, then the scenario's directory
+# removed. The EXIT action ignores HUP, INT and TERM before it calls this, so
+# no signal cuts the teardown short; every device call is bounded by its
+# deadline, and a call that the same signal killed gets one retry. Returning
+# normally keeps the status the scenario exits with. None of it changes the
+# verdict; what could not be done is said on stderr.
 _write_send_leave() {
-    local status=$?; trap '' HUP INT TERM
-    # From here on a signal cannot cut the teardown short. Every device call is
-    # bounded by its deadline; a call that the same signal killed gets one retry.
-    if [[ -n ${scenario_dir-} ]]; then
-        if [[ -e $scenario_dir/captures ]]; then
-            if dadb shell "rm -f $(_write_send_captures)" >/dev/null 2>&1 ||
-                dadb shell "rm -f $(_write_send_captures)" >/dev/null 2>&1; then
-                rm -f -- "$scenario_dir/captures"
-            else
-                printf '%s\n' 'write-send cleanup: the frame captures could not be removed from the device' >&2
-            fi
-        fi
-        if [[ -e $scenario_dir/airplane ]]; then
-            if dadb shell 'cmd connectivity airplane-mode disable' >/dev/null 2>&1 ||
-                dadb shell 'cmd connectivity airplane-mode disable' >/dev/null 2>&1; then
-                rm -f -- "$scenario_dir/airplane"
-            else
-                printf '%s\n' 'write-send cleanup: airplane mode could not be switched off' >&2
-            fi
-        fi
-        if ! bounded 30 find "$scenario_dir" -depth -delete 2>/dev/null || [[ -e $scenario_dir ]]; then
-            printf 'write-send cleanup: %s could not be removed\n' "$scenario_dir" >&2
-        fi
+    [[ -n ${scenario_dir-} ]] || return 0
+    if [[ -e $scenario_dir/captures ]] &&
+        ! dadb shell "rm -f $(_write_send_captures)" >/dev/null 2>&1 &&
+        ! dadb shell "rm -f $(_write_send_captures)" >/dev/null 2>&1; then
+        printf '%s\n' 'write-send cleanup: the frame captures could not be removed from the device' >&2
     fi
-    # The status the scenario had when the teardown began.
-    exit "$status"
+    if [[ -e $scenario_dir/airplane ]] &&
+        ! dadb shell 'cmd connectivity airplane-mode disable' >/dev/null 2>&1 &&
+        ! dadb shell 'cmd connectivity airplane-mode disable' >/dev/null 2>&1; then
+        printf '%s\n' 'write-send cleanup: airplane mode could not be switched off' >&2
+    fi
+    # The markers go with the directory: neither is read again.
+    if ! bounded 30 find "$scenario_dir" -depth -delete 2>/dev/null || [[ -e $scenario_dir ]]; then
+        printf 'write-send cleanup: %s could not be removed\n' "$scenario_dir" >&2
+    fi
+    return 0
 }
 
 # The scenario's scratch files (the start, the verified commit, the pin, Git
@@ -1367,7 +1360,7 @@ _write_send_leave() {
 write_send_steps() (
     rc=0 scenario_dir='' scenario_start='' scenario_send='' scenario_pin=''
     # Guarded before the directory exists: the cleanup skips what is not there yet.
-    trap _write_send_leave EXIT
+    trap "trap '' HUP INT TERM; _write_send_leave" EXIT
     trap 'exit 129' HUP
     trap 'exit 130' INT
     trap 'exit 143' TERM
