@@ -91,10 +91,15 @@ tasks.withType<Test>().configureEach {
     // Complementary filters, so new outbox and screen tests join their shard without a class list.
     val outboxTests = "pl.rycerz.wpisnik.outbox.*"
     val screenTests = "pl.rycerz.wpisnik.ui.*"
+    val homeScreenTests = "pl.rycerz.wpisnik.ui.home.*"
     when (val shard = providers.gradleProperty("wpisnikAppShard").getOrElse("all")) {
         "all" -> Unit
         "outbox" -> filter { includeTestsMatching(outboxTests) }
-        "screens" -> filter { includeTestsMatching(screenTests) }
+        "screens" -> filter {
+            includeTestsMatching(screenTests)
+            excludeTestsMatching(homeScreenTests)
+        }
+        "screens-home" -> filter { includeTestsMatching(homeScreenTests) }
         "rest" -> filter {
             excludeTestsMatching(outboxTests)
             excludeTestsMatching(screenTests)
