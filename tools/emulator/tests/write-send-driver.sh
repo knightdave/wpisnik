@@ -42,6 +42,10 @@ write_send_device() {
     case $variant in
         capture-fail) touch "$dev/frame-capture-fail" ;;
         launch-refused) touch "$dev/frame-launch-refused" ;;
+        launch-failed) touch "$dev/frame-launch-failed" ;;
+        # The read of frame 2 fails and so does the step's first removal.
+        hook-interrupted) printf '2\n' >"$dev/frame-read-fail" && touch "$dev/frame-rm-fail-once" ;;
+        airplane-interrupted) touch "$dev/network-kept" ;;
         read-fail) printf '2\n' >"$dev/frame-read-fail" ;;
         not-png) printf '4\n' >"$dev/frame-not-png" ;;
         late-harness) touch "$dev/reverse-stays" ;;
@@ -92,8 +96,10 @@ calls = [c.splitlines() for c in (root / 'adb.calls').read_text().split('\n---\n
 prefix = ['-H', '127.0.0.1', '-P', '5037', '-t', '73']
 device = [c[6:] for c in calls if c[:6] == prefix]
 app = 'pl.rycerz.wpisnik'
-burst = 'am start -n pl.rycerz.wpisnik/.MainActivity && ' + ' && '.join(
-    f'screencap -p /data/local/tmp/wpisnik-frame-{n}.png' for n in range(1, 7))
+burst = ('l=$(am start -n pl.rycerz.wpisnik/.MainActivity 2>&1); s=$?; { '
+         + ' && '.join(f'screencap -p /data/local/tmp/wpisnik-frame-{n}.png' for n in range(1, 7))
+         + '; } >/dev/null 2>&1; c=$?; printf \'%s\\n\' "$l"; '
+         + 'printf \'wpisnik-launch=%s wpisnik-capture=%s\\n\' "$s" "$c"')
 def at(call):
     found = [i for i, c in enumerate(device) if c == call]
     assert len(found) == 1, (call, found)
@@ -150,8 +156,10 @@ not_matching 'airplane-mode' "$t/adb.calls"
 no_frames_left read-fail
 
 # The other frame faults run the real steps and reducer directly on the fake
-# device. An interrupt stops the step at its second read-back with five
-# captures still on the device.
+# device. Three of them deliver a signal: to the step and the scenario at the
+# second read-back (five captures still on the device), and to the scenario
+# while its exit hook removes the captures or switches airplane mode off, the
+# hook's first attempt then failing as a process killed by the same signal.
 frame_case() (
     local variant=$1 base=$t/frame/$1 artifact
     unset GATE_TEST_REMOTE GATE_TEST_PIXEL
@@ -164,8 +172,8 @@ frame_case() (
     write_send_device "$variant"
     "$repo/tools/emulator/git-servers.sh" start "$S" 18700 18701 >/dev/null || return 99
     export HOME=$base/home
+    frame_variant=$variant frame_pids=$base/step.pids frame_hit=$base/signalled frame_removals=$base/removals
     if [[ $variant == interrupted ]]; then
-        frame_pids=$base/step.pids frame_hit=$base/interrupted
         # Each step runs in a child of the scenario's subshell: note both.
         eval "_write_send_real_step() $(declare -f _write_send_step | tail -n +2)"
         _write_send_step() {
@@ -173,25 +181,39 @@ frame_case() (
             read -r -a stat <"/proc/$BASHPID/stat" && printf '%s %s\n' "$BASHPID" "${stat[3]}" >"$frame_pids" || return 99
             _write_send_real_step "$@"
         }
-        # TERM to the step and the scenario, as a stopped run's process group gets it.
-        bounded() {
-            local seconds step runner
-            if [[ $* == *'base64 -w0 /data/local/tmp/wpisnik-frame-2.png'* && ! -e $frame_hit ]]; then
-                touch "$frame_hit" && read -r step runner <"$frame_pids" && kill -TERM "$step" "$runner"
-                exit 143
-            fi
-            seconds=$1
-            shift
-            timeout -k 5 "$seconds" "$@"
-        }
     fi
+    if [[ $variant == airplane-interrupted ]]; then _write_send_network_limit() { printf '2\n'; }; fi
+    bounded() {
+        local seconds step runner
+        case $frame_variant in
+            interrupted)
+                if [[ $* == *'base64 -w0 /data/local/tmp/wpisnik-frame-2.png'* && ! -e $frame_hit ]]; then
+                    touch "$frame_hit" && read -r step runner <"$frame_pids" && kill -TERM "$step" "$runner"
+                    exit 143
+                fi ;;
+            hook-interrupted)
+                # The second removal of all six is the exit hook's first attempt.
+                if [[ $* == *'rm -f /data/local/tmp/wpisnik-frame-1.png /data/local/tmp/wpisnik-frame-2.png'* ]]; then
+                    printf x >>"$frame_removals"
+                    if [[ $(<"$frame_removals") == xx ]]; then kill -TERM "$BASHPID"; return 143; fi
+                fi ;;
+            airplane-interrupted)
+                if [[ $* == *'airplane-mode disable'* && ! -e $frame_hit ]]; then
+                    touch "$frame_hit" && kill -TERM "$BASHPID"
+                    return 143
+                fi ;;
+        esac
+        seconds=$1
+        shift
+        timeout -k 5 "$seconds" "$@"
+    }
     write_send_steps 2>"$base/steps.err"
 )
 
 # After a frame fault: nothing on the device, nothing in scratch, and in the
-# output only complete pictures, each the capture it names.
+# output exactly the expected pictures, each complete and the capture it names.
 frame_clean() {
-    local base=$t/frame/$1 file n left
+    local base=$t/frame/$1 file n left published=''
     no_frames_left "$1"
     left=$( { find "$base/home/tmp" -mindepth 1 -maxdepth 1 -name 'wpisnik-*' -print &&
         find "$base/out" -mindepth 1 -maxdepth 1 -name '*frame*' ! -name 'newest-scenario-frame-[1-6].png' -print; } 2>&1) ||
@@ -201,30 +223,52 @@ frame_clean() {
         [[ -e $file ]] || continue
         n=${file##*-frame-}
         n=${n%.png}
+        published+="$n "
         printf '\x89PNG\r\n\x1a\nsynthetic frame %s' "$n" | cmp -s -- - "$file" || fail_case "$1 published a partial frame $n"
     done
+    [[ $published == "$2" ]] || fail_case "$1 published frames [$published], expected [$2]"
 }
 
-for fault in capture-fail not-png launch-refused interrupted; do
-    status=2
+before_frame='install compile'
+for fault in capture-fail not-png launch-refused launch-failed interrupted hook-interrupted airplane-interrupted; do
+    status=2 passed=$before_frame frames='' airplane=untouched
     case $fault in
         capture-fail) last='frame HARNESS_ERROR frame capture' ;;
-        not-png) last='frame HARNESS_ERROR frame decode 4' ;;
-        launch-refused) last='frame HARNESS_ERROR frame launch' ;;
-        interrupted) status=143 last='' ;;
+        not-png) last='frame HARNESS_ERROR frame decode 4' frames='1 2 3 ' ;;
+        launch-refused|launch-failed) last='frame HARNESS_ERROR frame launch' ;;
+        interrupted) status=143 last='' frames='1 ' ;;
+        hook-interrupted) last='frame HARNESS_ERROR frame read 2 (captures may remain)' frames='1 ' ;;
+        airplane-interrupted)
+            passed='install compile frame key read send' last='queued HARNESS_ERROR offline'
+            frames='1 2 3 4 5 6 ' airplane=restored ;;
     esac
     expect_result "frame-$fault" "$status" '' frame_case "$fault"
-    { printf 'newest-scenario-%s PASS\n' install compile; [[ -z $last ]] || printf 'newest-scenario-%s\n' "$last"; } |
+    # shellcheck disable=SC2086 # passed is a list of step words.
+    { printf 'newest-scenario-%s PASS\n' $passed; [[ -z $last ]] || printf 'newest-scenario-%s\n' "$last"; } |
         cmp -s -- - "$t/frame/$fault/out/summary.txt" ||
         fail_case "frame-$fault summary: $(cat -- "$t/frame/$fault/out/summary.txt" 2>&1)"
-    not_matching 'SetupAndReadScenario#key ' "$t/adb.calls"
-    not_matching 'airplane-mode' "$t/adb.calls"
-    frame_clean "$fault"
+    if [[ $airplane == untouched ]]; then
+        not_matching 'SetupAndReadScenario#key ' "$t/adb.calls"
+        not_matching 'airplane-mode' "$t/adb.calls"
+    else
+        line_is 'cmd connectivity airplane-mode enable' "$t/adb.calls"
+        line_is 'cmd connectivity airplane-mode disable' "$t/adb.calls"
+        [[ $(<"$dev/airplane") == disable ]] || fail_case "frame-$fault left airplane mode on"
+    fi
+    frame_clean "$fault" "$frames"
+    case $fault in
+        interrupted)
+            # The interrupt really left captures for the exit hook: five were not yet read.
+            grep -c 'base64 -w0 /data/local/tmp/wpisnik-frame-' "$t/adb.calls" | grep -qx 1 ||
+                fail_case 'frame-interrupted read more than the first capture'
+            line_is "rm -f $(_write_send_captures)" "$t/adb.calls" ;;
+        hook-interrupted)
+            # The step's removal failed, the hook's first attempt was cut by the signal, its retry removed them.
+            [[ $(<"$t/frame/$fault/removals") == xxx ]] || fail_case 'frame-hook-interrupted removal attempts'
+            [[ $(grep -c "^rm -f $(_write_send_captures)\$" "$t/adb.calls") == 2 ]] ||
+                fail_case 'frame-hook-interrupted device removals' ;;
+    esac
 done
-# The interrupt really left captures for the exit hook: four were not yet read.
-grep -c 'base64 -w0 /data/local/tmp/wpisnik-frame-' "$t/adb.calls" | grep -qx 1 ||
-    fail_case 'frame-interrupted read more than the first capture'
-line_is "rm -f $(printf '/data/local/tmp/wpisnik-frame-%s.png ' 1 2 3 4 5 6 | sed 's/ $//')" "$t/adb.calls"
 
 # Precedence: an early check failure, then a harness error. The run reports the harness error.
 driver_case write-send-precedence

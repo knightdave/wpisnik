@@ -1230,23 +1230,36 @@ _write_send_captures() {
 # marker armed before the burst lets the scenario's exit remove the captures
 # when the step itself cannot.
 _write_send_frame() {
-    local n data file part launch rc=0 failure='' app=pl.rycerz.wpisnik
+    local n data file part burst answer launch statuses failure='' app=pl.rycerz.wpisnik
     dadb shell 'cmd uimode night no' >/dev/null || { _gate_harness frame night-mode; return; }
     dadb shell 'input keyevent KEYCODE_WAKEUP && wm dismiss-keyguard' >/dev/null ||
         { _gate_harness frame prepare-screen; return; }
     dadb shell 'am force-stop %s' "$app" >/dev/null || { _gate_harness frame force-stop; return; }
     : >"$scenario_dir/captures" || { _gate_harness evidence; return; }
-    # The start does not wait, so the first capture can show the splash. A
-    # refused launch can still exit 0: its diagnostics decide.
-    launch=$(dadb shell 'am start -n pl.rycerz.wpisnik/.MainActivity && screencap -p /data/local/tmp/wpisnik-frame-1.png && screencap -p /data/local/tmp/wpisnik-frame-2.png && screencap -p /data/local/tmp/wpisnik-frame-3.png && screencap -p /data/local/tmp/wpisnik-frame-4.png && screencap -p /data/local/tmp/wpisnik-frame-5.png && screencap -p /data/local/tmp/wpisnik-frame-6.png' 2>&1) || rc=$?
-    if ! LC_ALL=C awk '
-            /^(Error|Warning)/ { refused = 1 }
-            index($0, "Starting: Intent {") == 1 && index($0, "cmp=pl.rycerz.wpisnik/.MainActivity") { started = 1 }
-            END { exit !(started && !refused) }
-        ' <<<"$launch"; then
-        failure='frame launch'
-    elif (( rc != 0 )); then
+    # The start does not wait, so the first capture can show the splash. The
+    # device returns the start's own output, then one line with the start's
+    # and the captures' statuses. A start that exits nonzero, prints an Error
+    # or Warning line or never names the component is a refused launch; the
+    # captures' status decides only after a good start.
+    # shellcheck disable=SC2016 # The device shell expands these.
+    burst='l=$(am start -n pl.rycerz.wpisnik/.MainActivity 2>&1); s=$?; { screencap -p /data/local/tmp/wpisnik-frame-1.png && screencap -p /data/local/tmp/wpisnik-frame-2.png && screencap -p /data/local/tmp/wpisnik-frame-3.png && screencap -p /data/local/tmp/wpisnik-frame-4.png && screencap -p /data/local/tmp/wpisnik-frame-5.png && screencap -p /data/local/tmp/wpisnik-frame-6.png; } >/dev/null 2>&1; c=$?;'
+    # dadb formats the command with printf: %% and \\ reach the device as % and \.
+    burst+=" printf '%%s\\\\n' \"\$l\"; printf 'wpisnik-launch=%%s wpisnik-capture=%%s\\\\n' \"\$s\" \"\$c\""
+    if ! answer=$(dadb shell "$burst" 2>&1); then
         failure='frame capture'
+    else
+        statuses=${answer##*$'\n'} launch=${answer%$'\n'*}
+        if [[ ! $statuses =~ ^wpisnik-launch=([0-9]+)\ wpisnik-capture=([0-9]+)$ ]]; then
+            failure='frame capture'
+        elif [[ ${BASH_REMATCH[1]} != 0 ]] || ! LC_ALL=C awk '
+                /^(Error|Warning)/ { refused = 1 }
+                index($0, "Starting: Intent {") == 1 && index($0, "cmp=pl.rycerz.wpisnik/.MainActivity") { started = 1 }
+                END { exit !(started && !refused) }
+            ' <<<"$launch"; then
+            failure='frame launch'
+        elif [[ ${BASH_REMATCH[2]} != 0 ]]; then
+            failure='frame capture'
+        fi
     fi
     for n in 1 2 3 4 5 6; do
         [[ -z $failure ]] || break
@@ -1315,21 +1328,37 @@ _write_send_after() {
     esac
 }
 
-# On every way out: the frame captures removed from the device and airplane
-# mode switched off again if either may remain, then the scenario's directory
-# removed. None of it changes the scenario's verdict; what could not be done
-# is said on stderr.
+# On every way out, ignoring further signals: the frame captures removed from
+# the device and airplane mode switched off again if either may remain, then
+# the scenario's directory removed. None of it changes the scenario's verdict
+# or status; what could not be done is said on stderr.
 _write_send_leave() {
-    [[ -n ${scenario_dir-} ]] || return 0
-    if [[ -e $scenario_dir/captures ]] && ! dadb shell "rm -f $(_write_send_captures)" >/dev/null 2>&1; then
-        printf '%s\n' 'write-send cleanup: the frame captures could not be removed from the device' >&2
+    local status=$?; trap '' HUP INT TERM
+    # From here on a signal cannot cut the teardown short. Every device call is
+    # bounded by its deadline; a call that the same signal killed gets one retry.
+    if [[ -n ${scenario_dir-} ]]; then
+        if [[ -e $scenario_dir/captures ]]; then
+            if dadb shell "rm -f $(_write_send_captures)" >/dev/null 2>&1 ||
+                dadb shell "rm -f $(_write_send_captures)" >/dev/null 2>&1; then
+                rm -f -- "$scenario_dir/captures"
+            else
+                printf '%s\n' 'write-send cleanup: the frame captures could not be removed from the device' >&2
+            fi
+        fi
+        if [[ -e $scenario_dir/airplane ]]; then
+            if dadb shell 'cmd connectivity airplane-mode disable' >/dev/null 2>&1 ||
+                dadb shell 'cmd connectivity airplane-mode disable' >/dev/null 2>&1; then
+                rm -f -- "$scenario_dir/airplane"
+            else
+                printf '%s\n' 'write-send cleanup: airplane mode could not be switched off' >&2
+            fi
+        fi
+        if ! bounded 30 find "$scenario_dir" -depth -delete 2>/dev/null || [[ -e $scenario_dir ]]; then
+            printf 'write-send cleanup: %s could not be removed\n' "$scenario_dir" >&2
+        fi
     fi
-    if [[ -e $scenario_dir/airplane ]] && ! dadb shell 'cmd connectivity airplane-mode disable' >/dev/null 2>&1; then
-        printf '%s\n' 'write-send cleanup: airplane mode could not be switched off' >&2
-    fi
-    if ! bounded 30 find "$scenario_dir" -depth -delete 2>/dev/null || [[ -e $scenario_dir ]]; then
-        printf 'write-send cleanup: %s could not be removed\n' "$scenario_dir" >&2
-    fi
+    # The status the scenario had when the teardown began.
+    exit "$status"
 }
 
 # The scenario's scratch files (the start, the verified commit, the pin, Git
