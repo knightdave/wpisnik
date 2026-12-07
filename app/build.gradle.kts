@@ -111,6 +111,7 @@ dependencies {
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.kotlinx.coroutines.core)
+    implementation(libs.androidx.work.runtime)
 
     // Robolectric 4.18.1 DefaultSdkProvider: SDK 37 (17, build 16653203, instrumentation i7).
     robolectricRuntime("org.robolectric:android-all-instrumented:17-robolectric-16653203-i7")
@@ -118,6 +119,7 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)
     testImplementation(libs.androidx.test.core)
+    testImplementation(libs.androidx.work.testing)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.roborazzi)
     testImplementation(libs.roborazzi.compose)

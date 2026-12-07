@@ -1,6 +1,7 @@
 package pl.rycerz.wpisnik
 
 import android.content.Context
+import android.os.SystemClock
 import pl.rycerz.wpisnik.core.git.Auth
 import pl.rycerz.wpisnik.core.git.Publisher
 import pl.rycerz.wpisnik.core.git.RemoteAddress
@@ -16,6 +17,12 @@ import pl.rycerz.wpisnik.data.SiteSetup
 import pl.rycerz.wpisnik.data.SiteStore
 import pl.rycerz.wpisnik.data.keystoreKey as androidKeystoreKey
 import pl.rycerz.wpisnik.data.open
+import pl.rycerz.wpisnik.outbox.Outbox
+import pl.rycerz.wpisnik.outbox.OutboxActions
+import pl.rycerz.wpisnik.outbox.OutboxScheduler
+import pl.rycerz.wpisnik.outbox.OutboxSender
+import pl.rycerz.wpisnik.outbox.SendRun
+import pl.rycerz.wpisnik.outbox.WorkOutboxScheduler
 import java.io.File
 import java.net.URI
 import java.net.URISyntaxException
@@ -24,7 +31,7 @@ import javax.crypto.SecretKey
 
 /** The process shares the stores and their locks through the application's container. */
 open class AppContainer(
-    context: Context,
+    private val context: Context,
     keystoreKey: () -> SecretKey = ::androidKeystoreKey,
     val clock: () -> OffsetDateTime = { OffsetDateTime.now() },
 ) {
@@ -37,6 +44,11 @@ open class AppContainer(
     private val postCaches = HashMap<String, PostCache>()
     val siteStore = SiteStore(siteDir, retired = ::forgetPostCaches)
     val hostKeys = HostKeyStore(File(siteDir, "host-keys.json"))
+    val outbox = Outbox(File(siteDir, "outbox"), SystemClock::elapsedRealtimeNanos)
+
+    // Both made on first use, so creating the container never touches WorkManager.
+    val outboxScheduler: OutboxScheduler by lazy { createOutboxScheduler() }
+    val outboxActions: OutboxActions by lazy { OutboxActions(outbox, siteStore, ::postCache, outboxScheduler, clock) }
 
     init {
         siteStore.sweep()
@@ -53,6 +65,22 @@ open class AppContainer(
         synchronized(postCaches) {
             if (generation == null) postCaches.clear() else postCaches.remove(generation)
         }
+    }
+
+    protected open fun createOutboxScheduler(): OutboxScheduler = WorkOutboxScheduler(context)
+
+    /** One blocking run of the sender, for the worker; call off the main thread. */
+    open fun runOutbox(): SendRun = OutboxSender(outbox, siteStore, hostKeys, ::storedKeyAuth, ::postCache).run()
+
+    // Never generates a key (Decision 24): a missing or unreadable one gives the items attention KeyUnreadable.
+    private fun storedKeyAuth(): Auth = when (val read = credentials.sshKey()) {
+        CredentialStore.KeyRead.Missing, CredentialStore.KeyRead.Unreadable -> throw CredentialsUnreadable()
+        is CredentialStore.KeyRead.Present -> Auth.SshKey(read.key.privateKey)
+    }
+
+    /** Lets WorkManager send what waits, keeping a run that is already enqueued; call off the main thread. */
+    fun onAppOpened() {
+        if (outbox.hasWaiting()) outboxScheduler.onAppOpened()
     }
 
     open fun siteSetup(): SiteSetup = SiteSetup(siteStore, hostKeys)

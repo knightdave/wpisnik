@@ -22,7 +22,9 @@ class MainActivity : ComponentActivity() {
         val app = application as WpisnikApp
         setContent {
             val container = produceState<AppContainer?>(null, app) {
-                value = withContext(Dispatchers.IO) { app.container }
+                val ready = withContext(Dispatchers.IO) { app.container }
+                value = ready
+                withContext(Dispatchers.IO) { ready.onAppOpened() }
             }.value
             val dynamicColor = container?.prefs?.dynamicColor?.collectAsState()?.value ?: false
             WpisnikTheme(dynamicColor = dynamicColor) {
