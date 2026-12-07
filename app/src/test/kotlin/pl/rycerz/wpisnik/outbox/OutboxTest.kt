@@ -1773,8 +1773,8 @@ class OutboxTest {
     private val historyWrite = "write outbox/sent.json"
 
     /** A store on the fake wall clock. */
-    private fun history(at: File = dir, files: OutboxFiles = DiskFiles): Outbox =
-        Outbox(at, { now }, { "%016x".format(nextId++) }, files) { wall }
+    private fun history(at: File = dir, files: OutboxFiles = DiskFiles, clock: () -> Long = { wall }): Outbox =
+        Outbox(at, { now }, { "%016x".format(nextId++) }, files, clock)
 
     private fun entries(text: String): List<SentEntry> = Json.decodeFromString<List<SentEntry>>(text)
     private fun encoded(vararg entries: SentEntry) = Json.encodeToString(entries.toList())
@@ -1793,32 +1793,108 @@ class OutboxTest {
         val o = history(files = f)
         val (run, ids) = o.claimedRun(2)
         val (first, second) = ids
+        // Observers of the history are told only after the item's cleanup.
+        val seen = Collections.synchronizedList(mutableListOf<List<String>>())
+        val observer = CoroutineScope(Dispatchers.Unconfined).launch { o.sent.drop(1).collect { seen += f.log.toList() } }
         f.log.clear()
-        assertTrue(o.sent(run, first))
+        try {
+            assertTrue(o.sent(run, first))
+        } finally {
+            observer.cancel()
+        }
         assertEquals(listOf(historyWrite, "delete outbox/$first.json", "sync") + gone(first), f.log)
+        assertEquals(listOf(f.log.toList()), seen)
         val entry = SentEntry(p, destination, wall)
         assertEquals(listOf(entry), o.sent.value)
         assertEquals("""[{"path":"$p","destination":{"address":"git@git.example.org:ola/blog.git","branch":"main"},"at":$wall}]""",
             historyFile().readText())
         assertEquals(listOf(entry), history().sent.value)
 
-        // The record's deletion fails after the history was written: the record and the claim stay, and the history is
-        // put back as it was before this send.
-        val before = historyFile().readText()
+        // The record's deletion fails after the history was written: the post is on the site, so the entry stays. The
+        // record and the claim stay too, and the flow is the list that was written.
+        val path2 = "src/content/post/fog-over-the-harbour.md"
         wall += 1000
         f.fail = { it == "delete outbox/$second.json" }
         f.log.clear()
         assertFalse(o.sent(run, second))
-        assertEquals(listOf(historyWrite, "delete outbox/$second.json", historyWrite), f.log)
-        assertEquals(listOf(entry), o.sent.value)
-        assertEquals(before, historyFile().readText())
+        assertEquals(listOf(historyWrite, "delete outbox/$second.json"), f.log)
+        val both = listOf(entry, SentEntry(path2, destination, wall))
+        assertEquals(both, o.sent.value)
+        assertEquals(both, entries(historyFile().readText()))
+        assertEquals(both, history().sent.value)
+        assertTrue(record(second).exists())
         assertEquals(Sending, o.item(second).state)
+        // The claim is still held: the same run sends it, and its entry is replaced, not doubled.
         f.fail = { false }
+        wall += 1000
         assertTrue(o.sent(run, second))
-        val path2 = "src/content/post/fog-over-the-harbour.md"
-        assertEquals(listOf(entry, SentEntry(path2, destination, wall)), o.sent.value)
+        val last = listOf(entry, SentEntry(path2, destination, wall))
+        assertEquals(last, o.sent.value)
+        assertEquals(last, entries(historyFile().readText()))
         o.endRun(run)
-        assertEquals(o.sent.value, history().sent.value)
+        assertEquals(last, history().sent.value)
+    }
+
+    @Test fun sentUsesOneWallClockSample() {
+        var reads = 0
+        val start = wall
+        // The second reading steps back: a second sample would make the new entry look like the future.
+        val o = history { reads++; if (reads == 1) start else start - 10_000 }
+        val (run, ids) = o.claimedRun(1)
+        assertEquals(0, reads)
+        assertTrue(o.sent(run, ids.single()))
+        assertEquals(1, reads)
+        val entry = SentEntry(p, destination, start)
+        assertEquals(listOf(entry), o.sent.value)
+        assertEquals(listOf(entry), entries(historyFile().readText()))
+        o.endRun(run)
+    }
+
+    @Test fun throwingHistoryClockDoesNotStopDelivery() {
+        val f = FaultyFiles()
+        val o = history(files = f) { throw IllegalStateException("the clock is broken") }
+        val (run, ids) = o.claimedRun(1)
+        val id = ids.single()
+        f.log.clear()
+        assertTrue(o.sent(run, id))
+        assertEquals(listOf("delete outbox/$id.json", "sync") + gone(id), f.log)
+        assertFalse(record(id).exists())
+        assertFalse(historyFile().exists())
+        assertEquals(emptyList<SentEntry>(), o.sent.value)
+        assertTrue(o.items.value.isEmpty())
+        o.endRun(run)
+        // Nor does it stop a store from opening over an existing history.
+        historyFile().writeText(encoded(SentEntry(p, destination, wall - 1000)))
+        val again = history { throw IllegalStateException("the clock is broken") }
+        assertEquals(0, again.unreadable.value)
+        assertEquals(emptyList<SentEntry>(), again.sent.value)
+    }
+
+    @Test fun oversizedHistoryWriteDropsOldest() {
+        val limit = 1 shl 20
+        val start = wall
+        fun old(i: Int, pad: Int = 0) =
+            SentEntry("src/content/post/" + "a".repeat(1900 + pad) + "-%05d.md".format(i), destination, start - 100_000 + i)
+        val size = Json.encodeToString(old(0)).encodeToByteArray().size
+        val count = (limit - 1) / (size + 1)   // "[" + entries joined by "," + "]" fits
+        // The oldest entry takes up the slack: 10 bytes stay free, less than the newest entry needs.
+        val slack = limit - (count * (size + 1) + 1)
+        val stored = listOf(old(0, pad = slack - 10)) + List(count - 1) { old(it + 1) }
+        dir.mkdirs()
+        historyFile().writeText(Json.encodeToString(stored))
+        assertEquals(limit - 10L, historyFile().length())
+        val o = history()
+        assertEquals(stored, o.sent.value)
+        val (run, ids) = o.claimedRun(1)
+        assertTrue(o.sent(run, ids.single()))
+        o.endRun(run)
+        val newest = SentEntry(p, destination, start)
+        val written = o.sent.value
+        assertTrue(historyFile().length() <= limit)
+        assertEquals(newest, written.last())
+        assertEquals(stored.drop(1) + newest, written)
+        assertEquals(written, entries(historyFile().readText()))
+        assertEquals(written, history().sent.value)
     }
 
     @Test fun foreignRunWritesNoHistory() {
@@ -1933,6 +2009,7 @@ class OutboxTest {
             "not text" to byteArrayOf(0x5b, 0xff.toByte(), 0x5d),
             "another shape" to """{"path":"$p","destination":{"address":"git@git.example.org:ola/blog.git","branch":"main"},"at":1}""".encodeToByteArray(),
             "entries of another shape" to """[{"path":"$p"}]""".encodeToByteArray(),
+            "a lone surrogate" to valid.replace(".md", "\\ud800.md").encodeToByteArray(),
             "over the bound" to (valid.dropLast(1) + " ".repeat(1 shl 20) + "]").encodeToByteArray(),
         )
         for ((name, bytes) in cases) {

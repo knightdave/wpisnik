@@ -152,8 +152,8 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     val unreadable: StateFlow<Int> = unreadableCount.asStateFlow()
     private val history = MutableStateFlow<List<SentEntry>>(emptyList())
     /**
-     * What this phone delivered in the last 24 hours, oldest first, one entry per path and destination: the entries kept
-     * at the last read (at open) or write of `sent.json`. It is not updated by time passing; an observer drops entries
+     * What this phone delivered in the last 24 hours, oldest first, one entry per path and destination: exactly the list
+     * kept at the last read (at open) or the last successful write of `sent.json`. It is not updated by time passing; an observer drops entries
      * that age out by itself. A missing, unreadable or malformed history is empty.
      */
     val sent: StateFlow<List<SentEntry>> = history.asStateFlow()
@@ -476,26 +476,26 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     }
 
     /**
-     * Writes the item to the sent history, then deletes the record, the commit point of sending, then the payload. False:
-     * the record is still there, and the history is put back as it was before. The history never changes the answer.
+     * Called after the post reached the site. Writes the item to the sent history (best effort: nothing that goes wrong
+     * there changes the answer), then deletes the record, the commit point of sending, syncs, removes the claim and the
+     * payload, and only then tells observers (the history, then the items). False: the record is still there and the
+     * claim stays; a history entry already written stays too, because the post is on the site.
      */
     @Synchronized
     internal fun sent(run: Run, id: String): Boolean {
         val queued = held(run, id).first.queued!!
-        val before = history.value
-        val after = writeHistory(before + SentEntry(queued.path, queued.destination, wallClock()))
+        val written = writeHistory { now -> history.value + SentEntry(queued.path, queued.destination, now) }
         if (!files.delete(recordFile(id).toPath())) {
-            // The post was not delivered: take its entry back out (best effort; what stays shows only a mark).
-            if (after != null) writeHistory(before)
+            if (written != null) history.value = written
             return false
         }
         files.sync(dir)
-        if (after != null) history.value = after
         records.remove(id)
         claims.remove(id)
         deadlines.remove(id)
         // A payload left behind is removed at the next open.
         deleteTree(payloadDir(id))
+        if (written != null) history.value = written
         publish()
         return true
     }
@@ -699,42 +699,51 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     }
 
     /**
-     * The entries of `sent.json` that are kept (see [kept]); empty for anything but a regular file of at most 1 MiB that
-     * holds a list of entries. Nothing here fails the store.
+     * The entries of `sent.json` that are kept (see [kept]) on one reading of the wall clock; empty for anything but a
+     * regular file of at most 1 MiB that holds a list of entries which encodes back strictly ([encodeHistory]), so the
+     * flow never holds what the file could not. Nothing here fails the store.
      */
     private fun readHistory(): List<SentEntry> = try {
         val path = File(dir, HISTORY).toPath()
         val attributes = attributesOf(path)
-        if (attributes == null || !attributes.isRegularFile || attributes.size() > MAX_RECORD_BYTES) emptyList()
+        val entries = if (attributes == null || !attributes.isRegularFile || attributes.size() > MAX_RECORD_BYTES) null
         else files.read(path).takeIf { it.size <= MAX_RECORD_BYTES }
-            ?.let { kept(json.decodeFromString<List<SentEntry>>(it.decodeToString(throwOnInvalidSequence = true))) }
-            .orEmpty()
+            ?.let { json.decodeFromString<List<SentEntry>>(it.decodeToString(throwOnInvalidSequence = true)) }
+        if (entries == null || encodeHistory(entries) == null) emptyList() else kept(entries, wallClock())
     } catch (_: Exception) {
         emptyList()
     }
 
     /**
-     * Writes the kept part of [entries] to `sent.json` through the file seam, dropping the oldest entries while the file
-     * would be over 1 MiB. Answers what was written, null when nothing was. Nothing here fails the caller.
+     * Writes the kept part of the list [build] makes from one reading of the wall clock to `sent.json` through the file
+     * seam, without its oldest entries when the whole would be over 1 MiB. Answers exactly what was written; null when
+     * nothing was (also when the list does not encode strictly). Nothing here, the clock included, fails the caller.
      */
-    private fun writeHistory(entries: List<SentEntry>): List<SentEntry>? = try {
-        var keep = kept(entries)
-        var bytes = json.encodeToString(keep).encodeToByteArray()
-        while (bytes.size > MAX_RECORD_BYTES && keep.isNotEmpty()) {
-            keep = keep.drop(1)
-            bytes = json.encodeToString(keep).encodeToByteArray()
+    private fun writeHistory(build: (now: Long) -> List<SentEntry>): List<SentEntry>? = try {
+        val now = wallClock()
+        val all = kept(build(now), now)
+        // The list is "[", the entries joined by ",", then "]": size each entry once and keep the newest that fit.
+        val sizes = all.map { (encodeHistory(listOf(it)) ?: return null).size - 2L }
+        var start = all.size
+        var total = 2L
+        while (start > 0) {
+            val next = total + sizes[start - 1] + if (start < all.size) 1 else 0   // and a comma after it, unless last
+            if (next > MAX_RECORD_BYTES) break
+            total = next
+            start--
         }
-        if (files.write(File(dir, HISTORY), bytes)) keep else null
+        val keep = all.subList(start, all.size).toList()
+        val bytes = encodeHistory(keep)?.takeIf { it.size <= MAX_RECORD_BYTES }
+        if (bytes != null && files.write(File(dir, HISTORY), bytes)) keep else null
     } catch (_: Exception) {
         null
     }
 
     /**
-     * The entries younger than 24 hours and not after now on the wall clock, oldest first, and of several entries for the
-     * same path and destination only the newest (the later one of equal times).
+     * The entries younger than 24 hours and not after [now] on the wall clock, oldest first, and of several entries for
+     * the same path and destination only the newest (the later one of equal times).
      */
-    private fun kept(entries: List<SentEntry>): List<SentEntry> {
-        val now = wallClock()
+    private fun kept(entries: List<SentEntry>, now: Long): List<SentEntry> {
         val seen = HashSet<Pair<String, Destination>>()
         return entries.filter { it.at <= now && it.at > now - HISTORY_AGE_MILLIS }.sortedBy { it.at }
             .asReversed().filter { seen.add(it.path to it.destination) }.asReversed()
@@ -831,6 +840,13 @@ private val blobPattern = Regex("[0-9a-f]{40}")
 private val idRandom = SecureRandom()
 
 private fun randomId(): String = ByteArray(8).also(idRandom::nextBytes).toHexString()
+
+/** The bytes of a history, encoded strictly like a record; null when it is not valid text (a lone surrogate). */
+private fun encodeHistory(entries: List<SentEntry>): ByteArray? = try {
+    json.encodeToString(entries).encodeToByteArray(throwOnInvalidSequence = true)
+} catch (_: CharacterCodingException) {
+    null
+}
 
 private fun parseSentAt(text: String): OffsetDateTime = OffsetDateTime.parse(text, ISO_OFFSET_DATE_TIME)
 
