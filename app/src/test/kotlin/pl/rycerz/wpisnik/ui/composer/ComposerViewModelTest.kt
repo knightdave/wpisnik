@@ -1,0 +1,765 @@
+package pl.rycerz.wpisnik.ui.composer
+
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.currentTime
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import pl.rycerz.wpisnik.RecordingScheduler
+import pl.rycerz.wpisnik.core.git.Identity
+import pl.rycerz.wpisnik.core.post.PostDraft
+import pl.rycerz.wpisnik.core.post.PostFile.Problem
+import pl.rycerz.wpisnik.core.site.DraftRule
+import pl.rycerz.wpisnik.core.site.SiteProfile
+import pl.rycerz.wpisnik.data.PostCache
+import pl.rycerz.wpisnik.data.Site
+import pl.rycerz.wpisnik.data.SiteStore
+import pl.rycerz.wpisnik.outbox.Outbox
+import pl.rycerz.wpisnik.outbox.OutboxActions
+import pl.rycerz.wpisnik.outbox.OutboxState
+import pl.rycerz.wpisnik.outbox.SendOutcome
+import pl.rycerz.wpisnik.workedExample
+import java.io.File
+import java.time.OffsetDateTime
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class ComposerViewModelTest {
+    @get:Rule val tmp = TemporaryFolder()
+
+    private val post = "src/content/post"
+    private val pleroma = "src/content/pleroma"
+    private val rain = "Rain over the old bridge. The square was empty."
+    private val ola = Identity("Ola Nowak", "ola@example.org")
+    private val address = "git@git.example.org:ola/blog.git"
+    private val withDraftRule = workedExample.copy(folders = workedExample.folders.map {
+        if (it.path == post) it.copy(draft = DraftRule("draft", "true", "false")) else it
+    })
+
+    private fun site(profile: SiteProfile = workedExample, author: Identity? = ola) =
+        Site(address, null, profile, author, resolvedBranch = "main")
+
+    private fun folderChanged(change: (pl.rycerz.wpisnik.core.site.Folder) -> pl.rycerz.wpisnik.core.site.Folder) =
+        workedExample.copy(folders = workedExample.folders.map { if (it.path == post) change(it) else it })
+
+    private val stores = mutableListOf<ViewModelStore>()
+    private var siteCalls = 0
+    private val onIo = mutableListOf<Pair<String, Boolean>>()   // the view model's other blocking calls
+    private val authors = mutableListOf<Identity>()
+    private var authorAnswer = true
+    private var cures = 0
+
+    @Before fun setMain() = Dispatchers.setMain(StandardTestDispatcher())
+
+    @After fun resetMain() {
+        stores.forEach { it.clear() }
+        Dispatchers.resetMain()
+    }
+
+    private fun TestScope.vm(
+        outbox: ComposerOutbox,
+        id: String? = null,
+        io: TestIo = TestIo(StandardTestDispatcher(testScheduler)),
+        site: Site? = site(),
+        defaultLanguage: String? = "en",
+        store: ViewModelStore = ViewModelStore(),
+    ): ComposerViewModel {
+        stores += store
+        val factory = viewModelFactory {
+            initializer {
+                ComposerViewModel(
+                    outbox,
+                    site = {
+                        siteCalls++
+                        onIo += "site" to TestIo.active
+                        site
+                    },
+                    saveAuthor = {
+                        onIo += "author" to TestIo.active
+                        authors += it
+                        authorAnswer
+                    },
+                    cure = {
+                        onIo += "cure" to TestIo.active
+                        cures++
+                    },
+                    usedTags = { emptyList() },
+                    defaultLanguage = defaultLanguage,
+                    id = id,
+                    io = io,
+                )
+            }
+        }
+        return ViewModelProvider(store, factory)[ComposerViewModel::class.java].also { runCurrent() }
+    }
+
+    /** Types into [field] as the screen would: the edit, then the snapshot system's notification. */
+    private fun TestScope.type(field: TextFieldState, value: String) {
+        field.setTextAndPlaceCursorAtEnd(value)
+        Snapshot.sendApplyNotifications()
+        runCurrent()
+    }
+
+    /** Lets the live check of the newest revision finish. */
+    private fun TestScope.checked() {
+        advanceTimeBy(CHECK_DELAY_MS)
+        runCurrent()
+    }
+
+    private val ComposerViewModel.now get() = state.value
+
+    /** A composer with a valid post typed and checked, ready to send. */
+    private fun TestScope.written(fake: FakeOutbox, site: Site? = site()): ComposerViewModel {
+        val m = vm(fake, site = site)
+        type(m.text, rain)
+        checked()
+        assertTrue(m.now.canSend)
+        return m
+    }
+
+    private class Real(val actions: OutboxActions, val dir: File, val scheduler: RecordingScheduler, val site: Site)
+
+    private fun real(): Real {
+        val site = site()
+        val sites = SiteStore(File(tmp.root, "site"))
+        assertTrue(sites.create(site))
+        val cache = PostCache(File(tmp.root, "post-cache.json"))
+        val scheduler = RecordingScheduler()
+        val dir = File(tmp.root, "outbox")
+        val actions = OutboxActions(Outbox(dir) { 7L * 24 * 3600 * 1_000_000_000L }, sites, { cache }, scheduler) {
+            OffsetDateTime.parse("2026-12-02T14:05:12+01:00")
+        }
+        return Real(actions, dir, scheduler, site)
+    }
+
+    private fun records(dir: File) = dir.list()!!.filter { it.endsWith(".json") }
+
+    @Test fun noOutboxCallRunsOnTheMainDispatcher() = runTest {
+        val fake = FakeOutbox { currentTime }
+        fake.drafts["d7"] = PostDraft("Rain over the old bridge.", post, language = "en")
+        fake.sendAnswer = { _, _ -> SendOutcome.NoAuthor }
+        val m = vm(fake, id = "d7")
+        type(m.text, rain)
+        advanceTimeBy(1_000)
+        type(m.text, "$rain Later.")
+        m.onBackground()
+        runCurrent()
+        checked()
+        m.send()
+        runCurrent()
+        fake.sendAnswer = { _, _ -> SendOutcome.WriteFailed }
+        m.saveAuthorAndSend("Ola Nowak", "ola@example.org")
+        runCurrent()
+        type(m.text, "")
+        m.close()
+        runCurrent()
+        assertTrue(m.now.closed)
+        assertEquals(listOf("draft", "save", "save", "save", "send", "save", "send", "discard"), fake.calls.map { it.kind })
+        assertTrue(fake.calls.toString(), fake.calls.all { it.onIo })
+        assertEquals(listOf("site" to true, "author" to true, "cure" to true), onIo)
+    }
+
+    @Test fun backgroundAndCloseFlush() = runTest {
+        val fake = FakeOutbox { currentTime }
+        val m = vm(fake)
+        type(m.text, "One")
+        advanceTimeBy(1_000)
+        m.text.setTextAndPlaceCursorAtEnd("One two")          // not yet seen through the snapshot system
+        m.onBackground()
+        runCurrent()
+        advanceTimeBy(500)
+        m.text.setTextAndPlaceCursorAtEnd("One two three")
+        m.close()
+        runCurrent()
+        assertEquals(listOf(Triple(0L, null, "One"), Triple(1_000L, "d1", "One two"), Triple(1_500L, "d1", "One two three")),
+            fake.saves.map { Triple(it.at, it.id, it.draft!!.text) })
+        assertTrue(m.now.closed)
+        assertEquals(Busy.Closing, m.now.busy)
+        advanceTimeBy(10_000)
+        runCurrent()
+        assertEquals(3, fake.calls.size)
+    }
+
+    @Test fun editsDuringSendAreRefused() = runTest {
+        val fake = FakeOutbox { currentTime }
+        fake.sendAnswer = { _, _ -> SendOutcome.WriteFailed }
+        val io = TestIo(StandardTestDispatcher(testScheduler))
+        val m = vm(fake, io = io, site = site(withDraftRule))
+        type(m.text, rain)
+        checked()
+        io.hold()
+        m.send()
+        runCurrent()
+        assertEquals(Busy.Sending, m.now.busy)
+        assertFalse(m.now.canSend)
+        type(m.text, "$rain And more.")
+        type(m.title, "A title")
+        type(m.description, "A description")
+        m.chooseFolder(pleroma)
+        m.chooseLanguage("pl")
+        m.chooseDraft(true)
+        m.onBackground()
+        m.close()
+        m.send()
+        m.retrySave()
+        runCurrent()
+        assertEquals(rain, m.text.text.toString())
+        assertEquals("", m.title.text.toString())
+        assertEquals("", m.description.text.toString())
+        assertEquals(Triple(post, "en", false), Triple(m.now.folder, m.now.language, m.now.draft))
+        assertEquals(Busy.Sending, m.now.busy)
+
+        io.release()
+        runCurrent()
+        val sent = PostDraft(rain, post, language = "en")
+        assertEquals(listOf(FakeOutbox.Call("save", null, sent, 0, true), FakeOutbox.Call("save", "d1", sent, 300, true),
+            FakeOutbox.Call("send", "d1", sent, 300, true)), fake.calls)
+        assertNull(m.now.busy)
+        assertEquals(ComposerMessage.SendFailed, m.now.message)
+        assertFalse(m.now.closed)
+        assertEquals(rain, m.text.text.toString())
+
+        // The editor takes edits again.
+        type(m.text, "$rain Later.")
+        advanceTimeBy(3_000)
+        runCurrent()
+        assertEquals(PostDraft("$rain Later.", post, language = "en"), fake.saves.last().draft)
+    }
+
+    @Test fun doubleSendQueuesOnce() = runTest {
+        val env = real()
+        val io = TestIo(StandardTestDispatcher(testScheduler))
+        val m = vm(env.actions.asComposerOutbox(), io = io, site = env.site)
+        type(m.text, rain)
+        checked()
+        io.hold()
+        m.send()
+        m.send()
+        runCurrent()
+        m.send()
+        io.release()
+        runCurrent()
+        m.send()
+        runCurrent()
+        assertTrue(m.now.closed)
+        val item = env.actions.items.value.single()
+        assertTrue(item.state is OutboxState.Waiting)
+        assertEquals(PostDraft(rain, post, language = "en"), item.draft)
+        assertEquals(listOf("${item.id}.json"), records(env.dir))
+        assertEquals(listOf("afterSend PT5S", "afterSend PT0S"), env.scheduler.calls)
+    }
+
+    @Test fun queuedClosesAndNothingFollows() = runTest {
+        val fake = FakeOutbox { currentTime }
+        val m = written(fake)
+        m.send()
+        runCurrent()
+        assertTrue(m.now.closed)
+        assertEquals(Busy.Sending, m.now.busy)
+        assertNull(m.now.message)
+        assertEquals(listOf("save", "save", "send"), fake.calls.map { it.kind })
+        type(m.text, "")
+        advanceTimeBy(10_000)
+        m.onBackground()
+        m.close()
+        m.retrySave()
+        m.send()
+        advanceTimeBy(10_000)
+        runCurrent()
+        assertEquals(3, fake.calls.size)
+    }
+
+    @Test fun noAuthorOpensTheAuthorDialog() = runTest {
+        val fake = FakeOutbox { currentTime }
+        fake.sendAnswer = { _, _ -> SendOutcome.NoAuthor }
+        val m = written(fake)
+        m.send()
+        runCurrent()
+        val ask = m.now.author!!
+        assertEquals(AuthorAsk(ask.editId, saving = false, failed = false), ask)
+        assertNull(m.now.busy)
+        assertFalse(m.now.closed)
+        assertNull(m.now.message)
+        assertEquals(rain, m.text.text.toString())
+        m.dismissAuthor()
+        runCurrent()
+        assertNull(m.now.author)
+        m.send()
+        runCurrent()
+        assertNotEquals(ask.editId, m.now.author!!.editId)
+        assertEquals(2, fake.sends.size)
+        assertEquals(emptyList<Identity>(), authors)
+    }
+
+    @Test fun refusedFieldProblemsMarkTheFields() = runTest {
+        val cases = listOf(
+            listOf(Problem.TitleTooLong(60, 75)) to mapOf(ComposerField.Title to FieldError.TitleTooLong(60, 75)),
+            listOf(Problem.Missing("title"), Problem.Missing("description")) to
+                mapOf(ComposerField.Title to FieldError.Required, ComposerField.Description to FieldError.Required),
+            listOf(Problem.Missing("language")) to mapOf(ComposerField.Language to FieldError.Required),
+        )
+        for ((problems, expected) in cases) {
+            val fake = FakeOutbox { currentTime }
+            fake.sendAnswer = { _, _ -> SendOutcome.Refused(problems) }
+            val m = written(fake)
+            assertFalse(m.now.fieldsOpen)
+            m.send()
+            runCurrent()
+            assertEquals(expected, m.now.errors)
+            assertEquals(ComposerField.Language !in expected, m.now.fieldsOpen)
+            assertFalse(m.now.canSend)
+            assertNull(m.now.busy)
+            assertNull(m.now.message)
+            assertFalse(m.now.closed)
+            assertEquals(rain, m.text.text.toString())
+        }
+    }
+
+    @Test fun refusedFolderProblemsCannotSendHere() = runTest {
+        for (problem in listOf(Problem.BadTitleLimit, Problem.DraftNotOffered, Problem.UnknownFolder, Problem.Unrenderable)) {
+            val fake = FakeOutbox { currentTime }
+            fake.sendAnswer = { _, _ -> SendOutcome.Refused(listOf(problem)) }
+            val m = written(fake)
+            m.send()
+            runCurrent()
+            assertEquals(problem.toString(), ComposerMessage.CannotSendHere, m.now.message)
+            assertEquals(emptyMap<ComposerField, FieldError>(), m.now.errors)
+            assertNull(m.now.busy)
+            assertFalse(m.now.closed)
+            assertTrue(m.now.canSend)
+            assertEquals(rain, m.text.text.toString())
+            m.messageShown()
+            runCurrent()
+            assertNull(m.now.message)
+        }
+    }
+
+    @Test fun noFreeNameAsksForAnotherTitle() = runTest {
+        val fake = FakeOutbox { currentTime }
+        fake.sendAnswer = { _, _ -> SendOutcome.NoFreeName }
+        val m = written(fake)
+        m.send()
+        runCurrent()
+        assertEquals(ComposerMessage.NoFreeName, m.now.message)
+        assertNull(m.now.busy)
+        assertFalse(m.now.closed)
+        assertEquals(rain, m.text.text.toString())
+    }
+
+    @Test fun failuresShowSendFailed() = runTest {
+        for (outcome in listOf(SendOutcome.NoSite, SendOutcome.NotADraft, SendOutcome.NotScheduled, SendOutcome.WriteFailed)) {
+            val fake = FakeOutbox { currentTime }
+            fake.sendAnswer = { _, _ -> outcome }
+            val m = written(fake)
+            m.send()
+            runCurrent()
+            assertEquals(outcome.toString(), ComposerMessage.SendFailed, m.now.message)
+            assertNull(m.now.busy)
+            assertFalse(m.now.closed)
+            assertNull(m.now.author)
+            type(m.text, "$rain Again.")
+            assertEquals("$rain Again.", m.text.text.toString())
+        }
+    }
+
+    @Test fun failedSaveBeforeSendOffersRetry() = runTest {
+        val fake = FakeOutbox { currentTime }
+        val m = written(fake)
+        fake.failSave = { true }
+        m.send()
+        runCurrent()
+        assertEquals(ComposerMessage.SaveFailed, m.now.message)
+        assertNull(m.now.busy)
+        assertFalse(m.now.closed)
+        assertEquals(emptyList<FakeOutbox.Call>(), fake.sends)
+        fake.failSave = { false }
+        m.retrySave()
+        runCurrent()
+        assertTrue(m.now.closed)
+        assertEquals(listOf(null, "d1", "d1"), fake.saves.map { it.id })
+        assertEquals(listOf(FakeOutbox.Call("send", "d1", PostDraft(rain, post, language = "en"), 300, true)), fake.sends)
+    }
+
+    @Test fun failedAutosaveRetriesFromTheMessage() = runTest {
+        val fake = FakeOutbox { currentTime }
+        fake.failSave = { true }
+        val io = TestIo(StandardTestDispatcher(testScheduler))
+        val m = vm(fake, io = io)
+        type(m.text, "Hello")
+        assertEquals(ComposerMessage.SaveFailed, m.now.message)
+        advanceTimeBy(10_000)
+        type(m.text, "Hello there")
+        m.onBackground()
+        advanceTimeBy(10_000)
+        runCurrent()
+        assertEquals(1, fake.saves.size)
+
+        fake.failSave = { false }
+        io.hold()
+        m.retrySave()
+        runCurrent()
+        assertEquals(Busy.Saving, m.now.busy)
+        assertNull(m.now.message)
+        type(m.text, "Hello there!")
+        assertEquals("Hello there", m.text.text.toString())
+        io.release()
+        runCurrent()
+        assertNull(m.now.busy)
+        assertNull(m.now.message)
+        assertEquals(listOf(null to "Hello", null to "Hello there"), fake.saves.map { it.id to it.draft!!.text })
+        m.retrySave()
+        runCurrent()
+        assertEquals(2, fake.saves.size)
+
+        // Automatic saves run again.
+        type(m.text, "Hello there, all")
+        advanceTimeBy(3_000)
+        runCurrent()
+        assertEquals("d1" to "Hello there, all", fake.saves.last().let { it.id to it.draft!!.text })
+        assertEquals(setOf("d1"), fake.drafts.keys)
+    }
+
+    @Test fun closeKeepsTitleOnlyAndDescriptionOnlyDrafts() = runTest {
+        val fake = FakeOutbox { currentTime }
+        val titled = vm(fake)
+        type(titled.title, "Bridge")
+        titled.close()
+        runCurrent()
+        assertTrue(titled.now.closed)
+        assertEquals(PostDraft("", post, title = "Bridge", language = "en"), fake.drafts.getValue("d1"))
+
+        val described = vm(fake)
+        type(described.description, "A short note")
+        advanceTimeBy(1_000)
+        described.description.setTextAndPlaceCursorAtEnd("A short note about the bridge")
+        described.close()
+        runCurrent()
+        assertTrue(described.now.closed)
+        assertEquals(PostDraft("", post, description = "A short note about the bridge", language = "en"),
+            fake.drafts.getValue("d2"))
+        assertTrue(fake.calls.none { it.kind == "discard" })
+    }
+
+    @Test fun closeDiscardsWhenAllBlank() = runTest {
+        val fake = FakeOutbox { currentTime }
+        val untouched = vm(fake)
+        untouched.chooseFolder(pleroma)
+        untouched.close()
+        runCurrent()
+        assertTrue(untouched.now.closed)
+        assertEquals(emptyList<FakeOutbox.Call>(), fake.calls)
+
+        val cleared = vm(fake)
+        type(cleared.text, "Hello")
+        type(cleared.title, "Hi")
+        advanceTimeBy(1_000)
+        type(cleared.text, "  \n")
+        type(cleared.title, "")
+        cleared.close()
+        runCurrent()
+        assertTrue(cleared.now.closed)
+        assertEquals(listOf("save", "discard"), fake.calls.map { it.kind })
+        assertEquals("d1", fake.calls.last().id)
+        assertEquals(emptyMap<String, PostDraft>(), fake.drafts)
+    }
+
+    @Test fun closeAfterFailedSaveStays() = runTest {
+        val fake = FakeOutbox { currentTime }
+        fake.failSave = { true }
+        val m = vm(fake)
+        type(m.text, "Hello")
+        assertEquals(ComposerMessage.SaveFailed, m.now.message)
+        m.messageShown()
+        runCurrent()
+        m.close()
+        runCurrent()
+        assertFalse(m.now.closed)
+        assertNull(m.now.busy)
+        assertEquals(ComposerMessage.SaveFailed, m.now.message)
+        assertEquals("Hello", m.text.text.toString())
+        fake.failSave = { false }
+        m.retrySave()
+        runCurrent()
+        assertTrue(m.now.closed)
+        assertEquals(listOf(null, null, null), fake.saves.map { it.id })
+        assertEquals(setOf("d1"), fake.drafts.keys)
+    }
+
+    @Test fun authorFailureKeepsValuesAndDoesNotSend() = runTest {
+        val fake = FakeOutbox { currentTime }
+        fake.sendAnswer = { _, _ -> SendOutcome.NoAuthor }
+        authorAnswer = false
+        val m = written(fake)
+        m.send()
+        runCurrent()
+        val ask = m.now.author!!
+        m.saveAuthorAndSend(" Ola Nowak ", " ola@example.org ")
+        assertEquals(ask.copy(saving = true), m.now.author)
+        runCurrent()
+        assertEquals(AuthorAsk(ask.editId, saving = false, failed = true), m.now.author)
+        assertEquals(listOf(ola), authors)
+        assertEquals(0, cures)
+        assertEquals(1, fake.sends.size)
+        assertNull(m.now.busy)
+        assertFalse(m.now.closed)
+    }
+
+    @Test fun authorSuccessAfterDismissStoresButDoesNotSend() = runTest {
+        val fake = FakeOutbox { currentTime }
+        fake.sendAnswer = { _, _ -> SendOutcome.NoAuthor }
+        val io = TestIo(StandardTestDispatcher(testScheduler))
+        val m = vm(fake, io = io)
+        type(m.text, rain)
+        checked()
+        m.send()
+        runCurrent()
+        assertTrue(m.now.author != null)
+        io.hold()
+        m.saveAuthorAndSend("Ola Nowak", "ola@example.org")
+        runCurrent()
+        assertTrue(m.now.author!!.saving)
+        m.dismissAuthor()
+        runCurrent()
+        assertNull(m.now.author)
+        io.release()
+        runCurrent()
+        advanceTimeBy(10_000)
+        runCurrent()
+        assertEquals(listOf(ola), authors)
+        assertEquals(0, cures)
+        assertEquals(1, fake.sends.size)
+        assertNull(m.now.author)
+        assertNull(m.now.busy)
+        assertFalse(m.now.closed)
+    }
+
+    @Test fun authorSuccessSendsOnce() = runTest {
+        val fake = FakeOutbox { currentTime }
+        fake.sendAnswer = { _, _ -> SendOutcome.NoAuthor }
+        val m = written(fake)
+        m.send()
+        runCurrent()
+        fake.sendAnswer = { id, _ -> SendOutcome.Queued(id, "src/content/post/rain.md") }
+        m.saveAuthorAndSend("Ola Nowak", "ola@example.org")
+        m.saveAuthorAndSend("Ola Nowak", "ola@example.org")
+        runCurrent()
+        assertEquals(listOf(ola), authors)
+        assertEquals(1, cures)
+        val sent = PostDraft(rain, post, language = "en")
+        assertEquals(listOf("d1" to sent, "d1" to sent), fake.sends.map { it.id to it.draft })
+        assertNull(m.now.author)
+        assertTrue(m.now.closed)
+    }
+
+    @Test fun reopenedDraftIsNotRetargeted() = runTest {
+        val env = real()
+        val gone = PostDraft("$rain\n\n#bridge\n", "src/content/gone", title = "Rain", description = "Wet",
+            language = "de", draft = true)
+        val goneId = env.actions.saveDraft(null, gone)!!
+        val m = vm(env.actions.asComposerOutbox(), id = goneId, site = env.site)
+        checked()
+        assertTrue(m.now.loaded)
+        assertEquals(Triple(gone.text, "Rain", "Wet"),
+            Triple(m.text.text.toString(), m.title.text.toString(), m.description.text.toString()))
+        assertEquals("src/content/gone", m.now.folder)
+        assertFalse(m.now.folderKnown)
+        assertEquals("de", m.now.language)
+        assertFalse(m.now.languageShown)
+        assertTrue(m.now.draft)
+        assertFalse(m.now.draftAllowed)
+        assertTrue(m.now.visibilityShown)
+        assertEquals("", m.now.autoTitle)
+        assertTrue(m.now.canSend)
+        m.send()
+        runCurrent()
+        assertEquals(ComposerMessage.CannotSendHere, m.now.message)
+        assertFalse(m.now.closed)
+        assertEquals(gone, env.actions.items.value.single { it.id == goneId }.draft)
+
+        // The folder is there, but no longer offers Draft or the stored language.
+        val ruleGone = gone.copy(folder = post)
+        val ruleGoneId = env.actions.saveDraft(null, ruleGone)!!
+        val n = vm(env.actions.asComposerOutbox(), id = ruleGoneId, site = env.site)
+        checked()
+        assertEquals(post, n.now.folder)
+        assertTrue(n.now.folderKnown)
+        assertEquals("de", n.now.language)
+        assertTrue(n.now.languageShown)
+        assertEquals(listOf("en", "pl"), n.now.languages)
+        assertTrue(n.now.draft)
+        assertFalse(n.now.draftAllowed)
+        assertEquals("Rain", n.title.text.toString())
+        n.send()
+        runCurrent()
+        assertEquals(ComposerMessage.CannotSendHere, n.now.message)
+        assertEquals(ruleGone, env.actions.items.value.single { it.id == ruleGoneId }.draft)
+        assertEquals(2, records(env.dir).size)
+    }
+
+    @Test fun newDraftFollowsDecisionFive() = runTest {
+        val fake = FakeOutbox { currentTime }
+        val m = vm(fake, site = site(withDraftRule), defaultLanguage = "pl")
+        val s = m.now
+        assertTrue(s.loaded)
+        assertEquals(post, s.folder)
+        assertEquals(listOf(pleroma, post), s.folders)
+        assertTrue(s.folderKnown)
+        assertEquals("pl", s.language)
+        assertTrue(s.languageShown)
+        assertTrue(s.visibilityShown)
+        assertTrue(s.draftAllowed)
+        assertFalse(s.draft)
+        assertEquals(60, s.titleLimit)
+        assertTrue(s.hasDescription)
+        assertEquals("en", vm(fake, defaultLanguage = "de").now.language)
+
+        m.chooseDraft(true)
+        m.chooseLanguage("en")
+        assertTrue(m.now.draft)
+        m.chooseFolder(pleroma)           // offers "en" but no Draft
+        assertEquals(Triple(pleroma, "en", false), Triple(m.now.folder, m.now.language, m.now.draft))
+        assertFalse(m.now.draftAllowed)
+        m.chooseDraft(true)
+        assertFalse(m.now.draft)
+        assertEquals(emptyList<FakeOutbox.Call>(), fake.calls)   // nothing authored yet
+        type(m.text, rain)
+        assertEquals(listOf(PostDraft(rain, pleroma, language = "en")), fake.saves.map { it.draft })
+    }
+
+    @Test fun languageShownWithoutChoicesMarksTheChip() = runTest {
+        val fake = FakeOutbox { currentTime }
+        val m = vm(fake, site = site(folderChanged { it.copy(languages = emptyList()) }))
+        type(m.text, rain)
+        checked()
+        assertTrue(m.now.languageShown)
+        assertEquals(emptyList<String>(), m.now.languages)
+        assertNull(m.now.language)
+        assertEquals(mapOf(ComposerField.Language to FieldError.Required), m.now.errors)
+        assertFalse(m.now.fieldsOpen)
+        assertFalse(m.now.canSend)
+    }
+
+    @Test fun badTitleLimitDoesNotCrash() = runTest {
+        val fake = FakeOutbox { currentTime }
+        fake.sendAnswer = { _, _ -> SendOutcome.Refused(listOf(Problem.BadTitleLimit)) }
+        val m = vm(fake, site = site(folderChanged { it.copy(titleLimit = 2) }))
+        type(m.text, rain)
+        checked()
+        assertTrue(m.now.loaded)
+        assertEquals("", m.now.autoTitle)
+        assertEquals("", m.now.autoDescription)
+        assertNull(m.now.titleLimit)
+        assertEquals(emptyMap<ComposerField, FieldError>(), m.now.errors)
+        assertTrue(m.now.canSend)
+        m.send()
+        runCurrent()
+        assertEquals(ComposerMessage.CannotSendHere, m.now.message)
+
+        // A folder that is gone gives empty automatic values too.
+        val gone = vm(fake, site = site(workedExample.copy(folders = workedExample.folders.filter { it.path != post })))
+        type(gone.text, rain)
+        checked()
+        assertFalse(gone.now.folderKnown)
+        assertEquals(Pair("", ""), gone.now.autoTitle to gone.now.autoDescription)
+    }
+
+    @Test fun blankBodyMarksNothing() = runTest {
+        val fake = FakeOutbox { currentTime }
+        val m = vm(fake)
+        type(m.text, "#bridge #rain")
+        type(m.title, "x".repeat(80))
+        checked()
+        assertEquals(emptyMap<ComposerField, FieldError>(), m.now.errors)
+        assertFalse(m.now.canSend)
+        assertFalse(m.now.fieldsOpen)
+        type(m.text, "Rain.\n\n#bridge #rain")
+        checked()
+        assertEquals(mapOf(ComposerField.Title to FieldError.TitleTooLong(60, 80)), m.now.errors)
+        assertTrue(m.now.fieldsOpen)
+        assertFalse(m.now.canSend)
+        m.toggleFields()
+        assertTrue(m.now.fieldsOpen)            // a marked block cannot be closed
+        type(m.text, "")
+        checked()
+        assertEquals(emptyMap<ComposerField, FieldError>(), m.now.errors)
+        assertFalse(m.now.canSend)
+        assertEquals("", m.now.autoTitle)
+    }
+
+    @Test fun validationBelongsToItsRevision() = runTest {
+        val fake = FakeOutbox { currentTime }
+        val io = TestIo(StandardTestDispatcher(testScheduler))
+        val m = vm(fake, io = io)
+        type(m.text, rain)
+        assertFalse(m.now.canSend)              // not checked yet
+        checked()
+        assertTrue(m.now.canSend)
+        assertEquals("Rain over the old bridge", m.now.autoTitle)
+        type(m.text, "$rain More")
+        assertFalse(m.now.canSend)              // the check belongs to the revision before
+        checked()
+        assertTrue(m.now.canSend)
+
+        io.hold()
+        type(m.title, "x".repeat(80))
+        checked()                               // its check is in flight
+        type(m.title, "Short")
+        io.release()
+        runCurrent()
+        assertEquals(emptyMap<ComposerField, FieldError>(), m.now.errors)
+        assertFalse(m.now.canSend)
+        checked()
+        assertEquals(emptyMap<ComposerField, FieldError>(), m.now.errors)
+        assertTrue(m.now.canSend)
+    }
+
+    @Test fun recreationKeepsTheEditorAndId() = runTest {
+        val fake = FakeOutbox { currentTime }
+        fake.drafts["d7"] = PostDraft("Rain", post, language = "en")
+        val store = ViewModelStore()
+        val first = vm(fake, id = "d7", store = store)
+        assertEquals("Rain", first.text.text.toString())
+        type(first.text, "Rain over the bridge")
+        val second = vm(fake, id = "d7", store = store)
+        assertSame(first, second)
+        assertEquals("Rain over the bridge", second.text.text.toString())
+        advanceTimeBy(3_000)
+        type(second.text, "Rain over the old bridge")
+        advanceTimeBy(3_000)
+        runCurrent()
+        assertEquals(1, fake.calls.count { it.kind == "draft" })
+        assertEquals(1, siteCalls)
+        assertEquals(listOf("d7", "d7"), fake.saves.map { it.id })
+        assertEquals(mapOf("d7" to PostDraft("Rain over the old bridge", post, language = "en")), fake.drafts)
+
+        val fresh = ViewModelStore()
+        val made = vm(fake, store = fresh)
+        type(made.text, "New")
+        assertSame(made, vm(fake, store = fresh))
+        advanceTimeBy(3_000)
+        type(made.text, "New post")
+        assertEquals(listOf(null, "d1"), fake.saves.drop(2).map { it.id })
+    }
+}

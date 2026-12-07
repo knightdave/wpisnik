@@ -1,0 +1,25 @@
+package pl.rycerz.wpisnik.ui.composer
+
+import pl.rycerz.wpisnik.core.post.PostDraft
+import pl.rycerz.wpisnik.outbox.OutboxActions
+import pl.rycerz.wpisnik.outbox.OutboxState
+import pl.rycerz.wpisnik.outbox.SendOutcome
+
+/** The part of the outbox the composer uses. Every member blocks; the composer calls them only off the main thread. */
+interface ComposerOutbox {
+    fun saveDraft(id: String?, draft: PostDraft): String?
+    fun send(id: String, draft: PostDraft): SendOutcome
+    fun discard(id: String): Boolean
+    fun draft(id: String): PostDraft?        // an Unfinished item's draft, from items.value
+}
+
+fun OutboxActions.asComposerOutbox(): ComposerOutbox = object : ComposerOutbox {
+    override fun saveDraft(id: String?, draft: PostDraft): String? = this@asComposerOutbox.saveDraft(id, draft)
+
+    override fun send(id: String, draft: PostDraft): SendOutcome = this@asComposerOutbox.send(id, draft)
+
+    override fun discard(id: String): Boolean = this@asComposerOutbox.discard(id)
+
+    override fun draft(id: String): PostDraft? =
+        items.value.firstOrNull { it.id == id && it.state == OutboxState.Unfinished }?.draft
+}
