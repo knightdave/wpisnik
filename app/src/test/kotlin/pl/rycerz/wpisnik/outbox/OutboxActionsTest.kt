@@ -7,6 +7,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeFalse
 import org.junit.Rule
@@ -295,5 +296,24 @@ class OutboxActionsTest {
         assertEquals(Unfinished, state(waiting))
         assertFalse(File(dir, waiting).exists())
         assertEquals(listOf("queued", "queued"), listOf(claimed, attempted).map(::onDisk))
+    }
+
+    @Test fun sentIsTheStoresHistory() {
+        assertSame(outbox.sent, actions.sent)
+        assertTrue(sites.create(site()))
+        val id = actions.saveDraft(null, draft)!!
+        assertEquals(SendOutcome.Queued(id, p), actions.send(id, draft))
+        assertEquals(emptyList<SentEntry>(), actions.sent.value)
+        now += 5 * second
+        val run = outbox.beginRun()!!
+        try {
+            outbox.claim(run, 10, Long.MAX_VALUE).single()
+            assertTrue(outbox.sent(run, id))
+        } finally {
+            outbox.endRun(run)
+        }
+        val entry = actions.sent.value.single()
+        assertEquals(p, entry.path)
+        assertEquals(Destination(address, "main"), entry.destination)
     }
 }
