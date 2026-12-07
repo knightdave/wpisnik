@@ -150,10 +150,12 @@ class HomeViewModel(
     }
 
     // Waits until the elapsed clock reaches [deadline], measured when armed: at once if it has passed during the
-    // projection. The delay is cut to whole milliseconds, so the clock is checked again after each one.
+    // projection. The clock is read on the dispatcher the delay runs on, right before it, so time spent waiting for that
+    // dispatcher is never waited again. The delay is cut to whole milliseconds, so the clock is read again after each
+    // one. The clock is the system's monotonic clock, not a disk read.
     private suspend fun awaitElapsed(deadline: Long) {
         while (true) {
-            val left = withContext(io) { deadline - actions.elapsed() }
+            val left = deadline - actions.elapsed()
             if (left <= 0) return
             delay(Duration.ofNanos(left))
         }

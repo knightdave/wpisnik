@@ -6,12 +6,15 @@ import java.time.OffsetDateTime
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineName
+import kotlinx.coroutines.Delay
+import kotlinx.coroutines.InternalCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -170,6 +173,22 @@ class HomeViewModelTest {
 
         fun runAll() {
             while (queue.isNotEmpty()) queue.removeFirst().run()
+        }
+    }
+
+    /** A main dispatcher that keeps what is dispatched to it while [closed]: the main thread is busy. Delays run on time. */
+    @OptIn(InternalCoroutinesApi::class)
+    private class Gate(private val inner: TestDispatcher) : CoroutineDispatcher(), Delay by inner {
+        var closed = false
+        private val held = ArrayDeque<Pair<CoroutineContext, Runnable>>()
+
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            if (closed) held.addLast(context to block) else inner.dispatch(context, block)
+        }
+
+        fun open() {
+            closed = false
+            while (held.isNotEmpty()) held.removeFirst().let { (context, block) -> inner.dispatch(context, block) }
         }
     }
 
@@ -769,5 +788,35 @@ class HomeViewModelTest {
         advanceUntilIdle()
         assertEquals(4_000, currentTime)
         assertEquals(before + 2, projections)
+    }
+
+    // The timer read the clock (one second left) and the main thread was busy for that second: once it is free, the
+    // passed deadline is not given a fresh delay.
+    @Test fun deadlineExpiresWhileMainIsQueuedAfterTimerClockRead() = outboxTest {
+        val gate = Gate(StandardTestDispatcher(testScheduler))
+        Dispatchers.setMain(gate)
+        val id = waiting("Rain over the old bridge.") // deadline at 5 s
+        vm(Fake(files))
+        advanceTimeBy(4_000)
+        runCurrent()
+        assertEquals(RowMenu.None, row(id).menu)
+        // The projection's clock read, then the timer's: right after the timer has read the clock, the main thread is busy.
+        afterNextRead = { afterNextRead = { gate.closed = true } }
+        m.onResume()
+        runCurrent()
+        assertTrue(gate.closed)
+        assertEquals(RowMenu.None, row(id).menu)
+        val before = projections
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertEquals(RowMenu.None, row(id).menu)
+        gate.open()
+        runCurrent()
+        assertEquals(5_000, currentTime)
+        assertEquals(RowMenu.EditDiscard, row(id).menu)
+        assertEquals(before + 1, projections)
+        advanceUntilIdle()
+        assertEquals(5_000, currentTime)
+        assertEquals(before + 1, projections)
     }
 }
