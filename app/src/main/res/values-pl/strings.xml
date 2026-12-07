@@ -2,7 +2,6 @@
     <string name="app_name">Wpisnik</string>
     <string name="new_post">Nowy wpis</string>
     <string name="new_post_close">Zamknij</string>
-    <string name="new_post_placeholder">Pisanie wpisów będzie dostępne w następnej wersji.</string>
 
     <string name="home_search">Szukaj</string>
     <string name="home_search_posts">Szukaj wpisów</string>
@@ -68,7 +67,31 @@
     <string name="home_att_no_name_help">Zmień tytuł, aby uzyskać inną nazwę pliku.</string>
     <string name="home_att_attempt_help">Ten wpis może już być na stronie, do której czekał. Sprawdź ją, a potem odrzuć go tutaj.</string>
 
+    <string name="composer_folder">Folder: %1$s</string>
+    <string name="composer_language">Język: %1$s</string>
+    <string name="composer_visibility">Widoczność: %1$s</string>
+    <string name="composer_public">Publiczny</string>
+    <string name="composer_title">Tytuł</string>
+    <string name="composer_title_auto">Z pierwszego zdania</string>
+    <string name="composer_description">Opis</string>
+    <string name="composer_automatic">automatyczny</string>
+    <string name="composer_show_fields">Tytuł i opis</string>
+    <string name="composer_hide_fields">Ukryj tytuł i opis</string>
+    <string name="composer_placeholder">Napisz wpis</string>
+    <string name="composer_tags_used">Wcześniej używane tagi</string>
+    <string name="composer_send">Wyślij</string>
+    <string name="composer_send_draft">Wyślij jako szkic</string>
+    <string name="composer_counter">%1$d / %2$d</string>
+    <plurals name="composer_title_limit">
+        <item quantity="one">Twoja strona pozwala na %1$d znak.</item>
+        <item quantity="few">Twoja strona pozwala na %1$d znaki.</item>
+        <item quantity="many">Twoja strona pozwala na %1$d znaków.</item>
+        <item quantity="other">Twoja strona pozwala na %1$d znaków.</item>
+    </plurals>
+    <string name="composer_required">Twoja strona wymaga tego pola.</string>
     <string name="composer_author_help">Każdy wpis jest zapisywany z nazwą autora. Ustaw ją raz.</string>
+    <string name="composer_send_failed">Nie udało się zapisać wpisu. Spróbuj ponownie.</string>
+    <string name="composer_cannot_send_here">Tego wpisu nie można wysłać do tego folderu. Sprawdź „Gdzie trafiają wpisy” w ustawieniach.</string>
 
 
     <string name="setup_add_site">Dodaj swoją stronę</string>

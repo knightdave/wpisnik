@@ -168,7 +168,6 @@ class HomeScreenTest {
     @Test fun goldenNotDownloaded() = rule.shot("home-not-downloaded") {
         Screen(home.copy(posts = listOf(missing) + posts.take(2)))
     }
-    @Test fun goldenPlaceholder() = rule.shot("newpost-placeholder") { NewPostPlaceholder(onClose = {}) }
     @Test fun rowsAndControls() {
         val calls = mutableListOf<String>()
         rule.setContent { WpisnikTheme { Screen(home, calls) } }

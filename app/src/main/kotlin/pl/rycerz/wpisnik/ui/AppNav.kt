@@ -30,9 +30,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -51,9 +53,12 @@ import pl.rycerz.wpisnik.data.ConnectOutcome
 import pl.rycerz.wpisnik.data.PostCache
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteStore
+import pl.rycerz.wpisnik.outbox.retryCured
+import pl.rycerz.wpisnik.ui.composer.ComposerScreen
+import pl.rycerz.wpisnik.ui.composer.ComposerViewModel
+import pl.rycerz.wpisnik.ui.composer.asComposerOutbox
 import pl.rycerz.wpisnik.ui.home.HomeScreen
 import pl.rycerz.wpisnik.ui.home.HomeViewModel
-import pl.rycerz.wpisnik.ui.home.NewPostPlaceholder
 import pl.rycerz.wpisnik.ui.settings.SettingsScreen
 import pl.rycerz.wpisnik.ui.settings.SettingsViewModel
 import pl.rycerz.wpisnik.ui.setup.AddSiteScreen
@@ -71,7 +76,7 @@ sealed interface Route {
     data object Repair : Route
     data object Home : Route
     data class Folders(val ready: ConnectOutcome.Ready? = null) : Route
-    data object NewPost : Route
+    data class Composer(val id: String? = null) : Route
     data object Settings : Route
 }
 
@@ -86,6 +91,9 @@ class NavState(start: Route, private val onPop: (Route) -> Unit = {}) {
     val top: Route get() = stack.last().route
     val topOwner: ViewModelStoreOwner get() = stack.last().owner
     internal val canGoBack: Boolean get() = stack.size > 1
+
+    /** The routes from the root to the top, for tests. */
+    internal val routes: List<Route> get() = stack.map { it.route }
 
     fun go(route: Route) {
         stack = stack + Entry(route)
@@ -142,7 +150,7 @@ class NavHolder : ViewModel() {
 fun guard(top: Route, hasSite: Boolean): Route = when (top) {
     Route.AddSite -> top
     is Route.Folders -> if (top.ready != null || hasSite) top else Route.AddSite
-    Route.Repair, Route.Home, Route.NewPost, Route.Settings -> if (hasSite) top else Route.AddSite
+    Route.Repair, Route.Home, is Route.Composer, Route.Settings -> if (hasSite) top else Route.AddSite
 }
 
 @OptIn(ExperimentalComposeUiApi::class)
@@ -158,7 +166,8 @@ fun AppNav(container: AppContainer) {
     LaunchedEffect(nav, owner, allowed) {
         if (allowed != route && nav.isTop(owner)) nav.replaceAll(allowed)
     }
-    BackHandler(enabled = nav.canGoBack && route !is Route.Folders) { nav.back() }
+    // Where posts go and the composer handle Back themselves.
+    BackHandler(enabled = nav.canGoBack && route !is Route.Folders && route !is Route.Composer) { nav.back() }
 
     Scaffold(
         modifier = Modifier.fillMaxSize().semantics { testTagsAsResourceId = true },
@@ -174,7 +183,7 @@ fun AppNav(container: AppContainer) {
                         when (route) {
                             Route.AddSite, Route.Repair -> SetupRoute(container, nav, owner, repair = route == Route.Repair)
                             Route.Home -> HomeRoute(container, nav, owner)
-                            Route.NewPost -> NewPostPlaceholder(onClose = { if (nav.isTop(owner)) nav.back() })
+                            is Route.Composer -> ComposerRoute(container, nav, owner, route.id)
                             Route.Settings -> SettingsRoute(container, nav, owner)
                             is Route.Folders -> FoldersRoute(container, nav, owner, route.ready)
                         }
@@ -219,7 +228,7 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
             onQuery = model::onQuery,
             onSettings = { if (nav.isTop(owner)) nav.go(Route.Settings) },
             onFix = { if (nav.isTop(owner)) nav.go(Route.Repair) },
-            onNewPost = { if (nav.isTop(owner)) nav.go(Route.NewPost) },
+            onNewPost = { if (nav.isTop(owner)) nav.go(Route.Composer()) },
             today = container.clock().toLocalDate(),
         )
     }
@@ -429,11 +438,71 @@ private fun FoldersRoute(container: AppContainer, nav: NavState, owner: ViewMode
     )
 }
 
+/** The cached posts' tags, one entry per use: read once per composer entry, off the main thread, then kept in memory. */
+private class UsedTags(container: AppContainer) : ViewModel() {
+    private var tags = emptyList<String>()   // main thread only
+
+    init {
+        viewModelScope.launch {
+            tags = withContext(Dispatchers.IO) {
+                container.siteStore.load()?.let { site -> container.postCache(site).posts().flatMap { it.tags } }.orEmpty()
+            }
+        }
+    }
+
+    fun current(): List<String> = tags
+}
+
+/**
+ * One composer entry (E.2). Back and Close only ask the composer to close; the entry leaves once the composer says it
+ * is closed (after a confirmed save, a discard, a queued Send, or a draft that could not be opened), and only while it
+ * is on top. Going to the background saves the newest edits.
+ */
+@Composable
+private fun ComposerRoute(container: AppContainer, nav: NavState, owner: ViewModelStoreOwner, id: String?) {
+    val used = viewModel { UsedTags(container) }
+    val model = viewModel {
+        ComposerViewModel(
+            outbox = container.outboxActions.asComposerOutbox(),
+            site = container.siteStore::load,
+            saveAuthor = { author -> container.siteStore.update { it.copy(author = author) } },
+            cure = container.outboxActions::retryCured,
+            usedTags = used::current,
+            defaultLanguage = container.prefs.defaultLanguage.value,
+            id = id,
+        )
+    }
+    BackHandler(onBack = model::close)
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { model.onBackground() }
+    val state by model.state.collectAsState()
+    LaunchedEffect(nav, owner, state.closed) {
+        if (state.closed && nav.isTop(owner) && !nav.back()) nav.replaceAll(Route.Home)
+    }
+    ComposerScreen(
+        state = state,
+        text = model.text,
+        title = model.title,
+        description = model.description,
+        gate = model.gate,
+        onClose = model::close,
+        onFolder = model::chooseFolder,
+        onLanguage = model::chooseLanguage,
+        onDraft = model::chooseDraft,
+        onToggleFields = model::toggleFields,
+        onSuggestion = model::takeSuggestion,
+        onSend = model::send,
+        onAuthorSave = model::saveAuthorAndSend,
+        onAuthorDismiss = model::dismissAuthor,
+        onMessageShown = model::messageShown,
+        onRetrySave = model::retrySave,
+    )
+}
+
 private fun routeName(route: Route): String = when (route) {
     Route.AddSite -> "AddSite"
     Route.Repair -> "Repair"
     Route.Home -> "Home"
     is Route.Folders -> "Folders"
-    Route.NewPost -> "NewPost"
+    is Route.Composer -> "Composer"
     Route.Settings -> "Settings"
 }
