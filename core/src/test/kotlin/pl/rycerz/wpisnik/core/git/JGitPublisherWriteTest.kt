@@ -328,6 +328,20 @@ class JGitPublisherWriteTest(transport: String) : JGitPublisherTestBase(transpor
         assertEquals(0, server.pushSessions)
     }
 
+    // Decision 15: the sender compares a queued post's branch with the branch this repository really syncs
+    @Test fun syncedBranchIsTheStoredBranch() {
+        val dir = tmp.newFolder()
+        Publishers.open(dir, remote(), trustAll).use { p ->
+            assertNull(p.syncedBranch())
+            p.sync()
+            assertEquals("main", p.syncedBranch())
+            server.git("site", "symbolic-ref", "HEAD", "refs/heads/preview")
+            p.sync()
+            assertEquals("main", p.syncedBranch())
+        }
+        Publishers.open(dir, remote(), trustAll).use { assertEquals("main", it.syncedBranch()) }
+    }
+
     @Test fun gcNeverRunsAndNewObjectsStayLoose() {
         val dir = tmp.newFolder(); val img = image(3)
         synced(dir).use { it.publish(listOf(change("post: New 1", mapOf("public/media/new/c.webp" to img))), author) }

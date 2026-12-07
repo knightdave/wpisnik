@@ -1,0 +1,848 @@
+package pl.rycerz.wpisnik.outbox
+
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeFalse
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.rules.Timeout
+import pl.rycerz.wpisnik.core.git.Auth
+import pl.rycerz.wpisnik.core.git.Change
+import pl.rycerz.wpisnik.core.git.CheckResult
+import pl.rycerz.wpisnik.core.git.GitError
+import pl.rycerz.wpisnik.core.git.HostKeyOffer
+import pl.rycerz.wpisnik.core.git.Identity
+import pl.rycerz.wpisnik.core.git.PublishResult
+import pl.rycerz.wpisnik.core.git.Publisher
+import pl.rycerz.wpisnik.core.git.Publishers
+import pl.rycerz.wpisnik.core.git.SyncProgress
+import pl.rycerz.wpisnik.core.git.SyncResult
+import pl.rycerz.wpisnik.core.git.TreeEntry
+import pl.rycerz.wpisnik.core.post.PostDraft
+import pl.rycerz.wpisnik.core.post.PostFile
+import pl.rycerz.wpisnik.core.post.PostFile.Layout
+import pl.rycerz.wpisnik.core.site.DraftRule
+import pl.rycerz.wpisnik.core.site.SiteProfile
+import pl.rycerz.wpisnik.data.CredentialsUnreadable
+import pl.rycerz.wpisnik.data.HostKeyStore
+import pl.rycerz.wpisnik.data.PostCache
+import pl.rycerz.wpisnik.data.Site
+import pl.rycerz.wpisnik.data.SiteStore
+import pl.rycerz.wpisnik.data.trustForTest
+import pl.rycerz.wpisnik.outbox.OutboxState.NeedsAttention
+import pl.rycerz.wpisnik.outbox.OutboxState.Sending
+import pl.rycerz.wpisnik.outbox.OutboxState.Waiting
+import pl.rycerz.wpisnik.workedExample
+import java.io.File
+import java.io.IOException
+import java.time.Duration
+import java.time.OffsetDateTime
+import java.util.Collections
+import java.util.concurrent.CancellationException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit.SECONDS
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
+
+class OutboxSenderTest {
+    @get:Rule val tmp = TemporaryFolder()
+    @get:Rule val timeout: Timeout = Timeout.seconds(60)
+
+    /** Thrown by a publisher where a test lets the process end: nothing after it runs. */
+    private class Death : Error("the process ends here")
+
+    /**
+     * A scripted publisher: [sync] answers [tip], [list] and [read] show [tree], [publish] runs the next [script] step
+     * or lands the changes as the real one does. Every network call is recorded in [calls].
+     */
+    private class FakePublisher(@Volatile var tip: String) : Publisher {
+        val tree = LinkedHashMap<String, TreeEntry>()
+        private val blobs = HashMap<String, ByteArray>()
+        @Volatile var branch: String? = "main"
+        val calls: MutableList<String> = Collections.synchronizedList(mutableListOf())
+        val published: MutableList<List<Change>> = Collections.synchronizedList(mutableListOf())
+        val authors: MutableList<Identity> = Collections.synchronizedList(mutableListOf())
+        val script = ArrayDeque<(List<Change>) -> PublishResult>()
+        @Volatile var syncFailure: Exception? = null
+        @Volatile var onSync: () -> Unit = {}
+        @Volatile var check: () -> CheckResult = { CheckResult("main", listOf("main"), canPush = true, filterSupported = true) }
+        @Volatile var closed = 0
+        private var commits = 0
+
+        fun put(path: String, bytes: ByteArray, mode: Int = REGULAR) {
+            tree[path] = TreeEntry(path, Publishers.blobId(bytes), mode)
+            blobs[path] = bytes
+        }
+
+        fun bytesAt(path: String): ByteArray? = blobs[path]
+
+        /** What the real publisher does on success: one commit per change on the tip, which moves. */
+        fun land(changes: List<Change>): PublishResult.Done {
+            val ids = changes.map { change ->
+                change.writes.forEach { (path, bytes) -> put(path, bytes) }
+                "%040x".format(++commits)
+            }
+            tip = ids.last()
+            return PublishResult.Done(ids, tip, 1)
+        }
+
+        override fun syncedBranch(): String? = branch
+
+        override fun check(): CheckResult {
+            calls += "check"
+            return check.invoke()
+        }
+
+        override fun sync(allowFullTip: Boolean, progress: (SyncProgress) -> Unit): SyncResult {
+            calls += if (allowFullTip) "sync full tip" else "sync"
+            syncFailure?.let { throw it }
+            onSync()
+            return SyncResult(tip, true)
+        }
+
+        override fun list(prefix: String): List<TreeEntry> = tree.values.filter { it.path.startsWith(prefix) }
+        override fun read(path: String): ByteArray? = blobs[path]
+        override fun fetch(paths: List<String>): Map<String, ByteArray> = error("unexpected call: fetch")
+
+        override fun publish(changes: List<Change>, author: Identity): PublishResult {
+            calls += "publish"
+            published += changes
+            authors += author
+            val step = synchronized(script) { script.removeFirstOrNull() }
+            return if (step != null) step(changes) else land(changes)
+        }
+
+        override fun close() {
+            closed++
+        }
+    }
+
+    private val second = 1_000_000_000L
+    private val address = "git@git.example.org:ola/blog.git"
+    private val author = Identity("Ola Nowak", "ola@example.org")
+    private val layout = Layout("src/content/post", "{slug}.md", false)
+    private val sentAt = OffsetDateTime.parse("2026-12-02T14:05:12+01:00")
+    private val earlierBase = "b".repeat(40)
+
+    private fun text(n: Int) = "Rain over the old bridge, day $n.\n"
+    private fun bytes(n: Int) = "---\ntitle: \"Rain $n\"\npublishDate: \"2026-12-02T13:05:12.000Z\"\n---\n\n${text(n)}".encodeToByteArray()
+    private fun blob(n: Int) = Publishers.blobId(bytes(n))
+    private fun path(n: Int, suffix: String = "") = "src/content/post/rain-$n$suffix.md"
+    private fun at(n: Int): OffsetDateTime = sentAt.plusMinutes(n.toLong())
+    private fun site(profile: SiteProfile = workedExample, address: String = this.address) =
+        Site(address, null, profile, author, resolvedBranch = "main")
+    private fun SiteProfile.withRule(rule: DraftRule?) =
+        copy(folders = folders.map { if (it.path == layout.folder) it.copy(draft = rule) else it })
+    private fun Change.path() = writes.keys.single()
+
+    /** One app with its own stores in a folder of its own, a fake elapsed clock and a sleep that advances it. */
+    private inner class Env(name: String, site: Site? = site(), val tip: String = "a".repeat(40)) {
+        val root: File = tmp.newFolder(name)
+        val dir = File(root, "outbox")
+        @Volatile var now = 7L * 24 * 3600 * second
+        val sleeps = mutableListOf<Duration>()
+        val outbox = Outbox(dir) { now }
+        val sites = SiteStore(File(root, "site"))
+        val keys = HostKeyStore(File(root, "host-keys.json"))
+        val cache = PostCache(File(root, "post-cache.json"))
+        val publisher = FakePublisher(tip)
+        @Volatile var opened = 0
+        var authFailure: Exception? = null
+        var onAuth: () -> Unit = {}
+        var limits = SendLimits()
+        val address = site?.address ?: this@OutboxSenderTest.address
+
+        init {
+            if (site != null) assertTrue(sites.create(site))
+        }
+
+        fun sender() = OutboxSender(outbox, sites, keys, { onAuth(); authFailure?.let { throw it }; Auth.SshKey(ByteArray(0)) }, { cache },
+            { _, _, _ -> opened++; publisher }, limits) { sleeps += it; now += it.toNanos() }
+
+        /** One run; afterwards no item is claimed and the publisher it opened is closed. */
+        fun run(): SendRun = sender().run().also { settled() }
+
+        fun settled() {
+            assertTrue(outbox.items.value.none { it.state == Sending })
+            assertEquals(opened, publisher.closed)
+        }
+
+        fun queue(n: Int, destination: Destination = Destination(address, "main"), draftRule: DraftRule? = null): String {
+            val draft = PostDraft(text(n), layout.folder, draft = draftRule != null)
+            val id = outbox.saveDraft(null, draft)!!
+            val prepared = PostFile.Prepared(layout, path(n), bytes(n), "post: Rain $n", "Rain $n", draftRule)
+            assertEquals(QueueResult.Queued(path(n)), outbox.queue(id, draft, prepared, at(n), destination, emptyList()))
+            return id
+        }
+
+        fun queuedPastGrace(vararg ns: Int): List<String> = ns.map { queue(it) }.also { now += 5 * second }
+
+        /** Leaves a mark as an earlier run that died during its push would have. */
+        fun mark(id: String, base: String) {
+            val run = outbox.beginRun()!!
+            try {
+                val claim = outbox.claim(run, 100, Long.MAX_VALUE).single { it.id == id }
+                assertNotNull(outbox.markAttempt(run, id, Attempt(base, claim.path, claim.blob)))
+            } finally {
+                outbox.endRun(run)
+            }
+        }
+
+        fun state(id: String) = outbox.items.value.single { it.id == id }.state
+        fun gone(id: String) = outbox.items.value.none { it.id == id }
+        fun record(id: String): JsonObject = Json.parseToJsonElement(File(dir, "$id.json").readText()).jsonObject
+        private fun queued(id: String) = record(id).getValue("queued").jsonObject
+        fun attempt(id: String): Attempt? = queued(id).getValue("attempt").let { if (it is JsonNull) null else Json.decodeFromJsonElement<Attempt>(it) }
+        fun failures(id: String) = queued(id).getValue("failures").jsonPrimitive.int
+        fun pathOf(id: String) = queued(id).getValue("path").jsonPrimitive.content
+        fun payload(id: String, n: Int) = File(dir, "$id/${blob(n)}").readBytes()
+    }
+
+    @Test fun nothingToClaimIsFinished() {
+        val e = Env("empty")
+        assertEquals(SendRun.Finished, e.run())
+        e.outbox.saveDraft(null, PostDraft("Fog over the harbour.\n", layout.folder))
+        assertEquals(SendRun.Finished, e.run())
+        assertEquals(0, e.opened)
+        assertEquals(emptyList<Duration>(), e.sleeps)
+    }
+
+    @Test fun graceRunningIsWaitedFor() {
+        val e = Env("grace")
+        val id = e.queue(1)
+        e.now += 2 * second
+        assertEquals(SendRun.Finished, e.run())
+        assertEquals(listOf(Duration.ofSeconds(3)), e.sleeps)
+        assertEquals(listOf(path(1)), e.publisher.published.single().map { it.path() })
+        assertTrue(e.gone(id))
+    }
+
+    @Test fun secondRunEndsWithRetry() {
+        val e = Env("second")
+        val id = e.queuedPastGrace(1).single()
+        val inside = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        e.publisher.script += { changes ->
+            inside.countDown()
+            assertTrue(release.await(30, SECONDS))
+            e.publisher.land(changes)
+        }
+        val first = AtomicReference<SendRun>()
+        val running = thread { first.set(e.sender().run()) }
+        try {
+            assertTrue(inside.await(30, SECONDS))
+            val record = e.record(id)
+            assertEquals(SendRun.Retry, e.sender().run())
+            assertEquals(Sending, e.state(id))
+            assertEquals(record, e.record(id))
+            assertEquals(1, e.opened)
+            assertEquals(listOf("sync", "publish"), e.publisher.calls)
+        } finally {
+            release.countDown()
+            running.join(30_000)
+        }
+        assertEquals(SendRun.Finished, first.get())
+        assertTrue(e.gone(id))
+        e.settled()
+    }
+
+    @Test fun oneChangePerItemInOrderAndOnePublish() {
+        val e = Env("order")
+        val ids = e.queuedPastGrace(1, 2, 3)
+        assertEquals(SendRun.Finished, e.run())
+        val changes = e.publisher.published.single()
+        assertEquals(listOf(path(1), path(2), path(3)), changes.map { it.path() })
+        changes.forEachIndexed { i, change ->
+            val n = i + 1
+            assertEquals("post: Rain $n", change.message)
+            assertArrayEquals(bytes(n), change.writes.getValue(path(n)))
+            assertEquals(emptySet<String>(), change.deletes)
+            assertEquals(mapOf(path(n) to null), change.expect)
+            assertEquals(at(n), change.time)
+        }
+        assertEquals(listOf(author), e.publisher.authors)
+        assertEquals(listOf("sync", "publish"), e.publisher.calls)
+        ids.forEach { assertTrue(e.gone(it)) }
+        assertEquals(setOf(path(1), path(2), path(3)), e.cache.posts().map { it.path }.toSet())
+    }
+
+    @Test fun attemptMarksAreWrittenBeforePublish() {
+        val e = Env("marks")
+        val ids = e.queuedPastGrace(1, 2)
+        e.publisher.script += { changes ->
+            ids.forEachIndexed { i, id -> assertEquals(Attempt(e.tip, path(i + 1), blob(i + 1)), e.attempt(id)) }
+            e.publisher.land(changes)
+        }
+        assertEquals(SendRun.Finished, e.run())
+        assertEquals(1, e.publisher.published.size)
+        ids.forEach { assertTrue(e.gone(it)) }
+    }
+
+    @Test fun deliveredByReconciliation() {
+        val e = Env("delivered")
+        val id = e.queuedPastGrace(1).single()
+        e.mark(id, earlierBase)
+        e.publisher.put(path(1), bytes(1))
+        val changes = e.cache.changes.value
+        assertEquals(SendRun.Finished, e.run())
+        assertEquals(listOf("sync"), e.publisher.calls)
+        assertTrue(e.gone(id))
+        assertTrue(e.cache.changes.value > changes)
+        assertEquals(listOf(path(1)), e.cache.posts().map { it.path })
+    }
+
+    @Test fun unpushedByReconciliation() {
+        val e = Env("unpushed")
+        val id = e.queuedPastGrace(1).single()
+        e.mark(id, e.tip)
+        assertEquals(SendRun.Finished, e.run())
+        assertEquals(listOf("sync", "publish"), e.publisher.calls)
+        assertEquals(listOf(path(1)), e.publisher.published.single().map { it.path() })
+        assertTrue(e.gone(id))
+
+        // A marked item is claimed without its bytes; once its mark is cleared, a missing payload makes it Damaged.
+        val f = Env("unpushed-damaged")
+        val lost = f.queuedPastGrace(1).single()
+        f.mark(lost, f.tip)
+        assertTrue(File(f.dir, "$lost/${blob(1)}").delete())
+        assertEquals(SendRun.Finished, f.run())
+        assertEquals(NeedsAttention(Attention.Damaged), f.state(lost))
+        assertNull(f.attempt(lost))
+        assertEquals(listOf("sync"), f.publisher.calls)
+    }
+
+    @Test fun uncertainIsKeptForTheUser() {
+        val trees: List<Pair<String, (FakePublisher) -> Unit>> = listOf(
+            "other-blob" to { p -> p.put(path(1), bytes(9)) },
+            "absent" to { _ -> },
+            "link" to { p -> p.put(path(1), bytes(1), LINK) },
+        )
+        for ((name, tree) in trees) {
+            val e = Env(name)
+            val id = e.queuedPastGrace(1).single()
+            e.mark(id, earlierBase)
+            tree(e.publisher)
+            assertEquals(name, SendRun.Finished, e.run())
+            assertEquals(name, NeedsAttention(Attention.Uncertain(path(1))), e.state(id))
+            assertEquals(name, listOf("sync"), e.publisher.calls)
+            assertEquals(name, path(1), e.pathOf(id))
+            assertEquals(name, Attempt(earlierBase, path(1), blob(1)), e.attempt(id))
+        }
+    }
+
+    @Test fun otherDestinationIsHeld() {
+        val e = Env("branch")
+        val unmarked = e.queuedPastGrace(1).single()
+        val marked = e.queuedPastGrace(2).single()
+        e.mark(marked, earlierBase)
+        e.publisher.put(path(2), bytes(2))           // it would look delivered, but it is not this destination's
+        e.publisher.branch = "preview"
+        assertEquals(SendRun.Finished, e.run())
+        assertEquals(NeedsAttention(Attention.OtherDestination), e.state(unmarked))
+        assertEquals(NeedsAttention(Attention.OtherDestination), e.state(marked))
+        assertEquals(Attempt(earlierBase, path(2), blob(2)), e.attempt(marked))
+        assertEquals(listOf("sync"), e.publisher.calls)
+
+        val f = Env("address")
+        val other = f.queue(1, destination = Destination("git@git.example.org:ola/other.git", "main"))
+        f.now += 5 * second
+        assertEquals(SendRun.Finished, f.run())
+        assertEquals(NeedsAttention(Attention.OtherDestination), f.state(other))
+        assertEquals(listOf("sync"), f.publisher.calls)
+    }
+
+    @Test fun replacedSiteHoldsTheOldQueue() {
+        val e = Env("replaced")
+        val id = e.queuedPastGrace(1).single()
+        assertTrue(e.sites.clear())
+        assertTrue(e.sites.create(site(address = "git@git.example.org:ola/other.git")))
+        assertEquals(SendRun.Finished, e.run())
+        assertEquals(NeedsAttention(Attention.OtherDestination), e.state(id))
+        assertFalse("publish" in e.publisher.calls)
+
+        // Replaced while the run waits for the repository: it opens the generation now stored, once more, and decides by it.
+        for ((name, address) in listOf("adopted" to address, "adopted-elsewhere" to "git@git.example.org:ola/other.git")) {
+            val f = Env(name)
+            val item = f.queuedPastGrace(1).single()
+            f.onAuth = {
+                f.onAuth = {}
+                val generation = f.sites.newGeneration().name
+                assertTrue(f.sites.save(site(address = address).copy(generation = generation)))
+            }
+            assertEquals(name, SendRun.Finished, f.run())
+            assertEquals(name, 1, f.opened)
+            if (address == this.address) assertTrue(name, f.gone(item))
+            else assertEquals(name, NeedsAttention(Attention.OtherDestination), f.state(item))
+        }
+    }
+
+    @Test fun draftRuleChangeHoldsADraft() {
+        val rule = DraftRule("draft", "true", "false")
+        val e = Env("draft", site = site(workedExample.withRule(rule)))
+        val sent = e.queue(2, draftRule = rule)
+        e.now += 5 * second
+        assertEquals(SendRun.Finished, e.run())
+        assertTrue(e.gone(sent))
+
+        assertTrue(e.sites.update { it.copy(profile = it.profile.withRule(null)) })
+        val held = e.queue(3, draftRule = rule)
+        e.now += 5 * second
+        assertEquals(SendRun.Finished, e.run())
+        assertEquals(NeedsAttention(Attention.DraftRuleChanged), e.state(held))
+        assertArrayEquals(bytes(3), e.payload(held, 3))
+        assertEquals(1, e.publisher.published.size)
+
+        assertTrue(e.sites.update { s -> s.copy(profile = s.profile.copy(folders = s.profile.folders.filter { it.path != layout.folder })) })
+        val orphan = e.queue(4, draftRule = rule)
+        e.now += 5 * second
+        assertEquals(SendRun.Finished, e.run())
+        assertEquals(NeedsAttention(Attention.DraftRuleChanged), e.state(orphan))
+        assertArrayEquals(bytes(4), e.payload(orphan, 4))
+        assertEquals(1, e.publisher.published.size)
+    }
+
+    @Test fun takenNameIsRepathedBeforeThePush() {
+        val e = Env("taken")
+        val id = e.queuedPastGrace(1).single()
+        e.publisher.put(path(1), bytes(9))
+        e.publisher.script += { changes ->
+            assertEquals(path(1, "-2"), e.pathOf(id))
+            assertEquals(Attempt(e.tip, path(1, "-2"), blob(1)), e.attempt(id))
+            e.publisher.land(changes)
+        }
+        assertEquals(SendRun.Finished, e.run())
+        val change = e.publisher.published.single().single()
+        assertEquals(path(1, "-2"), change.path())
+        assertEquals(mapOf(path(1, "-2") to null), change.expect)
+        assertTrue(e.gone(id))
+        assertArrayEquals(bytes(9), e.publisher.bytesAt(path(1)))
+    }
+
+    @Test fun staleOnItsOwnPathTakesTheNextName() {
+        val e = Env("stale-own")
+        val id = e.queuedPastGrace(1).single()
+        val foreign = "Someone else's post.\n".encodeToByteArray()
+        e.publisher.script += { _ ->
+            e.publisher.put(path(1), foreign)    // what the publisher saw on the base it rebuilt on
+            PublishResult.Stale(0, path(1), Publishers.blobId(foreign))
+        }
+        e.publisher.script += { changes ->
+            // The mark on the old name was cleared before the rename, then the new name was marked.
+            assertEquals(Attempt(e.tip, path(1, "-2"), blob(1)), e.attempt(id))
+            e.publisher.land(changes)
+        }
+        assertEquals(SendRun.Finished, e.run())
+        assertEquals(listOf(listOf(path(1)), listOf(path(1, "-2"))), e.publisher.published.map { p -> p.map { it.path() } })
+        assertTrue(e.gone(id))
+        assertArrayEquals(foreign, e.publisher.bytesAt(path(1)))
+
+        // A name that keeps being taken is renamed at most three times in a run.
+        val f = Env("stale-busy")
+        val busy = f.queuedPastGrace(1).single()
+        repeat(4) {
+            f.publisher.script += { changes ->
+                val p = changes.single().path()
+                f.publisher.put(p, foreign)
+                PublishResult.Stale(0, p, Publishers.blobId(foreign))
+            }
+        }
+        assertEquals(SendRun.Finished, f.run())
+        assertEquals(listOf(path(1), path(1, "-2"), path(1, "-3"), path(1, "-4")),
+            f.publisher.published.map { it.single().path() })
+        assertEquals(NeedsAttention(Attention.Stale(path(1, "-4"), Publishers.blobId(foreign))), f.state(busy))
+        assertNull(f.attempt(busy))
+    }
+
+    @Test fun staleConflictIsKeptForTheUser() {
+        val e = Env("stale-conflict")
+        val (first, second) = e.queuedPastGrace(1, 2)
+        val blocker = Publishers.blobId("a file\n".encodeToByteArray())
+        e.publisher.script += { _ -> PublishResult.Stale(1, "src/content", blocker) }
+        e.publisher.script += { changes ->
+            assertEquals(Attempt(e.tip, path(1), blob(1)), e.attempt(first))
+            assertNull(e.attempt(second))
+            e.publisher.land(changes)
+        }
+        assertEquals(SendRun.Finished, e.run())
+        assertEquals(listOf(listOf(path(1), path(2)), listOf(path(1))), e.publisher.published.map { p -> p.map { it.path() } })
+        assertEquals(NeedsAttention(Attention.Stale("src/content", blocker)), e.state(second))
+        assertNull(e.attempt(second))
+        assertEquals(path(2), e.pathOf(second))
+        assertTrue(e.gone(first))
+    }
+
+    @Test fun batchesAreBounded() {
+        val e = Env("batches")
+        val ids = (1..25).map { e.queue(it) }
+        e.now += 5 * second
+        e.limits = SendLimits(maxItems = 20)
+        e.publisher.script += { changes -> e.publisher.land(changes) }
+        e.publisher.script += { changes ->
+            // The second batch is built on the tip the first one pushed.
+            assertEquals(e.publisher.tip, e.attempt(ids[20])!!.base)
+            assertTrue(e.publisher.tip != e.tip)
+            e.publisher.land(changes)
+        }
+        assertEquals(SendRun.Finished, e.run())
+        assertEquals(listOf(20, 5), e.publisher.published.map { it.size })
+        assertEquals((1..25).map { path(it) }, e.publisher.published.flatten().map { it.path() })
+        assertEquals(listOf("sync", "publish", "publish"), e.publisher.calls)
+        assertEquals(1, e.opened)
+        ids.forEach { assertTrue(e.gone(it)) }
+
+        val f = Env("budget")
+        val later = (1..25).map { f.queue(it) }
+        f.now += 5 * second
+        f.limits = SendLimits(maxItems = 20, budget = Duration.ofMinutes(7))
+        f.publisher.script += { changes ->
+            f.now += Duration.ofMinutes(7).toNanos()      // a slow push uses up the run's time
+            f.publisher.land(changes)
+        }
+        assertEquals(SendRun.Retry, f.run())
+        assertEquals(listOf(20), f.publisher.published.map { it.size })
+        assertEquals(List(5) { Waiting(null) }, later.drop(20).map { f.state(it) })
+        assertEquals(SendRun.Finished, f.run())
+        assertEquals(listOf(20, 5), f.publisher.published.map { it.size })
+        later.forEach { assertTrue(f.gone(it)) }
+    }
+
+    /** A queued item, past its grace period, whose run meets [failure] at sync or at publish. */
+    private fun failing(
+        name: String, failure: Exception, atSync: Boolean = false, canPush: () -> Boolean = { true },
+        address: String = this.address, keys: (HostKeyStore) -> Unit = {},
+    ): Triple<Env, String, SendRun> {
+        val e = Env(name, site = site(address = address))
+        val id = e.queuedPastGrace(1).single()
+        keys(e.keys)
+        e.publisher.check = { CheckResult("main", listOf("main"), canPush(), true) }
+        if (atSync) e.publisher.syncFailure = failure else e.publisher.script += { throw failure }
+        return Triple(e, id, e.run())
+    }
+
+    private fun assertHeld(reason: Attention, outcome: Triple<Env, String, SendRun>, mark: Boolean, checked: Boolean) {
+        val (e, id, answer) = outcome
+        val name = e.root.name
+        assertEquals(name, SendRun.Finished, answer)
+        assertEquals(name, NeedsAttention(reason), e.state(id))
+        assertEquals(name, if (mark) Attempt(e.tip, path(1), blob(1)) else null, e.attempt(id))
+        assertEquals(name, 0, e.failures(id))
+        assertEquals(name, if (checked) 1 else 0, e.publisher.calls.count { it == "check" })
+    }
+
+    private fun assertHeldAtSync(reason: Attention, outcome: Triple<Env, String, SendRun>) {
+        val (e, id, answer) = outcome
+        assertEquals(e.root.name, SendRun.Finished, answer)
+        assertEquals(e.root.name, NeedsAttention(reason), e.state(id))
+        assertEquals(e.root.name, listOf("sync"), e.publisher.calls)
+        assertNull(e.root.name, e.attempt(id))
+    }
+
+    private fun assertCounted(outcome: Triple<Env, String, SendRun>, count: Int, mark: Boolean) {
+        val (e, id, answer) = outcome
+        val name = e.root.name
+        assertEquals(name, SendRun.Retry, answer)
+        assertEquals(name, Waiting(null), e.state(id))
+        assertEquals(name, count, e.failures(id))
+        assertEquals(name, if (mark) Attempt(e.tip, path(1), blob(1)) else null, e.attempt(id))
+    }
+
+    @Test fun everyGitErrorHasItsOutcome() {
+        val unexpected = GitError.Unexpected(IOException("the pack ended early"))
+        val readOnly = { false }
+
+        // NoConnection: released, nothing counted, retried later; a mark written for the push stays.
+        assertCounted(failing("offline-sync", GitError.NoConnection(null), atSync = true), count = 0, mark = false)
+        assertCounted(failing("offline-push", GitError.NoConnection(null)), count = 0, mark = true)
+
+        // A refusal after this run's sync asks check() once; a key that cannot push is ReadOnly.
+        assertHeld(Attention.ReadOnly, failing("ro-auth", GitError.AuthRefused(null), canPush = readOnly), mark = false, checked = true)
+        assertHeld(Attention.ReadOnly, failing("ro-repo", GitError.NoSuchRepository(null), canPush = readOnly), mark = false, checked = true)
+        assertHeld(Attention.ReadOnly, failing("ro-refused", GitError.PushRefused("denied"), canPush = readOnly), mark = false, checked = true)
+        // After Unexpected the push may have landed: the mark stays for the next run to reconcile.
+        assertHeld(Attention.ReadOnly, failing("ro-unexpected", unexpected, canPush = readOnly), mark = true, checked = true)
+
+        // AuthRefused: the key over SSH, the password over HTTPS.
+        assertHeld(Attention.KeyNotOnServer, failing("auth-ssh", GitError.AuthRefused(null)), mark = true, checked = true)
+        val https = "https://git.example.org/ola/blog.git"
+        assertHeld(Attention.SignInRefused, failing("auth-https", GitError.AuthRefused(null), address = https), mark = true, checked = true)
+        assertHeldAtSync(Attention.KeyNotOnServer, failing("auth-sync", GitError.AuthRefused(null), atSync = true))
+
+        // HostKeyRejected: the store's verdict decides; the background never pins.
+        val pinned = HostKeyOffer("git.example.org", 22, "ssh-ed25519", "SHA256:" + "A".repeat(43))
+        val other = pinned.copy(fingerprint = "SHA256:" + "B".repeat(43))
+        assertHeldAtSync(Attention.KeyChanged("git.example.org", 22),
+            failing("key-changed", GitError.HostKeyRejected(other), atSync = true, keys = { it.trustForTest(pinned) }))
+        assertHeldAtSync(Attention.ServerNotTrusted, failing("key-unknown", GitError.HostKeyRejected(other), atSync = true))
+        assertCounted(failing("key-trusted", GitError.HostKeyRejected(pinned), atSync = true, keys = { it.trustForTest(pinned) }),
+            count = 1, mark = false)
+        val longHost = pinned.copy(host = "h".repeat(250) + ".org")
+        assertCounted(failing("key-long-host", GitError.HostKeyRejected(longHost.copy(fingerprint = other.fingerprint)), atSync = true,
+            keys = { it.trustForTest(longHost) }), count = 1, mark = false)
+
+        // NoSuchRepository; a check() that fails too keeps the original outcome.
+        assertHeld(Attention.NotFound, failing("not-found", GitError.NoSuchRepository(null)), mark = true, checked = true)
+        assertHeld(Attention.NotFound, failing("not-found-unchecked", GitError.NoSuchRepository(null),
+            canPush = { throw GitError.NoConnection(null) }), mark = true, checked = true)
+
+        assertHeldAtSync(Attention.NoFilter, failing("no-filter", GitError.NoFilter(), atSync = true))
+
+        // PushRefused proves nothing was pushed; the server's text is kept, bounded and cleaned (Decision 22).
+        assertHeld(Attention.PushRefused("Posts are closed today"), failing("refused", GitError.PushRefused("Posts are closed today")),
+            mark = false, checked = true)
+        val head = "Posts are closed\ttoday\r\nAsk Ola\u0000"
+        val filler = "\u96e8".repeat(1999 - head.length)
+        val long = head + filler + "\ud83c\udf27" + " and more after the bound"
+        assertEquals(32, head.length)
+        assertHeld(Attention.PushRefused("Posts are closed today \nAsk Ola " + filler), failing("refused-long", GitError.PushRefused(long)),
+            mark = false, checked = true)
+
+        assertHeldAtSync(Attention.Redirected("mirror.example.org"),
+            failing("redirected", GitError.Redirected("https://Mirror.Example.org:8443/ola/blog.git"), atSync = true))
+        assertHeldAtSync(Attention.Redirected(null),
+            failing("redirected-long", GitError.Redirected("https://" + "m".repeat(250) + ".org/ola/blog.git"), atSync = true))
+
+        // NotLocal, Unexpected and any other exception count a failure; the run retries.
+        assertCounted(failing("not-local", GitError.NotLocal(path(1))), count = 1, mark = true)
+        val counted = failing("unexpected", unexpected)
+        assertCounted(counted, count = 1, mark = true)
+        assertEquals(listOf("sync", "publish", "check"), counted.first.publisher.calls)
+        assertCounted(failing("other", IllegalStateException("the cache holds another remote"), atSync = true), count = 1, mark = false)
+
+        // A Stale that names no item of the batch, or a path outside it, is not believed: counted, the mark stays.
+        for ((name, stale) in listOf("stale-index" to PublishResult.Stale(1, path(1), null),
+            "stale-path" to PublishResult.Stale(0, "src/content/pos", null))) {
+            val g = Env(name)
+            val item = g.queuedPastGrace(1).single()
+            g.publisher.script += { stale }
+            assertCounted(Triple(g, item, g.run()), count = 1, mark = true)
+            assertEquals(name, listOf("sync", "publish"), g.publisher.calls)
+        }
+
+        // Four runs without a connection count nothing; one unexpected failure then counts one.
+        val (e, id, _) = failing("offline-then-unexpected", GitError.NoConnection(null))
+        repeat(3) { e.publisher.script += { throw GitError.NoConnection(null) } }
+        e.publisher.script += { throw unexpected }
+        repeat(3) { assertEquals(SendRun.Retry, e.run()) }
+        assertEquals(0, e.failures(id))
+        assertEquals(SendRun.Retry, e.run())
+        assertEquals(1, e.failures(id))
+        assertEquals(Waiting(null), e.state(id))
+
+        // Five unexpected failures give Failed.
+        val (f, failed, _) = failing("unexpected-five", unexpected)
+        repeat(4) { f.publisher.script += { throw unexpected } }
+        repeat(3) { assertEquals(SendRun.Retry, f.run()) }
+        assertEquals(Waiting(null), f.state(failed))
+        assertEquals(4, f.failures(failed))
+        assertEquals(SendRun.Retry, f.run())
+        assertEquals(NeedsAttention(Attention.Failed), f.state(failed))
+        assertEquals(5, f.failures(failed))
+        assertEquals(5, f.publisher.published.size)
+    }
+
+    @Test fun noSiteNoAuthorNoKey() {
+        val cases = listOf(
+            Env("no-site", site = null) to Attention.OtherDestination,
+            Env("no-author", site = site().copy(author = null)) to Attention.NoAuthor,
+            Env("no-key").apply { authFailure = CredentialsUnreadable() } to Attention.KeyUnreadable,
+        )
+        for ((e, reason) in cases) {
+            val id = e.queuedPastGrace(1).single()
+            assertEquals(e.root.name, SendRun.Finished, e.run())
+            assertEquals(e.root.name, NeedsAttention(reason), e.state(id))
+            assertEquals(e.root.name, emptyList<String>(), e.publisher.calls)
+            assertEquals(e.root.name, 0, e.opened)
+        }
+    }
+
+    @Test fun storageFailuresEndWithRetry() {
+        assumeFalse(System.getProperty("user.name") == "root")
+
+        // markAttempt: nothing is published.
+        val m = Env("mark-fails")
+        val marked = m.queuedPastGrace(1).single()
+        m.publisher.onSync = { assertTrue(m.dir.setWritable(false)) }
+        try {
+            assertEquals(SendRun.Retry, m.run())
+        } finally {
+            m.dir.setWritable(true)
+        }
+        assertEquals(listOf("sync"), m.publisher.calls)
+        assertEquals(Waiting(null), m.state(marked))
+        assertNull(m.attempt(marked))
+        m.publisher.onSync = {}
+        assertEquals(SendRun.Finished, m.run())
+        assertTrue(m.gone(marked))
+        assertEquals(1, m.publisher.published.size)
+
+        // attention: the refusal is not stored, the mark stays, and the next run publishes again on the same tip.
+        val a = Env("attention-fails")
+        val held = a.queuedPastGrace(1).single()
+        a.publisher.script += {
+            assertTrue(a.dir.setWritable(false))
+            throw GitError.PushRefused("Posts are closed today")
+        }
+        try {
+            assertEquals(SendRun.Retry, a.run())
+        } finally {
+            a.dir.setWritable(true)
+        }
+        assertEquals(Waiting(null), a.state(held))
+        assertEquals(Attempt(a.tip, path(1), blob(1)), a.attempt(held))
+        assertEquals(SendRun.Finished, a.run())
+        assertTrue(a.gone(held))
+        assertEquals(2, a.publisher.published.size)
+
+        // sent: the record stays with its mark, and the next run finds the post delivered without a new push.
+        val s = Env("sent-fails")
+        val sent = s.queuedPastGrace(1).single()
+        s.publisher.script += { changes ->
+            assertTrue(s.dir.setWritable(false))
+            s.publisher.land(changes)
+        }
+        try {
+            assertEquals(SendRun.Retry, s.run())
+        } finally {
+            s.dir.setWritable(true)
+        }
+        assertEquals(Waiting(null), s.state(sent))
+        assertEquals(Attempt(s.tip, path(1), blob(1)), s.attempt(sent))
+        assertEquals(SendRun.Finished, s.run())
+        assertTrue(s.gone(sent))
+        assertEquals(1, s.publisher.published.size)
+
+        // The other store answers of a run end it the same way; the next run finishes the item.
+        val c = Env("claim-fails")                    // claim throws: Damaged cannot be written
+        val damaged = c.queuedPastGrace(1).single()
+        assertTrue(File(c.dir, "$damaged/${blob(1)}").delete())
+        assertTrue(c.dir.setWritable(false))
+        try {
+            assertEquals(SendRun.Retry, c.run())
+        } finally {
+            c.dir.setWritable(true)
+        }
+        assertEquals(0, c.opened)
+        assertEquals(SendRun.Finished, c.run())
+        assertEquals(NeedsAttention(Attention.Damaged), c.state(damaged))
+
+        val p = Env("payload-fails")                  // payload throws: the bytes cannot be read, which is not Damaged
+        val unread = p.queuedPastGrace(1).single()
+        p.publisher.onSync = { assertTrue(File(p.dir, unread).setExecutable(false)) }
+        try {
+            assertEquals(SendRun.Retry, p.run())
+        } finally {
+            File(p.dir, unread).setExecutable(true)
+        }
+        assertEquals(Waiting(null), p.state(unread))
+        p.publisher.onSync = {}
+        assertEquals(SendRun.Finished, p.run())
+        assertTrue(p.gone(unread))
+
+        val r = Env("repath-fails")
+        val moved = r.queuedPastGrace(1).single()
+        r.publisher.put(path(1), bytes(9))
+        r.publisher.onSync = { assertTrue(r.dir.setWritable(false)) }
+        try {
+            assertEquals(SendRun.Retry, r.run())
+        } finally {
+            r.dir.setWritable(true)
+        }
+        assertEquals(path(1), r.pathOf(moved))
+        r.publisher.onSync = {}
+        assertEquals(SendRun.Finished, r.run())
+        assertEquals(listOf(path(1, "-2")), r.publisher.published.single().map { it.path() })
+
+        val u = Env("clear-fails")
+        val unpushed = u.queuedPastGrace(1).single()
+        u.mark(unpushed, u.tip)
+        u.publisher.onSync = { assertTrue(u.dir.setWritable(false)) }
+        try {
+            assertEquals(SendRun.Retry, u.run())
+        } finally {
+            u.dir.setWritable(true)
+        }
+        assertEquals(Attempt(u.tip, path(1), blob(1)), u.attempt(unpushed))
+        u.publisher.onSync = {}
+        assertEquals(SendRun.Finished, u.run())
+        assertTrue(u.gone(unpushed))
+
+        val n = Env("count-fails")
+        val counted = n.queuedPastGrace(1).single()
+        n.publisher.script += {
+            assertTrue(n.dir.setWritable(false))
+            throw GitError.Unexpected(IOException("the pack ended early"))
+        }
+        try {
+            assertEquals(SendRun.Retry, n.run())
+        } finally {
+            n.dir.setWritable(true)
+        }
+        assertEquals(0, n.failures(counted))
+        assertEquals(SendRun.Finished, n.run())
+        assertTrue(n.gone(counted))
+        assertEquals(2, n.publisher.published.size)
+    }
+
+    @Test fun claimsAreReleasedAfterAnyOutcome() {
+        val answered: List<Pair<String, (Env) -> Unit>> = listOf(
+            "sent" to { _ -> },
+            "held" to { e -> e.publisher.branch = "preview" },
+            "stale" to { e -> e.publisher.script += { PublishResult.Stale(0, "src", Publishers.blobId("x".encodeToByteArray())) } },
+            "offline" to { e -> e.publisher.syncFailure = GitError.NoConnection(null) },
+            "counted" to { e -> e.publisher.script += { throw GitError.Unexpected(IOException("the pack ended early")) } },
+            "no-site" to { e -> assertTrue(e.sites.clear()) },
+        )
+        for ((name, setUp) in answered) {
+            val e = Env(name)
+            e.queuedPastGrace(1, 2)
+            setUp(e)
+            e.run()
+        }
+
+        // Errors and cancellation are thrown as they are: nothing is counted, the marks stay for the next run.
+        val thrown: List<Triple<String, Throwable, Boolean>> = listOf(
+            Triple("error", Death(), false),
+            Triple("interrupted", InterruptedException(), false),
+            Triple("cancelled", CancellationException(), false),
+            Triple("interrupted-cause", GitError.Unexpected(InterruptedException()), false),
+            Triple("stopped", GitError.Unexpected(IOException("the channel was closed")), true),
+        )
+        for ((name, failure, stop) in thrown) {
+            val e = Env(name)
+            val ids = e.queuedPastGrace(1, 2)
+            e.publisher.script += {
+                if (stop) Thread.currentThread().interrupt()
+                throw failure
+            }
+            val caught = assertThrows(Throwable::class.java) { e.sender().run() }
+            assertEquals(name, stop, Thread.interrupted())
+            assertTrue(name, caught === failure)
+            e.settled()
+            ids.forEach {
+                assertEquals(name, Waiting(null), e.state(it))
+                assertEquals(name, 0, e.failures(it))
+                assertNotNull(name, e.attempt(it))
+            }
+            assertEquals(name, listOf("sync", "publish"), e.publisher.calls)
+            // The next run holds the repository again and sends both.
+            assertEquals(name, SendRun.Finished, e.run())
+            ids.forEach { assertTrue(name, e.gone(it)) }
+        }
+    }
+}
+
+private const val REGULAR = 0x81A4   // 100644 in octal: a regular file
+private const val LINK = 0xA000      // 120000 in octal: a symbolic link
