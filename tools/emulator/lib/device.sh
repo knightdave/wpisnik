@@ -937,12 +937,13 @@ _setup_read_offline() {
     return "$rc"
 }
 
-# _scenario_steps <step runner> <step>...: run the steps in order and record
-# one outcome for each. A harness error ends the scenario.
+# _scenario_steps <step runner> <after hook>|- <step>...: run the steps in order
+# and record one outcome for each. The hook runs in this shell after each step
+# and may replace its result and rc. A harness error ends the scenario.
 _scenario_steps() {
-    local runner=$1 step result rc worst=0
+    local runner=$1 after=$2 step result rc worst=0
     local SSH_PORT HTTP_PORT SRV HOST_FP POSTS GIT_USER
-    shift
+    shift 2
     # shellcheck source=/dev/null
     source "$S/env" || { _gate_harness servers; return; }
     for step; do
@@ -954,6 +955,7 @@ _scenario_steps() {
         elif ! _setup_read_verdict "$rc" "$result"; then
             result='HARNESS_ERROR step-result' rc=2
         fi
+        if [[ $after != - ]]; then "$after" "$step"; fi
         printf '%s-scenario-%s %s\n' "$IMAGE" "$step" "$result" >>"$OUT/summary.txt" ||
             { _gate_harness evidence; return; }
         if (( rc > worst )); then worst=$rc; fi
@@ -973,7 +975,7 @@ _setup_read_step() {
     esac
 }
 
-setup_read_steps() { _scenario_steps _setup_read_step install compile key read offline; }
+setup_read_steps() { _scenario_steps _setup_read_step - install compile key read offline; }
 
 # The write and send scenario reads the fixture's site.git itself. Every Git
 # command runs bounded, with a cleared environment and its own empty HOME.
@@ -1032,27 +1034,42 @@ _gate_server_subject() {
     [[ ${paragraph%$'\n'} == "$2" ]]
 }
 
-# The post file must be a front matter block as the app writes it for the
-# fixture's folder (YAML, key: value lines, LF only), one empty line and then
-# exactly the body. Quoted values are those of the app's renderScalar: in
-# double quotes only the escapes \\ \" \n \t \r and \uXXXX (upper-case hex),
-# no raw control byte; in single quotes '' for a quote, no control byte.
+# The exact header lines the app writes into each post for this fixture's
+# folder, learned from the fixture's posts (mkrepo.sh): title and description
+# in double quotes (from PostRules.autoTitle and autoDescription of the body),
+# publishDate as a plain iso-z date, tags as an empty inline list; no language
+# and no draft key. <date> stands for the date value.
+_write_send_header() {
+    case $1 in
+        src/content/post/ferry-at-dawn.md)
+            printf '%s\n' '---' 'title: "Ferry at dawn"' 'description: "Ferry at dawn. The harbour was quiet."' \
+                'publishDate: <date>' 'tags: []' '---' '' ;;
+        src/content/post/rain-on-the-pier.md)
+            printf '%s\n' '---' 'title: "Rain on the pier"' 'description: "Rain on the pier. Nobody fished."' \
+                'publishDate: <date>' 'tags: []' '---' '' ;;
+        *) return 1 ;;
+    esac
+}
+
+# _gate_server_body <file> <path> <body>: the file is exactly the header lines
+# of that path (LF only, the date in iso-z form) followed by the body bytes.
 _gate_server_body() {
-    local LC_ALL=C content line
-    local dq='"([^"\\[:cntrl:]]|\\[\\"ntr]|\\u[0-9A-F]{4})*"' sq="'([^'[:cntrl:]]|'')*'"
-    local value="($dq|$sq|\\[ *\\]|\\[ *$dq( *, *$dq)* *\\]|[A-Za-z0-9][A-Za-z0-9:._+-]*)"
-    local field="^[A-Za-z_][A-Za-z0-9_-]*: $value\$"
+    local LC_ALL=C content line expected
+    local date='^publishDate: [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
+    local -a header
+    mapfile -t header < <(_write_send_header "$2") && (( ${#header[@]} == 7 )) || return 1
     _gate_server_bytes "$1" content || return 1
-    [[ $content == $'---\n'* ]] || return 1
-    content=${content#$'---\n'}
-    while :; do
+    for expected in "${header[@]}"; do
         [[ $content == *$'\n'* ]] || return 1
         line=${content%%$'\n'*}
         content=${content#*$'\n'}
-        if [[ $line == --- ]]; then break; fi
-        [[ $line != *$'\r'* && $line =~ $field ]] || return 1
+        if [[ $expected == 'publishDate: <date>' ]]; then
+            [[ $line =~ $date ]] || return 1
+        else
+            [[ $line == "$expected" ]] || return 1
+        fi
     done
-    [[ $content == $'\n'"$2" ]]
+    [[ $content == "$3" ]]
 }
 
 # _gate_server_post <start> <base> <count> <path> <subject> <body>: main is
@@ -1079,7 +1096,7 @@ _gate_server_post() {
         return
     fi
     _gate_server_git cat-file blob "$oid" >"$blob" || { _gate_harness server-read; return; }
-    _gate_server_body "$blob" "$body" || { _gate_check_failed server-post; return; }
+    _gate_server_body "$blob" "$path" "$body" || { _gate_check_failed server-post; return; }
     printf '%s\n' "$tip" >"$scenario_dir/verified" || { _gate_harness evidence; return; }
 }
 
@@ -1130,32 +1147,30 @@ _write_send_send() {
             'Ferry at dawn. The harbour was quiet.') || rc=$?
         if (( rc != 0 )); then result=$answer; fi
     fi
-    # The outcome is recorded explicitly: only a failed send may go on without a pin.
-    case $rc in
-        0) printf 'passed\n' >"$scenario_dir/send" || { _gate_harness evidence; return; } ;;
-        1) printf 'failed\n' >"$scenario_dir/send" || { _gate_harness evidence; return; } ;;
-    esac
     printf '%s\n' "$result" || return 2
     return "$rc"
 }
 
-# The pin is the ferry commit that passed the send check; a pin that cannot
-# be read is a harness error. Only after a send recorded as failed does queued
-# pin the tip it finds, so delivered still checks one commit on it. A pinned
-# post replaced before the phase is the step's first failure, but the phase
-# still runs so delivered meets the state it expects.
+# The runner holds the send's verdict and the commit it verified
+# (scenario_send, scenario_pin, set by _write_send_after); nothing is read back
+# from a file. Only after a failed send does queued pin the tip it finds, and
+# the runner reads that pin once, right after this step. A pinned post
+# replaced before the phase is the step's first failure, but the phase still
+# runs so delivered meets the state it expects.
 _write_send_queued() {
-    local result pin outcome verified=yes replaced=no rc=0 pinned=0 rain=src/content/post/rain-on-the-pier.md
-    outcome=$(<"$scenario_dir/send") || { _gate_harness server-read; return; }
-    case $outcome in
-        passed) pin=$(_write_send_saved verified) || { _gate_harness server-read; return; } ;;
+    local result pin verified=yes replaced=no rc=0 pinned=0 rain=src/content/post/rain-on-the-pier.md
+    case ${scenario_send-} in
+        passed)
+            pin=${scenario_pin-}
+            _gate_server_oid "$pin" || { _gate_harness server-read; return; } ;;
         failed)
             verified=no
             pin=$(_gate_server_tip) || { _gate_harness server-read; return; } ;;
         *) _gate_harness server-read; return ;;
     esac
-    printf '%s\n' "$pin" >"$scenario_dir/pin" || { _gate_harness evidence; return; }
-    if [[ $verified == yes ]]; then
+    if [[ $verified == no ]]; then
+        printf '%s\n' "$pin" >"$scenario_dir/pin" || { _gate_harness evidence; return; }
+    else
         # Another child of the start in place of the verified post.
         _gate_server_pinned "$pin" "$rain" || pinned=$?
         if (( pinned == 2 )); then _gate_harness server-read; return; fi
@@ -1179,8 +1194,8 @@ _write_send_queued() {
 }
 
 _write_send_delivered() {
-    local result start pin answer rc=0
-    if ! start=$(_write_send_saved start) || ! pin=$(_write_send_saved pin); then
+    local result start=${scenario_start-} pin=${scenario_pin-} answer rc=0
+    if ! _gate_server_oid "$start" || ! _gate_server_oid "$pin"; then
         _gate_harness server-read
         return
     fi
@@ -1217,6 +1232,28 @@ _write_send_step() {
     esac
 }
 
+# Runs in the scenario's runner after each step: it reads what the step saved
+# once and keeps it in the runner's variables, which later steps inherit.
+# The send's verdict is the runner's own; a saved commit that cannot be read
+# turns the step into a harness error.
+_write_send_after() {
+    case $1:$rc in
+        send:0)
+            if ! scenario_start=$(_write_send_saved start) || ! scenario_pin=$(_write_send_saved verified); then
+                result='HARNESS_ERROR server-read' rc=2
+                return
+            fi
+            scenario_send=passed ;;
+        send:1)
+            scenario_start=$(_write_send_saved start) || { result='HARNESS_ERROR server-read' rc=2; return; }
+            scenario_send=failed ;;
+        queued:[01])
+            if [[ $scenario_send == failed ]] && ! scenario_pin=$(_write_send_saved pin); then
+                result='HARNESS_ERROR server-read' rc=2
+            fi ;;
+    esac
+}
+
 # On every way out: airplane mode off again if it may still be on, then the
 # scenario's directory removed. Neither changes the scenario's verdict; what
 # could not be done is said on stderr.
@@ -1234,7 +1271,7 @@ _write_send_leave() {
 # objects read back) live in its own directory, not with the evidence.
 # A subshell: its traps and scenario_dir stay inside, and the exit trap sees both.
 write_send_steps() (
-    rc=0 scenario_dir=''
+    rc=0 scenario_dir='' scenario_start='' scenario_send='' scenario_pin=''
     # Guarded before the directory exists: the cleanup skips what is not there yet.
     trap _write_send_leave EXIT
     trap 'exit 129' HUP
@@ -1244,6 +1281,6 @@ write_send_steps() (
         _gate_harness scratch
         exit 2
     fi
-    _scenario_steps _write_send_step install compile key read send queued delivered || rc=$?
+    _scenario_steps _write_send_step _write_send_after install compile key read send queued delivered || rc=$?
     exit "$rc"
 )

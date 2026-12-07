@@ -80,22 +80,34 @@ write_send_case() (
     if [[ $variant == network-kept ]]; then _write_send_network_limit() { printf '2\n'; }; fi
     # Diagnostics, such as Git's on a broken repository, stay with the case.
     case $variant in
-        interrupted|sibling-before-queued|sibling-before-delivered|lost-pin)
-            # Faults at a step's entry. Each step runs in a child of the
+        interrupted|sibling-before-queued|sibling-before-delivered|lost-pin|forged-pin|forged-verdict)
+            # Faults at a step's entry or end. Each step runs in a child of the
             # scenario's subshell: note that parent for the interrupt.
             eval "_write_send_real_step() $(declare -f _write_send_step | tail -n +2)"
             _write_send_step() {
                 local -a stat
+                local sibling file step_rc=0
                 read -r -a stat <"/proc/$BASHPID/stat" && printf '%s\n' "${stat[3]}" >"$write_send_pid" || return 99
                 case $write_send_variant:$1 in
                     # A sibling of the ferry commit (a child of the start without
                     # the ferry file) replaces it before queued or before delivered.
-                    sibling-before-queued:queued|sibling-before-delivered:delivered|lost-pin:queued)
+                    sibling-before-queued:queued|sibling-before-delivered:delivered|forged-verdict:queued|forged-pin:delivered)
                         "$repo/tools/emulator/git-servers.sh" site "$write_send_state" sibling >/dev/null || return 99 ;;
                 esac
-                # The saved pin of a passed send is lost.
-                if [[ $write_send_variant:$1 == lost-pin:queued ]]; then rm -f -- "$scenario_dir/verified" || return 99; fi
-                _write_send_real_step "$@"
+                case $write_send_variant:$1 in
+                    # The saved pin now names the sibling, on which the second post will land.
+                    forged-pin:delivered)
+                        sibling=$("$repo/tools/emulator/git-servers.sh" git "$write_send_state" rev-parse --verify main) || return 99
+                        for file in verified pin; do
+                            if [[ -e $scenario_dir/$file ]]; then printf '%s\n' "$sibling" >"$scenario_dir/$file" || return 99; fi
+                        done ;;
+                    # The saved verdict of the passed send now says failed.
+                    forged-verdict:queued) printf 'failed\n' >"$scenario_dir/send" || return 99 ;;
+                esac
+                _write_send_real_step "$@" || step_rc=$?
+                # The verified commit is lost before the scenario's runner reads it.
+                if [[ $write_send_variant:$1 == lost-pin:send ]]; then rm -f -- "$scenario_dir/verified" || return 99; fi
+                return "$step_rc"
             }
             ;;
     esac
@@ -184,10 +196,13 @@ fi
 write_send_clean good
 
 for variant in wrong-body wrong-subject already-present git-error git-error-start git-error-queued \
-    early-push extra-path duplicate-commit network-kept sibling-before-queued sibling-before-delivered lost-pin; do
+    early-push extra-path duplicate-commit network-kept sibling-before-queued sibling-before-delivered lost-pin \
+    forged-pin forged-verdict; do
     status=1
     case $variant in
-        lost-pin) status=2 line='queued HARNESS_ERROR server-read' ;;
+        lost-pin) status=2 line='send HARNESS_ERROR server-read' ;;
+        forged-pin) line='delivered CHECK_FAILED server-post' ;;
+        forged-verdict) line='queued CHECK_FAILED server-post' ;;
         sibling-before-queued) line='queued CHECK_FAILED server-post' ;;
         sibling-before-delivered) line='delivered CHECK_FAILED server-post' ;;
         wrong-body|wrong-subject|extra-path|duplicate-commit) line='send CHECK_FAILED server-post' ;;
@@ -234,18 +249,34 @@ PY_RESTORED
     esac
 done
 
-# The second post landed on a sibling of the first: the history the delivered check refused.
+# The second post landed on a sibling of the first: the history the delivered
+# check refused, against the ids the fixture saved when it made the commits.
+# Every Git exit status is tested before its output is read.
 write_send_history() {
-    local tip sibling root
-    tip=$(write_send_server sibling-before-delivered rev-list --parents -n 1 main) &&
-        sibling=$(write_send_server sibling-before-delivered rev-list --parents -n 1 "${tip#* }") &&
-        root=$(write_send_server sibling-before-delivered rev-list --max-parents=0 main) || return 1
-    [[ $tip =~ ^[0-9a-f]{40}\ [0-9a-f]{40}$ && $sibling =~ ^[0-9a-f]{40}\ [0-9a-f]{40}$ && ${sibling#* } == "$root" ]] &&
-        [[ -z $(write_send_server sibling-before-delivered ls-tree main src/content/post/ferry-at-dawn.md) ]] &&
-        [[ -n $(write_send_server sibling-before-delivered ls-tree main src/content/post/rain-on-the-pier.md) ]] &&
-        [[ $(write_send_server sibling-before-delivered log -1 --format=%s main) == 'post: Rain on the pier' ]]
+    local state=$t/write-send/sibling-before-delivered/servers start ferry sibling tip answer
+    if ! start=$(awk '$1 == "start" { print $2 }' "$state/site-ids") ||
+        ! ferry=$(awk '$1 == "ferry" { print $2 }' "$state/site-ids") ||
+        ! sibling=$(awk '$1 == "sibling" { print $2 }' "$state/site-ids"); then
+        fail_case 'history: saved ids unreadable'
+        return
+    fi
+    [[ $start =~ ^[0-9a-f]{40}$ && $ferry =~ ^[0-9a-f]{40}$ && $sibling =~ ^[0-9a-f]{40}$ && $sibling != "$ferry" ]] ||
+        { fail_case "history: saved ids start=$start ferry=$ferry sibling=$sibling"; return; }
+    answer=$(write_send_server sibling-before-delivered rev-list --parents -n 1 main) ||
+        { fail_case 'history: git rev-list of the tip failed'; return; }
+    tip=${answer%% *}
+    [[ $answer == "$tip $sibling" ]] || fail_case "history: the tip's parents are not only the sibling: $answer"
+    answer=$(write_send_server sibling-before-delivered rev-list --parents -n 1 "$sibling") ||
+        { fail_case 'history: git rev-list of the sibling failed'; return; }
+    [[ $answer == "$sibling $start" ]] || fail_case "history: the sibling's parents are not only the start: $answer"
+    answer=$(write_send_server sibling-before-delivered ls-tree "$sibling" src/content/post/ferry-at-dawn.md) ||
+        { fail_case 'history: git ls-tree of the sibling failed'; return; }
+    [[ -z $answer ]] || fail_case "history: the sibling holds the first post: $answer"
+    answer=$(write_send_server sibling-before-delivered ls-tree "$tip" src/content/post/rain-on-the-pier.md) ||
+        { fail_case 'history: git ls-tree of the tip failed'; return; }
+    [[ $answer == *$'\t'src/content/post/rain-on-the-pier.md ]] || fail_case "history: the tip lacks the second post: $answer"
 }
-write_send_history || fail_case sibling-before-delivered-history
+write_send_history
 
 # An interrupt after the enable still switches airplane mode off and removes the scratch files.
 expect_result write-send-interrupted 143 '' write_send_case interrupted
@@ -277,9 +308,10 @@ write_send_oracle() (
         'Ferry at dawn. The harbour was quiet.' 2>/dev/null
 )
 for variant in good with-body wrong-body wrong-subject extra-path duplicate-commit executable trailing-newline \
-    no-blank-line crlf-header open-quote unknown-escape nul-subject escaped-title git-error; do
+    no-blank-line crlf-header open-quote unknown-escape escape-title separator-title extra-field swapped-lines \
+    nul-subject git-error; do
     case $variant in
-        good|with-body|escaped-title) expect_result "oracle-$variant" 0 '' write_send_oracle "$variant" ;;
+        good|with-body) expect_result "oracle-$variant" 0 '' write_send_oracle "$variant" ;;
         git-error) expect_result "oracle-$variant" 2 'HARNESS_ERROR server-read' write_send_oracle "$variant" ;;
         *) expect_result "oracle-$variant" 1 'CHECK_FAILED server-post' write_send_oracle "$variant" ;;
     esac
