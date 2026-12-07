@@ -3,25 +3,23 @@ package pl.rycerz.wpisnik.ui.settings
 import android.os.Bundle
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import pl.rycerz.wpisnik.ui.setup.WpisnikDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.unit.dp
 import pl.rycerz.wpisnik.R
 import pl.rycerz.wpisnik.core.git.HostKeyOffer
 import pl.rycerz.wpisnik.data.HostKeyStore
+import pl.rycerz.wpisnik.ui.parts.DialogButton
+import pl.rycerz.wpisnik.ui.parts.WpisnikDialog
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -61,11 +59,8 @@ fun KeyChangedDialog(
 }
 
 @Composable
-internal fun SettingsDialogButton(@StringRes label: Int, onClick: () -> Unit, enabled: Boolean = true) {
-    TextButton(onClick = onClick, enabled = enabled, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
-        Text(stringResource(label))
-    }
-}
+internal fun SettingsDialogButton(@StringRes label: Int, onClick: () -> Unit, enabled: Boolean = true) =
+    DialogButton(label, onClick, enabled)
 
 internal fun SettingsState.keyDialogSnapshot(): KeyDialogSnapshot? = keyChanged?.let { change ->
     KeyDialogSnapshot(change, keyChallenge?.takeIf { it.matches(change) })
