@@ -2,8 +2,10 @@ package pl.rycerz.wpisnik.ui.composer
 
 import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.placeCursorAtEnd
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.text.TextRange
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewmodel.initializer
@@ -104,6 +106,7 @@ class ComposerViewModelTest {
     private val authors = mutableListOf<Identity>()
     private var authorAnswer = true
     private var cures = 0
+    private var usedReads = 0
 
     @Before fun setMain() = Dispatchers.setMain(StandardTestDispatcher())
 
@@ -131,6 +134,7 @@ class ComposerViewModelTest {
         site: Site? = site(),
         defaultLanguage: String? = "en",
         store: ViewModelStore = ViewModelStore(),
+        usedTags: List<String> = emptyList(),
     ): ComposerViewModel {
         stores += store
         val factory = viewModelFactory {
@@ -151,7 +155,10 @@ class ComposerViewModelTest {
                         onIo += "cure" to TestIo.active
                         cures++
                     },
-                    usedTags = { emptyList() },
+                    usedTags = {
+                        usedReads++
+                        usedTags
+                    },
                     defaultLanguage = defaultLanguage,
                     id = id,
                     io = io,
@@ -176,6 +183,17 @@ class ComposerViewModelTest {
     /** [input], then the snapshot system's notification, as the screen would see it. */
     private fun TestScope.type(field: TextFieldState, value: String) {
         input(field, value)
+        Snapshot.sendApplyNotifications()
+        runCurrent()
+    }
+
+    /** [type] with the cursor placed at the end in the same edit, as typing the last character leaves it. */
+    private fun TestScope.typeAtEnd(field: TextFieldState, value: String) {
+        field.edit {
+            replace(0, length, value)
+            placeCursorAtEnd()
+            with(gates.getValue(field)) { transformInput() }
+        }
         Snapshot.sendApplyNotifications()
         runCurrent()
     }
@@ -801,6 +819,227 @@ class ComposerViewModelTest {
         checked()
         assertEquals(emptyMap<ComposerField, FieldError>(), m.now.errors)
         assertTrue(m.now.canSend)
+    }
+
+    @Test fun suggestionBecomesARevision() = composerTest {
+        val fake = FakeOutbox { currentTime }
+        val io = TestIo(StandardTestDispatcher(testScheduler))
+        val m = vm(fake, io = io, usedTags = listOf("rain", "bridge", "rain", "river", "sea"))
+        typeAtEnd(m.text, "$rain\n\n#bridge ")
+        m.text.edit { selection = TextRange(3) }
+        Snapshot.sendApplyNotifications()
+        runCurrent()
+        assertEquals(0, usedReads)               // read only while the cursor ends a tag
+        typeAtEnd(m.text, "$rain\n\n#bridge #r")
+        assertEquals(listOf("rain", "river"), m.now.suggestions)
+        assertTrue(usedReads > 0)
+        checked()
+        assertTrue(m.now.canSend)
+
+        m.takeSuggestion("rain")
+        val tagged = "$rain\n\n#bridge #rain "
+        assertEquals(tagged, m.text.text.toString())
+        assertEquals(TextRange(tagged.length), m.text.selection)
+        assertEquals(emptyList<String>(), m.now.suggestions)
+        assertFalse(m.now.canSend)              // a new revision waits for its own check
+        checked()
+        assertTrue(m.now.canSend)
+        assertEquals("Rain over the old bridge", m.now.autoTitle)
+
+        // A suggestion the cursor no longer ends is not taken, and makes no revision.
+        m.takeSuggestion("river")
+        assertEquals(tagged, m.text.text.toString())
+        assertTrue(m.now.canSend)
+        advanceTimeBy(3_000)
+        runCurrent()
+        assertEquals(listOf(Triple(0L, null, "$rain\n\n#bridge "), Triple(3_000L, "d1", tagged)),
+            fake.saves.map { Triple(it.at, it.id, it.draft!!.text) })
+
+        // A chip offered for "#r" does not land on another token the cursor moved to.
+        typeAtEnd(m.text, "$tagged#s #r")
+        assertEquals(listOf("river"), m.now.suggestions)
+        m.text.edit { selection = TextRange(tagged.length + 2) }
+        m.takeSuggestion("river")
+        assertEquals("$tagged#s #r", m.text.text.toString())
+        Snapshot.sendApplyNotifications()
+        runCurrent()
+        assertEquals(listOf("sea"), m.now.suggestions)
+
+        // The cursor moved off the tags: no suggestions, nothing to take.
+        m.text.edit { selection = TextRange(3) }
+        Snapshot.sendApplyNotifications()
+        runCurrent()
+        assertEquals(emptyList<String>(), m.now.suggestions)
+        val readsBefore = usedReads
+        m.takeSuggestion("river")
+        assertEquals("$tagged#s #r", m.text.text.toString())
+        assertEquals(readsBefore, usedReads)     // a tap that cannot apply does not read the used tags
+
+        m.text.edit { selection = TextRange(length) }
+        Snapshot.sendApplyNotifications()
+        runCurrent()
+        assertEquals(listOf("river"), m.now.suggestions)
+        checked()
+        io.hold()
+        m.send()
+        runCurrent()
+        assertEquals(Busy.Sending, m.now.busy)
+        assertEquals(emptyList<String>(), m.now.suggestions)
+        m.takeSuggestion("river")               // the token is still actionable, but the editor is frozen
+        assertEquals("$tagged#s #r", m.text.text.toString())
+        io.release()
+        runCurrent()
+        assertEquals(PostDraft("$tagged#s #r", post, language = "en"), fake.sends.single().draft)
+        assertTrue(m.now.closed)
+    }
+
+    @Test fun takingAnExactMatchCompletesTheToken() = composerTest {
+        val fake = FakeOutbox { currentTime }
+        val m = vm(fake, usedTags = listOf("rain", "rainbow"))
+        val text = "Today #rain now"
+        typeAtEnd(m.text, text)
+        m.text.edit { selection = TextRange(11) }
+        Snapshot.sendApplyNotifications()
+        runCurrent()
+        assertEquals(listOf("rain", "rainbow"), m.now.suggestions)
+        checked()
+        assertTrue(m.now.canSend)
+
+        m.takeSuggestion("rain")
+        assertEquals(text, m.text.text.toString())
+        assertEquals(TextRange(12), m.text.selection)             // behind the space that follows
+        assertEquals(emptyList<String>(), m.now.suggestions)
+        assertTrue(m.now.canSend)                                 // a selection change only: no new revision
+        Snapshot.sendApplyNotifications()
+        runCurrent()
+        advanceTimeBy(10_000)
+        runCurrent()
+        assertEquals(emptyList<String>(), m.now.suggestions)
+        assertTrue(m.now.canSend)
+        assertEquals(listOf(text), fake.saves.map { it.draft!!.text })
+    }
+
+    @Test fun aSuggestionIsNotTakenWhileFrozen() = composerTest {
+        val tagging = "$rain\n\n#r"
+        val fake = FakeOutbox { currentTime }
+        fake.sendAnswer = { _, _ -> SendOutcome.NoAuthor }
+
+        // Not loaded: the site read is held, so the gate is shut; the text is set past it to hold a tag being typed.
+        val io = TestIo(StandardTestDispatcher(testScheduler))
+        io.hold()
+        val waiting = vm(fake, io = io, usedTags = listOf("rain"))
+        assertFalse(waiting.now.loaded)
+        waiting.text.setTextAndPlaceCursorAtEnd(tagging)
+        Snapshot.sendApplyNotifications()
+        runCurrent()
+        assertEquals(emptyList<String>(), waiting.now.suggestions)
+        waiting.takeSuggestion("rain")
+        assertEquals(tagging, waiting.text.text.toString())
+        assertEquals(0, usedReads)
+        waiting.text.setTextAndPlaceCursorAtEnd("")
+        io.release()
+        runCurrent()
+        assertTrue(waiting.now.loaded)
+
+        // Busy: Send runs.
+        val sendIo = TestIo(StandardTestDispatcher(testScheduler))
+        val sending = vm(fake, io = sendIo, usedTags = listOf("rain"))
+        typeAtEnd(sending.text, tagging)
+        assertEquals(listOf("rain"), sending.now.suggestions)
+        checked()
+        sendIo.hold()
+        sending.send()
+        runCurrent()
+        assertEquals(Busy.Sending, sending.now.busy)
+        assertEquals(emptyList<String>(), sending.now.suggestions)
+        sending.takeSuggestion("rain")
+        assertEquals(tagging, sending.text.text.toString())
+        sendIo.release()
+        runCurrent()
+
+        // The author dialog is shown.
+        assertTrue(sending.now.author != null)
+        assertNull(sending.now.busy)
+        assertEquals(emptyList<String>(), sending.now.suggestions)
+        sending.takeSuggestion("rain")
+        assertEquals(tagging, sending.text.text.toString())
+        assertEquals(PostDraft(tagging, post, language = "en"), fake.sends.single().draft)
+        sending.dismissAuthor()
+        runCurrent()
+        assertEquals(listOf("rain"), sending.now.suggestions)    // editable again: the same token is offered
+
+        // Closed: the post is queued; a tap on the token that was actionable changes nothing.
+        fake.sendAnswer = { id, _ -> SendOutcome.Queued(id, "src/content/post/p.md") }
+        sending.send()
+        runCurrent()
+        assertTrue(sending.now.closed)
+        assertEquals(emptyList<String>(), sending.now.suggestions)
+        val reads = usedReads
+        sending.takeSuggestion("rain")
+        assertEquals(tagging, sending.text.text.toString())
+        assertEquals(TextRange(tagging.length), sending.text.selection)
+        assertEquals(reads, usedReads)
+    }
+
+    /**
+     * The suggestions follow the editable state too: a cursor move whose notification arrives while the editor is
+     * frozen shows its chips as soon as editing resumes, with no further edit or cursor move, and the used tags are
+     * not read while frozen.
+     */
+    @Test fun suggestionsReturnWhenTheEditorCanBeEditedAgain() = composerTest {
+        val tagging = "$rain\n\n#r"
+        val fake = FakeOutbox { currentTime }
+        val io = TestIo(StandardTestDispatcher(testScheduler))
+        val m = vm(fake, io = io, usedTags = listOf("rain"))
+        typeAtEnd(m.text, tagging)
+        m.text.edit { selection = TextRange(3) }
+        Snapshot.sendApplyNotifications()
+        runCurrent()
+        checked()
+        assertEquals(emptyList<String>(), m.now.suggestions)
+
+        // The author dialog: the cursor reaches the end of "#r", Send is tapped before the notification is delivered.
+        fake.sendAnswer = { _, _ -> SendOutcome.NoAuthor }
+        m.text.edit { selection = TextRange(length) }
+        m.send()
+        runCurrent()
+        assertTrue(m.now.author != null)
+        var reads = usedReads
+        Snapshot.sendApplyNotifications()
+        runCurrent()
+        assertEquals(emptyList<String>(), m.now.suggestions)
+        assertEquals(reads, usedReads)                         // frozen: not read
+        m.dismissAuthor()
+        assertEquals(listOf("rain"), m.now.suggestions)
+
+        // The end of busy: a Send that is refused.
+        m.text.edit { selection = TextRange(3) }
+        Snapshot.sendApplyNotifications()
+        runCurrent()
+        assertEquals(emptyList<String>(), m.now.suggestions)
+        fake.sendAnswer = { _, _ -> SendOutcome.Refused(listOf(Problem.UnknownFolder)) }
+        m.text.edit { selection = TextRange(length) }
+        io.hold()
+        m.send()
+        runCurrent()
+        assertEquals(Busy.Sending, m.now.busy)
+        reads = usedReads
+        Snapshot.sendApplyNotifications()
+        runCurrent()
+        assertEquals(emptyList<String>(), m.now.suggestions)
+        assertEquals(reads, usedReads)
+        io.release()
+        runCurrent()
+        assertNull(m.now.busy)
+        assertEquals(ComposerMessage.CannotSendHere, m.now.message)
+        assertEquals(listOf("rain"), m.now.suggestions)
+
+        // The end of the load: a stored draft whose cursor ends a hashtag.
+        fake.drafts["d7"] = PostDraft(tagging, post, language = "en")
+        val stored = vm(fake, id = "d7", usedTags = listOf("rain"))
+        assertTrue(stored.now.loaded)
+        assertEquals(TextRange(tagging.length), stored.text.selection)
+        assertEquals(listOf("rain"), stored.now.suggestions)
     }
 
     @Test fun recreationKeepsTheEditorAndId() = composerTest {
