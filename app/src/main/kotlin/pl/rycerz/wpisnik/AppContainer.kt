@@ -1,7 +1,12 @@
 package pl.rycerz.wpisnik
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.SystemClock
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import pl.rycerz.wpisnik.core.git.Auth
 import pl.rycerz.wpisnik.core.git.Publisher
 import pl.rycerz.wpisnik.core.git.RemoteAddress
@@ -50,6 +55,9 @@ open class AppContainer(
     val outboxScheduler: OutboxScheduler by lazy { createOutboxScheduler() }
     val outboxActions: OutboxActions by lazy { OutboxActions(outbox, siteStore, ::postCache, outboxScheduler, clock) }
 
+    /** Whether the phone has a default network. Made on first use, which registers a callback: read it first off the main thread. */
+    val online: StateFlow<Boolean> by lazy { createOnline() }
+
     init {
         siteStore.sweep()
     }
@@ -65,6 +73,30 @@ open class AppContainer(
         synchronized(postCaches) {
             if (generation == null) postCaches.clear() else postCaches.remove(generation)
         }
+    }
+
+    // Registered first: from then on the callback reports every change of the default network. The read that follows
+    // gives the first value only while no callback has arrived, so a network lost in between cannot leave it true. Never
+    // unregistered: the flow lives as long as the process. A captive network counts as online.
+    protected open fun createOnline(): StateFlow<Boolean> {
+        val connectivity = context.getSystemService(ConnectivityManager::class.java)
+        val online = MutableStateFlow(false)
+        val lock = Any()
+        var heard = false
+        fun report(value: Boolean) = synchronized(lock) {
+            heard = true
+            online.value = value
+        }
+        connectivity.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) = report(true)
+
+            override fun onLost(network: Network) = report(false)
+        })
+        val active = connectivity.activeNetwork != null
+        synchronized(lock) {
+            if (!heard) online.value = active
+        }
+        return online.asStateFlow()
     }
 
     protected open fun createOutboxScheduler(): OutboxScheduler = WorkOutboxScheduler(context)

@@ -32,7 +32,7 @@ class OutboxActions(
     /** What this phone delivered in the last 24 hours, oldest first; see [Outbox.sent]. */
     val sent: StateFlow<List<SentEntry>> = outbox.sent
 
-    /** The clock `OutboxState.Waiting.undoUntil` is on. Call off the main thread. */
+    /** The clock `OutboxState.Waiting.undoUntil` is on. It only reads the monotonic clock: any thread may call it. */
     fun elapsed(): Long = outbox.elapsed()
 
     /** A null [id] creates a draft; null result: not saved. Call off the main thread. */

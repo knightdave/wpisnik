@@ -2,9 +2,11 @@ package pl.rycerz.wpisnik.ui.home
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import java.time.Duration
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -13,9 +15,13 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.time.delay
 import kotlinx.coroutines.withContext
 import pl.rycerz.wpisnik.core.git.GitError
 import pl.rycerz.wpisnik.core.git.HostKeyOffer
@@ -26,6 +32,11 @@ import pl.rycerz.wpisnik.data.HostKeyStore
 import pl.rycerz.wpisnik.data.PostCache
 import pl.rycerz.wpisnik.data.PostMeta
 import pl.rycerz.wpisnik.data.redirectHost
+import pl.rycerz.wpisnik.outbox.OutboxActions
+import pl.rycerz.wpisnik.outbox.OutboxItem
+import pl.rycerz.wpisnik.outbox.OutboxState
+
+private val PROJECTION = CoroutineName("HomeProjection")
 
 sealed interface HomeProblem {
     data class KeyChanged(val pinned: HostKeyOffer?, val offered: HostKeyOffer) : HomeProblem
@@ -44,6 +55,9 @@ data class HomeState(
     val refreshing: Boolean = false,
     val problem: HomeProblem? = null,
     val searchSessionId: String = "",
+    val outbox: List<OnPhoneRow> = emptyList(),
+    val unreadable: Int = 0,
+    val online: Boolean = true,
 )
 
 class HomeViewModel(
@@ -52,6 +66,8 @@ class HomeViewModel(
     private val hostKeys: HostKeyStore,
     private val open: () -> Publisher?,
     siteName: String,
+    private val actions: OutboxActions,
+    private val online: StateFlow<Boolean>,
     private val io: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(HomeState(siteName, emptyList()))
@@ -68,6 +84,17 @@ class HomeViewModel(
     // that neither can stand in for the other. Only the collector below publishes cached rows.
     private val shown = MutableStateFlow(-1L to -1L)
 
+    /** What a projection maps: the latest value collected from each source ([keyChanges] only marks a new one). */
+    private data class Inputs(
+        val items: List<OutboxItem>, val unreadable: Int, val online: Boolean, val problem: HomeProblem?, val keyChanges: Long,
+    )
+
+    // One projection of the outbox at a time, in order; requests made while one runs conflate into the next. The inputs
+    // and the timer for the nearest Undo deadline, which every projection replaces, are touched on the main thread only.
+    private val projectRequests = Channel<Unit>(Channel.CONFLATED)
+    private var inputs: Inputs? = null
+    private var deadlineTimer: Job? = null
+
     init {
         viewModelScope.launch {
             for (request in refreshRequests) refreshOnce()
@@ -75,6 +102,18 @@ class HomeViewModel(
         viewModelScope.launch {
             // Other writers share this cache. Each new snapshot, the first included, reaches the list and an active search.
             cache.changes.collect { change -> showPosts(withContext(io) { cache.posts() }, change) }
+        }
+        viewModelScope.launch {
+            for (request in projectRequests) inputs?.let { projectOnce(it) }
+        }
+        viewModelScope.launch {
+            // Each new combination, the first included, is kept and asks for a projection. A projection maps only what
+            // was collected here, never a value read again elsewhere, which might be one this collector skipped.
+            val problem = state.map { it.problem }.distinctUntilChanged()
+            combine(actions.items, actions.unreadable, online, problem, hostKeys.changes, ::Inputs).collect {
+                inputs = it
+                project()
+            }
         }
         refresh()
     }
@@ -84,6 +123,49 @@ class HomeViewModel(
     }
 
     fun reload() = refresh()
+
+    /** Projects the outbox at once: the clock may have run while no timer could fire (Decision 18). */
+    fun onResume() = project()
+
+    private fun project() {
+        projectRequests.trySend(Unit)
+    }
+
+    // Maps the collected [inputs] off the main thread, where the elapsed clock and the host-key store's mismatch files
+    // are read. Results are published in the order computed, so an older one never replaces a newer one.
+    private suspend fun projectOnce(inputs: Inputs) {
+        deadlineTimer?.cancel()
+        val (rows, deadline) = withContext(io + PROJECTION) {
+            val elapsed = actions.elapsed()
+            val mismatch = { host: String, port: Int -> hostKeys.mismatch(host, port) != null }
+            onPhoneRows(inputs.items, inputs.online, inputs.problem, mismatch, elapsed) to nearestDeadline(inputs.items, elapsed)
+        }
+        mutableState.update { it.copy(outbox = rows, unreadable = inputs.unreadable, online = inputs.online) }
+        if (deadline != null) {
+            deadlineTimer = viewModelScope.launch {
+                awaitElapsed(deadline)
+                project()
+            }
+        }
+    }
+
+    // Waits until the elapsed clock reaches [deadline], measured when armed: at once if it has passed during the
+    // projection. The clock is read on the dispatcher the delay runs on, right before it, so time spent waiting for that
+    // dispatcher is never waited again. The delay is cut to whole milliseconds, so the clock is read again after each
+    // one. The clock is the system's monotonic clock, not a disk read.
+    private suspend fun awaitElapsed(deadline: Long) {
+        while (true) {
+            val left = deadline - actions.elapsed()
+            if (left <= 0) return
+            delay(Duration.ofNanos(left))
+        }
+    }
+
+    // The nearest Undo deadline still ahead of [elapsed]; the row of that item gains its tap and menu when it passes.
+    private fun nearestDeadline(items: List<OutboxItem>, elapsed: Long): Long? = items
+        .mapNotNull { (it.state as? OutboxState.Waiting)?.undoUntil }
+        .filter { it - elapsed > 0 }
+        .minOrNull()
 
     fun openSearch() {
         mutableState.update { current ->
