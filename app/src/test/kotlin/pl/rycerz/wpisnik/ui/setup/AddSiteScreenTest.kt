@@ -10,6 +10,21 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsPropertiesAndroid
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.LayoutInfo
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.platform.InspectableValue
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertHeightIsEqualTo
+import androidx.compose.ui.test.assertLeftPositionInRootIsEqualTo
+import androidx.compose.ui.test.assertWidthIsEqualTo
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.performTextClearance
+import androidx.compose.ui.test.performTextInput
+import org.junit.Assert.assertFalse
+import pl.rycerz.wpisnik.ui.parts.textLayout
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
@@ -48,6 +63,8 @@ import pl.rycerz.wpisnik.data.ConnectOutcome
 import pl.rycerz.wpisnik.data.HostKeyStore
 import pl.rycerz.wpisnik.data.SetupStage
 import pl.rycerz.wpisnik.ui.captureWindows
+import pl.rycerz.wpisnik.ui.assertDialogTitleWhole
+import pl.rycerz.wpisnik.ui.assertNamedDialog
 import pl.rycerz.wpisnik.ui.assertTarget48
 import pl.rycerz.wpisnik.ui.shot
 import pl.rycerz.wpisnik.ui.target
@@ -66,6 +83,7 @@ class AddSiteScreenTest {
     private val old = offer.copy(fingerprint = "SHA256:" + "A".repeat(43))
     private val trustNeeded = ConnectOutcome.TrustNeeded(HostKeyStore.Challenge(offer, HostKeyStore.Verdict.Unknown, 1))
     private val base = AddSiteState(ssh, RemoteAddress.parse(ssh), publicKey = key)
+    private val intro = "Wpisnik publishes posts to a website that is kept in a git repository. Start with the repository's address."
 
     private fun changed(pinned: HostKeyOffer?) =
         ConnectOutcome.KeyChanged(HostKeyStore.Challenge(offer, HostKeyStore.Verdict.Changed(pinned), 2))
@@ -75,11 +93,12 @@ class AddSiteScreenTest {
         state: AddSiteState,
         calls: MutableList<String> = mutableListOf(),
         onCancelTrust: () -> Unit = { calls += "cancel" },
+        onAddress: (String) -> Unit = {},
     ) {
         AddSiteScreen(
             state = state,
             onBack = if (state.repair) ({ calls += "back" }) else null,
-            onAddress = {},
+            onAddress = onAddress,
             onConnect = { calls += "connect" },
             onTrust = { calls += "trust:${it.offered.fingerprint}#${it.observation}" },
             onCancelTrust = onCancelTrust,
@@ -92,9 +111,18 @@ class AddSiteScreenTest {
     }
 
     @Test fun empty() = rule.shot("addsite-empty") { Screen(AddSiteState()) }
+    @Test fun emptyDark() = rule.shot("addsite-empty-dark", dark = true) { Screen(AddSiteState()) }
+
+    @Test
+    @Config(qualifiers = "pl-w320dp-h560dp-xhdpi")
+    fun emptyPolishLarge() {
+        RuntimeEnvironment.setFontScale(2f)
+        rule.shot("addsite-empty-pl-large") { Screen(AddSiteState()) }
+    }
     @Test fun sshKeyCard() = rule.shot("addsite-ssh") { Screen(base) }
     @Test fun sshKeyCardDark() = rule.shot("addsite-ssh-dark", dark = true) { Screen(base) }
-    @Test fun reading() = rule.shot("addsite-reading") { Screen(base.copy(busy = SetupStage.READING)) }
+    // At 3 s the spinner is drawn as a ring, not as the first frame of its animation.
+    @Test fun reading() = rule.shot("addsite-reading", atMillis = 3000) { Screen(base.copy(busy = SetupStage.READING)) }
     @Test fun keyNotKnown() = rule.shot("addsite-key-not-known") { Screen(base.copy(outcome = ConnectOutcome.KeyNotOnServer)) }
     @Test fun readOnly() = rule.shot("addsite-read-only") { Screen(base.copy(outcome = ConnectOutcome.ReadOnly)) }
     @Test fun noConnection() = rule.shot("addsite-no-connection") { Screen(base.copy(outcome = ConnectOutcome.NoConnection)) }
@@ -105,6 +133,101 @@ class AddSiteScreenTest {
     @Test fun keyUnreadable() = rule.shot("addsite-key-unreadable") { Screen(base.copy(publicKey = null, keyUnreadable = true)) }
     @Test fun httpsLater() = rule.shot("addsite-https-later") { Screen(AddSiteState(https, RemoteAddress.parse(https))) }
     @Test fun trustDialog() = rule.windowShot("addsite-trust", hasText("Trust this server?")) { Screen(base.copy(outcome = trustNeeded)) }
+
+    /** First launch, top to bottom: the 64 dp mark at the start edge, the intro sentence, the field, the hint. */
+    @Test fun firstLaunchOrder() {
+        rule.setContent { WpisnikTheme(dark = false, dynamicColor = false) { Screen(AddSiteState()) } }
+        val mark = rule.onNodeWithTag("setup-mark", useUnmergedTree = true)
+            .assertWidthIsEqualTo(64.dp).assertHeightIsEqualTo(64.dp).assertLeftPositionInRootIsEqualTo(16.dp)
+            .assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.ContentDescription))
+            .assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.Role))
+        // The mark is decoration: neither it nor anything under it has a name.
+        rule.onAllNodes(hasAnyAncestor(hasTestTag("setup-mark")) and SemanticsMatcher.keyIsDefined(SemanticsProperties.ContentDescription), useUnmergedTree = true)
+            .assertCountEquals(0)
+        rule.onAllNodes(hasContentDescription("Mark", substring = true, ignoreCase = true), useUnmergedTree = true).assertCountEquals(0)
+        val intro = rule.onNodeWithText(intro).assertIsDisplayed().assertLeftPositionInRootIsEqualTo(16.dp)
+        assertEquals(16f, intro.textLayout().layoutInput.style.fontSize.value, 0f)   // bodyLarge
+        val field = rule.onNodeWithTag("address-field")
+        // The field merges its label and hint; their own nodes are in the unmerged tree.
+        val hint = rule.onNodeWithText("Paste the address you use with git clone", useUnmergedTree = true).assertIsDisplayed()
+        val label = rule.onNodeWithText("Repository address", useUnmergedTree = true)
+        val m = mark.fetchSemanticsNode().boundsInRoot
+        val i = intro.fetchSemanticsNode().boundsInRoot
+        val f = field.fetchSemanticsNode().boundsInRoot
+        val h = hint.fetchSemanticsNode().boundsInRoot
+        val l = label.fetchSemanticsNode().boundsInRoot
+        val density = field.fetchSemanticsNode().layoutInfo.density
+        assertTrue("the mark stands above the sentence: $m, $i", m.bottom <= i.top)
+        assertEquals("the sentence stands 12 dp above the field", with(density) { 12.dp.toPx() }, f.top - i.bottom, 1f)
+        // The hint stands under the field's editable text, measured where that text is laid out, and under the label.
+        val text = editableTextBounds(field)
+        assertEquals("the editable text is one line high", field.textLayout().size.height.toFloat(), text.height, 1f)
+        assertTrue("the editable text $text lies inside the field $f", text.top >= f.top && text.bottom <= f.bottom)
+        assertTrue("the hint $h is under the editable text $text", h.top >= text.bottom)
+        assertTrue("the hint $h is under the label $l", h.top >= l.bottom)
+        assertTrue("the hint $h is inside the field's node $f", h.bottom <= f.bottom + 0.5f)
+        rule.onNodeWithText("Wpisnik publishes posts", substring = true).assertIsDisplayed()
+    }
+
+    /**
+     * The root bounds of the field's editable text: the decoration box's part with the layout id "TextField", which
+     * holds the text and the caret. The field is one semantics node, so this walks its layout children. Compose keeps
+     * them behind an internal accessor (LayoutNode.getChildrenInfo), reached by reflection; if that name changes, this
+     * fails loudly.
+     */
+    private fun editableTextBounds(field: SemanticsNodeInteraction): Rect {
+        fun children(info: LayoutInfo): List<LayoutInfo> =
+            (info.javaClass.getMethod("getChildrenInfo").invoke(info) as List<*>).map { it as LayoutInfo }
+        fun isText(info: LayoutInfo) = info.getModifierInfo().any {
+            (it.modifier as? InspectableValue)?.let { v -> v.nameFallback == "layoutId" && v.valueOverride == "TextField" } == true
+        }
+        fun find(info: LayoutInfo): LayoutInfo? = if (isText(info)) info else children(info).firstNotNullOfOrNull(::find)
+        val text = find(field.fetchSemanticsNode().layoutInfo) ?: throw AssertionError("no editable text in the field")
+        return text.coordinates.boundsInRoot()
+    }
+
+    /** The intro and the mark leave once anything is typed or any outcome shows; the hint stays while nothing parses. */
+    @Test fun introLeavesOnceTyped() {
+        var state by mutableStateOf(AddSiteState())
+        rule.setContent { WpisnikTheme { Screen(state, onAddress = { state = AddSiteState(it, RemoteAddress.parse(it)) }) } }
+        val hint = "Paste the address you use with git clone"
+        rule.onNodeWithText(intro).assertIsDisplayed()
+        rule.onNodeWithTag("setup-mark", useUnmergedTree = true).assertExists()
+        rule.onNodeWithText(hint).assertIsDisplayed()
+        rule.onNodeWithTag("address-field").performTextInput("g")
+        rule.onNodeWithText(intro).assertDoesNotExist()
+        rule.onNodeWithTag("setup-mark", useUnmergedTree = true).assertDoesNotExist()
+        rule.onNodeWithText(hint).assertIsDisplayed()                          // still nothing that parses
+        rule.onNodeWithTag("address-field").performTextClearance()
+        rule.onNodeWithText(intro).assertIsDisplayed()
+        rule.onNodeWithTag("setup-mark", useUnmergedTree = true).assertExists()
+        rule.onNodeWithTag("address-field").performTextInput(ssh)
+        rule.onNodeWithText(intro).assertDoesNotExist()
+        rule.onNodeWithText(hint).assertDoesNotExist()
+        rule.runOnIdle { state = AddSiteState(outcome = ConnectOutcome.NoConnection) }
+        rule.onNodeWithTag("outcome").assertIsDisplayed()
+        rule.onNodeWithText(intro).assertDoesNotExist()
+        rule.onNodeWithTag("setup-mark", useUnmergedTree = true).assertDoesNotExist()
+        rule.onNodeWithText(hint, useUnmergedTree = true).assertIsDisplayed()  // empty, so still the hint
+    }
+
+    /** At twice the font size in Polish both titles of the screen stay whole on one line. */
+    @Test
+    @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun titlesAreWholeAtLargePolishText() {
+        RuntimeEnvironment.setFontScale(2f)
+        var state by mutableStateOf(AddSiteState())
+        rule.setContent { WpisnikTheme { Screen(state) } }
+        for (title in listOf("Dodaj swoją stronę", "Logowanie")) {
+            if (title == "Logowanie") rule.runOnIdle { state = base.copy(repair = true) }
+            val layout = rule.onNodeWithText(title).textLayout()
+            assertEquals(title, 1, layout.lineCount)
+            assertFalse(title, layout.isLineEllipsized(0))
+            assertFalse(title, layout.hasVisualOverflow)
+            assertEquals(title, title.length, layout.getLineEnd(0, visibleEnd = true))
+        }
+        rule.target("Wstecz").assertTarget48()
+    }
 
     @Test fun repairShowsTheEntireRepositoryAddress() {
         val address = "git@git.example.org:publications/field-notes/woodland-journal.git"
@@ -147,7 +270,7 @@ class AddSiteScreenTest {
         assertEquals(listOf("copy:$key", "share:$key"), calls)
         rule.target("Connect").assertTarget48()
         rule.target("More options").assertTarget48().performClick()
-        rule.onNode(hasText("Use my own key") and hasClickAction()).assertIsNotEnabled()
+        rule.onNode(hasText("Use my own key") and hasClickAction()).assertIsNotEnabled().assertTarget48()
         rule.onNodeWithText("Coming in a later version").assertIsDisplayed()
     }
 
@@ -158,6 +281,8 @@ class AddSiteScreenTest {
         val calls = mutableListOf<String>()
         rule.setContent { WpisnikTheme { Screen(base.copy(outcome = trustNeeded), calls) } }
         rule.onNodeWithText(offer.fingerprint).assertIsDisplayed()
+        rule.assertNamedDialog("Trust this server?")
+        rule.assertDialogTitleWhole("Trust this server?")
         rule.onNodeWithTag("dialog-scroll-cue", useUnmergedTree = true).assertDoesNotExist()
         val exportsTags = SemanticsMatcher.expectValue(SemanticsPropertiesAndroid.TestTagsAsResourceId, true)
         rule.onNode(hasTestTag("fingerprint") and hasAnyAncestor(exportsTags), useUnmergedTree = true).assertExists()
@@ -264,6 +389,7 @@ class AddSiteScreenTest {
         rule.windowShot("addsite-trust-pl-large", hasText("Zaufać temu serwerowi?")) {
             Screen(base.copy(outcome = trustNeeded))
         }
+        rule.assertDialogTitleWhole("Zaufać temu serwerowi?")
         val cue = rule.onNodeWithTag("dialog-scroll-cue", useUnmergedTree = true)
         cue.assertIsDisplayed()
         inDialog("Zaufaj").performScrollTo().assertIsDisplayed()

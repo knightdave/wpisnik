@@ -36,6 +36,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -109,43 +110,47 @@ fun AuthorDialog(
     var name by rememberSaveable(editKey) { mutableStateOf(initialName) }
     var email by rememberSaveable(editKey) { mutableStateOf(initialEmail) }
     val colors = MaterialTheme.colorScheme
+    val title = stringResource(R.string.settings_author)
     WpisnikDialog(onDismiss) {
-        Text(
-            stringResource(R.string.settings_author),
-            modifier = Modifier.semantics { heading() },
-            style = MaterialTheme.typography.headlineSmall,
-        )
-        if (sentence != null) {
-            Text(sentence, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
-        }
-        OutlinedTextField(
-            value = name,
-            enabled = !saving,
-            onValueChange = { name = it },
-            label = { Text(stringResource(R.string.settings_author_name)) },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
-            modifier = Modifier.fillMaxWidth().testTag("author-name"),
-        )
-        OutlinedTextField(
-            value = email,
-            enabled = !saving,
-            onValueChange = { email = it },
-            label = { Text(stringResource(R.string.settings_author_email)) },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-            modifier = Modifier.fillMaxWidth().testTag("author-email"),
-        )
-        if (failed) {
-            Text(stringResource(R.string.settings_author_save_failed), color = colors.error)
-        }
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            DialogButton(R.string.setup_cancel, onDismiss)
-            DialogButton(
-                R.string.settings_save,
-                enabled = !saving && name.isNotBlank() && '@' in email,
-                onClick = { onSave(name, email) },
+        // Named by its title for accessibility services, as a stock AlertDialog names itself; 12 dp as WpisnikDialog's column.
+        Column(Modifier.semantics { paneTitle = title }, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(
+                title,
+                modifier = Modifier.semantics { heading() },
+                style = MaterialTheme.typography.headlineSmall,
             )
+            if (sentence != null) {
+                Text(sentence, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+            }
+            OutlinedTextField(
+                value = name,
+                enabled = !saving,
+                onValueChange = { name = it },
+                label = { Text(stringResource(R.string.settings_author_name)) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
+                modifier = Modifier.fillMaxWidth().testTag("author-name"),
+            )
+            OutlinedTextField(
+                value = email,
+                enabled = !saving,
+                onValueChange = { email = it },
+                label = { Text(stringResource(R.string.settings_author_email)) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                modifier = Modifier.fillMaxWidth().testTag("author-email"),
+            )
+            if (failed) {
+                Text(stringResource(R.string.settings_author_save_failed), color = colors.error)
+            }
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                DialogButton(R.string.setup_cancel, onDismiss)
+                DialogButton(
+                    R.string.settings_save,
+                    enabled = !saving && name.isNotBlank() && '@' in email,
+                    onClick = { onSave(name, email) },
+                )
+            }
         }
     }
 }

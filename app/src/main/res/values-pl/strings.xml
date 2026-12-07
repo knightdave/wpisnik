@@ -37,6 +37,7 @@
     <string name="setup_back">Wstecz</string>
     <string name="setup_repository_address">Adres repozytorium</string>
     <string name="setup_clone_hint">Wklej adres używany w poleceniu git clone</string>
+    <string name="setup_intro">Wpisnik publikuje wpisy na stronie przechowywanej w repozytorium git. Zacznij od adresu repozytorium.</string>
     <string name="setup_https_later">Logowanie nazwą użytkownika i hasłem będzie dostępne w późniejszej wersji.</string>
     <string name="setup_public_key">Klucz publiczny tego telefonu</string>
     <string name="setup_more_options">Więcej opcji</string>
