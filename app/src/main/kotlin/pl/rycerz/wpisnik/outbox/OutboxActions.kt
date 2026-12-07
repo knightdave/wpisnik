@@ -29,6 +29,9 @@ class OutboxActions(
     /** Records kept on disk that could not be read. */
     val unreadable: StateFlow<Int> = outbox.unreadable
 
+    /** What this phone delivered in the last 24 hours, oldest first; see [Outbox.sent]. */
+    val sent: StateFlow<List<SentEntry>> = outbox.sent
+
     /** The clock `OutboxState.Waiting.undoUntil` is on. Call off the main thread. */
     fun elapsed(): Long = outbox.elapsed()
 
