@@ -554,11 +554,11 @@ class OutboxTest {
         o.endRun(run)
 
         assertFalse(o.sendAgain(a))
-        assertTrue(o.retry(a))
+        assertTrue(o.retry(a, Attention.KeyNotOnServer))
         assertEquals(Waiting(null), o.item(a).state)
         assertEquals(NeedsAttention(Attention.KeyNotOnServer), o.item(b).state)
-        assertFalse(o.retry(a))
-        assertFalse(o.retry(u))
+        assertFalse(o.retry(a, Attention.KeyNotOnServer))
+        assertFalse(o.retry(u, Attention.Uncertain(claims[2].path)))
         assertEquals(NeedsAttention(Attention.Uncertain(claims[2].path)), o.item(u).state)
         assertTrue(o.sendAgain(u))
         assertEquals(Waiting(null), o.item(u).state)
@@ -571,7 +571,33 @@ class OutboxTest {
         assertEquals(listOf(a, u), back.map { it.id })
         assertNull(back[1].attempt)
         assertEquals(1, again.countFailure(run2, a, 5))
-        assertFalse(again.retry(a))
+        assertFalse(again.retry(a, Attention.KeyNotOnServer))
+    }
+
+    /**
+     * Retry clears only the hold it was asked for: the cause shown when the user pressed Retry, or the one a cure looked
+     * at. A cause that changed meanwhile (another kind, or the same kind with other data) stays, and so does the item.
+     */
+    @Test fun retryClearsOnlyTheExpectedCause() {
+        val o = open()
+        val other = o.queued()
+        val words = o.queued()
+        val same = o.queued()
+        now += 5 * second
+        val run = o.beginRun()!!
+        o.claim(run, 20, all)
+        assertTrue(o.attention(run, other, Attention.SignInRefused, clearMark = false))
+        assertTrue(o.attention(run, words, Attention.PushRefused("branch is protected"), clearMark = false))
+        assertTrue(o.attention(run, same, Attention.PushRefused("hook declined"), clearMark = false))
+        o.endRun(run)
+        val before = o.items.value
+        assertFalse(o.retry(other, Attention.KeyNotOnServer))
+        assertFalse(o.retry(words, Attention.PushRefused("hook declined")))
+        assertEquals(before, o.items.value)
+        assertTrue(o.retry(same, Attention.PushRefused("hook declined")))
+        assertEquals(Waiting(null), o.item(same).state)
+        assertEquals(NeedsAttention(Attention.SignInRefused), o.item(other).state)
+        assertEquals(NeedsAttention(Attention.PushRefused("branch is protected")), o.item(words).state)
     }
 
     @Test fun failedWritesChangeNothing() {
@@ -1084,7 +1110,7 @@ class OutboxTest {
         o.endRun(run)
         val again = fresh()
         assertEquals(NeedsAttention(Attention.Failed), again.item(id).state)
-        assertTrue(again.retry(id))
+        assertTrue(again.retry(id, Attention.Failed))
         val next = again.beginRun()!!
         assertEquals(mark, again.claim(next, 20, all).single().attempt)
         again.endRun(next)
@@ -1142,8 +1168,8 @@ class OutboxTest {
 
         val again = fresh()
         assertEquals(listOf(NeedsAttention(Attention.ReadOnly), NeedsAttention(Attention.ReadOnly)), again.items.value.map { it.state })
-        assertTrue(again.retry(kept))
-        assertTrue(again.retry(cleared))
+        assertTrue(again.retry(kept, Attention.ReadOnly))
+        assertTrue(again.retry(cleared, Attention.ReadOnly))
         val next = again.beginRun()!!
         val back = again.claim(next, 20, all)
         assertEquals(listOf(kept, cleared), back.map { it.id })

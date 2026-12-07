@@ -17,16 +17,20 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -34,14 +38,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -60,12 +68,14 @@ import pl.rycerz.wpisnik.ui.theme.PostType
  * The card "On this phone" (D.4): its label, one row per item in the order of [rows], and the line about saved posts that
  * could not be read when [unreadable] is above zero. A row draws what its [OnPhoneRow] says and decides nothing: a tap,
  * a menu entry and an action go out through the callbacks. [onDiscard] asks; the question is Home's [DiscardDialog].
+ * A row in [working] has a call running: nothing on it takes a press until the call answers.
  * Under the problem banner ([underBanner]) the card's 4 dp above it fall into the banner's 12 dp below, as drawn.
  */
 @Composable
 internal fun OnPhoneCard(
     rows: List<OnPhoneRow>,
     unreadable: Int,
+    working: Set<String>,
     underBanner: Boolean,
     onTap: (OnPhoneRow) -> Unit,
     onAction: (OnPhoneRow) -> Unit,
@@ -92,7 +102,7 @@ internal fun OnPhoneCard(
             )
             rows.forEachIndexed { index, row ->
                 if (index > 0) CardRule()
-                key(row.id) { CardRow(row, onTap, onAction, onEdit, onDiscard) }
+                key(row.id) { CardRow(row, row.id in working, onTap, onAction, onEdit, onDiscard) }
             }
             if (unreadable > 0) {
                 if (rows.isNotEmpty()) CardRule()
@@ -120,11 +130,13 @@ private fun CardRule() {
 /**
  * One row (D.4): the text and the three dots, the state line, the sentence, the server's words. For a screen reader the
  * row is one stop that reads its texts in drawn order; the dots and the action are controls of their own inside it.
- * A row whose tap is [RowTap.None] has no click and no click semantics.
+ * A row whose tap is [RowTap.None] has no click and no click semantics. While [working], the row's tap, its dots and its
+ * action are off and the row is spoken as busy (an indeterminate progress); its action shows the ring.
  */
 @Composable
 private fun CardRow(
     row: OnPhoneRow,
+    working: Boolean,
     onTap: (OnPhoneRow) -> Unit,
     onAction: (OnPhoneRow) -> Unit,
     onEdit: (String) -> Unit,
@@ -133,10 +145,11 @@ private fun CardRow(
     val colors = MaterialTheme.colorScheme
     // Large text takes more lines, as a site row's text does above the same scale (D.2), so ordinary words stay whole.
     val large = LocalDensity.current.fontScale > 1.3f
+    val busy = Modifier.semantics { if (working) progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate }
     val reach = if (row.tap == RowTap.None) {
-        Modifier.semantics(mergeDescendants = true) {}
+        Modifier.semantics(mergeDescendants = true) {}.then(busy)
     } else {
-        Modifier.clickable(onClickLabel = stringResource(R.string.home_edit)) { onTap(row) }
+        Modifier.clickable(enabled = !working, onClickLabel = stringResource(R.string.home_edit)) { onTap(row) }.then(busy)
     }
     Column(Modifier.fillMaxWidth().then(reach).padding(horizontal = 16.dp, vertical = 10.dp)) {
         Row(verticalAlignment = Alignment.Top) {
@@ -150,10 +163,10 @@ private fun CardRow(
             )
             if (row.menu != RowMenu.None) {
                 Spacer(Modifier.width(4.dp))
-                RowMenuButton(row, onEdit, onDiscard)
+                RowMenuButton(row, enabled = !working, onEdit, onDiscard)
             }
         }
-        StateLine(row, onAction)
+        StateLine(row, working, onAction)
         row.sentence?.let { sentence ->
             Text(
                 if (sentence.args.isEmpty()) stringResource(sentence.id) else stringResource(sentence.id, *sentence.args.toTypedArray()),
@@ -179,11 +192,13 @@ private fun CardRow(
  * The three dots and their menu (D.14): Edit and Discard, or Discard alone. The button is 48 dp to press and is laid out
  * as drawn: its top on the row's top edge, its icon ending on the 16 dp inset. It takes the first line's height, and on a
  * row with an action its whole height, so the action's 48 dp target starts under its own and never covers it.
- * The menu opens under it, at its end.
+ * The menu opens under it, at its end. Not [enabled] while the row works: the dots stay drawn as they are and take no
+ * press, and a menu that was open closes.
  */
 @Composable
-private fun RowMenuButton(row: OnPhoneRow, onEdit: (String) -> Unit, onDiscard: (String) -> Unit) {
+private fun RowMenuButton(row: OnPhoneRow, enabled: Boolean, onEdit: (String) -> Unit, onDiscard: (String) -> Unit) {
     var open by remember { mutableStateOf(false) }
+    if (!enabled && open) SideEffect { open = false }
     Box(
         Modifier.layout { measurable, constraints ->
             val button = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
@@ -198,7 +213,11 @@ private fun RowMenuButton(row: OnPhoneRow, onEdit: (String) -> Unit, onDiscard: 
         IconButton(
             onClick = { open = true },
             modifier = Modifier.size(48.dp),
-            colors = IconButtonDefaults.iconButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
+            enabled = enabled,
+            colors = IconButtonDefaults.iconButtonColors(
+                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            ),
         ) {
             Icon(WpisnikIcons.More, contentDescription = stringResource(R.string.setup_more_options))
         }
@@ -229,10 +248,11 @@ private fun RowMenuButton(row: OnPhoneRow, onEdit: (String) -> Unit, onDiscard: 
  * The state line, 6 dp under the text. A failed item's line holds its action and is 48 dp high, following the text
  * without a gap: the action's label ends on the 16 dp inset (the button reaches 12 dp past it, the chips do not) and
  * what follows starts 8 dp into the line, as drawn. The shared [ActionLine] moves the action under the chips when they
- * do not fit beside it.
+ * do not fit beside it. While [working], the action keeps its colour, place and width and takes no press: an 18 dp ring
+ * stands centred over its label, which keeps its place and stays the button's name but is not drawn (as a busy Send).
  */
 @Composable
-private fun StateLine(row: OnPhoneRow, onAction: (OnPhoneRow) -> Unit) {
+private fun StateLine(row: OnPhoneRow, working: Boolean, onAction: (OnPhoneRow) -> Unit) {
     val action = row.action
     if (action == null) {
         Box(Modifier.padding(top = 6.dp)) { StateItems(row) }
@@ -256,9 +276,21 @@ private fun StateLine(row: OnPhoneRow, onAction: (OnPhoneRow) -> Unit) {
                         layout((button.width - reach).coerceAtLeast(0), button.height) { button.placeRelative(0, 0) }
                     },
                 ) {
-                    TextButton(onClick = { onAction(row) }, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
+                    TextButton(
+                        onClick = { onAction(row) },
+                        modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                            .semantics { if (working) progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate },
+                        enabled = !working,
+                        colors = ButtonDefaults.textButtonColors(disabledContentColor = MaterialTheme.colorScheme.primary),
+                    ) {
                         // A label shorter than the 48 dp target still ends on the inset.
-                        Box(Modifier.widthIn(min = 24.dp), contentAlignment = Alignment.CenterEnd) { Text(stringResource(action.label())) }
+                        Box(Modifier.widthIn(min = 24.dp), contentAlignment = Alignment.CenterEnd) {
+                            Box(contentAlignment = Alignment.Center) {
+                                // Not alpha: a node drawn fully transparent is left out by accessibility services.
+                                Text(stringResource(action.label()), modifier = Modifier.drawWithContent { if (!working) drawContent() })
+                                if (working) WorkingRing()
+                            }
+                        }
                     }
                 }
             },
@@ -285,6 +317,16 @@ private fun StateItems(row: OnPhoneRow) {
             Text(it.uppercase(), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         }
     }
+}
+
+/** The 18 dp ring of a working action, in the button's content colour; decoration, with no progress stop of its own. */
+@Composable
+private fun WorkingRing() {
+    CircularProgressIndicator(
+        modifier = Modifier.size(18.dp).testTag(OUTBOX_WORKING_TAG).clearAndSetSemantics {},
+        color = LocalContentColor.current,
+        strokeWidth = 2.dp,
+    )
 }
 
 /** D.3's icons. In the card the outline state chip is Unfinished; Sending draws its ring instead of an icon. */
@@ -340,3 +382,4 @@ internal fun DiscardDialog(text: String, phoneOnly: Boolean, onCancel: () -> Uni
 internal const val OUTBOX_CARD_TAG = "outbox-card"
 internal const val OUTBOX_ROW_TAG = "outbox-row"
 internal const val OUTBOX_RULE_TAG = "outbox-rule"
+internal const val OUTBOX_WORKING_TAG = "outbox-working"

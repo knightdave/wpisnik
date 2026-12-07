@@ -62,6 +62,7 @@
     <string name="home_att_resend_help">Open the post and send it again.</string>
     <string name="home_att_no_name_help">Change the title to get another file name.</string>
     <string name="home_att_attempt_help">This post may already be on the site it was queued for. Look there first, then discard it here.</string>
+    <string name="home_att_refused_help">Retry once the cause the server names below is dealt with.</string>
 
     <string name="composer_folder">Folder: %1$s</string>
     <string name="composer_language">Language: %1$s</string>

@@ -286,7 +286,9 @@ class OutboxSenderTest {
 
         /** The user presses Retry as soon as [id] shows [state], inside the store's change, while the run goes on. */
         fun retryWhen(id: String, state: OutboxState): Job = CoroutineScope(Dispatchers.Unconfined).launch {
-            outbox.items.collect { items -> if (items.firstOrNull { it.id == id }?.state == state) outbox.retry(id) }
+            outbox.items.collect { items ->
+                if (items.firstOrNull { it.id == id }?.state == state) outbox.retry(id, (state as NeedsAttention).reason)
+            }
         }
     }
 
@@ -1383,7 +1385,7 @@ class OutboxSenderTest {
         e.publisher.script += { changes ->
             e.publisher.advance { e.publisher.put(path(1), bytes(9)) }
             assertTrue(e.sites.update { it.copy(profile = it.profile.withRule(rule)) })
-            assertTrue(e.outbox.retry(draft))
+            assertTrue(e.outbox.retry(draft, (e.outbox.items.value.single { it.id == draft }.state as NeedsAttention).reason))
             e.publisher.land(changes)
         }
         val states = Collections.synchronizedList(mutableListOf<OutboxState>())

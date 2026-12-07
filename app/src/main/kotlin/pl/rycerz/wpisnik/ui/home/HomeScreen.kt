@@ -87,6 +87,7 @@ import pl.rycerz.wpisnik.data.excerpt
 import pl.rycerz.wpisnik.data.isNote
 import pl.rycerz.wpisnik.data.rowText
 import pl.rycerz.wpisnik.ui.parts.ActionLine
+import pl.rycerz.wpisnik.ui.parts.AuthorDialog
 import pl.rycerz.wpisnik.ui.parts.BarTitle
 import pl.rycerz.wpisnik.ui.parts.ChipKind
 import pl.rycerz.wpisnik.ui.parts.EmptyState
@@ -107,10 +108,12 @@ fun HomeScreen(
     onFix: () -> Unit,
     onNewPost: () -> Unit,
     today: LocalDate,
-    onOutboxTap: (OnPhoneRow) -> Unit = {}, // a row whose tap is OpenDraft or Edit was tapped
-    onOutboxAction: (OnPhoneRow) -> Unit = {}, // the action on a failed row's state line
-    onOutboxEdit: (String) -> Unit = {}, // the menu's Edit, with the row's id
-    onOutboxDiscard: (String) -> Unit = {}, // Discard, confirmed in the dialog, with the row's id
+    onOutboxTap: (OnPhoneRow) -> Unit, // a row whose tap is OpenDraft or Edit was tapped
+    onOutboxAction: (OnPhoneRow) -> Unit, // the action on a failed row's state line
+    onOutboxEdit: (String) -> Unit, // the menu's Edit, with the row's id
+    onOutboxDiscard: (String) -> Unit, // Discard, confirmed in the dialog, with the row's id
+    onAuthorSave: (editId: Long, name: String, email: String) -> Unit, // the author dialog's Save
+    onAuthorDismiss: (editId: Long) -> Unit, // the author dialog's Cancel, Back or a tap outside
 ) {
     val colors = MaterialTheme.colorScheme
     val keyboard = LocalSoftwareKeyboardController.current
@@ -198,6 +201,7 @@ fun HomeScreen(
                             OnPhoneCard(
                                 rows = state.outbox,
                                 unreadable = state.unreadable,
+                                working = state.working,
                                 underBanner = state.problem != null,
                                 onTap = onOutboxTap,
                                 onAction = onOutboxAction,
@@ -229,6 +233,20 @@ fun HomeScreen(
                 }
             }
         }
+    }
+    // The author a row's action Author asks for: the composer's dialog and sentence, keyed by the ask's edit id, so what was
+    // typed survives a rotation and a failed save, and a new ask starts empty.
+    state.author?.let { ask ->
+        AuthorDialog(
+            editKey = ask.editId,
+            initialName = "",
+            initialEmail = "",
+            saving = ask.saving,
+            failed = ask.failed,
+            sentence = stringResource(R.string.composer_author_help),
+            onDismiss = { onAuthorDismiss(ask.editId) },
+            onSave = { name, email -> onAuthorSave(ask.editId, name, email) },
+        )
     }
     if (asked != null) {
         DiscardDialog(
