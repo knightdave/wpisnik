@@ -12,6 +12,8 @@ import java.time.OffsetDateTime
 /**
  * What part B's screens call. Call every function off the main thread: they block on disk, and Send, Retry and Send
  * again also until WorkManager confirms the run, which is always enqueued before a record that needs it is written.
+ * After such a write they ask for one more run without waiting for its answer: the first may have run and finished
+ * before the record was there, and this one starts after it (behind any live run, or as a fresh one).
  */
 class OutboxActions(
     private val outbox: Outbox,
@@ -35,7 +37,8 @@ class OutboxActions(
     /**
      * Queues the draft [id] as [draft], sent now. The run is enqueued and confirmed first; when WorkManager does not
      * confirm it, nothing is written and the draft stays Unfinished. A run enqueued for a queue that then fails finds
-     * nothing to send and finishes. Call off the main thread.
+     * nothing to send and finishes. After the write, one more run is asked for; the sender waits out what is left of the
+     * Undo period itself. Call off the main thread.
      */
     fun send(id: String, draft: PostDraft): SendOutcome {
         val time = clock()
@@ -48,7 +51,10 @@ class OutboxActions(
         if (!scheduler.afterSend(Outbox.UNDO_WINDOW)) return SendOutcome.NotScheduled
         val taken = postCache(site).posts().map { it.path }
         return when (val queued = outbox.queue(id, draft, prepared, time, Destination(site.address, branch), taken)) {
-            is QueueResult.Queued -> SendOutcome.Queued(id, queued.path)
+            is QueueResult.Queued -> {
+                runAfterTheWrite()
+                SendOutcome.Queued(id, queued.path)
+            }
             QueueResult.NotADraft -> SendOutcome.NotADraft
             QueueResult.NoFreeName -> SendOutcome.NoFreeName
             QueueResult.WriteFailed -> SendOutcome.WriteFailed
@@ -63,13 +69,26 @@ class OutboxActions(
      * a run that is backing off. False when the run was not confirmed (nothing changes) or the outbox refused. Call off
      * the main thread.
      */
-    fun retry(id: String): Boolean = scheduler.afterSend(Duration.ZERO) && outbox.retry(id)
+    fun retry(id: String): Boolean = scheduled { outbox.retry(id) }
 
     /** Like [retry], for Uncertain only: the item is sent as new. Call off the main thread. */
-    fun sendAgain(id: String): Boolean = scheduler.afterSend(Duration.ZERO) && outbox.sendAgain(id)
+    fun sendAgain(id: String): Boolean = scheduled { outbox.sendAgain(id) }
 
     /** Deletes an unclaimed item in any state. Call off the main thread. */
     fun discard(id: String): Boolean = outbox.discard(id)
+
+    /** A confirmed run, then [change]; when it changed the record, one more run. */
+    private inline fun scheduled(change: () -> Boolean): Boolean {
+        if (!scheduler.afterSend(Duration.ZERO) || !change()) return false
+        runAfterTheWrite()
+        return true
+    }
+
+    // Appended behind any live run or started fresh, so some run begins after the record is visible. Its answer does
+    // not matter: the confirmed run before the write already holds the item's place.
+    private fun runAfterTheWrite() {
+        scheduler.afterSend(Duration.ZERO)
+    }
 }
 
 /** The answer of [OutboxActions.send]. */

@@ -1,6 +1,10 @@
 package pl.rycerz.wpisnik
 
 import android.content.SharedPreferences
+import kotlinx.coroutines.job
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import pl.rycerz.wpisnik.core.git.Change
 import pl.rycerz.wpisnik.core.git.GitError
 import pl.rycerz.wpisnik.core.git.Identity
@@ -47,6 +51,11 @@ class TestWpisnikApp : WpisnikApp() {
     val scheduler = RecordingScheduler()
     // Replaces the container's run of the sender when set.
     var runOutbox: ((AppContainer) -> SendRun)? = null
+
+    /** Waits until the work handed to the process scope so far has ended. */
+    fun awaitProcessWork() = runBlocking {
+        withTimeout(30_000) { processScope.coroutineContext.job.children.toList().joinAll() }
+    }
 
     override fun createContainer(): AppContainer {
         beforeContainerCreation?.invoke()

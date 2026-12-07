@@ -72,7 +72,7 @@ open class AppContainer(
     /** One blocking run of the sender, for the worker; call off the main thread. */
     open fun runOutbox(): SendRun = OutboxSender(outbox, siteStore, hostKeys, ::storedKeyAuth, ::postCache).run()
 
-    // Never generates a key (Decision 24): a missing or unreadable one gives the items attention KeyUnreadable.
+    // Never generates a key (Decision 24): missing or unreadable throws; the sender turns that into KeyUnreadable.
     private fun storedKeyAuth(): Auth = when (val read = credentials.sshKey()) {
         CredentialStore.KeyRead.Missing, CredentialStore.KeyRead.Unreadable -> throw CredentialsUnreadable()
         is CredentialStore.KeyRead.Present -> Auth.SshKey(read.key.privateKey)
@@ -87,11 +87,7 @@ open class AppContainer(
 
     open fun openPublisher(): Publisher? {
         val site = siteStore.load() ?: return null
-        val key = when (val read = credentials.sshKey()) {
-            CredentialStore.KeyRead.Missing, CredentialStore.KeyRead.Unreadable -> throw CredentialsUnreadable()
-            is CredentialStore.KeyRead.Present -> read.key
-        }
-        val auth = Auth.SshKey(key.privateKey)
+        val auth = storedKeyAuth()
         return try {
             siteStore.open(site, auth, hostKeys)
         } catch (_: SiteStore.StaleGeneration) {

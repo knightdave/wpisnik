@@ -24,7 +24,15 @@ import pl.rycerz.wpisnik.outbox.OutboxState.Unfinished
 import pl.rycerz.wpisnik.outbox.OutboxState.Waiting
 import pl.rycerz.wpisnik.workedExample
 import java.io.File
+import java.time.Duration
 import java.time.OffsetDateTime
+
+/** The real file operations, except that writes fail while [fail] is set. */
+private class FailingWrites : OutboxFiles by DiskFiles {
+    @Volatile var fail = false
+
+    override fun write(file: File, bytes: ByteArray): Boolean = !fail && DiskFiles.write(file, bytes)
+}
 
 class OutboxActionsTest {
     @get:Rule val tmp = TemporaryFolder()
@@ -82,8 +90,8 @@ class OutboxActionsTest {
         val seen = mutableListOf<String>()
         scheduler.onAfterSend = { seen += onDisk(id) }
         assertEquals(SendOutcome.Queued(id, p), actions.send(id, draft))
-        assertEquals(listOf("afterSend PT5S"), scheduler.calls)
-        assertEquals(listOf("unfinished"), seen)
+        assertEquals(listOf("afterSend PT5S", "afterSend PT0S"), scheduler.calls)
+        assertEquals(listOf("unfinished", "queued"), seen)
         assertEquals("queued", onDisk(id))
         val item = actions.items.value.single()
         assertEquals(Waiting(now + 5 * second), item.state)
@@ -96,6 +104,37 @@ class OutboxActionsTest {
         val other = actions.saveDraft(null, draft)!!
         assertEquals(SendOutcome.Queued(other, p2), actions.send(other, draft))
         assertEquals(Destination(address, "drafts"), actions.items.value.single { it.id == other }.queued!!.destination)
+    }
+
+    @Test fun sendSchedulesAgainAfterTheWrite() {
+        assertTrue(sites.create(site()))
+        val id = actions.saveDraft(null, draft)!!
+        val seen = mutableListOf<Triple<Duration, String, OutboxState>>()
+        scheduler.onAfterSend = { delay -> seen += Triple(delay, onDisk(id), state(id)) }
+        assertEquals(SendOutcome.Queued(id, p), actions.send(id, draft))
+        assertEquals(listOf(Triple(Duration.ofSeconds(5), "unfinished", Unfinished),
+            Triple(Duration.ZERO, "queued", Waiting(now + 5 * second))), seen)
+        scheduler.onAfterSend = {}
+
+        // A refused first call: NotScheduled, and no second call.
+        val refused = actions.saveDraft(null, draft)!!
+        scheduler.calls.clear()
+        scheduler.confirms = false
+        assertEquals(SendOutcome.NotScheduled, actions.send(refused, draft))
+        assertEquals(listOf("afterSend PT5S"), scheduler.calls)
+
+        // A failed queue write: the first call only.
+        scheduler.calls.clear()
+        scheduler.confirms = true
+        val files = FailingWrites()
+        var next = 0x2000L
+        val broken = Outbox(File(tmp.root, "broken"), { now }, { "%016x".format(next++) }, files)
+        val brokenActions = OutboxActions(broken, sites, { cache }, scheduler) { time }
+        val draftId = brokenActions.saveDraft(null, draft)!!
+        files.fail = true
+        assertEquals(SendOutcome.WriteFailed, brokenActions.send(draftId, draft))
+        assertEquals(listOf("afterSend PT5S"), scheduler.calls)
+        assertEquals(Unfinished, brokenActions.items.value.single().state)
     }
 
     @Test fun failedSchedulingLeavesTheDraft() {
@@ -148,8 +187,9 @@ class OutboxActionsTest {
         val before = tree()
         assertEquals(SendOutcome.NotADraft, actions.send(id, draft))
         assertEquals(before, tree())
-        // Scheduling comes first; the work enqueued for a send that then fails finds nothing and finishes.
-        assertEquals(List(3) { "afterSend PT5S" }, scheduler.calls)
+        // Scheduling comes first; the work enqueued for a send that then fails finds nothing and finishes. Only a
+        // written record schedules once more.
+        assertEquals(listOf("afterSend PT5S", "afterSend PT5S", "afterSend PT0S", "afterSend PT5S"), scheduler.calls)
     }
 
     @Test fun noFreeNameIsAnOutcome() {
@@ -158,6 +198,7 @@ class OutboxActionsTest {
         val id = actions.saveDraft(null, draft)!!
         val before = tree()
         assertEquals(SendOutcome.NoFreeName, actions.send(id, draft))
+        assertEquals(listOf("afterSend PT5S"), scheduler.calls)
         assertEquals(Unfinished, state(id))
         assertEquals(before, tree())
     }
@@ -173,6 +214,7 @@ class OutboxActionsTest {
         } finally {
             dir.setWritable(true)
         }
+        assertEquals(listOf("afterSend PT5S"), scheduler.calls)
         assertEquals(Unfinished, state(id))
         assertEquals(before, tree())
         assertEquals(listOf("$id.json"), names())
@@ -204,13 +246,20 @@ class OutboxActionsTest {
         assertEquals(attention, ids.map { state(it) })
         assertEquals(before, tree())
 
+        // Confirmed: the item changes, then a second run is asked for while it is Waiting.
         scheduler.calls.clear()
         scheduler.confirms = true
+        val seen = mutableListOf<OutboxState>()
+        scheduler.onAfterSend = { seen += state(refused) }
         assertTrue(actions.retry(refused))
+        assertEquals(listOf(attention[0], Waiting(null)), seen)
         assertEquals(listOf(Waiting(null), attention[1], attention[2]), ids.map { state(it) })
+        seen.clear()
+        scheduler.onAfterSend = { seen += state(uncertain) }
         assertTrue(actions.sendAgain(uncertain))
+        assertEquals(listOf(attention[1], Waiting(null)), seen)
         assertEquals(listOf(Waiting(null), Waiting(null), attention[2]), ids.map { state(it) })
-        assertEquals(List(2) { "afterSend PT0S" }, scheduler.calls)
+        assertEquals(List(4) { "afterSend PT0S" }, scheduler.calls)
         assertTrue(attention[2] is NeedsAttention)
     }
 }

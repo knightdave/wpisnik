@@ -22,9 +22,7 @@ class MainActivity : ComponentActivity() {
         val app = application as WpisnikApp
         setContent {
             val container = produceState<AppContainer?>(null, app) {
-                val ready = withContext(Dispatchers.IO) { app.container }
-                value = ready
-                withContext(Dispatchers.IO) { ready.onAppOpened() }
+                value = withContext(Dispatchers.IO) { app.container }
             }.value
             val dynamicColor = container?.prefs?.dynamicColor?.collectAsState()?.value ?: false
             WpisnikTheme(dynamicColor = dynamicColor) {
@@ -33,5 +31,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    // Cold start, recreation and every return to the foreground; the check runs on the process scope.
+    override fun onStart() {
+        super.onStart()
+        (application as WpisnikApp).checkOutbox()
     }
 }
