@@ -232,24 +232,16 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         val current = records[id] ?: return null
         val deadline = deadlines[id]
         if (!isWaiting(current) || deadline == null || deadline - clock() <= 0) return null
-        val record = current.copy(queued = null)
-        if (!writeRecord(record)) return null
-        files.sync(dir)
-        records[id] = record
-        deadlines.remove(id)
-        // A payload left behind is removed at the next open.
-        deleteTree(payloadDir(id))
-        publish()
-        return current.draft
+        return if (backToUnfinished(current)) current.draft else null
     }
 
     /**
-     * Takes a queued item out of the queue for editing, in one transition like [undo]: the record is rewritten as
-     * Unfinished under the same id and seq, with the draft that was queued, so its name reservation, attention, mark and
-     * failure count go with it; the folder is synced (a failed sync is ignored, as for [undo]), then the payload is
-     * removed (what stays is swept at the next open) and observers see the change once. An Unfinished item opens
-     * without a write. Refused, changing nothing: an item a run holds, an Uncertain one (every Uncertain item carries a
-     * mark, so it is told apart first) and one with an attempt mark, because that push may have reached the site.
+     * Takes a queued item out of the queue for editing, in the same transition as [undo] ([backToUnfinished]), so its name
+     * reservation, attention, mark and failure count go with the queue. An Unfinished item opens without a write.
+     * Refused, changing nothing: an item a run holds, an Uncertain one and one with an attempt mark, because that push may
+     * have reached the site. Uncertain is told apart before the mark: the sender keeps the mark of every item it makes
+     * Uncertain, so a mark-first check would never answer [EditResult.Uncertain]. The store does not enforce that pairing,
+     * which is why Uncertain is refused whether or not a mark is stored.
      */
     @Synchronized
     fun edit(id: String): EditResult {
@@ -260,15 +252,26 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
             current.attention is Attention.Uncertain -> return EditResult.Uncertain
             queued.attempt != null -> return EditResult.Attempted
         }
+        return if (backToUnfinished(current)) EditResult.Opened(current.draft) else EditResult.WriteFailed
+    }
+
+    /**
+     * The one transition of a queued item back to Unfinished, for [undo] and [edit] after their own checks, under the lock:
+     * the record rewritten under the same id and seq with the draft that was queued and neither queue nor attention, the
+     * folder synced (a failed sync is ignored), the record installed, the Undo deadline dropped, the payload removed (what
+     * stays is swept at the next open), then observers notified once. False: the record could not be written and nothing
+     * changed.
+     */
+    private fun backToUnfinished(current: OutboxRecord): Boolean {
         val record = current.copy(queued = null, attention = null)
-        if (!writeRecord(record)) return EditResult.WriteFailed
+        if (!writeRecord(record)) return false
         files.sync(dir)
-        records[id] = record
-        deadlines.remove(id)
+        records[record.id] = record
+        deadlines.remove(record.id)
         // A payload left behind is removed at the next open.
-        deleteTree(payloadDir(id))
+        deleteTree(payloadDir(record.id))
         publish()
-        return EditResult.Opened(current.draft)
+        return true
     }
 
     /** Clears an attention other than Uncertain of this item only and resets its failure count; the mark stays. */

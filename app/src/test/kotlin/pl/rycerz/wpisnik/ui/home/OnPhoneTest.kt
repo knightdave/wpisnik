@@ -244,14 +244,16 @@ class OnPhoneTest {
     @Test fun onlineWaitingAfterGraceIsEditableSendingIsNot() {
         val inGrace = item(Waiting(now + 1))
         val atDeadline = item(Waiting(now))
+        val pastDeadline = item(Waiting(now - 1))
         val afterGrace = item(Waiting(null))
         val sending = item(Sending)
         val unfinished = item(Unfinished)
         for (online in listOf(true, false)) {
-            val byId = rows(inGrace, atDeadline, afterGrace, sending, unfinished, online = online).associateBy { it.id }
+            val shown = rows(inGrace, atDeadline, pastDeadline, afterGrace, sending, unfinished, online = online)
+            val byId = shown.associateBy { it.id }
             val waitingChip = if (online) ChipKind.Sending else ChipKind.Waiting
             val waitingLabel = if (online) R.string.home_sending else R.string.home_waiting
-            for (waiting in listOf(inGrace, atDeadline, afterGrace)) {
+            for (waiting in listOf(inGrace, atDeadline, pastDeadline, afterGrace)) {
                 val row = byId.getValue(waiting.id)
                 assertEquals("online: $online", waitingChip, row.chip)
                 assertEquals("online: $online", waitingLabel, row.chipLabel)
@@ -261,7 +263,7 @@ class OnPhoneTest {
             }
             assertEquals(RowTap.None, byId.getValue(inGrace.id).tap)
             assertEquals(RowMenu.None, byId.getValue(inGrace.id).menu)
-            for (waiting in listOf(atDeadline, afterGrace)) {
+            for (waiting in listOf(atDeadline, pastDeadline, afterGrace)) {
                 assertEquals(RowTap.Edit, byId.getValue(waiting.id).tap)
                 assertEquals(RowMenu.EditDiscard, byId.getValue(waiting.id).menu)
             }

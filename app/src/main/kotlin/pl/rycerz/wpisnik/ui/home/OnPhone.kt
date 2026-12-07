@@ -140,7 +140,7 @@ private fun bannerCures(problem: HomeProblem?, reason: Attention, action: RowAct
     is HomeProblem.Redirected, HomeProblem.Failed, null -> false
 }
 
-/** At most 200 UTF-16 units, never ending inside a surrogate pair; a cut ends in three dots after trimming. */
+/** At most 200 UTF-16 units of the text, never cut inside a surrogate pair, plus three dots after a cut (trimmed first). */
 private fun String.shortened(): String {
     if (length <= MAX_TEXT_UNITS) return this
     val splitPair = this[MAX_TEXT_UNITS - 1].isHighSurrogate() && this[MAX_TEXT_UNITS].isLowSurrogate()

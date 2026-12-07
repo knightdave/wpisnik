@@ -1472,27 +1472,34 @@ class OutboxTest {
             assertArrayEquals(unfinishedBytes, record(unfinished).readBytes())
 
             // Waiting after its grace period: the record is rewritten under the same id and seq, synced, then the payload goes.
-            val id = o.queued()
+            // The text that comes back is the one passed to queue, not the autosave before it.
+            val autosaved = draft.copy(text = "Rain over the old brid\n")
+            val sentFirst = draft.copy(title = "Rain at the bridge", text = "Rain over the old bridge, as sent.\n")
+            val id = o.saveDraft(null, autosaved)!!
+            assertTrue(o.queue(id, sentFirst, prepared(), sentAt, destination, emptyList()) is QueueResult.Queued)
             now += 5 * second
             val seq = o.item(id).seq
             assertTrue(o.item(id).state is Waiting)
             f.log.clear()
             seen.clear()
-            assertEquals(EditResult.Opened(draft), o.edit(id))
+            assertEquals(EditResult.Opened(sentFirst), o.edit(id))
             val expected = listOf(rec(id), "sync") + gone(id)
             assertEquals(expected, f.log)
             // One emission, after every file operation.
             assertEquals(listOf(expected), seen)
-            assertEquals(OutboxItem(id, seq, draft, null, Unfinished), o.item(id))
+            assertEquals(OutboxItem(id, seq, sentFirst, null, Unfinished), o.item(id))
             assertEquals("null" to "null", recordParts(id))
             assertFalse(payloadDir(id).exists())
             assertEquals(o.items.value, fresh().items.value)
+            assertEquals(sentFirst, fresh().item(id).draft)
 
             // The name is free again, and the item is an ordinary draft: it can be saved and queued again.
             val other = o.saveDraft(null, draft)!!
             assertEquals(QueueResult.Queued(p), o.queueDraft(other))
-            assertEquals(id, o.saveDraft(id, draft.copy(text = "Rain again.\n")))
-            assertEquals(QueueResult.Queued(p2), o.queueDraft(id))
+            val autosavedAgain = draft.copy(text = "Rain ag\n")
+            val sentAgain = draft.copy(title = "Rain again", text = "Rain again over the old bridge.\n", language = "pl")
+            assertEquals(id, o.saveDraft(id, autosavedAgain))
+            assertEquals(QueueResult.Queued(p2), o.queue(id, sentAgain, prepared(), sentAt, destination, emptyList()))
             assertFalse(o.items.value.single { it.id == id }.queued!!.attempted)
 
             // An item in attention whose mark the sender cleared: the attention and the failure count go with the queue.
@@ -1507,14 +1514,13 @@ class OutboxTest {
             o.endRun(run)
             assertEquals(NeedsAttention(Attention.PushRefused("Posts are closed today")), o.item(id).state)
             assertFalse(o.item(id).queued!!.attempted)
-            val refusedDraft = o.item(id).draft
             f.log.clear()
             seen.clear()
-            assertEquals(EditResult.Opened(refusedDraft), o.edit(id))
+            assertEquals(EditResult.Opened(sentAgain), o.edit(id))
             assertEquals(listOf(listOf(rec(id), "sync") + gone(id)), seen)
             assertEquals(Unfinished, o.item(id).state)
             assertEquals("null" to "null", recordParts(id))
-            assertEquals(Unfinished, fresh().item(id).state)
+            assertEquals(OutboxItem(id, o.item(id).seq, sentAgain, null, Unfinished), fresh().item(id))
 
             // Waiting inside the Undo window: the same transition, and the deadline is gone with it.
             val early = o.queued()
@@ -1661,6 +1667,36 @@ class OutboxTest {
         }
     }
 
+    @Test fun editStillOpensWhenThePayloadCannotBeDeleted() {
+        var case = 0
+        for (refused in listOf("payload file", "payload folder")) {
+            val f = FaultyFiles()
+            val where = File(File(tmp.root, "edit-delete-${case++}"), "outbox")
+            val o = open(where, files = f)
+            val id = o.queued()
+            now += 5 * second
+            f.fail = { it == if (refused == "payload file") "delete $id/$goldenBlob" else "delete outbox/$id" }
+            f.log.clear()
+            val seen = Collections.synchronizedList(mutableListOf<List<String>>())
+            val observer = emissions(o, f, seen)
+            try {
+                // The record is the commit point: a payload left behind changes nothing of the answer.
+                assertEquals(refused, EditResult.Opened(draft), o.edit(id))
+                val removal = if (refused == "payload file") listOf("delete $id/$goldenBlob") else gone(id)
+                val expected = listOf(rec(id), "sync") + removal
+                assertEquals(refused, expected, f.log)
+                assertEquals(refused, listOf(expected), seen)
+            } finally {
+                observer.cancel()
+            }
+            assertEquals(refused, listOf(OutboxItem(id, 1, draft, null, Unfinished)), o.items.value)
+            assertTrue(refused, payloadDir(id, where).exists())
+            // The next open sweeps what stayed.
+            assertEquals(refused, listOf(OutboxItem(id, 1, draft, null, Unfinished)), fresh(where).items.value)
+            assertEquals(refused, listOf("$id.json"), names(where))
+        }
+    }
+
     @Test fun editWriteFailureChangesNothing() {
         val f = FaultyFiles()
         val o = open(files = f)
@@ -1693,7 +1729,9 @@ class OutboxTest {
         }
         assertEquals(listOf(Waiting(null), NeedsAttention(Attention.NoAuthor), Waiting(null)), fresh().items.value.map { it.state })
         f.fail = { false }
-        for (id in listOf(waiting, early, attention)) assertEquals(EditResult.Opened(draft), o.edit(id))
+        // The private Undo deadline survived the failed edit.
+        assertEquals(draft, o.undo(early))
+        for (id in listOf(waiting, attention)) assertEquals(EditResult.Opened(draft), o.edit(id))
         assertEquals(List(3) { Unfinished }, fresh().items.value.map { it.state })
     }
 
