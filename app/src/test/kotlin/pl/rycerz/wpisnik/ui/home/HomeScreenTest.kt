@@ -550,7 +550,7 @@ class HomeScreenTest {
             .assertIsDisplayed()
     }
 
-    /** A note longer than the row's cut ends in an ellipsis, on the screen and in speech. */
+    /** A note longer than the row's cut ends in three dots, on the screen and in speech. */
     @Test fun aShortenedNoteSaysSoInTheRowAndInSpeech() {
         val long = "We walked the whole ridge today. " + "The wind came and went, the path kept turning back on itself. ".repeat(4)
         val note = meta("p/9.md", "We walked the whole ridge today.", "2026-11-10T10:00:00Z", "en", 0, text = long)
