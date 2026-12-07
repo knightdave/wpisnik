@@ -967,6 +967,79 @@ class ComposerViewModelTest {
         sending.dismissAuthor()
         runCurrent()
         assertEquals(listOf("rain"), sending.now.suggestions)    // editable again: the same token is offered
+
+        // Closed: the post is queued; a tap on the token that was actionable changes nothing.
+        fake.sendAnswer = { id, _ -> SendOutcome.Queued(id, "src/content/post/p.md") }
+        sending.send()
+        runCurrent()
+        assertTrue(sending.now.closed)
+        assertEquals(emptyList<String>(), sending.now.suggestions)
+        val reads = usedReads
+        sending.takeSuggestion("rain")
+        assertEquals(tagging, sending.text.text.toString())
+        assertEquals(TextRange(tagging.length), sending.text.selection)
+        assertEquals(reads, usedReads)
+    }
+
+    /**
+     * The suggestions follow the editable state too: a cursor move whose notification arrives while the editor is
+     * frozen shows its chips as soon as editing resumes, with no further edit or cursor move, and the used tags are
+     * not read while frozen.
+     */
+    @Test fun suggestionsReturnWhenTheEditorCanBeEditedAgain() = composerTest {
+        val tagging = "$rain\n\n#r"
+        val fake = FakeOutbox { currentTime }
+        val io = TestIo(StandardTestDispatcher(testScheduler))
+        val m = vm(fake, io = io, usedTags = listOf("rain"))
+        typeAtEnd(m.text, tagging)
+        m.text.edit { selection = TextRange(3) }
+        Snapshot.sendApplyNotifications()
+        runCurrent()
+        checked()
+        assertEquals(emptyList<String>(), m.now.suggestions)
+
+        // The author dialog: the cursor reaches the end of "#r", Send is tapped before the notification is delivered.
+        fake.sendAnswer = { _, _ -> SendOutcome.NoAuthor }
+        m.text.edit { selection = TextRange(length) }
+        m.send()
+        runCurrent()
+        assertTrue(m.now.author != null)
+        var reads = usedReads
+        Snapshot.sendApplyNotifications()
+        runCurrent()
+        assertEquals(emptyList<String>(), m.now.suggestions)
+        assertEquals(reads, usedReads)                         // frozen: not read
+        m.dismissAuthor()
+        assertEquals(listOf("rain"), m.now.suggestions)
+
+        // The end of busy: a Send that is refused.
+        m.text.edit { selection = TextRange(3) }
+        Snapshot.sendApplyNotifications()
+        runCurrent()
+        assertEquals(emptyList<String>(), m.now.suggestions)
+        fake.sendAnswer = { _, _ -> SendOutcome.Refused(listOf(Problem.UnknownFolder)) }
+        m.text.edit { selection = TextRange(length) }
+        io.hold()
+        m.send()
+        runCurrent()
+        assertEquals(Busy.Sending, m.now.busy)
+        reads = usedReads
+        Snapshot.sendApplyNotifications()
+        runCurrent()
+        assertEquals(emptyList<String>(), m.now.suggestions)
+        assertEquals(reads, usedReads)
+        io.release()
+        runCurrent()
+        assertNull(m.now.busy)
+        assertEquals(ComposerMessage.CannotSendHere, m.now.message)
+        assertEquals(listOf("rain"), m.now.suggestions)
+
+        // The end of the load: a stored draft whose cursor ends a hashtag.
+        fake.drafts["d7"] = PostDraft(tagging, post, language = "en")
+        val stored = vm(fake, id = "d7", usedTags = listOf("rain"))
+        assertTrue(stored.now.loaded)
+        assertEquals(TextRange(tagging.length), stored.text.selection)
+        assertEquals(listOf("rain"), stored.now.suggestions)
     }
 
     @Test fun recreationKeepsTheEditorAndId() = composerTest {

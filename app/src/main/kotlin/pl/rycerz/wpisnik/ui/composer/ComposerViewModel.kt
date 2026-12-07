@@ -157,6 +157,7 @@ class ComposerViewModel(
     private var sendFor: PostDraft? = null      // the snapshot the last Send was for: its author dialog and its retry
     private var nextEditId = 0L
     private var suggestions = emptyList<String>()
+    private var suggestedEditable = false       // the editable state the suggestions were last computed for
 
     init {
         // Loaded once, first in the writer's order (Decision 5: a stored draft is shown as stored).
@@ -488,18 +489,29 @@ class ComposerViewModel(
         }
     }
 
-    /** The tags used before that fit the hashtag the cursor ends (Decision 4); the used tags are read only then. */
+    /** After a change of the text or its cursor: the suggestions now, published when they changed. */
     private fun suggest() {
-        val typed = text.selection
-        val now = text.text.toString()
-        val found = if (!editable() || !typed.collapsed || !endsTypedHashtag(now, typed.end)) emptyList() else
-            suggestTags(now, typed.end, usedTags())
+        val found = suggestionsNow()
         if (found == suggestions) return
         suggestions = found
         publish()
     }
 
+    /**
+     * The tags used before that fit the hashtag the cursor ends (Decision 4): none while frozen, and the used tags are
+     * read only when the cursor ends a typed hashtag.
+     */
+    private fun suggestionsNow(): List<String> {
+        suggestedEditable = editable()
+        val typed = text.selection
+        val now = text.text.toString()
+        if (!suggestedEditable || !typed.collapsed || !endsTypedHashtag(now, typed.end)) return emptyList()
+        return suggestTags(now, typed.end, usedTags())
+    }
+
     private fun publish() {
+        // A change of the editable state, either way, recomputes the suggestions from the fields as they are now.
+        if (editable() != suggestedEditable) suggestions = suggestionsNow()
         val folder = folderOf(choice.folder)
         val listed = profile?.folders.orEmpty().filter { it.listed }
         val checked = check
