@@ -1,0 +1,293 @@
+package pl.rycerz.wpisnik.outbox
+
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.rules.Timeout
+import pl.rycerz.wpisnik.core.git.Auth
+import pl.rycerz.wpisnik.core.git.Change
+import pl.rycerz.wpisnik.core.git.GitProcess
+import pl.rycerz.wpisnik.core.git.GitTestServer
+import pl.rycerz.wpisnik.core.git.HostKeyOffer
+import pl.rycerz.wpisnik.core.git.HostKeyTrust
+import pl.rycerz.wpisnik.core.git.Identity
+import pl.rycerz.wpisnik.core.git.PublishResult
+import pl.rycerz.wpisnik.core.git.Publisher
+import pl.rycerz.wpisnik.core.git.Publishers
+import pl.rycerz.wpisnik.core.git.RemoteAddress
+import pl.rycerz.wpisnik.core.git.RemoteSpec
+import pl.rycerz.wpisnik.core.git.SiteRepo
+import pl.rycerz.wpisnik.core.git.SiteRepoBuilder
+import pl.rycerz.wpisnik.core.git.SshKeys
+import pl.rycerz.wpisnik.core.post.PostDraft
+import pl.rycerz.wpisnik.core.post.PostFile
+import pl.rycerz.wpisnik.core.post.PostFile.Layout
+import pl.rycerz.wpisnik.data.ConnectOutcome
+import pl.rycerz.wpisnik.data.HostKeyStore
+import pl.rycerz.wpisnik.data.PostCache
+import pl.rycerz.wpisnik.data.Site
+import pl.rycerz.wpisnik.data.SiteSetup
+import pl.rycerz.wpisnik.data.SiteStore
+import pl.rycerz.wpisnik.data.trustForTest
+import pl.rycerz.wpisnik.outbox.OutboxState.NeedsAttention
+import java.io.File
+import java.time.OffsetDateTime
+
+/** The sender against a real repository over SSH, set up and adopted as the app does it. */
+class OutboxSenderGitTest {
+    @get:Rule val tmp = TemporaryFolder()
+    @get:Rule val timeout: Timeout = Timeout.seconds(180)
+
+    /** Thrown right after a push landed: the process ends before the sender hears of it. */
+    private class Death : Error("the process ends here")
+
+    private lateinit var server: GitTestServer
+    private lateinit var repo: SiteRepo
+    private lateinit var offer: HostKeyOffer
+    private lateinit var site: Site
+    private val key = SshKeys.generateEd25519("ola@example.org")
+    private val second = 1_000_000_000L
+    private var now = 7L * 24 * 3600 * second
+    private val siteDir by lazy { File(tmp.root, "files/sites/main") }
+    private val author = Identity("Ola Nowak", "ola@example.org")
+    private val layout = Layout("src/content/post", "{slug}.md", false)
+    private val sentAt = OffsetDateTime.parse("2026-12-02T14:05:12+01:00")
+    private val rain = "src/content/post/rain-over-the-old-bridge.md"
+    private val fog = "src/content/post/fog-over-the-harbour.md"
+
+    private fun post(title: String) = ("---\ntitle: \"$title\"\ndescription: \"$title.\"\npublishDate: 2026-12-02T13:05:12Z\n" +
+        "tags: [\"microblog\"]\n---\n\n$title. The square was empty.\n").encodeToByteArray()
+
+    private fun auth() = Auth.SshKey(key.privateKey)
+    private fun keys() = HostKeyStore(File(siteDir, "host-keys.json"))
+    private fun main() = server.git("site", "rev-parse", "main")
+    private fun serverBytes(path: String) = GitProcess.run(repo.dir, "cat-file", "blob", "main:$path")
+
+    @Before fun setUp() {
+        server = GitTestServer(tmp.newFolder("srv"))
+        repo = SiteRepoBuilder.build(server.root, "site")
+        server.authorize(key.publicLine)
+        offer = HostKeyOffer("127.0.0.1", server.sshPort, "ssh-ed25519", server.hostKeyFingerprint)
+        assertTrue(siteDir.mkdirs())
+        keys().trustForTest(offer)
+        val sites = SiteStore(siteDir)
+        val ready = SiteSetup(sites, keys()).connect(RemoteAddress.parse(server.sshUrl("site"))!!, auth()) as ConnectOutcome.Ready
+        site = Site(ready.address.url, null, ready.profile, author, ready.branch, ready.generation)
+        assertTrue(sites.create(site))
+    }
+
+    @After fun tearDown() {
+        if (::server.isInitialized) server.close()
+    }
+
+    /** The stores one process holds. A test that simulates a new process makes a new one on the same folders. */
+    private inner class App(open: (File, RemoteSpec, HostKeyTrust) -> Publisher = Publishers::open) {
+        val outbox = Outbox(File(siteDir, "outbox")) { now }
+        val sites = SiteStore(siteDir)
+        private val caches = HashMap<String, PostCache>()
+        fun cache(site: Site): PostCache =
+            caches.getOrPut(site.generation) { PostCache(File(sites.generationDir(site), "post-cache.json")) }
+        val sender = OutboxSender(outbox, sites, keys(), ::auth, ::cache, open) { now += it.toNanos() }
+
+        fun queue(title: String, path: String, queuedAt: String = path): String {
+            val draft = PostDraft("$title. The square was empty.\n", layout.folder)
+            val id = outbox.saveDraft(null, draft)!!
+            val prepared = PostFile.Prepared(layout, path, post(title), "post: $title", title, null)
+            assertEquals(QueueResult.Queued(queuedAt), outbox.queue(id, draft, prepared, sentAt, Destination(site.address, "main"), emptyList()))
+            return id
+        }
+
+        /** A row parked for the user: it keeps its name reserved but is not sent. */
+        fun park(id: String) {
+            val run = outbox.beginRun()!!
+            try {
+                outbox.claim(run, 100, Long.MAX_VALUE).single { it.id == id }
+                assertTrue(outbox.attention(run, id, Attention.KeyNotOnServer, clearMark = false))
+            } finally {
+                outbox.endRun(run)
+            }
+        }
+
+        fun state(id: String) = outbox.items.value.single { it.id == id }.state
+    }
+
+    /** Publishes for real, then ends the process before the sender learns that the push landed. */
+    private val dying: (File, RemoteSpec, HostKeyTrust) -> Publisher = { dir, remote, trust ->
+        val inner = Publishers.open(dir, remote, trust)
+        object : Publisher by inner {
+            override fun publish(changes: List<Change>, author: Identity): PublishResult {
+                inner.publish(changes, author)
+                throw Death()
+            }
+        }
+    }
+
+    /** Ends the process inside publish before anything is pushed. */
+    private val dyingBeforeThePush: (File, RemoteSpec, HostKeyTrust) -> Publisher = { dir, remote, trust ->
+        val inner = Publishers.open(dir, remote, trust)
+        object : Publisher by inner {
+            override fun publish(changes: List<Change>, author: Identity): PublishResult = throw Death()
+        }
+    }
+
+    @Test fun queuedPostsGoOutAsOneCommitEachInOnePush() {
+        val app = App()
+        app.queue("Rain over the old bridge", rain)
+        app.queue("Fog over the harbour", fog)
+        now += 5 * second
+        val before = main()
+        val reflog = server.reflogCount("site")
+        val pushes = server.pushSessions
+        assertEquals(SendRun.Finished, app.sender.run())
+        assertEquals(reflog + 1, server.reflogCount("site"))
+        assertEquals(pushes + 1, server.pushSessions)
+        assertEquals(listOf("post: Fog over the harbour", "post: Rain over the old bridge"),
+            server.git("site", "log", "-2", "--format=%s").lines())
+        assertEquals(before, server.git("site", "rev-parse", "main~2"))
+        assertEquals("Ola Nowak|ola@example.org|2026-12-02T14:05:12+01:00", server.git("site", "log", "-1", "--format=%an|%ae|%aI"))
+        assertArrayEquals(post("Rain over the old bridge"), serverBytes(rain))
+        assertArrayEquals(post("Fog over the harbour"), serverBytes(fog))
+        assertEquals(emptyList<OutboxItem>(), app.outbox.items.value)
+        assertTrue(app.cache(site).posts().map { it.path }.containsAll(listOf(rain, fog)))
+    }
+
+    @Test fun deathAfterThePushPublishesOnce() {
+        val first = App(dying)
+        val id = first.queue("Rain over the old bridge", rain)
+        now += 5 * second
+        assertThrows(Death::class.java) { first.sender.run() }
+        val landed = main()
+
+        val again = App()
+        assertEquals(SendRun.Finished, again.sender.run())
+        assertEquals(1, server.git("site", "log", "--format=%H", "--", rain).lines().size)
+        assertEquals(landed, main())
+        assertTrue(again.outbox.items.value.none { it.id == id })
+        assertTrue(rain in again.cache(site).posts().map { it.path })
+    }
+
+    @Test fun editAfterAnUncertainPushIsNotOverwritten() {
+        val first = App(dying)
+        val id = first.queue("Rain over the old bridge", rain)
+        now += 5 * second
+        assertThrows(Death::class.java) { first.sender.run() }
+        val edited = "---\ntitle: \"Rain, edited on the web\"\n---\n\nSomeone changed it.\n".encodeToByteArray()
+        server.commitDirect("site", rain, edited)
+        val tip = main()
+
+        val again = App()
+        assertEquals(SendRun.Finished, again.sender.run())
+        assertEquals(NeedsAttention(Attention.Uncertain(rain)), again.state(id))
+        assertArrayEquals(edited, serverBytes(rain))
+        assertEquals(tip, main())
+    }
+
+    @Test fun fileAtTheExactPathDuringThePushIsNotOverwritten() {
+        val app = App()
+        val id = app.queue("Rain over the old bridge", rain)
+        now += 5 * second
+        val foreign = "---\ntitle: \"Rain, from another phone\"\n---\n\nAlso rain.\n".encodeToByteArray()
+        val raced = server.moveMainDuringNextPush("site", rain, foreign)
+        assertEquals(SendRun.Finished, app.sender.run())
+        val renamed = "src/content/post/rain-over-the-old-bridge-2.md"
+        assertArrayEquals(foreign, serverBytes(rain))
+        assertArrayEquals(post("Rain over the old bridge"), serverBytes(renamed))
+        assertEquals(raced, server.git("site", "rev-parse", "main~1"))
+        assertTrue(app.outbox.items.value.none { it.id == id })
+    }
+
+    @Test fun lateReceiveIsNotPublishedTwice() {
+        val app = App()
+        val id = app.queue("Rain over the old bridge", rain)
+        now += 5 * second
+        // An earlier push of this very post lands while this run pushes: the same bytes at the same path.
+        val landed = server.moveMainDuringNextPush("site", rain, post("Rain over the old bridge"))
+        assertEquals(SendRun.Finished, app.sender.run())
+        assertEquals(landed, server.git("site", "log", "--format=%H", "--", rain))
+        assertArrayEquals(post("Rain over the old bridge"), serverBytes(rain))
+        assertEquals(emptyList<String>(), server.git("site", "ls-tree", "-r", "--name-only", "main").lines().filter { it.endsWith("-2.md") })
+        assertTrue(app.outbox.items.value.none { it.id == id })
+    }
+
+    @Test fun lateReceiveAtAnotherReservedNameIsNotPublishedTwice() {
+        // A parked row reserves p, so the post goes to p-2; its run dies in publish before anything is pushed.
+        val renamed = "src/content/post/rain-over-the-old-bridge-2.md"
+        val first = App(dyingBeforeThePush)
+        val parked = first.queue("Rain over the old bridge, an older draft", rain)
+        now += 5 * second
+        first.park(parked)
+        val id = first.queue("Rain over the old bridge", rain, queuedAt = renamed)
+        now += 5 * second
+        assertThrows(Death::class.java) { first.sender.run() }
+        // The reservation of p is gone before the replay, and the earlier push of p-2 lands while the replay pushes.
+        assertTrue(first.outbox.discard(parked))
+        val bytes = post("Rain over the old bridge")
+        val landed = server.moveMainDuringNextPush("site", renamed, bytes)
+        val again = App()
+        assertEquals(SendRun.Finished, again.sender.run())
+        val blob = Publishers.blobId(bytes)
+        val copies = server.git("site", "ls-tree", "-r", "main").lines().filter { it.split(' ', '\t')[2] == blob }
+        assertEquals(listOf(renamed), copies.map { it.substringAfter('\t') })
+        assertEquals(emptyList<String>(), server.git("site", "ls-tree", "-r", "--name-only", "main", rain).lines().filter { it.isNotEmpty() })
+        assertEquals(landed, server.git("site", "log", "--format=%H", "--", renamed))
+        assertTrue(again.outbox.items.value.none { it.id == id })
+    }
+
+    @Test fun movedBranchIsRebuiltOnTheNewTip() {
+        val app = App()
+        app.queue("Rain over the old bridge", rain)
+        now += 5 * second
+        val raced = server.moveMainDuringNextPush("site", "README.md", "# Site fixture, moved\n".encodeToByteArray())
+        assertEquals(SendRun.Finished, app.sender.run())
+        assertEquals(raced, server.git("site", "rev-parse", "main~1"))
+        assertEquals("post: Rain over the old bridge", server.git("site", "log", "-1", "--format=%s"))
+        assertArrayEquals(post("Rain over the old bridge"), serverBytes(rain))
+        assertEquals(emptyList<OutboxItem>(), app.outbox.items.value)
+    }
+
+    @Test fun hookRefusalKeepsTheServerMessage() {
+        val app = App()
+        val id = app.queue("Rain over the old bridge", rain)
+        now += 5 * second
+        server.rejectPushesWithHook("site", "Posts are closed today")
+        val tip = main()
+        assertEquals(SendRun.Finished, app.sender.run())
+        val reason = (app.state(id) as NeedsAttention).reason as Attention.PushRefused
+        assertTrue(reason.message, reason.message.lines().contains("Posts are closed today"))
+        assertEquals(tip, main())
+    }
+
+    @Test fun revokedWriteAccessIsReadOnly() {
+        val app = App()
+        app.queue("Rain over the old bridge", rain)
+        now += 5 * second
+        assertEquals(SendRun.Finished, app.sender.run())
+        server.authorize(key.publicLine, readOnly = true)
+        val id = app.queue("Fog over the harbour", fog)
+        now += 5 * second
+        val tip = main()
+        assertEquals(SendRun.Finished, app.sender.run())
+        assertEquals(NeedsAttention(Attention.ReadOnly), app.state(id))
+        assertEquals(tip, main())
+    }
+
+    @Test fun changedHostKeyIsNeverTrusted() {
+        keys().trustForTest(offer.copy(fingerprint = "SHA256:" + "B".repeat(43)))
+        val pins = File(siteDir, "host-keys.json")
+        val before = pins.readBytes()
+        val app = App()
+        val id = app.queue("Rain over the old bridge", rain)
+        now += 5 * second
+        val tip = main()
+        assertEquals(SendRun.Finished, app.sender.run())
+        assertEquals(NeedsAttention(Attention.KeyChanged("127.0.0.1", server.sshPort)), app.state(id))
+        assertArrayEquals(before, pins.readBytes())
+        assertEquals(tip, main())
+    }
+}
