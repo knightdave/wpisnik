@@ -329,7 +329,9 @@ private fun PostRow(post: PostMeta, date: String?, refreshSemantics: Modifier) {
     val colors = MaterialTheme.colorScheme
     val note = post.downloaded && post.isNote()
     val text = if (post.downloaded) post.rowLine() else post.path.substringAfterLast('/')
-    val excerpt = post.excerpt().takeIf { post.downloaded && !note && it.isNotBlank() && LocalDensity.current.fontScale <= 1.3f }
+    // Large text has no room for the excerpt; its line goes to the title, so an ordinary title stays whole.
+    val large = LocalDensity.current.fontScale > 1.3f
+    val excerpt = post.excerpt().takeIf { post.downloaded && !note && it.isNotBlank() && !large }
     val chip = when {
         !post.downloaded -> WpisnikIcons.CloudOff to stringResource(R.string.home_not_downloaded)
         post.draft -> WpisnikIcons.Draft to stringResource(R.string.home_draft)
@@ -353,7 +355,7 @@ private fun PostRow(post: PostMeta, date: String?, refreshSemantics: Modifier) {
                 else -> PostType.title
             },
             color = colors.onSurface,
-            maxLines = if (note) 3 else 2,
+            maxLines = if (note || large) 3 else 2,
             overflow = TextOverflow.Ellipsis,
         )
         if (excerpt != null) {

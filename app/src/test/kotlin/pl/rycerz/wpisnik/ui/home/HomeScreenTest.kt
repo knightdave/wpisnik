@@ -463,6 +463,16 @@ class HomeScreenTest {
         rule.onAllNodesWithTag("post-excerpt", useUnmergedTree = true).assertCountEquals(0)
     }
 
+    /** Above font scale 1.3 the excerpt's line goes to the title, so a title of ordinary length is not cut. */
+    @Test @Config(qualifiers = "pl-w320dp-h560dp-xhdpi")
+    fun titleTakesTheExcerptsLineAtLargeText() {
+        RuntimeEnvironment.setFontScale(2f)
+        rule.setContent { WpisnikTheme { Screen(home.copy(posts = listOf(titled))) } }
+        val layout = rule.onNode(hasText(checkNotNull(titled.title)), useUnmergedTree = true).textLayout()
+        assertEquals(3, layout.lineCount)
+        assertFalse(layout.hasVisualOverflow)
+    }
+
     /** Polish at twice the font size on a narrow phone: the site name shrinks to stay whole on one line. */
     @Test @Config(qualifiers = "pl-w320dp-h560dp-xhdpi")
     fun siteNameIsWholeAtLargeText() {
