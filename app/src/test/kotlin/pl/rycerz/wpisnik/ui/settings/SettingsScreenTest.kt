@@ -26,6 +26,7 @@ import pl.rycerz.wpisnik.ui.assertInsidePanel
 import pl.rycerz.wpisnik.ui.assertNamedDialog
 import pl.rycerz.wpisnik.ui.hairlines
 import pl.rycerz.wpisnik.ui.assertSharedDialog
+import pl.rycerz.wpisnik.ui.assertTextsWhole
 import pl.rycerz.wpisnik.ui.assertTouching
 import pl.rycerz.wpisnik.ui.insetRules
 import pl.rycerz.wpisnik.ui.parts.textLayout
@@ -117,6 +118,35 @@ class SettingsScreenTest {
 
     @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
     fun goldenPolish() = rule.shot("settings-pl") { screen(s)() }
+
+    /** The language dialog of [goldenLanguageDialog] in Polish: the shared dialog, every text whole, 48 dp choices and Cancel. */
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun goldenLanguageDialogPolish() {
+        setLight { screen(s)() }
+        rule.target("Język").performSemanticsAction(SemanticsActions.OnClick)
+        rule.onNodeWithText("English").assertIsDisplayed()
+        rule.captureWindows("settings-language-dialog-pl")
+        rule.assertNamedDialog("Język")
+        rule.assertDialogTitleWhole("Język")
+        assertEquals(320f, rule.assertSharedDialog(colors!!.surfaceContainerLowest), 0.5f)
+        for (choice in listOf("English", "Polski", "Brak")) inDialog(choice).assertTarget48()
+        rule.assertInsidePanel("Anuluj")
+        rule.assertTextsWhole()
+    }
+
+    /** The author dialog of [goldenAuthorDialog] in Polish. */
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun goldenAuthorDialogPolish() {
+        rule.windowShot("settings-author-dialog-pl", hasTestTag("author-name")) {
+            colors = MaterialTheme.colorScheme
+            screen(s.copy(authorEdit = AuthorEdit(1, s.author)))()
+        }
+        rule.assertNamedDialog("Autor")
+        rule.assertDialogTitleWhole("Autor")
+        assertEquals(320f, rule.assertSharedDialog(colors!!.surfaceContainerLowest), 0.5f)
+        for (button in listOf("Anuluj", "Zapisz")) rule.assertInsidePanel(button)
+        rule.assertTextsWhole()
+    }
 
     @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
     fun polishSiteLine() {

@@ -66,6 +66,7 @@ import pl.rycerz.wpisnik.ui.captureWindows
 import pl.rycerz.wpisnik.ui.assertDialogTitleWhole
 import pl.rycerz.wpisnik.ui.assertNamedDialog
 import pl.rycerz.wpisnik.ui.assertTarget48
+import pl.rycerz.wpisnik.ui.assertTextsWhole
 import pl.rycerz.wpisnik.ui.shot
 import pl.rycerz.wpisnik.ui.target
 import pl.rycerz.wpisnik.ui.theme.WpisnikTheme
@@ -120,6 +121,20 @@ class AddSiteScreenTest {
         rule.shot("addsite-empty-pl-large") { Screen(AddSiteState()) }
     }
     @Test fun sshKeyCard() = rule.shot("addsite-ssh") { Screen(base) }
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun emptyPolish() {
+        rule.shot("addsite-empty-pl") { Screen(AddSiteState()) }
+        rule.onNodeWithText("Dodaj swoją stronę").assertIsDisplayed()
+        rule.assertTextsWhole()
+    }
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun sshKeyCardPolish() {
+        rule.shot("addsite-ssh-pl") { Screen(base) }
+        for (label in listOf("Kopiuj", "Udostępnij", "Połącz", "Więcej opcji")) rule.target(label).assertTarget48()
+        rule.assertTextsWhole()
+    }
     @Test fun sshKeyCardDark() = rule.shot("addsite-ssh-dark", dark = true) { Screen(base) }
     // At 3 s the spinner is drawn as a ring, not as the first frame of its animation.
     @Test fun reading() = rule.shot("addsite-reading", atMillis = 3000) { Screen(base.copy(busy = SetupStage.READING)) }

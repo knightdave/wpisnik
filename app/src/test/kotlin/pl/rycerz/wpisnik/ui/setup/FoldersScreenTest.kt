@@ -59,6 +59,7 @@ import pl.rycerz.wpisnik.core.site.Presets
 import pl.rycerz.wpisnik.core.site.SiteProfile
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.ui.assertTarget48
+import pl.rycerz.wpisnik.ui.assertTextsWhole
 import pl.rycerz.wpisnik.ui.shot
 import pl.rycerz.wpisnik.ui.target
 import pl.rycerz.wpisnik.ui.theme.WpisnikTheme
@@ -80,6 +81,11 @@ class FoldersScreenTest {
 
     @Test fun golden() = rule.shot("folders") { screen(full)() }
     @Test fun goldenDark() = rule.shot("folders-dark", dark = true) { screen(full)() }
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi") fun goldenPolish() {
+        rule.shot("folders-pl") { screen(full)() }
+        rule.onNodeWithText("Gdzie trafiają wpisy").assertIsDisplayed()
+        rule.assertTextsWhole()
+    }
     @Test fun goldenNoneFound() = rule.shot("folders-none-found") { screen(state(emptyPlain, mapOf("posts" to 0)))() }
     @Test fun tickingAFolderAndAccessibility() {
         val calls = mutableListOf<Pair<String, Boolean>>()
