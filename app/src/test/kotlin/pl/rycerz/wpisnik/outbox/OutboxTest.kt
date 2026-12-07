@@ -15,6 +15,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
 import pl.rycerz.wpisnik.core.git.Publishers
 import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.core.post.PostFile
@@ -222,7 +223,7 @@ class OutboxTest {
         assertTrue(o.sent(run, y))
         o.endRun(run)
         assertEquals(QueueResult.NotADraft, o.queueDraft(y))
-        assertEquals(emptyList<String>(), names())
+        assertEquals(listOf("sent.json"), names())
         assertTrue(o.items.value.isEmpty())
         assertFalse(o.hasWaiting())
         assertTrue(open().items.value.isEmpty())
@@ -504,7 +505,7 @@ class OutboxTest {
         o.endRun(run)
         assertTrue(open().items.value.isEmpty())
         assertFalse(payload.exists())
-        assertEquals(emptyList<String>(), names())
+        assertEquals(listOf("sent.json"), names())
     }
 
     @Test fun damagedPayloadNeedsAttention() {
@@ -836,7 +837,7 @@ class OutboxTest {
                 val expected = when (operation) {
                     "undo" -> listOf(rec(id), "sync") + gone(id) to (o.undo(id) == draft)
                     "discard" -> listOf("delete outbox/$id.json", "sync") + gone(id) to o.discard(id)
-                    "sent" -> listOf("delete outbox/$id.json", "sync") + gone(id) to o.sent(run, id)
+                    "sent" -> listOf("write outbox/sent.json", "delete outbox/$id.json", "sync") + gone(id) to o.sent(run, id)
                     "attention" -> listOf(rec(id), "sync") to o.attention(run, id, Attention.KeyNotOnServer, clearMark = false)
                     else -> listOf(rec(id), "sync") to o.claim(run, 20, all).isEmpty()
                 }
@@ -914,7 +915,7 @@ class OutboxTest {
             f.dieBefore = { it == "delete $id/$goldenBlob" }
             dies { if (viaSent) o.sent(run, id) else o.discard(id) }
             assertTrue(fresh(where).items.value.isEmpty())
-            assertEquals(emptyList<String>(), names(where))
+            assertEquals(listOfNotNull("sent.json".takeIf { viaSent }), names(where))
         }
         // Mark and attention: written before the process ended.
         for (viaAttention in listOf(false, true)) FaultyFiles().let { f ->
@@ -1636,7 +1637,7 @@ class OutboxTest {
         assertFalse(o.hasWaiting())
         o.endRun(next)
         assertEquals(listOf(Unfinished, Unfinished), fresh().items.value.map { it.state })
-        assertEquals(listOf("$later.json", "$soon.json").sorted(), names())
+        assertEquals(listOf("$later.json", "$soon.json", "sent.json").sorted(), names())
     }
 
     @Test fun editAfterAnInterruptedPayloadDeleteLeavesAnUnfinishedItem() {
@@ -1760,6 +1761,239 @@ class OutboxTest {
         assertTrue(o.sent(run, sent))
         o.endRun(run)
         assertFalse(o.discard(sent))
-        assertEquals(emptyList<String>(), names())
+        assertEquals(listOf("sent.json"), names())
+    }
+
+    // Task 12a: the sent history
+
+    private val day = 24L * 3600 * 1000
+    private var wall = 1_796_000_000_000L // a fake wall clock, in milliseconds
+    private val elsewhere = Destination("https://git.example.org/ola/notes.git", "posts")
+    private fun historyFile(at: File = dir) = File(at, "sent.json")
+    private val historyWrite = "write outbox/sent.json"
+
+    /** A store on the fake wall clock. */
+    private fun history(at: File = dir, files: OutboxFiles = DiskFiles): Outbox =
+        Outbox(at, { now }, { "%016x".format(nextId++) }, files) { wall }
+
+    private fun entries(text: String): List<SentEntry> = Json.decodeFromString<List<SentEntry>>(text)
+    private fun encoded(vararg entries: SentEntry) = Json.encodeToString(entries.toList())
+
+    /** Queues [count] items, lets their grace pass and claims them all in a new run. */
+    private fun Outbox.claimedRun(count: Int): Pair<Run, List<String>> {
+        val ids = List(count) { queued(renderedPath = listOf(p, "src/content/post/fog-over-the-harbour.md", "src/content/post/ferry.md")[it]) }
+        now += 5 * second
+        val run = beginRun()!!
+        assertEquals(ids, claim(run, 20, all).map { it.id })
+        return run to ids
+    }
+
+    @Test fun sentWritesHistoryBeforeDeleting() {
+        val f = FaultyFiles()
+        val o = history(files = f)
+        val (run, ids) = o.claimedRun(2)
+        val (first, second) = ids
+        f.log.clear()
+        assertTrue(o.sent(run, first))
+        assertEquals(listOf(historyWrite, "delete outbox/$first.json", "sync") + gone(first), f.log)
+        val entry = SentEntry(p, destination, wall)
+        assertEquals(listOf(entry), o.sent.value)
+        assertEquals("""[{"path":"$p","destination":{"address":"git@git.example.org:ola/blog.git","branch":"main"},"at":$wall}]""",
+            historyFile().readText())
+        assertEquals(listOf(entry), history().sent.value)
+
+        // The record's deletion fails after the history was written: the record and the claim stay, and the history is
+        // put back as it was before this send.
+        val before = historyFile().readText()
+        wall += 1000
+        f.fail = { it == "delete outbox/$second.json" }
+        f.log.clear()
+        assertFalse(o.sent(run, second))
+        assertEquals(listOf(historyWrite, "delete outbox/$second.json", historyWrite), f.log)
+        assertEquals(listOf(entry), o.sent.value)
+        assertEquals(before, historyFile().readText())
+        assertEquals(Sending, o.item(second).state)
+        f.fail = { false }
+        assertTrue(o.sent(run, second))
+        val path2 = "src/content/post/fog-over-the-harbour.md"
+        assertEquals(listOf(entry, SentEntry(path2, destination, wall)), o.sent.value)
+        o.endRun(run)
+        assertEquals(o.sent.value, history().sent.value)
+    }
+
+    @Test fun foreignRunWritesNoHistory() {
+        val f = FaultyFiles()
+        val o = history(files = f)
+        val id = o.queued()
+        val other = o.queued()
+        now += 5 * second
+        val old = o.beginRun()!!
+        assertEquals(listOf(id), o.claim(old, 1, all).map { it.id })
+        o.endRun(old)
+        val run = o.beginRun()!!
+        assertEquals(listOf(id), o.claim(run, 1, all).map { it.id })
+        val disk = tree(dir)
+        f.log.clear()
+        assertThrows(IllegalStateException::class.java) { o.sent(old, id) }
+        assertThrows(IllegalStateException::class.java) { o.sent(run, other) }
+        assertThrows(IllegalStateException::class.java) { o.sent(run, "ffffffffffffffff") }
+        assertEquals(emptyList<String>(), f.log)
+        assertEquals(disk, tree(dir))
+        assertFalse(historyFile().exists())
+        assertEquals(emptyList<SentEntry>(), o.sent.value)
+        assertEquals(listOf(Sending, Waiting(null)), o.items.value.map { it.state })
+        assertTrue(o.sent(run, id))
+        assertEquals(listOf(SentEntry(p, destination, wall)), o.sent.value)
+    }
+
+    @Test fun oldAndFutureEntriesAreDropped() {
+        val start = wall
+        val other = "src/content/post/fog-over-the-harbour.md"
+        val ferry = "src/content/post/ferry.md"
+        dir.mkdirs()
+        historyFile().writeText(encoded(
+            SentEntry(ferry, destination, start - day),           // exactly 24 hours old: dropped
+            SentEntry(p, destination, start - 3000),              // the same path and destination, older: replaced
+            SentEntry(other, destination, start - day + 1),       // kept until it ages out
+            SentEntry(p, elsewhere, start - 2000),                // the same path elsewhere: its own entry
+            SentEntry(ferry, elsewhere, start + 1),               // in the future: dropped
+            SentEntry(p, destination, start - 1000),
+            SentEntry(ferry, elsewhere, start - 5000),
+        ))
+        val o = history()
+        val kept = listOf(SentEntry(other, destination, start - day + 1), SentEntry(ferry, elsewhere, start - 5000),
+            SentEntry(p, elsewhere, start - 2000), SentEntry(p, destination, start - 1000))
+        assertEquals(kept, o.sent.value)
+        assertEquals(0, o.unreadable.value)
+
+        val (run, ids) = o.claimedRun(2)
+        wall = start + 2
+        // Time passing alone changes nothing: the screen re-projects.
+        assertEquals(kept, o.sent.value)
+        assertTrue(o.sent(run, ids[0]))
+        val written = listOf(SentEntry(ferry, elsewhere, start - 5000), SentEntry(p, elsewhere, start - 2000),
+            SentEntry(p, destination, start + 2))
+        assertEquals(written, o.sent.value)
+        assertEquals(written, entries(historyFile().readText()))
+
+        // The clock moved back: an entry after now() is dropped on the next write.
+        wall = start - 1500
+        assertTrue(o.sent(run, ids[1]))
+        val back = listOf(SentEntry(ferry, elsewhere, start - 5000), SentEntry(p, elsewhere, start - 2000),
+            SentEntry(other, destination, start - 1500))
+        assertEquals(back, o.sent.value)
+        assertEquals(back, entries(historyFile().readText()))
+        o.endRun(run)
+        assertEquals(back, history().sent.value)
+        // And on open: a day later every entry is gone, the file is left for the next write.
+        wall = start - 2000 + day
+        assertEquals(listOf(SentEntry(other, destination, start - 1500)), history().sent.value)
+    }
+
+    @Test fun historyFailureDoesNotStopTheSend() {
+        // A nonempty directory where the stage file goes.
+        val o = history()
+        val (run, ids) = o.claimedRun(3)
+        assertTrue(o.sent(run, ids[0]))
+        val entry = SentEntry(p, destination, wall)
+        assertEquals(listOf(entry), o.sent.value)
+        val bytes = historyFile().readBytes()
+        File(File(dir, "sent.json.tmp"), "x").create("in the way")
+        wall += 1000
+        assertTrue(o.sent(run, ids[1]))
+        assertFalse(record(ids[1]).exists())
+        assertFalse(payloadDir(ids[1]).exists())
+        assertEquals(listOf(entry), o.sent.value)
+        assertArrayEquals(bytes, historyFile().readBytes())
+        o.endRun(run)
+        val again = history()
+        assertEquals(listOf(entry), again.sent.value)
+        assertEquals(0, again.unreadable.value)
+        assertEquals(listOf(ids[2]), again.items.value.map { it.id })
+
+        // The seam refusing that one write.
+        val f = FaultyFiles()
+        val where = File(File(tmp.root, "refused"), "outbox")
+        val r = history(where, f)
+        val (next, refused) = r.claimedRun(1)
+        f.fail = { it == historyWrite }
+        f.log.clear()
+        assertTrue(r.sent(next, refused.single()))
+        assertEquals(listOf(historyWrite, "delete outbox/${refused.single()}.json", "sync") + gone(refused.single()), f.log)
+        assertEquals(emptyList<SentEntry>(), r.sent.value)
+        assertEquals(emptyList<String>(), names(where))
+        assertTrue(r.items.value.isEmpty())
+        r.endRun(next)
+    }
+
+    @Test fun malformedHistoryIsReplaced() {
+        val valid = encoded(SentEntry(p, destination, wall - 1000))
+        val cases = listOf(
+            "garbage" to "not a history {".encodeToByteArray(),
+            "not text" to byteArrayOf(0x5b, 0xff.toByte(), 0x5d),
+            "another shape" to """{"path":"$p","destination":{"address":"git@git.example.org:ola/blog.git","branch":"main"},"at":1}""".encodeToByteArray(),
+            "entries of another shape" to """[{"path":"$p"}]""".encodeToByteArray(),
+            "over the bound" to (valid.dropLast(1) + " ".repeat(1 shl 20) + "]").encodeToByteArray(),
+        )
+        for ((name, bytes) in cases) {
+            val where = File(File(tmp.root, "malformed-${name.replace(' ', '-')}"), "outbox")
+            where.mkdirs()
+            historyFile(where).writeBytes(bytes)
+            val o = history(where)
+            assertEquals(name, 0, o.unreadable.value)
+            assertEquals(name, emptyList<SentEntry>(), o.sent.value)
+            assertArrayEquals(name, bytes, historyFile(where).readBytes())
+            val run = o.beginRun()!!
+            val id = o.queued()
+            now += 5 * second
+            o.claim(run, 20, all).single()
+            assertTrue(name, o.sent(run, id))
+            o.endRun(run)
+            val entry = SentEntry(p, destination, wall)
+            assertEquals(name, listOf(entry), o.sent.value)
+            assertEquals(name, listOf(entry), entries(historyFile(where).readText()))
+            assertEquals(name, listOf(entry), history(where).sent.value)
+        }
+    }
+
+    @Test fun sentFileIsNotARecord() {
+        dir.mkdirs()
+        val text = encoded(SentEntry(p, destination, wall - 1000))
+        historyFile().writeText(text)
+        File(dir, "sent.json.tmp").writeText("stage")
+        val entry = SentEntry(p, destination, wall - 1000)
+        val first = history()
+        assertEquals(0, first.unreadable.value)
+        assertEquals(listOf(entry), first.sent.value)
+        assertTrue(first.items.value.isEmpty())
+        // Its stage file is cleaned like any other.
+        assertEquals(listOf("sent.json"), names())
+        val second = history()
+        assertEquals(0, second.unreadable.value)
+        assertEquals(listOf(entry), second.sent.value)
+        assertEquals(text, historyFile().readText())
+        // Even unreadable, it is never a record and never garbage.
+        historyFile().writeText("{")
+        repeat(2) {
+            val o = history()
+            assertEquals(0, o.unreadable.value)
+            assertEquals(emptyList<SentEntry>(), o.sent.value)
+            assertEquals("{", historyFile().readText())
+        }
+        assertEquals(0, open().unreadable.value)
+    }
+
+    @Test fun otherMalformedJsonStillCounts() {
+        dir.mkdirs()
+        historyFile().writeText(encoded(SentEntry(p, destination, wall - 1000)))
+        val others = listOf("notes.json", "Sent.json", "sent.json.json", "old-sent.json", "0123456789abcdef.json")
+        for (name in others) File(dir, name).writeText("{")
+        val disk = tree(dir)
+        repeat(2) {
+            val o = history()
+            assertEquals(others.size, o.unreadable.value)
+            assertEquals(listOf(SentEntry(p, destination, wall - 1000)), o.sent.value)
+            assertEquals(disk, tree(dir))
+        }
     }
 }

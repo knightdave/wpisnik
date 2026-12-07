@@ -31,6 +31,10 @@ import java.time.format.DateTimeFormatter.ISO_OFFSET_DATE_TIME
 @Serializable
 data class Destination(val address: String, val branch: String)
 
+/** One delivered item in the sent history: its path, where it went and when, in wall-clock milliseconds. */
+@Serializable
+data class SentEntry(val path: String, val destination: Destination, val at: Long)
+
 sealed interface QueueResult {
     data class Queued(val path: String) : QueueResult
     data object NotADraft : QueueResult
@@ -111,6 +115,9 @@ internal class Claim(val id: String, val layout: PostFile.Layout, val renderedPa
  * Durability: an attempt mark is followed by a sync of [dir] that must succeed before anything is published. Discard,
  * Undo, Edit, sent, attention (also Failed at the failure limit) and Damaged sync [dir] before the payload is removed and
  * the change is shown; a failed sync is ignored there. Drafts and queuing are not synced: a power cut within seconds may undo them.
+ * The sent history (`sent.json`, see [sent]) is written by sent before the record's deletion and is not synced on its
+ * own: the sync after the deletion covers it. A power cut or a failed write may lose it; that loses only the Sent mark,
+ * never a post, and no failure of the history changes what sent answers or stops the store from opening.
  *
  * Size: a record is read and rewritten up to 1 MiB, but created or queued only up to 64 KiB less, so that every later
  * transition (the mark, a refusal message) still fits.
@@ -118,9 +125,15 @@ internal class Claim(val id: String, val layout: PostFile.Layout, val renderedPa
  * One instance per process (it keeps the Undo grace periods and the claims); call it off the main thread.
  */
 class Outbox internal constructor(private val dir: File, private val clock: () -> Long, private val newId: () -> String,
-    private val files: OutboxFiles = DiskFiles) {
+    private val files: OutboxFiles = DiskFiles, now: () -> Long = System::currentTimeMillis) {
     /** [elapsed] is a monotonic clock in nanoseconds; the Undo grace period runs on it, never on wall-clock time. */
     constructor(dir: File, elapsed: () -> Long) : this(dir, elapsed, ::randomId)
+
+    /** As above; [now] is the wall clock in milliseconds that the sent history is kept on. */
+    constructor(dir: File, elapsed: () -> Long, now: () -> Long = System::currentTimeMillis) :
+        this(dir, elapsed, ::randomId, DiskFiles, now)
+
+    private val wallClock = now
 
     companion object {
         val UNDO_WINDOW: Duration = Duration.ofSeconds(5)
@@ -137,6 +150,13 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     private val unreadableCount = MutableStateFlow(0)
     /** Entries named like a record that could not be read; they are kept with their payload folder. */
     val unreadable: StateFlow<Int> = unreadableCount.asStateFlow()
+    private val history = MutableStateFlow<List<SentEntry>>(emptyList())
+    /**
+     * What this phone delivered in the last 24 hours, oldest first, one entry per path and destination: the entries kept
+     * at the last read (at open) or write of `sent.json`. It is not updated by time passing; an observer drops entries
+     * that age out by itself. A missing, unreadable or malformed history is empty.
+     */
+    val sent: StateFlow<List<SentEntry>> = history.asStateFlow()
 
     private val records = HashMap<String, OutboxRecord>()
     private val deadlines = HashMap<String, Long>()          // grace periods, in memory only
@@ -455,12 +475,22 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         return if (stopForAttention(current.copy(queued = queued.copy(failures = count), attention = Attention.Failed))) count else null
     }
 
-    /** Deletes the record, the commit point of sending, then the payload. False: the record is still there. */
+    /**
+     * Writes the item to the sent history, then deletes the record, the commit point of sending, then the payload. False:
+     * the record is still there, and the history is put back as it was before. The history never changes the answer.
+     */
     @Synchronized
     internal fun sent(run: Run, id: String): Boolean {
-        held(run, id)
-        if (!files.delete(recordFile(id).toPath())) return false
+        val queued = held(run, id).first.queued!!
+        val before = history.value
+        val after = writeHistory(before + SentEntry(queued.path, queued.destination, wallClock()))
+        if (!files.delete(recordFile(id).toPath())) {
+            // The post was not delivered: take its entry back out (best effort; what stays shows only a mark).
+            if (after != null) writeHistory(before)
+            return false
+        }
         files.sync(dir)
+        if (after != null) history.value = after
         records.remove(id)
         claims.remove(id)
         deadlines.remove(id)
@@ -632,7 +662,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         var unreadableEntries = 0
         for (entry in entries) {
             val name = entry.fileName.toString()
-            if (!name.endsWith(RECORD)) continue
+            if (!name.endsWith(RECORD) || name == HISTORY) continue
             val record = readRecord(entry, name.removeSuffix(RECORD))
             if (record == null) unreadableEntries++ else found[record.id] = record
         }
@@ -664,7 +694,50 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         records.clear()
         records.putAll(found)
         unreadableCount.value = unreadableEntries
+        history.value = if (HISTORY in names) readHistory() else emptyList()
         return true
+    }
+
+    /**
+     * The entries of `sent.json` that are kept (see [kept]); empty for anything but a regular file of at most 1 MiB that
+     * holds a list of entries. Nothing here fails the store.
+     */
+    private fun readHistory(): List<SentEntry> = try {
+        val path = File(dir, HISTORY).toPath()
+        val attributes = attributesOf(path)
+        if (attributes == null || !attributes.isRegularFile || attributes.size() > MAX_RECORD_BYTES) emptyList()
+        else files.read(path).takeIf { it.size <= MAX_RECORD_BYTES }
+            ?.let { kept(json.decodeFromString<List<SentEntry>>(it.decodeToString(throwOnInvalidSequence = true))) }
+            .orEmpty()
+    } catch (_: Exception) {
+        emptyList()
+    }
+
+    /**
+     * Writes the kept part of [entries] to `sent.json` through the file seam, dropping the oldest entries while the file
+     * would be over 1 MiB. Answers what was written, null when nothing was. Nothing here fails the caller.
+     */
+    private fun writeHistory(entries: List<SentEntry>): List<SentEntry>? = try {
+        var keep = kept(entries)
+        var bytes = json.encodeToString(keep).encodeToByteArray()
+        while (bytes.size > MAX_RECORD_BYTES && keep.isNotEmpty()) {
+            keep = keep.drop(1)
+            bytes = json.encodeToString(keep).encodeToByteArray()
+        }
+        if (files.write(File(dir, HISTORY), bytes)) keep else null
+    } catch (_: Exception) {
+        null
+    }
+
+    /**
+     * The entries younger than 24 hours and not after now on the wall clock, oldest first, and of several entries for the
+     * same path and destination only the newest (the later one of equal times).
+     */
+    private fun kept(entries: List<SentEntry>): List<SentEntry> {
+        val now = wallClock()
+        val seen = HashSet<Pair<String, Destination>>()
+        return entries.filter { it.at <= now && it.at > now - HISTORY_AGE_MILLIS }.sortedBy { it.at }
+            .asReversed().filter { seen.add(it.path to it.destination) }.asReversed()
     }
 
     private fun prune(payloadDir: Path, record: OutboxRecord, children: List<Path>) {
@@ -739,6 +812,9 @@ private data class FileRecord(val path: String, val blob: String)
 private const val VERSION = 1
 private const val RECORD = ".json"
 private const val STAGE = ".tmp"
+/** The sent history: not a record, though it ends in [RECORD]. */
+private const val HISTORY = "sent.json"
+private const val HISTORY_AGE_MILLIS = 24L * 60 * 60 * 1000
 private const val MAX_DRAWS = 32
 private const val MAX_RECORD_BYTES = 1L shl 20
 /** Room a record keeps when it is created or queued, so that every later transition still fits. */
