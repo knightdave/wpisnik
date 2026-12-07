@@ -3,6 +3,7 @@ package pl.rycerz.wpisnik.ui.home
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -29,6 +30,7 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -83,7 +85,7 @@ import pl.rycerz.wpisnik.R
 import pl.rycerz.wpisnik.data.PostMeta
 import pl.rycerz.wpisnik.data.excerpt
 import pl.rycerz.wpisnik.data.isNote
-import pl.rycerz.wpisnik.data.rowText
+import pl.rycerz.wpisnik.data.rowLine
 import pl.rycerz.wpisnik.ui.parts.ActionLine
 import pl.rycerz.wpisnik.ui.parts.BarTitle
 import pl.rycerz.wpisnik.ui.parts.ChipKind
@@ -152,34 +154,41 @@ fun HomeScreen(
             onRefresh = onRefresh,
             modifier = Modifier.fillMaxSize().padding(padding),
         ) {
-            LazyColumn(
-                state = if (state.searching) searchList else homeList,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = if (!state.searching && state.posts.isNotEmpty()) 88.dp else 0.dp),
-            ) {
-                state.problem?.let { problem ->
-                    item(key = "home-problem-banner") {
-                        ProblemBanner(problem, onRefresh, onSettings, onFix)
-                    }
-                }
-                if (state.posts.isEmpty() && (!state.refreshing || state.searching)) {
-                    item(key = "home-empty-text") {
-                        // Alone on the page the empty state sits a little above the middle, as drawn.
-                        val modifier = when {
-                            state.problem != null -> Modifier.heightIn(min = 128.dp).padding(vertical = 24.dp)
-                            state.searching -> Modifier.fillParentMaxHeight().padding(vertical = 24.dp)
-                            else -> Modifier.fillParentMaxHeight().padding(top = 24.dp, bottom = 96.dp)
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                val page = maxHeight
+                LazyColumn(
+                    state = if (state.searching) searchList else homeList,
+                    modifier = Modifier.fillMaxSize(),
+                    // The last row, or an empty state under a banner, clears the new-post button.
+                    contentPadding = PaddingValues(
+                        bottom = if (!state.searching && (state.posts.isNotEmpty() || state.problem != null)) 88.dp else 0.dp,
+                    ),
+                ) {
+                    state.problem?.let { problem ->
+                        item(key = "home-problem-banner") {
+                            ProblemBanner(problem, onRefresh, onSettings, onFix)
                         }
-                        EmptyHome(state, modifier, refreshSemantics)
                     }
-                }
-                itemsIndexed(state.posts, key = { _, post -> "post:${post.path}" }) { index, post ->
-                    // Rules stand only between site rows and stop 16 dp short of both edges.
-                    if (index > 0) {
-                        HorizontalDivider(Modifier.padding(horizontal = 16.dp).testTag("site-rule"), color = colors.outlineVariant)
+                    if (state.posts.isEmpty() && (!state.refreshing || state.searching)) {
+                        item(key = "home-empty-text") {
+                            // Alone on the page the empty state sits a little above the middle, as drawn. It is at least
+                            // the page high, never fixed to it, so a block taller than the page scrolls instead of being cut.
+                            val modifier = when {
+                                state.problem != null -> Modifier.heightIn(min = 128.dp).padding(vertical = 24.dp)
+                                state.searching -> Modifier.heightIn(min = page).padding(vertical = 24.dp)
+                                else -> Modifier.heightIn(min = page).padding(top = 24.dp, bottom = 96.dp)
+                            }
+                            EmptyHome(state, modifier, refreshSemantics)
+                        }
                     }
-                    val date = post.date?.let { Instant.ofEpochMilli(it).atOffset(ZoneOffset.UTC).toLocalDate() }
-                    PostRow(post, date?.format(if (date.year == today.year) shortDate else longDate), refreshSemantics)
+                    itemsIndexed(state.posts, key = { _, post -> "post:${post.path}" }) { index, post ->
+                        // Rules stand only between site rows and stop 16 dp short of both edges.
+                        if (index > 0) {
+                            HorizontalDivider(Modifier.padding(horizontal = 16.dp).testTag("site-rule"), color = colors.outlineVariant)
+                        }
+                        val date = post.date?.let { Instant.ofEpochMilli(it).atOffset(ZoneOffset.UTC).toLocalDate() }
+                        PostRow(post, date?.format(if (date.year == today.year) shortDate else longDate), refreshSemantics)
+                    }
                 }
             }
         }
@@ -216,6 +225,8 @@ private fun HomeBar(
                     onClick = { onQuery("") },
                     modifier = Modifier.size(48.dp),
                     enabled = state.query.isNotEmpty(),
+                    // The field's clear icon stays quiet, as drawn.
+                    colors = IconButtonDefaults.iconButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
                 ) {
                     Icon(HomeCloseIcon, contentDescription = stringResource(R.string.home_clear))
                 }
@@ -229,7 +240,10 @@ private fun HomeBar(
             }
         },
         expandedHeight = AppBarHeight,
-        colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+        colors = TopAppBarDefaults.topAppBarColors(
+            containerColor = MaterialTheme.colorScheme.background,
+            actionIconContentColor = MaterialTheme.colorScheme.onSurface,
+        ),
     )
 }
 
@@ -314,7 +328,7 @@ private fun EmptyHome(state: HomeState, modifier: Modifier, refreshSemantics: Mo
 private fun PostRow(post: PostMeta, date: String?, refreshSemantics: Modifier) {
     val colors = MaterialTheme.colorScheme
     val note = post.downloaded && post.isNote()
-    val text = if (post.downloaded) post.rowText() else post.path.substringAfterLast('/')
+    val text = if (post.downloaded) post.rowLine() else post.path.substringAfterLast('/')
     val excerpt = post.excerpt().takeIf { post.downloaded && !note && it.isNotBlank() && LocalDensity.current.fontScale <= 1.3f }
     val chip = when {
         !post.downloaded -> WpisnikIcons.CloudOff to stringResource(R.string.home_not_downloaded)

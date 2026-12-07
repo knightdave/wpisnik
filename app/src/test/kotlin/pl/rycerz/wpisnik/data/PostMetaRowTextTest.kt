@@ -52,11 +52,30 @@ class PostMetaRowTextTest {
         assertEquals(first + "c".repeat(179), meta(first, first + "c".repeat(179) + "\uD83D\uDE00 tail").rowText())
     }
 
-    @Test fun theExcerptCutNeverSplitsASurrogatePair() {
+    /** The row's line says when the cut shortened the note: one ellipsis after trailing whitespace is trimmed. */
+    @Test fun aShortenedNoteEndsInAnEllipsis() {
+        val m = meta(null, "a".repeat(199) + "\uD83D\uDE00" + " tail")
+        assertEquals("a".repeat(199) + "\u2026", m.rowLine())
+        assertEquals("a".repeat(198) + "\uD83D\uDE00\u2026", m.copy(text = "a".repeat(198) + "\uD83D\uDE00" + " tail").rowLine())
+        assertEquals("b".repeat(200) + "\u2026", m.copy(text = "b".repeat(250)).rowLine())
+        assertEquals("word ".repeat(39) + "word\u2026", m.copy(text = "word ".repeat(50)).rowLine())
+        assertEquals("b".repeat(200), m.copy(text = "b".repeat(200)).rowLine())
+        val first = "Fog on the pass."
+        assertEquals(first + " x".repeat(92) + "\u2026", meta(first, first + " x".repeat(150)).rowLine())
+    }
+
+    @Test fun aTitledPostsLineIsItsTitleWhole() {
+        val title = "A title of its own that runs on " + "and on ".repeat(40)
+        assertEquals(title, meta(title, "A body that starts elsewhere.").rowLine())
+    }
+
+    @Test fun theExcerptCutNeverSplitsASurrogatePairAndEndsInAnEllipsis() {
         val m = meta("Rails", "a".repeat(159) + "\uD83D\uDE00" + " tail")
-        assertEquals("a".repeat(159), m.excerpt())
-        assertEquals("a".repeat(158) + "\uD83D\uDE00", m.copy(text = "a".repeat(158) + "\uD83D\uDE00" + " tail").excerpt())
-        assertEquals("b".repeat(160), m.copy(text = "b".repeat(250)).excerpt())
+        assertEquals("a".repeat(159) + "\u2026", m.excerpt())
+        assertEquals("a".repeat(158) + "\uD83D\uDE00\u2026", m.copy(text = "a".repeat(158) + "\uD83D\uDE00" + " tail").excerpt())
+        assertEquals("b".repeat(160) + "\u2026", m.copy(text = "b".repeat(250)).excerpt())
+        assertEquals("ab ".repeat(53) + "a\u2026", m.copy(text = "ab ".repeat(60)).excerpt())
+        assertEquals("b".repeat(160), m.copy(text = "b".repeat(160)).excerpt())
         assertEquals("short", m.copy(text = "short").excerpt())
     }
 
@@ -72,6 +91,7 @@ class PostMetaRowTextTest {
         )
         for (m in cases) {
             assertEquals(m.toString(), if (m.isNote()) m.text else m.title, m.rowText())
+            assertEquals(m.toString(), m.rowText(), m.rowLine())
         }
     }
 }

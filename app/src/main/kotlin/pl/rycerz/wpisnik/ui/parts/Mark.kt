@@ -36,7 +36,7 @@ fun Mark(size: Dp, modifier: Modifier = Modifier) {
 
 /**
  * A centred column with 24 dp side padding (D.7): the 96 dp mark if [mark], 16 dp, the headline, 8 dp, one or two
- * sentences at most 272 dp wide.
+ * sentences; headline and sentences at most 272 dp wide.
  */
 @Composable
 fun EmptyState(headline: String, text: String?, mark: Boolean, modifier: Modifier = Modifier, headlineModifier: Modifier = Modifier) {
@@ -46,7 +46,7 @@ fun EmptyState(headline: String, text: String?, mark: Boolean, modifier: Modifie
                 Mark(96.dp)
                 Spacer(Modifier.height(16.dp))
             }
-            Text(headline, modifier = headlineModifier, style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
+            Text(headline, modifier = headlineModifier.widthIn(max = 272.dp), style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
             if (text != null) {
                 Spacer(Modifier.height(8.dp))
                 Text(

@@ -48,8 +48,14 @@ fun PostMeta.isNote(): Boolean = title == null || title.endsWith("...") || text.
 /** The title of a titled post, else the text cut to 200 units. */
 fun PostMeta.rowText(): String = if (isNote()) text.cut(200) else checkNotNull(title)
 
-/** The first 160 units of the text, the one line under a title. */
-fun PostMeta.excerpt(): String = text.cut(160)
+/** The row's line as shown and spoken: [rowText], ending in an ellipsis when the cut shortened the note. */
+fun PostMeta.rowLine(): String = if (isNote()) text.cut(200).marked(text) else checkNotNull(title)
+
+/** The first 160 units of the text, the one line under a title, ending in an ellipsis when the cut shortened it. */
+fun PostMeta.excerpt(): String = text.cut(160).marked(text)
+
+/** A cut that shortened [whole] ends in one ellipsis after its trailing whitespace. */
+private fun String.marked(whole: String): String = if (length < whole.length) trimEnd() + "\u2026" else this
 
 /** At most [units] UTF-16 units, never ending inside a surrogate pair. */
 private fun String.cut(units: Int): String {
