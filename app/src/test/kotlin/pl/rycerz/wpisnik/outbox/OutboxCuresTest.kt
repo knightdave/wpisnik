@@ -34,7 +34,7 @@ class OutboxCuresTest {
         val reasons: List<(path: String) -> Attention> = listOf(
             { Attention.KeyNotOnServer }, { Attention.SignInRefused }, { Attention.ReadOnly },
             { Attention.KeyChanged("git.example.org", 22) }, { Attention.ServerNotTrusted },
-            { Attention.Redirected("git.example.net") }, { Attention.PushRefused("hook declined") },
+            { Attention.Redirected("mirror.example.org") }, { Attention.PushRefused("hook declined") },
             { Attention.Stale(it, null) }, { Attention.Uncertain(it) }, { Attention.OtherDestination },
             { Attention.DraftRuleChanged }, { Attention.NoFreeName }, { Attention.NoFilter }, { Attention.NotFound },
             { Attention.KeyUnreadable }, { Attention.NoAuthor }, { Attention.Damaged }, { Attention.Failed },
@@ -78,5 +78,49 @@ class OutboxCuresTest {
         // Each retry asks WorkManager for a run before and after its write; nothing else was retried, not even in vain.
         assertEquals(List(2 * 13) { "afterSend PT0S" }, scheduler.calls)
         outbox.endRun(run)
+    }
+
+    @Test fun retryCuredSkipsAnItemThatChangedMeanwhile() {
+        val outbox = Outbox(File(tmp.root, "outbox")) { now }
+        val sites = SiteStore(File(tmp.root, "site"))
+        assertTrue(sites.create(Site("git@git.example.org:ola/blog.git", null, workedExample,
+            Identity("Ola Nowak", "ola@example.org"), resolvedBranch = "main")))
+        val cache = PostCache(File(tmp.root, "post-cache.json"))
+        val scheduler = RecordingScheduler()
+        val actions = OutboxActions(outbox, sites, { cache }, scheduler) { time }
+        val ids = (0 until 3).map { n ->
+            val draft = PostDraft("Rain number $n over the old bridge.", "src/content/post", language = "en")
+            val id = actions.saveDraft(null, draft)!!
+            assertTrue(actions.send(id, draft) is SendOutcome.Queued)
+            id
+        }
+        val (first, cured, damaged) = ids
+        now += 6 * second
+        val run = outbox.beginRun()!!
+        assertEquals(ids.toSet(), outbox.claim(run, maxItems = 100, maxBytes = Long.MAX_VALUE).map { it.id }.toSet())
+        for (id in ids) assertTrue(outbox.attention(run, id, Attention.KeyNotOnServer, clearMark = false))
+        outbox.endRun(run)
+        scheduler.calls.clear()
+
+        // While the first retry waits for WorkManager, one item leaves attention and another becomes Damaged.
+        var changed = false
+        scheduler.onAfterSend = {
+            if (!changed) {
+                changed = true
+                assertTrue(outbox.retry(cured))
+                assertTrue(outbox.retry(damaged))
+                val other = outbox.beginRun()!!
+                outbox.claim(other, maxItems = 100, maxBytes = Long.MAX_VALUE)
+                assertTrue(outbox.attention(other, damaged, Attention.Damaged, clearMark = false))
+                outbox.endRun(other)
+            }
+        }
+        actions.retryCured()
+
+        val states = actions.items.value.associate { it.id to it.state }
+        assertEquals(OutboxState.Waiting(null), states.getValue(first))
+        assertEquals(OutboxState.Waiting(null), states.getValue(cured))
+        assertEquals(OutboxState.NeedsAttention(Attention.Damaged), states.getValue(damaged))
+        assertEquals(listOf("afterSend PT0S", "afterSend PT0S"), scheduler.calls)    // only the first was retried
     }
 }

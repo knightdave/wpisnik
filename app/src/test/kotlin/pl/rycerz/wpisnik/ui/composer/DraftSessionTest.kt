@@ -35,16 +35,22 @@ import kotlin.coroutines.CoroutineContext
 
 /**
  * The io dispatcher of these tests. It marks the code it runs, so a fake can tell that it was called off the main
- * dispatcher, and while [hold] is on it keeps every dispatch until [release]: an outbox call that waits there is in
- * flight for the code that made it, as a blocked disk write would be.
+ * dispatcher, and while [hold] is on (or for the one dispatch after [holdNext]) it keeps dispatches until [release]: a
+ * call that waits there is in flight for the code that made it, as a blocked disk write would be.
  */
 internal class TestIo(private val inner: CoroutineDispatcher) : CoroutineDispatcher() {
     private val held = ArrayDeque<Pair<CoroutineContext, Runnable>>()
     private var holding = false
+    private var holdOne = false
     val waiting get() = held.size
 
     fun hold() {
         holding = true
+    }
+
+    /** Holds only the next dispatch; later ones run. */
+    fun holdNext() {
+        holdOne = true
     }
 
     fun release() {
@@ -53,7 +59,10 @@ internal class TestIo(private val inner: CoroutineDispatcher) : CoroutineDispatc
     }
 
     override fun dispatch(context: CoroutineContext, block: Runnable) {
-        if (holding) held.addLast(context to block) else inner.dispatch(context, marked(block))
+        if (holding || holdOne) {
+            holdOne = false
+            held.addLast(context to block)
+        } else inner.dispatch(context, marked(block))
     }
 
     private fun marked(block: Runnable) = Runnable {
@@ -72,13 +81,14 @@ internal class TestIo(private val inner: CoroutineDispatcher) : CoroutineDispatc
     }
 }
 
-/** Records every call with the virtual time and whether it ran on [TestIo]; saves can be made to answer null. */
+/** Records every call with the virtual time and whether it ran on [TestIo]; saves and discards can be made to fail. */
 internal class FakeOutbox(private val now: () -> Long = { 0L }) : ComposerOutbox {
     data class Call(val kind: String, val id: String?, val draft: PostDraft?, val at: Long, val onIo: Boolean)
 
     val calls = mutableListOf<Call>()
     val drafts = mutableMapOf<String, PostDraft>()
     var failSave: (id: String?) -> Boolean = { false }
+    var failDiscard = false
     var sendAnswer: (String, PostDraft) -> SendOutcome = { id, _ -> SendOutcome.Queued(id, "src/content/post/p.md") }
     private var next = 1
 
@@ -100,7 +110,7 @@ internal class FakeOutbox(private val now: () -> Long = { 0L }) : ComposerOutbox
 
     override fun discard(id: String): Boolean {
         calls += Call("discard", id, null, now(), TestIo.active)
-        return drafts.remove(id) != null
+        return !failDiscard && drafts.remove(id) != null
     }
 
     override fun draft(id: String): PostDraft? {
@@ -118,8 +128,18 @@ class DraftSessionTest {
     private var autoSaveFailures = 0
     private var recoveries = 0
 
+    /** What the editor holds; the session reads it whenever it decides. */
+    private var editor = draft("")
+
     private fun TestScope.newSession(outbox: ComposerOutbox, io: TestIo) =
-        DraftSession(outbox, backgroundScope, io, { autoSaveFailures++ }, { recoveries++ })
+        DraftSession(outbox, backgroundScope, io, { editor }, onAutoSaveFailed = { autoSaveFailures++ },
+            onRecovered = { recoveries++ })
+
+    /** An edit as the view model reports it: the editor changes, then the session is woken. */
+    private fun DraftSession.edit(draft: PostDraft) {
+        editor = draft
+        wake()
+    }
 
     private fun TestScope.testIo() = TestIo(StandardTestDispatcher(testScheduler))
 
@@ -198,6 +218,28 @@ class DraftSessionTest {
         assertEquals(draft("v4"), fake.drafts.getValue("d1"))
     }
 
+    @Test fun flushDuringTheFirstSaveRunsRightAfterIt() = runTest {
+        val fake = FakeOutbox { currentTime }
+        val io = testIo()
+        val session = newSession(fake, io)
+        session.start(null, draft(""))
+        io.hold()
+        session.edit(draft("Rain"))
+        runCurrent()
+        session.edit(draft(""))                     // cleared while the first save is in flight
+        session.flush()
+        advanceTimeBy(1_000)
+        io.release()
+        runCurrent()
+        // The held call reaches the outbox at the release. Its answer installs the id, and the flush asked meanwhile
+        // saves the cleared draft right after it, not at the end of the interval.
+        assertEquals(listOf(Triple(null, "Rain", 1_000L), Triple("d1", "", 1_000L)),
+            fake.saves.map { Triple(it.id, it.draft!!.text, it.at) })
+        advanceTimeBy(10_000)
+        runCurrent()
+        assertEquals(2, fake.saves.size)
+    }
+
     @Test fun nullForAKnownIdNeverSavesWithNullId() = runTest {
         val fake = FakeOutbox { currentTime }
         val session = newSession(fake, testIo())
@@ -231,7 +273,7 @@ class DraftSessionTest {
         session.close { closed = it }
         runCurrent()
         var sent: SendResult? = null
-        session.send { sent = it }
+        session.send(editor) { sent = it }
         runCurrent()
         assertEquals(false, retried)
         assertEquals(CloseResult.NotSaved, closed)
@@ -316,7 +358,7 @@ class DraftSessionTest {
         runCurrent()
         session.edit(draft("Rain over the old bridge."))
         var sent: SendResult? = null
-        session.send { sent = it }
+        session.send(editor) { sent = it }
         runCurrent()
         assertNull(sent)
         io.release()
@@ -348,7 +390,7 @@ class DraftSessionTest {
         session.start(null, draft(""))
         session.edit(draft("Rain"))
         var sent: SendResult? = null
-        session.send { sent = it }
+        session.send(editor) { sent = it }
         runCurrent()
         assertEquals(SendResult.Answered(SendOutcome.WriteFailed), sent)
         assertFalse(session.over)
