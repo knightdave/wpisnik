@@ -99,6 +99,7 @@ class AddSiteRouteTest {
             rule.target("Connect").performClick()
             waitFor(hasText("Trust this server?"))
             scenario.recreate()
+            waitFor(hasText("Trust this server?"))   // the new activity composes its route only after its container load
             rule.onNodeWithText("Trust this server?").assertIsDisplayed()
             rule.onNodeWithText(offer.fingerprint).assertIsDisplayed()
             rule.target("Cancel").performClick()
