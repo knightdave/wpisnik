@@ -38,10 +38,21 @@ sealed interface QueueResult {
     data object WriteFailed : QueueResult
 }
 
+/** The answer of [Outbox.edit]. Every answer but [Opened] leaves the store as it was. */
+sealed interface EditResult {
+    data class Opened(val draft: PostDraft) : EditResult   // the same id is Unfinished now (or already was)
+    data object Claimed : EditResult                        // a run holds the item; nothing changed
+    data object Attempted : EditResult                      // a push may have left the phone; nothing changed
+    data object Uncertain : EditResult                      // never editable; nothing changed
+    data object Gone : EditResult                           // unknown id
+    data object WriteFailed : EditResult                    // nothing changed
+}
+
 data class OutboxItem(val id: String, val seq: Long, val draft: PostDraft, val queued: Queued?, val state: OutboxState)
 
+/** [attempted] is true while the record holds an attempt mark: a push of this item may have left the phone. */
 data class Queued(val title: String, val path: String, val sentAt: OffsetDateTime, val message: String,
-    val destination: Destination)
+    val destination: Destination, val attempted: Boolean)
 
 sealed interface OutboxState {
     data object Unfinished : OutboxState
@@ -98,8 +109,8 @@ internal class Claim(val id: String, val layout: PostFile.Layout, val renderedPa
  * Every change finishes on disk and in memory before [items] emits, so an observer that calls back sees a settled store.
  *
  * Durability: an attempt mark is followed by a sync of [dir] that must succeed before anything is published. Discard,
- * Undo, sent, attention (also Failed at the failure limit) and Damaged sync [dir] before the payload is removed and the
- * change is shown; a failed sync is ignored there. Drafts and queuing are not synced: a power cut within seconds may undo them.
+ * Undo, Edit, sent, attention (also Failed at the failure limit) and Damaged sync [dir] before the payload is removed and
+ * the change is shown; a failed sync is ignored there. Drafts and queuing are not synced: a power cut within seconds may undo them.
  *
  * Size: a record is read and rewritten up to 1 MiB, but created or queued only up to 64 KiB less, so that every later
  * transition (the mark, a refusal message) still fits.
@@ -221,15 +232,46 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         val current = records[id] ?: return null
         val deadline = deadlines[id]
         if (!isWaiting(current) || deadline == null || deadline - clock() <= 0) return null
-        val record = current.copy(queued = null)
-        if (!writeRecord(record)) return null
+        return if (backToUnfinished(current)) current.draft else null
+    }
+
+    /**
+     * Takes a queued item out of the queue for editing, in the same transition as [undo] ([backToUnfinished]), so its name
+     * reservation, attention, mark and failure count go with the queue. An Unfinished item opens without a write.
+     * Refused, changing nothing: an item a run holds, an Uncertain one and one with an attempt mark, because that push may
+     * have reached the site. Uncertain is told apart before the mark: the sender keeps the mark of every item it makes
+     * Uncertain, so a mark-first check would never answer [EditResult.Uncertain]. The store does not enforce that pairing,
+     * which is why Uncertain is refused whether or not a mark is stored.
+     */
+    @Synchronized
+    fun edit(id: String): EditResult {
+        val current = records[id] ?: return EditResult.Gone
+        val queued = current.queued ?: return EditResult.Opened(current.draft)
+        when {
+            id in claims -> return EditResult.Claimed
+            current.attention is Attention.Uncertain -> return EditResult.Uncertain
+            queued.attempt != null -> return EditResult.Attempted
+        }
+        return if (backToUnfinished(current)) EditResult.Opened(current.draft) else EditResult.WriteFailed
+    }
+
+    /**
+     * The one transition of a queued item back to Unfinished, for [undo] and [edit] after their own checks, under the lock:
+     * the record rewritten under the same id and seq with the draft that was queued and neither queue nor attention, the
+     * folder synced (a failed sync is ignored), the record installed, the Undo deadline dropped, the payload removed (what
+     * stays is swept at the next open), then observers notified once. False: the record could not be written and nothing
+     * changed.
+     */
+    private fun backToUnfinished(current: OutboxRecord): Boolean {
+        val record = current.copy(queued = null, attention = null)
+        if (!writeRecord(record)) return false
         files.sync(dir)
-        records[id] = record
-        deadlines.remove(id)
+        records[record.id] = record
+        deadlines.remove(record.id)
         // A payload left behind is removed at the next open.
-        deleteTree(payloadDir(id))
+        deleteTree(payloadDir(record.id))
         publish()
-        return current.draft
+        return true
     }
 
     /** Clears an attention other than Uncertain of this item only and resets its failure count; the mark stays. */
@@ -518,8 +560,9 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
                 record.id in claims -> OutboxState.Sending
                 else -> OutboxState.Waiting(deadlines[record.id])
             }
-            OutboxItem(record.id, record.seq, record.draft,
-                queued?.let { Queued(it.title, it.path, parseSentAt(it.sentAt), it.message, it.destination) }, state)
+            OutboxItem(record.id, record.seq, record.draft, queued?.let {
+                Queued(it.title, it.path, parseSentAt(it.sentAt), it.message, it.destination, attempted = it.attempt != null)
+            }, state)
         }
     }
 
