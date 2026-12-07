@@ -1,11 +1,13 @@
 package pl.rycerz.wpisnik.ui.setup
 
 import androidx.annotation.StringRes
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -127,27 +129,33 @@ fun AddSiteScreen(
                 .verticalScroll(rememberScrollState()).padding(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (state.address.isEmpty() && state.outcome == null) {
-                // The first screen introduces itself (E.1): the mark and one sentence, gone once anything is typed.
-                Mark(64.dp, Modifier.testTag("setup-mark"))
-                Text(
-                    stringResource(R.string.setup_intro),
-                    modifier = Modifier.padding(top = 4.dp),
-                    style = MaterialTheme.typography.bodyLarge,
+            // One child of the spaced column, so a hidden intro leaves no gap above the field.
+            Column {
+                // The first screen introduces itself (E.1): the mark and one sentence. They leave with the stock animation
+                // once anything is typed or an outcome shows, so the field does not jump from under the caret.
+                AnimatedVisibility(visible = state.address.isEmpty() && state.outcome == null) {
+                    Column(Modifier.padding(bottom = 12.dp)) {
+                        Mark(64.dp, Modifier.testTag("setup-mark"))
+                        Text(
+                            stringResource(R.string.setup_intro),
+                            modifier = Modifier.padding(top = 16.dp),
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = state.address,
+                    onValueChange = onAddress,
+                    modifier = Modifier.fillMaxWidth().testTag("address-field"),
+                    label = { Text(stringResource(R.string.setup_repository_address)) },
+                    singleLine = !state.repair,
+                    readOnly = state.repair,
+                    textStyle = PostType.code,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = ImeAction.Done),
+                    // While the field is empty too, not only after an address that does not parse.
+                    supportingText = if (state.parsed == null) ({ Text(stringResource(R.string.setup_clone_hint)) }) else null,
                 )
             }
-            OutlinedTextField(
-                value = state.address,
-                onValueChange = onAddress,
-                modifier = Modifier.fillMaxWidth().testTag("address-field"),
-                label = { Text(stringResource(R.string.setup_repository_address)) },
-                singleLine = !state.repair,
-                readOnly = state.repair,
-                textStyle = PostType.code,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = ImeAction.Done),
-                // While the field is empty too, not only after an address that does not parse.
-                supportingText = if (state.parsed == null) ({ Text(stringResource(R.string.setup_clone_hint)) }) else null,
-            )
             if (state.parsed?.kind == RemoteAddress.Kind.HTTPS) {
                 NoticeText(stringResource(R.string.setup_https_later))
             }
@@ -244,7 +252,7 @@ private fun KeyMenu() {
     var expanded by remember { mutableStateOf(false) }
     Box {
         IconButton(onClick = { expanded = true }, modifier = Modifier.size(48.dp)) {
-            Icon(MoreIcon, stringResource(R.string.setup_more_options))
+            Icon(MoreIcon, stringResource(R.string.setup_more_options), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         WpisnikMenu(expanded = expanded, onDismiss = { expanded = false }) {
             DropdownMenuItem(
@@ -264,10 +272,11 @@ private fun KeyMenu() {
 @Composable
 private fun KeyAction(@StringRes label: Int, icon: ImageVector, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
+    // A 40 dp pill with the drawing's side padding; the button keeps a 48 dp touch target around it.
     TextButton(
         onClick = onClick,
-        modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
         colors = ButtonDefaults.textButtonColors(containerColor = colors.secondaryContainer, contentColor = colors.onSecondaryContainer),
+        contentPadding = PaddingValues(start = 16.dp, top = 6.dp, end = 20.dp, bottom = 6.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))

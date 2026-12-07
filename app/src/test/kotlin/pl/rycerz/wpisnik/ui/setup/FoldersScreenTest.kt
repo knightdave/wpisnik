@@ -16,7 +16,11 @@ import androidx.compose.ui.test.performTextReplacement
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.robolectric.RuntimeEnvironment
+import androidx.compose.ui.unit.dp
+import pl.rycerz.wpisnik.ui.assertDialogTitleWhole
 import pl.rycerz.wpisnik.ui.assertInsidePanel
+import pl.rycerz.wpisnik.ui.assertNamedDialog
+import pl.rycerz.wpisnik.ui.hairlines
 import pl.rycerz.wpisnik.ui.assertSharedDialog
 import pl.rycerz.wpisnik.ui.assertTouching
 import pl.rycerz.wpisnik.ui.insetRules
@@ -161,8 +165,12 @@ class FoldersScreenTest {
         assertEquals(2, listed.size); assertEquals(2, drafts.size)
         assertTouching("the three rows on top", top); assertTouching("Also list posts from", listed); assertTouching("Drafts", drafts)
         val density = rule.onRoot().fetchSemanticsNode().layoutInfo.density
-        val rules = rule.onRoot().captureToImage().insetRules(colors!!.outlineVariant, density)
+        val image = rule.onRoot().captureToImage()
+        val rules = image.insetRules(colors!!.outlineVariant, density)
         assertEquals("one rule before each of the three labels: $rules", 3, rules.size)
+        // No other hairline anywhere, inset or full width: none above the first group, none under the last.
+        assertEquals(rules, image.hairlines(colors!!.outlineVariant, density))
+        rules.forEach { assertEquals("each rule is 1 dp: $it", with(density) { 1.dp.roundToPx() }, it.last - it.first + 1) }
         val between = listOf(top.last() to textBounds("Also list posts from"), listed.last() to textBounds("Drafts"),
             drafts.last() to textBounds("A new post"))
         rules.zip(between).forEach { (line, gap) ->
@@ -187,6 +195,7 @@ class FoldersScreenTest {
         fun inDialog(label: String) = rule.onNode(hasText(label) and hasClickAction() and hasAnyAncestor(isDialog()))
         rule.target("New posts go to").performClick()
         rule.onNode(hasText("New posts go to") and isHeading() and hasAnyAncestor(isDialog())).assertIsDisplayed()
+        rule.assertNamedDialog("New posts go to")
         assertEquals(320f, rule.assertSharedDialog(colors!!.surfaceContainerLowest), 0.5f)
         rule.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.SelectableGroup) and hasAnyAncestor(isDialog())).assertExists()
         inDialog("Cancel").assertTarget48().performClick(); rule.onNode(isDialog()).assertDoesNotExist()
@@ -194,12 +203,14 @@ class FoldersScreenTest {
         rule.onNode(isDialog()).assertDoesNotExist()
         rule.target("Photos go to").performClick()
         rule.onNode(hasText("Photos go to") and isHeading() and hasAnyAncestor(isDialog())).assertIsDisplayed()
+        rule.assertNamedDialog("Photos go to")
         assertEquals(320f, rule.assertSharedDialog(colors!!.surfaceContainerLowest), 0.5f)
         inDialog("OK").assertTarget48(); inDialog("Cancel").assertTarget48()
         inDialog("Another folder").performClick(); rule.onNodeWithTag("another-folder").performTextReplacement("static/uploads")
         inDialog("OK").performClick(); rule.onNode(isDialog()).assertDoesNotExist()
         rule.target("Address on the site").performClick()
         rule.onNode(hasText("Address on the site") and isHeading() and hasAnyAncestor(isDialog())).assertIsDisplayed()
+        rule.assertNamedDialog("Address on the site")
         assertEquals(320f, rule.assertSharedDialog(colors!!.surfaceContainerLowest), 0.5f)
         rule.onNodeWithTag("address-prefix").performTextReplacement("/m")
         inDialog("Cancel").assertTarget48().performClick(); rule.onNode(isDialog()).assertDoesNotExist()
@@ -218,9 +229,23 @@ class FoldersScreenTest {
         for ((row, buttons) in listOf("Nowe wpisy trafiają do" to listOf("Anuluj"), "Zdjęcia trafiają do" to listOf("Anuluj", "OK"),
             "Adres na stronie" to listOf("Anuluj", "OK"))) {
             rule.target(row).performScrollTo().performClick()
-            for (button in buttons) rule.assertInsidePanel(inDialog(button).performScrollTo().assertTarget48())
+            rule.assertNamedDialog(row); rule.assertDialogTitleWhole(row)
+            for (button in buttons) rule.assertInsidePanel(button)
             inDialog("Anuluj").performClick(); rule.onNode(isDialog()).assertDoesNotExist()
         }
+    }
+    // One order for the app's dialogs: Cancel first, the confirming action last, side by side or wrapped.
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi") fun mediaDialogKeepsCancelFirstAtLargePolishText() {
+        RuntimeEnvironment.setFontScale(2f)
+        rule.setContent { WpisnikTheme { screen(full)() } }
+        rule.target("Zdjęcia trafiają do").performScrollTo().performClick()
+        rule.assertInsidePanel("Anuluj"); rule.assertInsidePanel("OK")
+        val actions = rule.onAllNodes(hasClickAction() and hasAnyAncestor(isDialog()) and (hasText("Anuluj") or hasText("OK")))
+            .fetchSemanticsNodes().map { it.config[SemanticsProperties.Text].joinToString() to it.boundsInRoot }
+        assertEquals("traversal order", listOf("Anuluj", "OK"), actions.map { it.first })
+        val (cancel, ok) = actions.map { it.second }
+        assertTrue("Cancel before OK on screen: $cancel, $ok", cancel.right <= ok.left + 1f || cancel.bottom <= ok.top + 1f)
+        rule.onNode(hasText("OK") and hasClickAction() and hasAnyAncestor(isDialog())).assertIsEnabled()
     }
     @Test fun noDraftSectionWhereTheSiteGivesEveryRule() {
         val all = workedExample.copy(folders = workedExample.folders.map { it.copy(draft = DraftRule("draft", "true", "false")) })

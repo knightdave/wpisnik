@@ -16,7 +16,15 @@ import androidx.compose.ui.text.font.FontFamily
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.robolectric.RuntimeEnvironment
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.unit.dp
+import pl.rycerz.wpisnik.ui.assertDialogTitleWhole
 import pl.rycerz.wpisnik.ui.assertInsidePanel
+import pl.rycerz.wpisnik.ui.assertNamedDialog
+import pl.rycerz.wpisnik.ui.hairlines
 import pl.rycerz.wpisnik.ui.assertSharedDialog
 import pl.rycerz.wpisnik.ui.assertTouching
 import pl.rycerz.wpisnik.ui.insetRules
@@ -92,10 +100,13 @@ class SettingsScreenTest {
         screen(s.copy(keyChanged = changed, keyChallenge = challenge), keyDialogOpen = true)()
     }
 
-    /** The stock choice dialog stands on the dialog ground, like WpisnikDialog (D.15). */
+    /**
+     * The choice dialog is the shared WpisnikDialog (D.15). It is opened through the row's click action, not a press,
+     * so no pressed row shows behind the scrim.
+     */
     @Test fun goldenLanguageDialog() {
         rule.setContent { WpisnikTheme(dark = false, dynamicColor = false) { screen(s)() } }
-        rule.target("Language").performClick()
+        rule.target("Language").performSemanticsAction(SemanticsActions.OnClick)
         rule.onNodeWithText("English").assertIsDisplayed()
         rule.captureWindows("settings-language-dialog")
     }
@@ -129,7 +140,7 @@ class SettingsScreenTest {
         rule.target("blog.example.org").assertTarget48().performClick()
         rule.target("Sign-in and key").assertTarget48().performClick()
         rule.target("blog.example.org").performClick()
-        rule.target("Where posts go").performClick()
+        rule.target("Where posts go").assertTarget48().performClick()
         assertEquals(listOf("signin", "folders"), calls)
     }
     @Test fun keyChangedDialogButtonsDoWhatTheySay() {
@@ -137,6 +148,7 @@ class SettingsScreenTest {
         rule.setContent { WpisnikTheme { screen(s.copy(keyChanged = changed, keyChallenge = challenge), calls)() } }
         rule.target("The server's key changed").assertTarget48().performClick()
         rule.onNodeWithText("Now: SHA256:" + "B".repeat(43)).assertIsDisplayed()
+        rule.assertNamedDialog("The server's key changed")
         rule.target("Cancel").assertTarget48().performClick()
         rule.onNodeWithText("Trust new key").assertDoesNotExist()
         assertEquals(emptyList<String>(), calls)
@@ -196,8 +208,12 @@ class SettingsScreenTest {
         val writing = listOf("Start with formatting on", "Language", "Author").map(::bounds)
         assertTouching("Site", site); assertTouching("Writing", writing)
         val density = rule.onRoot().fetchSemanticsNode().layoutInfo.density
-        val rules = rule.onRoot().captureToImage().insetRules(colors!!.outlineVariant, density)
+        val image = rule.onRoot().captureToImage()
+        val rules = image.insetRules(colors!!.outlineVariant, density)
         assertEquals("one rule before each of the three labels: $rules", 3, rules.size)
+        // No other hairline anywhere, inset or full width: none above the first group, none under the last.
+        assertEquals(rules, image.hairlines(colors!!.outlineVariant, density))
+        rules.forEach { assertEquals("each rule is 1 dp: $it", with(density) { 1.dp.roundToPx() }, it.last - it.first + 1) }
         val text = { t: String -> rule.onNode(hasText(t) and isHeading()).fetchSemanticsNode().boundsInRoot }
         val between = listOf(site.last() to text("Writing"), writing.last() to text("Theme"), bounds("Dynamic color") to text("Photos"))
         rules.zip(between).forEach { (line, gap) ->
@@ -220,6 +236,7 @@ class SettingsScreenTest {
         for ((row, choice) in listOf("Language" to "English", "Photo size" to "Small, 1280 px")) {
             rule.target(row).performClick()
             rule.onNode(hasText(row) and isHeading() and hasAnyAncestor(isDialog())).assertIsDisplayed()
+            rule.assertNamedDialog(row)
             assertEquals(320f, rule.assertSharedDialog(colors!!.surfaceContainerLowest), 0.5f)
             rule.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.SelectableGroup) and hasAnyAncestor(isDialog())).assertExists()
             val label = rule.onNode(hasText(choice) and hasAnyAncestor(isDialog()), useUnmergedTree = true)
@@ -238,17 +255,35 @@ class SettingsScreenTest {
     // At twice the font size in Polish the title stays whole and no dialog button leaves its dialog.
     @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi") fun largePolishTitleAndDialogButtons() {
         RuntimeEnvironment.setFontScale(2f)
-        rule.setContent { WpisnikTheme { screen(s.copy(keyChanged = changed, keyChallenge = challenge))() } }
+        var state by mutableStateOf(s.copy(keyChanged = changed, keyChallenge = challenge))
+        rule.setContent { WpisnikTheme { screen(state)() } }
         val title = "Ustawienia"
         val layout = rule.onNodeWithText(title).textLayout()
         assertEquals(1, layout.lineCount); assertFalse(layout.isLineEllipsized(0)); assertEquals(title.length, layout.getLineEnd(0, visibleEnd = true))
         for (row in listOf("Język", "Rozmiar zdjęć")) {
             rule.target(row).performScrollTo().performClick()
-            rule.assertInsidePanel(inDialog("Anuluj").performScrollTo().assertTarget48())
+            rule.assertNamedDialog(row); rule.assertDialogTitleWhole(row)
+            rule.assertInsidePanel("Anuluj")
             inDialog("Anuluj").performClick(); rule.onNode(isDialog()).assertDoesNotExist()
         }
-        rule.target("Klucz serwera się zmienił").performScrollTo().performClick()
-        for (button in listOf("Anuluj", "Zaufaj nowemu kluczowi")) rule.assertInsidePanel(inDialog(button).performScrollTo().assertTarget48())
+        val keyTitle = "Klucz serwera się zmienił"
+        rule.target(keyTitle).performScrollTo().performClick()
+        rule.assertNamedDialog(keyTitle); rule.assertDialogTitleWhole(keyTitle)
+        for (button in listOf("Anuluj", "Zaufaj nowemu kluczowi")) rule.assertInsidePanel(button)
+        inDialog("Anuluj").performClick(); rule.onNode(isDialog()).assertDoesNotExist()
+        // Without a fresh sighting the dialog has only its closing button.
+        rule.runOnIdle { state = state.copy(keyChallenge = null) }
+        rule.target(keyTitle).performScrollTo().performClick()
+        rule.assertDialogTitleWhole(keyTitle); rule.assertInsidePanel("Zamknij")
+        inDialog("Zamknij").performClick(); rule.onNode(isDialog()).assertDoesNotExist()
+        rule.runOnIdle { state = state.copy(authorEdit = AuthorEdit(1, s.author)) }
+        rule.assertNamedDialog("Autor"); rule.assertDialogTitleWhole("Autor")
+        for (button in listOf("Anuluj", "Zapisz")) rule.assertInsidePanel(button)
+    }
+    // The author dialog names itself like every other dialog.
+    @Test fun authorDialogIsNamed() {
+        rule.setContent { WpisnikTheme { screen(s.copy(authorEdit = AuthorEdit(1, s.author)))() } }
+        rule.assertNamedDialog("Author")
     }
     // The two fingerprints stand in one block on surfaceContainerHigh in the small monospace style (D.15).
     @Test fun keyChangedFingerprintsShareOneBlock() {
@@ -264,6 +299,8 @@ class SettingsScreenTest {
             val b = line.fetchSemanticsNode().boundsInRoot
             assertTrue("$b inside $block", b.left >= block.left && b.right <= block.right && b.top >= block.top && b.bottom <= block.bottom)
         }
+        val gap = now.fetchSemanticsNode().boundsInRoot.top - before.fetchSemanticsNode().boundsInRoot.bottom
+        assertEquals("8 dp between the two entries", with(now.fetchSemanticsNode().layoutInfo.density) { 8.dp.toPx() }, gap, 1f)
         val sentence = rule.onNodeWithText("Trust the new key only if", substring = true).textLayout().layoutInput.style
         assertEquals(colors!!.onSurfaceVariant, sentence.color)
     }

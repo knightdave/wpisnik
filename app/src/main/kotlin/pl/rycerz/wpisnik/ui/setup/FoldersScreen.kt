@@ -331,19 +331,22 @@ private fun DefaultFolderDialog(
     onDismiss: () -> Unit,
     onChoose: (String) -> Unit,
 ) {
+    val title = stringResource(R.string.folders_new_posts)
     WpisnikDialog(onDismiss) {
-        DialogTitle(R.string.folders_new_posts)
-        Column(Modifier.selectableGroup()) {
-            folders.forEach { folder ->
-                RadioRow(
-                    label = folderWithCount(folder.path, counts[folder.path], posts = folder.detected),
-                    mono = true,
-                    selected = folder.path == selected,
-                    onClick = { onChoose(folder.path) },
-                )
+        DialogPane(title) {
+            DialogTitle(title)
+            Column(Modifier.selectableGroup()) {
+                folders.forEach { folder ->
+                    RadioRow(
+                        label = folderWithCount(folder.path, counts[folder.path], posts = folder.detected),
+                        mono = true,
+                        selected = folder.path == selected,
+                        onClick = { onChoose(folder.path) },
+                    )
+                }
             }
+            DialogButtons { DialogButton(R.string.setup_cancel, onClick = onDismiss) }
         }
-        DialogButtons { DialogButton(R.string.setup_cancel, onClick = onDismiss) }
     }
 }
 
@@ -355,30 +358,33 @@ private fun MediaFolderDialog(media: MediaRule, choices: List<String>, onDismiss
     var another by rememberSaveable { mutableStateOf(current.isNotEmpty() && current !in choices) }
     var typed by rememberSaveable { mutableStateOf(if (another) current else "") }
     val result = if (another) typed.trim() else choice
+    val title = stringResource(R.string.folders_photos)
     WpisnikDialog(onDismiss) {
-        DialogTitle(R.string.folders_photos)
-        Column {
-            Column(Modifier.selectableGroup()) {
-                choices.forEach { path ->
-                    RadioRow(path, mono = true, selected = !another && choice == path, onClick = { another = false; choice = path })
+        DialogPane(title) {
+            DialogTitle(title)
+            Column {
+                Column(Modifier.selectableGroup()) {
+                    choices.forEach { path ->
+                        RadioRow(path, mono = true, selected = !another && choice == path, onClick = { another = false; choice = path })
+                    }
+                    RadioRow(stringResource(R.string.folders_another_folder), mono = false, selected = another, onClick = { another = true })
                 }
-                RadioRow(stringResource(R.string.folders_another_folder), mono = false, selected = another, onClick = { another = true })
+                if (another) {
+                    OutlinedTextField(
+                        value = typed,
+                        onValueChange = { typed = it },
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp).testTag("another-folder"),
+                        label = { Text(stringResource(R.string.folders_another_folder)) },
+                        singleLine = true,
+                        textStyle = PostType.code,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = ImeAction.Done),
+                    )
+                }
             }
-            if (another) {
-                OutlinedTextField(
-                    value = typed,
-                    onValueChange = { typed = it },
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp).testTag("another-folder"),
-                    label = { Text(stringResource(R.string.folders_another_folder)) },
-                    singleLine = true,
-                    textStyle = PostType.code,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = ImeAction.Done),
-                )
+            DialogButtons {
+                DialogButton(R.string.setup_cancel, onClick = onDismiss)
+                DialogButton(R.string.folders_ok, enabled = !result.isNullOrEmpty(), onClick = { result?.let(onChoose) })
             }
-        }
-        DialogButtons {
-            DialogButton(R.string.setup_cancel, onClick = onDismiss)
-            DialogButton(R.string.folders_ok, enabled = !result.isNullOrEmpty(), onClick = { result?.let(onChoose) })
         }
     }
 }
@@ -386,20 +392,23 @@ private fun MediaFolderDialog(media: MediaRule, choices: List<String>, onDismiss
 @Composable
 private fun AddressDialog(prefix: String, onDismiss: () -> Unit, onChoose: (String) -> Unit) {
     var typed by rememberSaveable { mutableStateOf(prefix) }
+    val title = stringResource(R.string.folders_address)
     WpisnikDialog(onDismiss) {
-        DialogTitle(R.string.folders_address)
-        OutlinedTextField(
-            value = typed,
-            onValueChange = { typed = it },
-            modifier = Modifier.fillMaxWidth().testTag("address-prefix"),
-            label = { Text(stringResource(R.string.folders_address)) },
-            singleLine = true,
-            textStyle = PostType.code,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = ImeAction.Done),
-        )
-        DialogButtons {
-            DialogButton(R.string.setup_cancel, onClick = onDismiss)
-            DialogButton(R.string.folders_ok, onClick = { onChoose(typed) })
+        DialogPane(title) {
+            DialogTitle(title)
+            OutlinedTextField(
+                value = typed,
+                onValueChange = { typed = it },
+                modifier = Modifier.fillMaxWidth().testTag("address-prefix"),
+                label = { Text(stringResource(R.string.folders_address)) },
+                singleLine = true,
+                textStyle = PostType.code,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = ImeAction.Done),
+            )
+            DialogButtons {
+                DialogButton(R.string.setup_cancel, onClick = onDismiss)
+                DialogButton(R.string.folders_ok, onClick = { onChoose(typed) })
+            }
         }
     }
 }
@@ -422,11 +431,14 @@ private fun RadioRow(label: String, mono: Boolean, selected: Boolean, onClick: (
 
 /** A dialog's title (D.15): the theme's headlineSmall, marked as a heading. */
 @Composable
-private fun DialogTitle(@StringRes text: Int) {
-    Text(stringResource(text), modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
+private fun DialogTitle(text: String) {
+    Text(text, modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
 }
 
-/** The dialog's buttons at its end, wrapping under each other when they do not fit side by side. */
+/**
+ * The dialog's buttons at its end, in the app's one order: Cancel first, the confirming action last, on one line and
+ * when they wrap under each other.
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DialogButtons(content: @Composable () -> Unit) {

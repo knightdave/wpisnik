@@ -324,27 +324,30 @@ private fun <T> ChoiceDialog(
     onDismiss: () -> Unit,
     onChoose: (T) -> Unit,
 ) {
+    val name = stringResource(title)
     WpisnikDialog(onDismiss) {
-        Text(stringResource(title), modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
-        Column(Modifier.selectableGroup()) {
-            for (choice in choices) {
-                val checked = choice == selected
-                Row(
-                    Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                        .selectable(selected = checked, role = Role.RadioButton, onClick = {
-                            onChoose(choice)
-                            onDismiss()
-                        }),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    RadioButton(selected = checked, onClick = null)
-                    Text(label(choice), color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodyLarge)
+        SettingsDialogPane(name) {
+            Text(name, modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
+            Column(Modifier.selectableGroup()) {
+                for (choice in choices) {
+                    val checked = choice == selected
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            .selectable(selected = checked, role = Role.RadioButton, onClick = {
+                                onChoose(choice)
+                                onDismiss()
+                            }),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected = checked, onClick = null)
+                        Text(label(choice), color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodyLarge)
+                    }
                 }
             }
-        }
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            SettingsDialogButton(R.string.setup_cancel, onDismiss)
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                SettingsDialogButton(R.string.setup_cancel, onDismiss)
+            }
         }
     }
 }

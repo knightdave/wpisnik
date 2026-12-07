@@ -58,6 +58,7 @@ import pl.rycerz.wpisnik.data.ConnectOutcome
 import pl.rycerz.wpisnik.data.HostKeyStore
 import pl.rycerz.wpisnik.data.SetupStage
 import pl.rycerz.wpisnik.ui.captureWindows
+import pl.rycerz.wpisnik.ui.assertNamedDialog
 import pl.rycerz.wpisnik.ui.assertTarget48
 import pl.rycerz.wpisnik.ui.shot
 import pl.rycerz.wpisnik.ui.target
@@ -104,9 +105,18 @@ class AddSiteScreenTest {
     }
 
     @Test fun empty() = rule.shot("addsite-empty") { Screen(AddSiteState()) }
+    @Test fun emptyDark() = rule.shot("addsite-empty-dark", dark = true) { Screen(AddSiteState()) }
+
+    @Test
+    @Config(qualifiers = "pl-w320dp-h560dp-xhdpi")
+    fun emptyPolishLarge() {
+        RuntimeEnvironment.setFontScale(2f)
+        rule.shot("addsite-empty-pl-large") { Screen(AddSiteState()) }
+    }
     @Test fun sshKeyCard() = rule.shot("addsite-ssh") { Screen(base) }
     @Test fun sshKeyCardDark() = rule.shot("addsite-ssh-dark", dark = true) { Screen(base) }
-    @Test fun reading() = rule.shot("addsite-reading") { Screen(base.copy(busy = SetupStage.READING)) }
+    // At 3 s the spinner is drawn as a ring, not as the first frame of its animation.
+    @Test fun reading() = rule.shot("addsite-reading", atMillis = 3000) { Screen(base.copy(busy = SetupStage.READING)) }
     @Test fun keyNotKnown() = rule.shot("addsite-key-not-known") { Screen(base.copy(outcome = ConnectOutcome.KeyNotOnServer)) }
     @Test fun readOnly() = rule.shot("addsite-read-only") { Screen(base.copy(outcome = ConnectOutcome.ReadOnly)) }
     @Test fun noConnection() = rule.shot("addsite-no-connection") { Screen(base.copy(outcome = ConnectOutcome.NoConnection)) }
@@ -125,20 +135,28 @@ class AddSiteScreenTest {
             .assertWidthIsEqualTo(64.dp).assertHeightIsEqualTo(64.dp).assertLeftPositionInRootIsEqualTo(16.dp)
             .assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.ContentDescription))
             .assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.Role))
-        // The mark is decoration: nothing on this screen without a label has a name, and the mark adds no node a reader stops on.
+        // The mark is decoration: neither it nor anything under it has a name.
+        rule.onAllNodes(hasAnyAncestor(hasTestTag("setup-mark")) and SemanticsMatcher.keyIsDefined(SemanticsProperties.ContentDescription), useUnmergedTree = true)
+            .assertCountEquals(0)
         rule.onAllNodes(hasContentDescription("Mark", substring = true, ignoreCase = true), useUnmergedTree = true).assertCountEquals(0)
         val intro = rule.onNodeWithText(intro).assertIsDisplayed().assertLeftPositionInRootIsEqualTo(16.dp)
         assertEquals(16f, intro.textLayout().layoutInput.style.fontSize.value, 0f)   // bodyLarge
         val field = rule.onNodeWithTag("address-field")
-        val hint = rule.onNodeWithText("Paste the address you use with git clone").assertIsDisplayed()
+        // The field merges its label and hint; their own nodes are in the unmerged tree.
+        val hint = rule.onNodeWithText("Paste the address you use with git clone", useUnmergedTree = true).assertIsDisplayed()
+        val label = rule.onNodeWithText("Repository address", useUnmergedTree = true)
         val m = mark.fetchSemanticsNode().boundsInRoot
         val i = intro.fetchSemanticsNode().boundsInRoot
         val f = field.fetchSemanticsNode().boundsInRoot
         val h = hint.fetchSemanticsNode().boundsInRoot
+        val l = label.fetchSemanticsNode().boundsInRoot
         val density = field.fetchSemanticsNode().layoutInfo.density
         assertTrue("the mark stands above the sentence: $m, $i", m.bottom <= i.top)
         assertEquals("the sentence stands 12 dp above the field", with(density) { 12.dp.toPx() }, f.top - i.bottom, 1f)
-        assertTrue("the hint is under the field's box: $f, $h", h.top > i.bottom && h.top >= f.top)
+        // The empty field shows its label where the text goes; its box is 8 dp of label room plus at least 56 dp.
+        val box = f.top + with(density) { (8 + 56).dp.toPx() }
+        assertTrue("the hint is under the text the field holds: $l, $h", h.top >= l.bottom)
+        assertTrue("the hint is under the field's box: $f, $h, box ends $box", h.top >= box - 0.5f && h.bottom <= f.bottom + 0.5f)
         rule.onNodeWithText("Wpisnik publishes posts", substring = true).assertIsDisplayed()
     }
 
@@ -156,6 +174,7 @@ class AddSiteScreenTest {
         rule.onNodeWithText(hint).assertIsDisplayed()                          // still nothing that parses
         rule.onNodeWithTag("address-field").performTextClearance()
         rule.onNodeWithText(intro).assertIsDisplayed()
+        rule.onNodeWithTag("setup-mark", useUnmergedTree = true).assertExists()
         rule.onNodeWithTag("address-field").performTextInput(ssh)
         rule.onNodeWithText(intro).assertDoesNotExist()
         rule.onNodeWithText(hint).assertDoesNotExist()
@@ -163,6 +182,7 @@ class AddSiteScreenTest {
         rule.onNodeWithTag("outcome").assertIsDisplayed()
         rule.onNodeWithText(intro).assertDoesNotExist()
         rule.onNodeWithTag("setup-mark", useUnmergedTree = true).assertDoesNotExist()
+        rule.onNodeWithText(hint, useUnmergedTree = true).assertIsDisplayed()  // empty, so still the hint
     }
 
     /** At twice the font size in Polish both titles of the screen stay whole on one line. */
@@ -235,6 +255,7 @@ class AddSiteScreenTest {
         val calls = mutableListOf<String>()
         rule.setContent { WpisnikTheme { Screen(base.copy(outcome = trustNeeded), calls) } }
         rule.onNodeWithText(offer.fingerprint).assertIsDisplayed()
+        rule.assertNamedDialog("Trust this server?")
         rule.onNodeWithTag("dialog-scroll-cue", useUnmergedTree = true).assertDoesNotExist()
         val exportsTags = SemanticsMatcher.expectValue(SemanticsPropertiesAndroid.TestTagsAsResourceId, true)
         rule.onNode(hasTestTag("fingerprint") and hasAnyAncestor(exportsTags), useUnmergedTree = true).assertExists()
