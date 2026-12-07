@@ -186,7 +186,9 @@ class GitTestServer @JvmOverloads constructor(
 
     private fun stopWorkersAndSsh() {
         stopped.set(true)
-        val active = synchronized(processLock) { running.toList() }
+        // toTypedArray, not toList: a process that ends removes itself without the lock, and toList on a set of one
+        // calls next() on an iterator that may by then be empty.
+        val active = synchronized(processLock) { running.toTypedArray().toList() }
         active.forEach { it.cancel() }
         deadlines.shutdownNow()
         try {
