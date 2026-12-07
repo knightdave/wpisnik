@@ -72,6 +72,31 @@ import pl.rycerz.wpisnik.ui.shot
 import pl.rycerz.wpisnik.ui.target
 import pl.rycerz.wpisnik.ui.theme.WpisnikTheme
 import pl.rycerz.wpisnik.ui.theme.wpisnikColors
+import androidx.compose.material3.ColorScheme
+import androidx.compose.runtime.key
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.toSize
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasNoClickAction
+import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.isHeading
+import androidx.compose.ui.test.junit4.StateRestorationTester
+import java.time.OffsetDateTime
+import pl.rycerz.wpisnik.core.post.PostDraft
+import pl.rycerz.wpisnik.outbox.Attention
+import pl.rycerz.wpisnik.outbox.Destination
+import pl.rycerz.wpisnik.outbox.OutboxItem
+import pl.rycerz.wpisnik.outbox.OutboxState
+import pl.rycerz.wpisnik.outbox.Queued
+import pl.rycerz.wpisnik.ui.actionsInLayoutOrder
+import pl.rycerz.wpisnik.ui.assertDialogTitleWhole
+import pl.rycerz.wpisnik.ui.assertInsidePanel
+import pl.rycerz.wpisnik.ui.assertNamedDialog
+import pl.rycerz.wpisnik.ui.assertSharedDialog
+import pl.rycerz.wpisnik.ui.captureWindows
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -709,4 +734,577 @@ class HomeScreenTest {
     /** What a screen reader can reach under this node: cleared semantics replace their children, as on a phone. */
     private fun SemanticsNode.reachable(): List<SemanticsNode> =
         children.flatMap { listOf(it) + if (it.config.isClearingSemantics) emptyList() else it.reachable() }
+
+    // The card "On this phone" (D.4, E.3). Every row comes from onPhoneRows over outbox items built here, so the pictures
+    // and the checks show what the mapping gives.
+
+    private val queuedAt = OffsetDateTime.parse("2026-12-02T14:05:12+01:00")
+    private val queuedFor = Destination("git@git.example.org:ola/blog.git", "main")
+    private val ferry = "Notes from the ferry deck"
+    private val ferryText = "We crossed at seven with a deck full of bicycles and one very calm dog."
+    private val bay = "Dotarliśmy do zatoki przed zmrokiem. Namiot stoi krzywo, ale widok wszystko wynagradza."
+    private val valley = "No signal in the valley, so this one waits. The bakery opens at six and the whole street smells of it."
+    private val tent = "Lista rzeczy do naprawy w namiocie przed zimą"
+    private val hook = "remote: pre-receive hook declined: branch main is protected"
+    private val discardTitle = "Discard this post?"
+    private val discardText = "It exists only on this phone. This cannot be undone."
+    private val discardTextPhone = "This removes the copy on this phone. If the post reached your site, it stays there."
+
+    /** The time a picture with a Sending chip is taken at, so it shows the ring and not the animation's first frame. */
+    private val ringAt = 3000L
+
+    private fun item(seq: Long, state: OutboxState, text: String, title: String? = null, language: String? = null,
+        draft: Boolean = false, attempted: Boolean = false): OutboxItem {
+        val post = PostDraft(text, "src/content/post", title = title, language = language, draft = draft)
+        val queued = if (state == OutboxState.Unfinished) null else
+            Queued(title ?: "A note", "src/content/post/post-$seq.md", queuedAt, "post: ${title ?: "a note"}", queuedFor, attempted)
+        return OutboxItem("%016x".format(0x2000 + seq), seq, post, queued, state)
+    }
+
+    private fun failed(seq: Long, reason: Attention, text: String, title: String? = null, language: String? = null, draft: Boolean = false) =
+        item(seq, OutboxState.NeedsAttention(reason), text, title, language, draft)
+
+    private fun cardRows(vararg items: OutboxItem, online: Boolean = false, problem: HomeProblem? = null) =
+        onPhoneRows(items.toList(), online, problem, hasMismatch = { _, _ -> false }, elapsedNow = 0L)
+
+    /** The four states as drawn, failed first, the waiting post with the Draft chip; offline, so the waiting post waits. */
+    private fun fourStates() = cardRows(
+        item(1, OutboxState.Unfinished, tent, language = "pl"),
+        item(2, OutboxState.Waiting(null), valley, language = "en", draft = true),
+        item(3, OutboxState.Sending, bay, language = "pl"),
+        failed(4, Attention.SignInRefused, ferryText, title = ferry),
+    )
+
+    /** Three posts stopped by one cause. */
+    private fun batch(problem: HomeProblem? = null) = cardRows(
+        failed(1, Attention.KeyNotOnServer, valley, language = "en"),
+        failed(2, Attention.KeyNotOnServer, bay, language = "pl"),
+        failed(3, Attention.KeyNotOnServer, ferryText, title = ferry, language = "en"),
+        problem = problem,
+    )
+
+    /** A push the server refused, with its words. */
+    private fun refused() = cardRows(failed(1, Attention.PushRefused(hook), ferryText, title = ferry))
+
+    private fun refusedAndWaiting() = cardRows(
+        item(1, OutboxState.Waiting(null), valley, language = "en"),
+        failed(2, Attention.PushRefused(hook), ferryText, title = ferry),
+    )
+
+    /** What Home reported through its callbacks. */
+    private class CardCalls {
+        val taps = mutableListOf<OnPhoneRow>()
+        val actions = mutableListOf<OnPhoneRow>()
+        val edits = mutableListOf<String>()
+        val discards = mutableListOf<String>()
+        val other = mutableListOf<String>()
+        fun none() = taps.isEmpty() && actions.isEmpty() && edits.isEmpty() && discards.isEmpty() && other.isEmpty()
+    }
+
+    /** While false, Home is out of the composition, and with it every menu and dialog window it opened. */
+    private var cardShown by mutableStateOf(true)
+
+    /** Closes what a test opened, so no menu or dialog window outlives its test. */
+    private fun closeCard() {
+        cardShown = false
+        rule.waitForIdle()
+        rule.onNode(isDialog()).assertDoesNotExist()
+    }
+
+    @Composable
+    private fun CardScreen(state: HomeState, calls: CardCalls = CardCalls()) {
+        if (!cardShown) return
+        HomeScreen(
+            state = state,
+            onRefresh = { calls.other += "refresh" },
+            onSearch = { calls.other += "search" },
+            onCloseSearch = {},
+            onQuery = {},
+            onSettings = { calls.other += "settings" },
+            onFix = { calls.other += "fix" },
+            onNewPost = { calls.other += "new" },
+            today = LocalDate.of(2026, 12, 2),
+            onOutboxTap = { calls.taps += it },
+            onOutboxAction = { calls.actions += it },
+            onOutboxEdit = { calls.edits += it },
+            onOutboxDiscard = { calls.discards += it },
+        )
+    }
+
+    /** The wallpaper scheme of home-dynamic. */
+    private val cardWallpaper = lightColorScheme(
+        primary = Color(0xFF884400),
+        background = Color(0xFFFFF0E0),
+        surface = Color(0xFFFFF8F1),
+        onBackground = Color(0xFF362818),
+        onSurface = Color(0xFF362818),
+        onSurfaceVariant = Color(0xFF645647),
+        outlineVariant = Color(0xFFE4D3C4),
+        tertiaryContainer = Color(0xFFE8DEF8),
+        onTertiaryContainer = Color(0xFF1D192B),
+    )
+
+    @Test fun goldenOutbox() = rule.shot("home-outbox", atMillis = ringAt) { CardScreen(home.copy(outbox = fourStates())) }
+
+    @Test fun goldenOutboxDark() =
+        rule.shot("home-outbox-dark", dark = true, atMillis = ringAt) { CardScreen(home.copy(outbox = fourStates())) }
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun goldenOutboxLargePolish() {
+        RuntimeEnvironment.setFontScale(2f)
+        rule.shot("home-outbox-pl-large", atMillis = ringAt) { CardScreen(home.copy(outbox = fourStates())) }
+    }
+
+    @Test fun goldenOutboxLargeEnglish() {
+        RuntimeEnvironment.setFontScale(2f)
+        rule.shot("home-outbox-en-large") { CardScreen(home.copy(outbox = refusedAndWaiting())) }
+    }
+
+    @Test fun goldenOutboxBatch() = rule.shot("home-outbox-batch") { CardScreen(home.copy(outbox = batch())) }
+
+    @Test fun goldenOutboxBanner() = rule.shot("home-outbox-banner") {
+        CardScreen(home.copy(problem = HomeProblem.SignInRefused, outbox = batch(HomeProblem.SignInRefused)))
+    }
+
+    @Test fun goldenOutboxDynamic() = rule.shot("home-outbox-dynamic", atMillis = ringAt) {
+        MaterialTheme(colorScheme = wpisnikColors(false, cardWallpaper)) { CardScreen(home.copy(outbox = fourStates())) }
+    }
+
+    @Test fun goldenRefused() = rule.shot("home-refused") { CardScreen(home.copy(outbox = refused())) }
+
+    @Test fun goldenOutboxMenu() = menuShot("home-outbox-menu", dark = false)
+    @Test fun goldenOutboxMenuDark() = menuShot("home-outbox-menu-dark", dark = true)
+    @Test fun goldenDiscard() = discardShot("home-discard", dark = false)
+    @Test fun goldenDiscardDark() = discardShot("home-discard-dark", dark = true)
+
+    /**
+     * The menu and the dialog are opened through the click action, not a press, so no pressed button shows under them.
+     * The static palette, as in every golden.
+     */
+    private fun menuShot(name: String, dark: Boolean) {
+        rule.setContent { WpisnikTheme(dark = dark, dynamicColor = false) { CardScreen(home.copy(outbox = refused())) } }
+        rule.target("More options").performSemanticsAction(SemanticsActions.OnClick)
+        rule.target("Discard").assertIsDisplayed()
+        rule.captureWindows(name)
+        closeCard()
+    }
+
+    private fun discardShot(name: String, dark: Boolean) {
+        rule.setContent { WpisnikTheme(dark = dark, dynamicColor = false) { CardScreen(home.copy(outbox = refused())) } }
+        askDiscard()
+        rule.onNode(hasText(discardTitle) and hasAnyAncestor(isDialog())).assertIsDisplayed()
+        rule.captureWindows(name)
+        closeCard()
+    }
+
+    /** The only row's menu, then its Discard: the dialog asks. */
+    private fun askDiscard() {
+        rule.target("More options").performSemanticsAction(SemanticsActions.OnClick)
+        rule.target("Discard").performSemanticsAction(SemanticsActions.OnClick)
+        rule.onNode(isDialog()).assertExists()
+    }
+
+    private fun density() = rule.onRoot().fetchSemanticsNode().layoutInfo.density
+    private fun dp(value: Float) = with(density()) { value.dp.toPx() }
+    private fun bounds(tag: String) = rule.onNodeWithTag(tag, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+
+    @Test fun cardLabelIsHeading() {
+        rule.setContent { WpisnikTheme { CardScreen(home.copy(outbox = fourStates())) } }
+        val label = rule.onNode(hasText("On this phone") and isHeading()).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val card = bounds("outbox-card")
+        val first = rule.onAllNodesWithTag("outbox-row", useUnmergedTree = true).fetchSemanticsNodes().minOf { it.boundsInRoot.top }
+        assertTrue("the label $label heads the card $card", label.top > card.top && label.bottom < first)
+    }
+
+    /** D.4 against the drawing: where the card stands, its label, a row's paddings, the rules, the dots and the action. */
+    @Test fun cardStandsAsDrawn() {
+        var s by mutableStateOf(home.copy(outbox = fourStates()))
+        // A new Home for each case: a banner that comes later stays above the view, as the list keeps its first item.
+        rule.setContent { WpisnikTheme { key(s.problem) { CardScreen(s) } } }
+        val width = rule.onRoot().fetchSemanticsNode().boundsInRoot.width
+        for (banner in listOf(true, false)) {
+            s = home.copy(outbox = fourStates(), problem = if (banner) HomeProblem.SignInRefused else null)
+            rule.waitForIdle()
+            val card = bounds("outbox-card")
+            // Under the banner the card's 4 dp fall into the banner's 12 dp, as the drawing's margins do.
+            val top = if (banner) bounds("home-problem").bottom + dp(12f) else rule.onNode(hasScrollToIndexAction()).fetchSemanticsNode().boundsInRoot.top + dp(4f)
+            assertEquals("banner $banner: the card's top", top, card.top, 0.5f)
+            assertEquals("banner $banner: 12 dp from the start edge", dp(12f), card.left, 0.5f)
+            assertEquals("banner $banner: 12 dp from the end edge", width - dp(12f), card.right, 0.5f)
+            val site = rule.onAllNodesWithTag("site-row", useUnmergedTree = true).fetchSemanticsNodes().minOf { it.boundsInRoot.top }
+            assertEquals("banner $banner: the first site row 10 dp under the card", card.bottom + dp(10f), site, 0.5f)
+        }
+        val card = bounds("outbox-card")
+        val start = card.left + dp(1f + 16f)
+        val end = card.right - dp(1f + 16f)
+        val label = rule.onNode(hasText("On this phone")).fetchSemanticsNode().boundsInRoot
+        assertEquals("the label 12 dp inside the border", card.top + dp(1f + 12f), label.top, 0.5f)
+        assertEquals("the label on the inset", start, label.left, 0.5f)
+        val texts = rule.onAllNodesWithTag("outbox-row", useUnmergedTree = true).fetchSemanticsNodes().map { it.boundsInRoot }.sortedBy { it.top }
+        assertEquals(4, texts.size)
+        assertEquals("the first row's text 10 dp under the label", label.bottom + dp(10f), texts[0].top, 0.5f)
+        texts.forEach { assertEquals("a row's text on the inset", start, it.left, 0.5f) }
+        val rules = rule.onAllNodesWithTag("outbox-rule", useUnmergedTree = true).fetchSemanticsNodes().map { it.boundsInRoot }.sortedBy { it.top }
+        assertEquals("one rule between two rows", 3, rules.size)
+        rules.forEachIndexed { i, line ->
+            assertEquals("rule $i starts on the inset", start, line.left, 0.5f)
+            assertEquals("rule $i ends on the inset", end, line.right, 0.5f)
+            assertEquals("rule $i is a hairline", dp(1f), line.height, 0.5f)
+            assertEquals("row ${i + 1}'s text 10 dp under rule $i", line.bottom + dp(10f), texts[i + 1].top, 0.5f)
+        }
+        // A 48 dp button from the row's top edge whose 24 dp icon ends on the inset. The sending row has none.
+        val dots = rule.onAllNodes(hasContentDescription("More options") and hasClickAction()).fetchSemanticsNodes()
+            .map { it.boundsInRoot }.sortedBy { it.top }
+        assertEquals(3, dots.size)
+        assertEquals("the dots from the row's top edge", texts[0].top - dp(10f), dots[0].top, 0.5f)
+        dots.forEach { assertEquals("the icon ends on the inset", end, it.right - dp(12f), 0.5f) }
+        // The action's label ends on the inset.
+        val fix = rule.onNode(hasText("Fix") and !hasClickAction(), useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertEquals("Fix ends on the inset", end, fix.right, 1f)
+    }
+
+    /** A card that comes while the list is at its start is shown there; one that comes while the list is scrolled moves nothing. */
+    @Test fun aCardThatComesAtTheStartIsShown() {
+        var s by mutableStateOf(home)
+        rule.setContent { WpisnikTheme { CardScreen(s) } }
+        val list = rule.onNode(hasScrollToIndexAction())
+        s = home.copy(outbox = refused())
+        rule.waitForIdle()
+        assertEquals("the card at the top", list.fetchSemanticsNode().boundsInRoot.top + dp(4f), bounds("outbox-card").top, 0.5f)
+        s = home
+        rule.waitForIdle()
+        list.performScrollToNode(hasText(posts.last().text))
+        val before = rule.onNodeWithText(posts.last().text).fetchSemanticsNode().boundsInRoot
+        s = home.copy(outbox = refused())
+        rule.waitForIdle()
+        assertEquals("the post stays where it was", before, rule.onNodeWithText(posts.last().text).fetchSemanticsNode().boundsInRoot)
+    }
+
+    /** One stop per row: its text, chip, Draft chip, language and sentence in this order; the menu and the action after it. */
+    @Test fun rowTextOrder() {
+        val shown = cardRows(failed(1, Attention.ReadOnly, ferryText, title = ferry, language = "en", draft = true))
+        rule.setContent { WpisnikTheme { CardScreen(home.copy(outbox = shown)) } }
+        val row = rule.onNode(hasText(ferry) and hasClickAction()).fetchSemanticsNode()
+        assertEquals(
+            listOf(ferry, "Key cannot publish", "Draft", "EN", "This key can read the site but not publish to it."),
+            row.config[SemanticsProperties.Text].map { it.text },
+        )
+        // A screen reader reads a node before the nodes inside it, and these, in layout order, after it.
+        val inside = row.children.map { it.config.getOrElseNullable(SemanticsProperties.ContentDescription) { null } ?: it.config[SemanticsProperties.Text].map { t -> t.text } }
+        assertEquals(listOf(listOf("More options"), listOf("Fix")), inside)
+        val card = rule.onNodeWithTag("outbox-card", useUnmergedTree = true).fetchSemanticsNode()
+        for (node in listOf(card) + card.descendants()) {
+            assertFalse("node ${node.id} sets a traversal index", SemanticsProperties.TraversalIndex in node.config)
+        }
+        val fix = row.children.last().boundsInRoot
+        val chip = rule.onNode(hasText("Key cannot publish"), useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertTrue("Fix $fix stands at the end of the chip's line $chip", fix.left >= chip.right && fix.top <= chip.top)
+    }
+
+    @Test fun siteRowsHaveNoClick() {
+        rule.setContent { WpisnikTheme { CardScreen(home.copy(posts = posts.take(2), outbox = fourStates())) } }
+        val siteRows = rule.onAllNodesWithTag("site-row", useUnmergedTree = true).fetchSemanticsNodes()
+        assertEquals(2, siteRows.size)
+        for (row in siteRows) for (node in listOf(row) + row.descendants()) {
+            assertFalse("${node.config} in a site row has a click", SemanticsActions.OnClick in node.config)
+        }
+        rule.onAllNodesWithTag("post-row", useUnmergedTree = true).assertCountEquals(2)
+        val cardTexts = rule.onAllNodesWithTag("outbox-row", useUnmergedTree = true).fetchSemanticsNodes()
+            .map { it.config[SemanticsProperties.Text].single().text }
+        assertEquals(listOf(ferry, bay, valley, tent), cardTexts)
+    }
+
+    @Test fun menuItemsAndDialogButtonsAreNamed() {
+        val calls = CardCalls()
+        rule.setContent { WpisnikTheme { CardScreen(home.copy(outbox = refused()), calls) } }
+        rule.target("More options").performClick()
+        rule.target("Edit").assertIsDisplayed()
+        rule.target("Discard").assertIsDisplayed().performClick()
+        rule.assertNamedDialog(discardTitle)
+        rule.onNode(hasText(discardText) and hasAnyAncestor(isDialog())).assertIsDisplayed()
+        val (cancel, discard) = rule.actionsInLayoutOrder("Cancel", "Discard")
+        assertTrue("Cancel $cancel comes before Discard $discard", cancel.right <= discard.left || cancel.bottom <= discard.top)
+        assertTrue(calls.none())
+        closeCard()
+    }
+
+    @Test fun everyCardAndDialogButtonIs48Dp() {
+        rule.setContent { WpisnikTheme { CardScreen(home.copy(outbox = refused())) } }
+        rule.target("Retry").assertTarget48()
+        rule.target("More options").assertTarget48().performClick()
+        rule.target("Edit").assertTarget48()
+        rule.target("Discard").assertTarget48().performClick()
+        for (button in listOf("Cancel", "Discard")) {
+            rule.onNode(hasText(button) and hasClickAction() and hasAnyAncestor(isDialog())).assertTarget48()
+        }
+        closeCard()
+    }
+
+    /** The shared dialog (ui/Groups.kt), with Discard in the error colour and Cancel in the primary one. */
+    @Test fun discardDialogIsTheSharedOne() {
+        var colors: ColorScheme? = null
+        rule.setContent {
+            WpisnikTheme(dark = false, dynamicColor = false) {
+                colors = MaterialTheme.colorScheme
+                CardScreen(home.copy(outbox = refused()))
+            }
+        }
+        askDiscard()
+        rule.assertNamedDialog(discardTitle)
+        rule.assertDialogTitleWhole(discardTitle)
+        assertEquals(320f, rule.assertSharedDialog(colors!!.surfaceContainerLowest), 0.5f)
+        for (button in listOf("Cancel", "Discard")) rule.assertInsidePanel(button)
+        val window = rule.onNode(isDialog())
+        val origin = window.fetchSemanticsNode().boundsInRoot
+        val pixels = window.captureToImage().toPixelMap()
+        fun inks(label: String): Set<String> {
+            val box = rule.onNode(hasText(label) and hasClickAction() and hasAnyAncestor(isDialog())).fetchSemanticsNode().boundsInRoot
+            val seen = mutableSetOf<String>()
+            for (x in (box.left - origin.left).toInt() until (box.right - origin.left).toInt()) {
+                for (y in (box.top - origin.top).toInt() until (box.bottom - origin.top).toInt()) {
+                    val c = pixels[x, y]
+                    if (near(c, colors!!.error)) seen += "error"
+                    if (near(c, colors!!.primary)) seen += "primary"
+                }
+            }
+            return seen
+        }
+        assertEquals(setOf("error"), inks("Discard"))
+        assertEquals(setOf("primary"), inks("Cancel"))
+        closeCard()
+    }
+
+    /** No site posts and only the unreadable line: nothing to press in the card, and nothing of it under the button. */
+    @Test @Config(qualifiers = "pl-w320dp-h560dp-xhdpi")
+    fun unreadableOnlyCardHasNoActionAndClearsTheButton() {
+        RuntimeEnvironment.setFontScale(2f)
+        rule.setContent { WpisnikTheme { CardScreen(home.copy(posts = emptyList(), unreadable = 2)) } }
+        val line = "Nie udało się odczytać 2 zapisanych wpisów"
+        rule.onNodeWithText(line).assertIsDisplayed()
+        rule.onAllNodesWithTag("outbox-row", useUnmergedTree = true).assertCountEquals(0)
+        rule.onAllNodesWithTag("outbox-rule", useUnmergedTree = true).assertCountEquals(0)
+        val card = rule.onNodeWithTag("outbox-card", useUnmergedTree = true).fetchSemanticsNode()
+        for (node in listOf(card) + card.descendants()) {
+            assertFalse("${node.config} in the card has a click", SemanticsActions.OnClick in node.config)
+        }
+        val fab = rule.onNode(hasContentDescription("Nowy wpis") and hasClickAction()).fetchSemanticsNode().boundsInRoot
+        fun assertClear(text: String) {
+            val nodes = rule.onAllNodesWithText(text).fetchSemanticsNodes()
+            for (node in nodes) {
+                val shown = node.boundsInRoot
+                assertFalse("$text at $shown is under the button $fab", shown.height > 0f && shown.overlaps(fab))
+            }
+        }
+        assertClear(line)
+        val list = rule.onNode(hasScrollToIndexAction())
+        list.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 100_000f) }
+        rule.waitForIdle()
+        assertClear(line)
+        val node = rule.onNodeWithText(emptyHelpPl)
+        val layout = node.textLayout()
+        val bottom = node.fetchSemanticsNode().positionInRoot.y + layout.getLineBottom(layout.lineCount - 1)
+        assertTrue("the list ends at $bottom px, under the button's top ${fab.top} px", bottom <= fab.top + 0.5f)
+    }
+
+    @Test fun cardAbsentWithoutItems() {
+        var s by mutableStateOf(home.copy(outbox = refused(), unreadable = 1))
+        rule.setContent { WpisnikTheme { CardScreen(s) } }
+        rule.onNodeWithTag("outbox-card", useUnmergedTree = true).assertExists()
+        rule.onNodeWithText("1 saved post could not be read").assertIsDisplayed()
+        s = home
+        rule.onNodeWithTag("outbox-card", useUnmergedTree = true).assertDoesNotExist()
+        rule.onNodeWithText("On this phone").assertDoesNotExist()
+        val list = rule.onNode(hasScrollToIndexAction()).fetchSemanticsNode().boundsInRoot
+        val first = rule.onAllNodesWithTag("site-row", useUnmergedTree = true).fetchSemanticsNodes().minOf { it.boundsInRoot.top }
+        assertEquals("the first site row stands at the top of the list", list.top, first, 0.5f)
+        s = home.copy(unreadable = 1)
+        rule.onNodeWithTag("outbox-card", useUnmergedTree = true).assertExists()
+        s = home.copy(outbox = refused())
+        rule.onNodeWithTag("outbox-card", useUnmergedTree = true).assertExists()
+        rule.onNodeWithText("1 saved post could not be read").assertDoesNotExist()
+    }
+
+    @Test fun aTapReportsDraftAndEditRowsAndANoneRowHasNoClick() {
+        val calls = CardCalls()
+        val shown = cardRows(
+            item(1, OutboxState.Unfinished, tent, language = "pl"),
+            item(2, OutboxState.Waiting(null), valley, language = "en"),
+            item(3, OutboxState.Sending, bay, language = "pl"),
+            online = true,
+        )
+        val (sending, waiting, unfinished) = shown
+        assertEquals(listOf(RowTap.None, RowTap.Edit, RowTap.OpenDraft), shown.map { it.tap })
+        rule.setContent { WpisnikTheme { CardScreen(home.copy(outbox = shown), calls) } }
+        rule.onNode(hasText(tent) and hasClickAction()).performClick()
+        rule.onNode(hasText(valley) and hasClickAction()).performClick()
+        val none = rule.onNode(hasText(bay)).assert(hasNoClickAction()).fetchSemanticsNode()
+        assertTrue("the sending row holds no control", none.children.isEmpty())
+        assertEquals(sending.text, bay)
+        rule.runOnIdle { assertEquals(listOf(unfinished, waiting), calls.taps) }
+        assertTrue(calls.actions.isEmpty() && calls.edits.isEmpty() && calls.discards.isEmpty() && calls.other.isEmpty())
+    }
+
+    @Test fun theMenusEditReportsTheId() {
+        val calls = CardCalls()
+        val shown = cardRows(item(1, OutboxState.Unfinished, tent, language = "pl"))
+        rule.setContent { WpisnikTheme { CardScreen(home.copy(outbox = shown), calls) } }
+        rule.target("More options").performClick()
+        rule.target("Edit").performClick()
+        rule.runOnIdle { assertEquals(listOf(shown.single().id), calls.edits) }
+        rule.onNode(hasText("Edit") and hasClickAction()).assertDoesNotExist()
+        assertTrue(calls.taps.isEmpty() && calls.discards.isEmpty() && calls.actions.isEmpty())
+    }
+
+    @Test fun discardThenCancelReportsNothing() {
+        val calls = CardCalls()
+        rule.setContent { WpisnikTheme { CardScreen(home.copy(outbox = refused()), calls) } }
+        askDiscard()
+        rule.onNode(hasText("Cancel") and hasClickAction() and hasAnyAncestor(isDialog())).performClick()
+        rule.onNode(isDialog()).assertDoesNotExist()
+        rule.runOnIdle { assertTrue(calls.none()) }
+    }
+
+    @Test fun confirmedDiscardReportsTheIdOnce() {
+        val calls = CardCalls()
+        val shown = refused()
+        rule.setContent { WpisnikTheme { CardScreen(home.copy(outbox = shown), calls) } }
+        askDiscard()
+        val confirm = rule.onNode(hasText("Discard") and hasClickAction() and hasAnyAncestor(isDialog()))
+            .fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
+        rule.runOnIdle {
+            confirm() // a second tap before the dialog is gone
+            confirm()
+        }
+        rule.onNode(isDialog()).assertDoesNotExist()
+        rule.runOnIdle { assertEquals(listOf(shown.single().id), calls.discards) }
+        assertTrue(calls.taps.isEmpty() && calls.edits.isEmpty() && calls.actions.isEmpty())
+    }
+
+    @Test fun aPhoneOnlyRowSaysSoAndOffersNoEdit() {
+        val shown = cardRows(item(1, OutboxState.Waiting(null), valley, language = "en", attempted = true))
+        assertEquals(RowMenu.DiscardOnly, shown.single().menu)
+        assertTrue(shown.single().phoneOnlyDiscard)
+        rule.setContent { WpisnikTheme { CardScreen(home.copy(outbox = shown)) } }
+        rule.target("More options").performClick()
+        rule.target("Discard").assertIsDisplayed()
+        rule.onNode(hasText("Edit") and hasClickAction()).assertDoesNotExist()
+        rule.target("Discard").performClick()
+        rule.onNode(hasText(discardTextPhone) and hasAnyAncestor(isDialog())).assertIsDisplayed()
+        rule.onNodeWithText(discardText).assertDoesNotExist()
+        closeCard()
+    }
+
+    @Test fun theActionReportsItsRow() {
+        val calls = CardCalls()
+        val shown = refused()
+        rule.setContent { WpisnikTheme { CardScreen(home.copy(outbox = shown), calls) } }
+        rule.target("Retry").performClick()
+        rule.runOnIdle { assertEquals(shown, calls.actions) }
+        // The part of the button past the inset and the part of the dots above the first line take a press too.
+        rule.target("Retry").performTouchInput { click(Offset(width - 4f, height / 2f)) }
+        rule.runOnIdle { assertEquals(shown + shown, calls.actions) }
+        rule.target("More options").performTouchInput { click(Offset(width / 2f, 9.dp.toPx())) }
+        rule.target("Edit").assertIsDisplayed()
+        assertTrue(calls.taps.isEmpty() && calls.edits.isEmpty() && calls.discards.isEmpty() && calls.other.isEmpty())
+        closeCard()
+    }
+
+    /** The question survives a recreation and goes, for good, when its row leaves the state. */
+    @Test fun theDialogSurvivesRestorationAndClosesWhenItsRowLeaves() {
+        val calls = CardCalls()
+        val restoration = StateRestorationTester(rule)
+        var s by mutableStateOf(home.copy(outbox = refused()))
+        restoration.setContent { WpisnikTheme { CardScreen(s, calls) } }
+        askDiscard()
+        restoration.emulateSavedInstanceStateRestore()
+        rule.assertNamedDialog(discardTitle)
+        s = home
+        rule.onNode(isDialog()).assertDoesNotExist()
+        s = home.copy(outbox = refused())
+        rule.onNodeWithTag("outbox-card", useUnmergedTree = true).assertExists()
+        rule.onNode(isDialog()).assertDoesNotExist()
+        rule.runOnIdle { assertTrue(calls.none()) }
+    }
+
+    /**
+     * Every chip label, the card's label and every button label in the card is laid out whole, drawn inside its own box
+     * and between the card's 16 dp insets; every chip lies between the insets and every button inside the card. Row texts (at most two lines) and server words are
+     * not labels. Positions are where the nodes are laid out, so a row under the fold is checked too.
+     */
+    private fun assertCardLabelsWhole() {
+        val card = rule.onNodeWithTag("outbox-card", useUnmergedTree = true).fetchSemanticsNode()
+        val inner = card.box().let { Rect(it.left + dp(1f), it.top, it.right - dp(1f), it.bottom) }
+        val labels = card.descendants().filter {
+            SemanticsActions.GetTextLayoutResult in it.config && it.config.getOrElseNullable(SemanticsProperties.TestTag) { null } != "outbox-row" &&
+                it.config[SemanticsProperties.Text].single().text != hook
+        }
+        assertTrue(labels.isNotEmpty())
+        for (node in labels) {
+            val text = node.config[SemanticsProperties.Text].single().text
+            val layouts = mutableListOf<TextLayoutResult>()
+            node.config[SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
+            val layout = layouts.single()
+            assertFalse("$text is cut by its height", layout.didOverflowHeight)
+            assertEquals("$text is laid out whole", text.length, layout.getLineEnd(layout.lineCount - 1, visibleEnd = true))
+            val box = node.parent!!.box()
+            val origin = node.positionInRoot
+            for (line in 0 until layout.lineCount) {
+                val left = origin.x + layout.getLineLeft(line)
+                val right = origin.x + layout.getLineRight(line)
+                val top = origin.y + layout.getLineTop(line)
+                val bottom = origin.y + layout.getLineBottom(line)
+                assertTrue("$text line $line $left..$right is not inside its box $box", left >= box.left - 0.5f && right <= box.right + 0.5f)
+                assertTrue("$text line $line $top..$bottom is not inside its box $box", top >= box.top - 0.5f && bottom <= box.bottom + 0.5f)
+                assertTrue("$text line $line $left..$right is not between the insets of $inner", left >= inner.left + dp(16f) - 0.5f && right <= inner.right - dp(16f) + 0.5f)
+            }
+            // A chip stays between the insets; only a button reaches past them, by its padding.
+            val parent = node.parent!!
+            if (SemanticsProperties.Role !in parent.config && box.width < inner.width - 1f) {
+                assertTrue("$text's chip $box is not between the insets of $inner", box.left >= inner.left + dp(16f) - 0.5f && box.right <= inner.right - dp(16f) + 0.5f)
+            }
+        }
+        for (button in (listOf(card) + card.descendants()).filter { SemanticsActions.OnClick in it.config && SemanticsProperties.Role in it.config }) {
+            val shown = button.box()
+            assertTrue(
+                "${button.config} $shown is not inside the card $inner",
+                shown.left >= inner.left - 0.5f && shown.right <= inner.right + 0.5f && shown.top >= inner.top - 0.5f && shown.bottom <= inner.bottom + 0.5f,
+            )
+        }
+    }
+
+    /** Where the node is laid out, whether or not the list shows all of it. */
+    private fun SemanticsNode.box() = Rect(positionInRoot, size.toSize())
+
+    /** Polish at twice the font size: the action stands on its own line, at the end, and nothing is cut. */
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun largePolishActionStandsOnItsOwnLine() {
+        RuntimeEnvironment.setFontScale(2f)
+        rule.setContent { WpisnikTheme { CardScreen(home.copy(outbox = fourStates())) } }
+        val chip = rule.onNode(hasText("Odmowa logowania"), useUnmergedTree = true).fetchSemanticsNode().parent!!.boundsInRoot
+        val button = rule.target("Napraw").assertTarget48().fetchSemanticsNode().boundsInRoot
+        assertTrue("Napraw $button stands under its chip $chip", button.top >= chip.bottom - 0.5f)
+        val card = bounds("outbox-card")
+        val end = card.right - dp(1f + 16f)
+        val label = rule.onNode(hasText("Napraw") and !hasClickAction(), useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertEquals("Napraw ends on the inset", end, label.right, 1f)
+        val others = rule.onNodeWithTag("outbox-card", useUnmergedTree = true).fetchSemanticsNode().descendants()
+            .filter { SemanticsProperties.Text in it.config && it.config[SemanticsProperties.Text].single().text != "Napraw" }
+        for (node in others) {
+            val shown = node.boundsInRoot
+            assertFalse("${node.config[SemanticsProperties.Text]} at $shown shares the line of Napraw $button", shown.top < button.bottom - dp(8f) && shown.bottom > button.top)
+        }
+        assertCardLabelsWhole()
+    }
+
+    /** English at twice the font size: the refused chip takes two lines inside itself, the action stands under it. */
+    @Test fun largeEnglishChipWrapsInsideItsChip() {
+        RuntimeEnvironment.setFontScale(2f)
+        rule.setContent { WpisnikTheme { CardScreen(home.copy(outbox = refusedAndWaiting())) } }
+        val label = rule.onNode(hasText("The server refused the post"), useUnmergedTree = true)
+        assertEquals(2, label.textLayout().lineCount)
+        val chip = label.fetchSemanticsNode().parent!!.boundsInRoot
+        val button = rule.target("Retry").assertTarget48().fetchSemanticsNode().boundsInRoot
+        assertTrue("Retry $button stands under its chip $chip", button.top >= chip.bottom - 0.5f)
+        assertCardLabelsWhole()
+    }
 }

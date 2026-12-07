@@ -107,6 +107,10 @@ fun HomeScreen(
     onFix: () -> Unit,
     onNewPost: () -> Unit,
     today: LocalDate,
+    onOutboxTap: (OnPhoneRow) -> Unit = {}, // a row whose tap is OpenDraft or Edit was tapped
+    onOutboxAction: (OnPhoneRow) -> Unit = {}, // the action on a failed row's state line
+    onOutboxEdit: (String) -> Unit = {}, // the menu's Edit, with the row's id
+    onOutboxDiscard: (String) -> Unit = {}, // Discard, confirmed in the dialog, with the row's id
 ) {
     val colors = MaterialTheme.colorScheme
     val keyboard = LocalSoftwareKeyboardController.current
@@ -126,8 +130,23 @@ fun HomeScreen(
             true
         })
     }
+    // What is still on the phone: the card under the banner, present while there is a row or an unreadable record.
+    val card = state.outbox.isNotEmpty() || state.unreadable > 0
+    // Discard asks first. The question names its row by id, so it survives a rotation, and it goes when the row does.
+    var discarding by rememberSaveable { mutableStateOf<String?>(null) }
+    val asked = discarding?.let { id -> state.outbox.firstOrNull { it.id == id } }
+    LaunchedEffect(asked == null) { if (asked == null) discarding = null }
     val homeList = rememberLazyListState()
     val searchList = rememberLazyListState()
+    // A list keeps its first visible item in place when an item comes above it. The card, when it comes while the list is
+    // at its start, is shown there and not above the view: asked before the measure that adds it.
+    val seen = remember { CardSeen(card) }
+    SideEffect {
+        if (seen.card != card) {
+            seen.card = card
+            if (card && homeList.firstVisibleItemIndex == 0 && homeList.firstVisibleItemScrollOffset == 0) homeList.requestScrollToItem(0)
+        }
+    }
     if (state.searching) {
         LaunchedEffect(state.query) { searchList.scrollToItem(0) }
     }
@@ -159,9 +178,9 @@ fun HomeScreen(
                 LazyColumn(
                     state = if (state.searching) searchList else homeList,
                     modifier = Modifier.fillMaxSize(),
-                    // The last row, or an empty state under a banner, clears the new-post button.
+                    // The last row, or an empty state under a banner or the card, clears the new-post button.
                     contentPadding = PaddingValues(
-                        bottom = if (!state.searching && (state.posts.isNotEmpty() || state.problem != null)) 88.dp else 0.dp,
+                        bottom = if (!state.searching && (state.posts.isNotEmpty() || state.problem != null || card)) 88.dp else 0.dp,
                     ),
                 ) {
                     state.problem?.let { problem ->
@@ -169,12 +188,25 @@ fun HomeScreen(
                             ProblemBanner(problem, onRefresh, onSettings, onFix)
                         }
                     }
+                    if (card) {
+                        item(key = "home-outbox-card") {
+                            OnPhoneCard(
+                                rows = state.outbox,
+                                unreadable = state.unreadable,
+                                underBanner = state.problem != null,
+                                onTap = onOutboxTap,
+                                onAction = onOutboxAction,
+                                onEdit = onOutboxEdit,
+                                onDiscard = { discarding = it },
+                            )
+                        }
+                    }
                     if (state.posts.isEmpty() && (!state.refreshing || state.searching)) {
                         item(key = "home-empty-text") {
                             // Alone on the page the empty state sits a little above the middle, as drawn. It is at least
                             // the page high, never fixed to it, so a block taller than the page scrolls instead of being cut.
                             val modifier = when {
-                                state.problem != null -> Modifier.heightIn(min = 128.dp).padding(vertical = 24.dp)
+                                state.problem != null || card -> Modifier.heightIn(min = 128.dp).padding(vertical = 24.dp)
                                 state.searching -> Modifier.heightIn(min = page).padding(vertical = 24.dp)
                                 else -> Modifier.heightIn(min = page).padding(top = 24.dp, bottom = 96.dp)
                             }
@@ -193,7 +225,23 @@ fun HomeScreen(
             }
         }
     }
+    if (asked != null) {
+        DiscardDialog(
+            phoneOnly = asked.phoneOnlyDiscard,
+            onCancel = { discarding = null },
+            onDiscard = {
+                // Once: a second tap before the dialog is gone finds the question answered.
+                if (discarding == asked.id) {
+                    discarding = null
+                    onOutboxDiscard(asked.id)
+                }
+            },
+        )
+    }
 }
+
+/** Whether the last composition had the card. */
+private class CardSeen(var card: Boolean)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
