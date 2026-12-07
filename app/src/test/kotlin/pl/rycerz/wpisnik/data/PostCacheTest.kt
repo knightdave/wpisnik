@@ -153,8 +153,8 @@ class PostCacheTest {
     }
     @Test fun rowTextNeverSplitsASurrogatePair() {
         val m = PostMeta("p.md", "0".repeat(40), null, "a".repeat(199) + "\uD83D\uDE00" + " tail", null, null, emptyList(), 0, false)
-        assertEquals("a".repeat(199) + "\u2026", m.rowText())
-        assertEquals("b".repeat(200) + "\u2026", m.copy(text = "b".repeat(250)).rowText())
+        assertEquals("a".repeat(199) + "...", m.rowText())
+        assertEquals("b".repeat(200) + "...", m.copy(text = "b".repeat(250)).rowText())
     }
     @Test fun rootAndOverlappingFoldersGiveEachPostOneOwner() {
         val p = FakePublisher(mutableMapOf("a.md" to post("A", "2026-01-01"), "README.txt" to "x",

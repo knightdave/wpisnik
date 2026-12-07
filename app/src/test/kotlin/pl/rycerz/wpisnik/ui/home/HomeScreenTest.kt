@@ -555,7 +555,7 @@ class HomeScreenTest {
         val long = "We walked the whole ridge today. " + "The wind came and went, the path kept turning back on itself. ".repeat(4)
         val note = meta("p/9.md", "We walked the whole ridge today.", "2026-11-10T10:00:00Z", "en", 0, text = long)
         rule.setContent { WpisnikTheme { Screen(home.copy(posts = listOf(note))) } }
-        val line = long.substring(0, 200).trimEnd() + "\u2026"
+        val line = long.substring(0, 200).trimEnd() + "..."
         rule.onNodeWithTag("post-row").assertTextEquals(line).assert(hasContentDescription("$line, 10 Nov, EN"))
     }
 

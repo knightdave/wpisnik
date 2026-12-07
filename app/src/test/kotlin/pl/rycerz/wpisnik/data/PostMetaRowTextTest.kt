@@ -42,19 +42,19 @@ class PostMetaRowTextTest {
         assertEquals("", m.excerpt())
     }
 
-    /** The cut never falls inside a surrogate pair; a shortened note ends in one ellipsis after its trailing whitespace is trimmed. */
-    @Test fun theNoteCutNeverSplitsASurrogatePairAndEndsInAnEllipsis() {
+    /** The cut never falls inside a surrogate pair; a shortened note ends in three dots after its trailing whitespace is trimmed. */
+    @Test fun theNoteCutNeverSplitsASurrogatePairAndEndsInThreeDots() {
         val m = meta(null, "a".repeat(199) + "\uD83D\uDE00" + " tail")
-        assertEquals("a".repeat(199) + "\u2026", m.rowText())
-        assertEquals("a".repeat(198) + "\uD83D\uDE00\u2026", m.copy(text = "a".repeat(198) + "\uD83D\uDE00" + " tail").rowText())
-        assertEquals("b".repeat(200) + "\u2026", m.copy(text = "b".repeat(250)).rowText())
-        assertEquals("word ".repeat(39) + "word\u2026", m.copy(text = "word ".repeat(50)).rowText())
+        assertEquals("a".repeat(199) + "...", m.rowText())
+        assertEquals("a".repeat(198) + "\uD83D\uDE00...", m.copy(text = "a".repeat(198) + "\uD83D\uDE00" + " tail").rowText())
+        assertEquals("b".repeat(200) + "...", m.copy(text = "b".repeat(250)).rowText())
+        assertEquals("word ".repeat(39) + "word...", m.copy(text = "word ".repeat(50)).rowText())
         assertEquals("b".repeat(200), m.copy(text = "b".repeat(200)).rowText())
         // A note by its first sentence is cut the same way.
         val first = "c".repeat(20)
-        assertEquals(first + "c".repeat(179) + "\u2026", meta(first, first + "c".repeat(179) + "\uD83D\uDE00 tail").rowText())
+        assertEquals(first + "c".repeat(179) + "...", meta(first, first + "c".repeat(179) + "\uD83D\uDE00 tail").rowText())
         val sentence = "Fog on the pass."
-        assertEquals(sentence + " x".repeat(92) + "\u2026", meta(sentence, sentence + " x".repeat(150)).rowText())
+        assertEquals(sentence + " x".repeat(92) + "...", meta(sentence, sentence + " x".repeat(150)).rowText())
     }
 
     @Test fun aTitledPostsLineIsItsTitleWhole() {
@@ -62,12 +62,12 @@ class PostMetaRowTextTest {
         assertEquals(title, meta(title, "A body that starts elsewhere.").rowText())
     }
 
-    @Test fun theExcerptCutNeverSplitsASurrogatePairAndEndsInAnEllipsis() {
+    @Test fun theExcerptCutNeverSplitsASurrogatePairAndEndsInThreeDots() {
         val m = meta("Rails", "a".repeat(159) + "\uD83D\uDE00" + " tail")
-        assertEquals("a".repeat(159) + "\u2026", m.excerpt())
-        assertEquals("a".repeat(158) + "\uD83D\uDE00\u2026", m.copy(text = "a".repeat(158) + "\uD83D\uDE00" + " tail").excerpt())
-        assertEquals("b".repeat(160) + "\u2026", m.copy(text = "b".repeat(250)).excerpt())
-        assertEquals("ab ".repeat(53) + "a\u2026", m.copy(text = "ab ".repeat(60)).excerpt())
+        assertEquals("a".repeat(159) + "...", m.excerpt())
+        assertEquals("a".repeat(158) + "\uD83D\uDE00...", m.copy(text = "a".repeat(158) + "\uD83D\uDE00" + " tail").excerpt())
+        assertEquals("b".repeat(160) + "...", m.copy(text = "b".repeat(250)).excerpt())
+        assertEquals("ab ".repeat(53) + "a...", m.copy(text = "ab ".repeat(60)).excerpt())
         assertEquals("b".repeat(160), m.copy(text = "b".repeat(160)).excerpt())
         assertEquals("short", m.copy(text = "short").excerpt())
     }
