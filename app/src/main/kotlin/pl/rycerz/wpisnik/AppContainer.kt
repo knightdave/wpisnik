@@ -75,20 +75,27 @@ open class AppContainer(
         }
     }
 
-    // Read before the callback is registered, which then reports the default network as it is. Never unregistered: the
-    // flow lives as long as the process. A captive network counts as online.
+    // Registered first: from then on the callback reports every change of the default network. The read that follows
+    // gives the first value only while no callback has arrived, so a network lost in between cannot leave it true. Never
+    // unregistered: the flow lives as long as the process. A captive network counts as online.
     protected open fun createOnline(): StateFlow<Boolean> {
         val connectivity = context.getSystemService(ConnectivityManager::class.java)
-        val online = MutableStateFlow(connectivity.activeNetwork != null)
+        val online = MutableStateFlow(false)
+        val lock = Any()
+        var heard = false
+        fun report(value: Boolean) = synchronized(lock) {
+            heard = true
+            online.value = value
+        }
         connectivity.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) {
-                online.value = true
-            }
+            override fun onAvailable(network: Network) = report(true)
 
-            override fun onLost(network: Network) {
-                online.value = false
-            }
+            override fun onLost(network: Network) = report(false)
         })
+        val active = connectivity.activeNetwork != null
+        synchronized(lock) {
+            if (!heard) online.value = active
+        }
         return online.asStateFlow()
     }
 

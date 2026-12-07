@@ -20,7 +20,6 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.espresso.Espresso.pressBack
 import java.io.File
-import java.time.Duration
 import java.time.OffsetDateTime
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -383,10 +382,12 @@ class HomeRouteTest {
     }
 
     // The state after the main thread has run what was posted to it (a projection publishes there).
-    private fun action(model: HomeViewModel): RowAction? {
+    private fun settled(model: HomeViewModel): HomeState {
         rule.waitForIdle()
-        return model.state.value.outbox.singleOrNull()?.action
+        return model.state.value
     }
+
+    private fun action(model: HomeViewModel) = settled(model).outbox.singleOrNull()?.action
 
     // A store change on disk that nothing announces reaches Home's rows only by a new projection: resume makes one.
     @Test fun resumingTheRouteReprojects() {
@@ -411,14 +412,19 @@ class HomeRouteTest {
             scenario.onActivity {
                 model = ViewModelProvider(ViewModelProvider(it)[NavHolder::class.java].nav!!.topOwner)[HomeViewModel::class.java]
             }
-            rule.waitUntil(10_000) { action(model) == RowAction.Retry }
+            rule.waitUntil(10_000) { !settled(model).refreshing && action(model) == RowAction.Retry }
+            scenario.moveToState(Lifecycle.State.STARTED) // paused
+            // Projections run one at a time, in order: once the online round trip shows, any asked for before it are done.
+            app.online.value = false
+            rule.waitUntil(10_000) { !settled(model).online }
+            app.online.value = true
+            rule.waitUntil(10_000) { settled(model).online }
             // Another store on the same files sees the key change: Home's store announces nothing.
             HostKeyStore(File(c.siteDir, "host-keys.json")).apply {
                 trustForTest(offer)
                 accept(offer.copy(fingerprint = "SHA256:" + "B".repeat(43)))
             }
             assertEquals(RowAction.Retry, action(model))
-            scenario.moveToState(Lifecycle.State.CREATED)
             scenario.moveToState(Lifecycle.State.RESUMED)
             rule.waitUntil(10_000) { action(model) == RowAction.Settings }
         }

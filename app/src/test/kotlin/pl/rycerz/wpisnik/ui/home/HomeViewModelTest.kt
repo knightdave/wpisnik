@@ -5,6 +5,7 @@ import java.io.File
 import java.time.OffsetDateTime
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.cancel
@@ -95,7 +96,11 @@ class HomeViewModelTest {
     private val keys by lazy { HostKeyStore(File(tmp.root, "hk.json")) }
     private var opens = 0
     @Before fun main() = Dispatchers.setMain(UnconfinedTestDispatcher())
-    @After fun resetMain() = Dispatchers.resetMain()
+    @After fun resetMain() {
+        // What a model leaves running (its collectors, a deadline timer) ends with the test.
+        if (::m.isInitialized) m.viewModelScope.cancel()
+        Dispatchers.resetMain()
+    }
     private var profile: SiteProfile? = workedExample
     private lateinit var m: HomeViewModel
     private var postsAtOpen = -1
@@ -124,15 +129,18 @@ class HomeViewModelTest {
         }
     }
 
-    // The outbox's elapsed clock: virtual time once a test runs in outboxTest, plus the jumps a test makes. Every read
-    // is counted; between two store operations, each read is one projection of the outbox.
+    // The outbox's elapsed clock: virtual time once a test runs in outboxTest, plus the jumps a test makes.
     private var virtualNanos: () -> Long = { 0L }
     private var jump = 0L
-    private var elapsedReads = 0
+    private var afterNextRead: (() -> Unit)? = null // runs once, after the next read has returned its value
     private val outbox by lazy {
         Outbox(File(tmp.root, "outbox")) {
-            elapsedReads++
-            jump + virtualNanos()
+            (jump + virtualNanos()).also {
+                afterNextRead?.let { hook ->
+                    afterNextRead = null
+                    hook()
+                }
+            }
         }
     }
     private val sentAt = OffsetDateTime.parse("2026-12-02T14:05:12+01:00")
@@ -141,9 +149,36 @@ class HomeViewModelTest {
     }
     private val online = MutableStateFlow(true)
 
+    /** Passes dispatches on and counts those of the model's projections, which run under their own coroutine name. */
+    private class Counting(private val inner: CoroutineDispatcher) : CoroutineDispatcher() {
+        var projections = 0
+
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            if (context[CoroutineName]?.name == "HomeProjection") projections++
+            inner.dispatch(context, block)
+        }
+    }
+
+    /** Runs dispatched blocks only when told, apart from the test scheduler that runs the main thread. */
+    private class Manual : CoroutineDispatcher() {
+        private val queue = ArrayDeque<Runnable>()
+        val idle get() = queue.isEmpty()
+
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            queue.addLast(block)
+        }
+
+        fun runAll() {
+            while (queue.isNotEmpty()) queue.removeFirst().run()
+        }
+    }
+
+    private var counting: Counting? = null
+    private val projections get() = checkNotNull(counting).projections
+
     private fun TestScope.vm(
         fake: Fake,
-        io: CoroutineDispatcher = StandardTestDispatcher(testScheduler),
+        io: CoroutineDispatcher = Counting(StandardTestDispatcher(testScheduler)).also { counting = it },
         open: () -> Publisher? = { fake },
     ) = HomeViewModel(
         profile = { profile },
@@ -558,17 +593,17 @@ class HomeViewModelTest {
         runCurrent()
         assertEquals(RowTap.None, row(id).tap)
         assertEquals(RowMenu.None, row(id).menu)
-        val reads = elapsedReads
+        val before = projections
         advanceTimeBy(1)
         runCurrent()
         assertSame(items, actions.items.value)
         assertEquals(RowTap.Edit, row(id).tap)
         assertEquals(RowMenu.EditDiscard, row(id).menu)
-        assertEquals(reads + 1, elapsedReads)
+        assertEquals(before + 1, projections)
         // Nothing is left to wait for.
         advanceUntilIdle()
         assertEquals(5_000, currentTime)
-        assertEquals(reads + 1, elapsedReads)
+        assertEquals(before + 1, projections)
     }
 
     @Test fun resumeReprojects() = outboxTest {
@@ -586,10 +621,10 @@ class HomeViewModelTest {
         assertEquals(RowTap.Edit, row(id).tap)
         assertEquals(RowMenu.EditDiscard, row(id).menu)
         // The projection on resume replaced the schedule: the old delay never fires.
-        val reads = elapsedReads
+        val before = projections
         advanceUntilIdle()
         assertEquals(1_000, currentTime)
-        assertEquals(reads, elapsedReads)
+        assertEquals(before, projections)
     }
 
     @Test fun problemAndMismatchChangesReproject() = outboxTest {
@@ -635,5 +670,104 @@ class HomeViewModelTest {
         assertEquals(listOf(failedId, late, draftId), m.state.value.outbox.map { it.id })
         assertEquals(RowTap.Edit, row(late).tap)
         assertEquals(RowMenu.EditDiscard, row(late).menu)
+    }
+
+    @Test fun itemsAndUnreadableChangedAfterTheStartReachTheState() = outboxTest {
+        // The outbox folder cannot be listed at first: no items, nothing unreadable.
+        File(tmp.root, "outbox").writeText("")
+        vm(Fake(files))
+        advanceUntilIdle()
+        assertEquals(emptyList<OnPhoneRow>(), m.state.value.outbox)
+        assertEquals(0, m.state.value.unreadable)
+
+        // Listing succeeds on the next use and finds one record it cannot read; the list of items stays empty and equal.
+        val folder = File(tmp.root, "outbox")
+        assertTrue(folder.delete())
+        assertTrue(folder.mkdir())
+        File(folder, "00000000000000ff.json").writeText("{")
+        val items = actions.items.value
+        assertFalse(outbox.hasWaiting())
+        assertSame(items, actions.items.value)
+        runCurrent()
+        assertEquals(1, m.state.value.unreadable)
+
+        // A new item, and nothing else.
+        val id = unfinished("Notes from the ferry.")
+        runCurrent()
+        assertEquals(listOf(id), m.state.value.outbox.map { it.id })
+        assertEquals(1, m.state.value.unreadable)
+    }
+
+    @Test fun theTimerFiresAtTheNearerOfTwoDeadlines() = outboxTest {
+        val first = waiting("Rain over the old bridge.") // deadline at 5 s on the outbox's clock
+        jump += 2_000_000_000L
+        val second = waiting("Fog over the harbour.") // deadline at 7 s
+        vm(Fake(files)) // the outbox's clock reads 2 s
+        advanceTimeBy(2_999)
+        runCurrent()
+        assertEquals(RowMenu.None, row(first).menu)
+        assertEquals(RowMenu.None, row(second).menu)
+        val before = projections
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(RowMenu.EditDiscard, row(first).menu)
+        assertEquals(RowMenu.None, row(second).menu)
+        assertEquals(before + 1, projections)
+        advanceTimeBy(2_000)
+        runCurrent()
+        assertEquals(RowMenu.EditDiscard, row(second).menu)
+        assertEquals(before + 2, projections)
+        advanceUntilIdle()
+        assertEquals(5_000, currentTime)
+    }
+
+    // The collector of online misses a round trip (true, false, true) that happens while a projection runs: the
+    // projection maps what was collected, so the state stays online with no further event to correct it.
+    @Test fun onlineRoundTripDuringProjectionKeepsLatestState() = outboxTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val io = Manual()
+        fun settle() {
+            do {
+                runCurrent()
+                io.runAll()
+                runCurrent()
+            } while (!io.idle)
+        }
+        val id = waiting("Rain over the old bridge.")
+        jump += Outbox.UNDO_WINDOW.toNanos()
+        vm(Fake(files), io)
+        settle()
+        assertTrue(m.state.value.online)
+        assertEquals(ChipKind.Sending, row(id).chip)
+
+        m.onResume()
+        runCurrent() // the projection now waits for io
+        assertFalse(io.idle)
+        online.value = false
+        io.runAll()
+        online.value = true
+        settle()
+        assertTrue(m.state.value.online)
+        assertEquals(ChipKind.Sending, row(id).chip)
+    }
+
+    // Mapping took long enough for the deadline to pass before the rows were published: the timer is armed from the
+    // deadline and the clock at that moment, so the due projection follows at once instead of after a fresh delay.
+    @Test fun deadlinePassedDuringProjectionDoesNotStartAnotherFullDelay() = outboxTest {
+        val id = waiting("Rain over the old bridge.") // deadline at 5 s
+        vm(Fake(files))
+        advanceTimeBy(4_000)
+        runCurrent()
+        assertEquals(RowMenu.None, row(id).menu)
+        val before = projections
+        afterNextRead = { jump += 2_000_000_000L } // the projection's own clock read, then two seconds of mapping
+        m.onResume()
+        runCurrent()
+        assertEquals(RowMenu.EditDiscard, row(id).menu)
+        assertEquals(4_000, currentTime)
+        assertEquals(before + 2, projections)
+        advanceUntilIdle()
+        assertEquals(4_000, currentTime)
+        assertEquals(before + 2, projections)
     }
 }

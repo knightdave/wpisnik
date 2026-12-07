@@ -1,6 +1,8 @@
 package pl.rycerz.wpisnik
 
 import android.net.ConnectivityManager
+import android.net.ConnectivityManager.NetworkCallback
+import android.os.Handler
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -13,6 +15,9 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.shadows.ShadowConnectivityManager
 import org.robolectric.shadows.ShadowNetwork
 import javax.crypto.KeyGenerator
 
@@ -54,5 +59,32 @@ class AppContainerOnlineTest {
         assertTrue(online.value)
         callback.onLost(network)
         assertFalse(online.value)
+    }
+
+    // The default network goes away while the callback is being registered: no callback ever reports it, so only a
+    // read made after the registration can tell.
+    @Config(shadows = [LosingOnRegistration::class])
+    @Test fun lossDuringRegistrationStartsOffline() {
+        assertNotNull(connectivity.activeNetwork)
+        val online = container().online
+        assertNull(connectivity.activeNetwork)
+        assertEquals(1, shadowOf(connectivity).networkCallbacks.size)
+        assertFalse(online.value)
+    }
+}
+
+/** The connectivity shadow, except that the active network is lost while a default network callback is registered. */
+@Implements(ConnectivityManager::class)
+class LosingOnRegistration : ShadowConnectivityManager() {
+    @Implementation
+    override fun registerDefaultNetworkCallback(networkCallback: NetworkCallback) {
+        setActiveNetworkInfo(null)
+        super.registerDefaultNetworkCallback(networkCallback)
+    }
+
+    @Implementation
+    override fun registerDefaultNetworkCallback(networkCallback: NetworkCallback, handler: Handler?) {
+        setActiveNetworkInfo(null)
+        super.registerDefaultNetworkCallback(networkCallback, handler)
     }
 }

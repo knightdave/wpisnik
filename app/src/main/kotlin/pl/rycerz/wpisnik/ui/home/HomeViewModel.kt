@@ -6,6 +6,7 @@ import java.time.Duration
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -14,10 +15,10 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.time.delay
@@ -34,6 +35,8 @@ import pl.rycerz.wpisnik.data.redirectHost
 import pl.rycerz.wpisnik.outbox.OutboxActions
 import pl.rycerz.wpisnik.outbox.OutboxItem
 import pl.rycerz.wpisnik.outbox.OutboxState
+
+private val PROJECTION = CoroutineName("HomeProjection")
 
 sealed interface HomeProblem {
     data class KeyChanged(val pinned: HostKeyOffer?, val offered: HostKeyOffer) : HomeProblem
@@ -81,9 +84,15 @@ class HomeViewModel(
     // that neither can stand in for the other. Only the collector below publishes cached rows.
     private val shown = MutableStateFlow(-1L to -1L)
 
-    // One projection of the outbox at a time, in order; requests made while one runs conflate into the next. The timer
-    // for the nearest Undo deadline is replaced by every projection. Both are touched on the main thread only.
+    /** What a projection maps: the latest value collected from each source ([keyChanges] only marks a new one). */
+    private data class Inputs(
+        val items: List<OutboxItem>, val unreadable: Int, val online: Boolean, val problem: HomeProblem?, val keyChanges: Long,
+    )
+
+    // One projection of the outbox at a time, in order; requests made while one runs conflate into the next. The inputs
+    // and the timer for the nearest Undo deadline, which every projection replaces, are touched on the main thread only.
     private val projectRequests = Channel<Unit>(Channel.CONFLATED)
+    private var inputs: Inputs? = null
     private var deadlineTimer: Job? = null
 
     init {
@@ -95,12 +104,16 @@ class HomeViewModel(
             cache.changes.collect { change -> showPosts(withContext(io) { cache.posts() }, change) }
         }
         viewModelScope.launch {
-            for (request in projectRequests) projectOnce()
+            for (request in projectRequests) inputs?.let { projectOnce(it) }
         }
         viewModelScope.launch {
-            // Each input, its first value included, asks for a projection that then reads all of them again.
-            merge(actions.items, actions.unreadable, online, hostKeys.changes, state.map { it.problem }.distinctUntilChanged())
-                .collect { project() }
+            // Each new combination, the first included, is kept and asks for a projection. A projection maps only what
+            // was collected here, never a value read again elsewhere, which might be one this collector skipped.
+            val problem = state.map { it.problem }.distinctUntilChanged()
+            combine(actions.items, actions.unreadable, online, problem, hostKeys.changes, ::Inputs).collect {
+                inputs = it
+                project()
+            }
         }
         refresh()
     }
@@ -118,27 +131,31 @@ class HomeViewModel(
         projectRequests.trySend(Unit)
     }
 
-    /** One projection's result; [wait]: until the nearest Undo deadline still ahead, null when there is none. */
-    private class Projection(val rows: List<OnPhoneRow>, val unreadable: Int, val online: Boolean, val wait: Duration?)
-
-    // Inputs are read when the projection is computed, off the main thread: the outbox and the host-key store are read
-    // there. Results are published in the order computed, so an older one never replaces a newer one.
-    private suspend fun projectOnce() {
+    // Maps the collected [inputs] off the main thread, where the elapsed clock and the host-key store's mismatch files
+    // are read. Results are published in the order computed, so an older one never replaces a newer one.
+    private suspend fun projectOnce(inputs: Inputs) {
         deadlineTimer?.cancel()
-        val projection = withContext(io) {
-            val problem = state.value.problem
-            val isOnline = online.value
-            val unreadable = actions.unreadable.value
-            val items = actions.items.value
+        val (rows, deadline) = withContext(io + PROJECTION) {
             val elapsed = actions.elapsed()
-            val rows = onPhoneRows(items, isOnline, problem, { host, port -> hostKeys.mismatch(host, port) != null }, elapsed)
-            Projection(rows, unreadable, isOnline, nearestDeadline(items, elapsed)?.let { Duration.ofNanos(it - elapsed) })
+            val mismatch = { host: String, port: Int -> hostKeys.mismatch(host, port) != null }
+            onPhoneRows(inputs.items, inputs.online, inputs.problem, mismatch, elapsed) to nearestDeadline(inputs.items, elapsed)
         }
-        mutableState.update { it.copy(outbox = projection.rows, unreadable = projection.unreadable, online = projection.online) }
-        val wait = projection.wait ?: return
-        deadlineTimer = viewModelScope.launch {
-            delay(wait)
-            project()
+        mutableState.update { it.copy(outbox = rows, unreadable = inputs.unreadable, online = inputs.online) }
+        if (deadline != null) {
+            deadlineTimer = viewModelScope.launch {
+                awaitElapsed(deadline)
+                project()
+            }
+        }
+    }
+
+    // Waits until the elapsed clock reaches [deadline], measured when armed: at once if it has passed during the
+    // projection. The delay is cut to whole milliseconds, so the clock is checked again after each one.
+    private suspend fun awaitElapsed(deadline: Long) {
+        while (true) {
+            val left = withContext(io) { deadline - actions.elapsed() }
+            if (left <= 0) return
+            delay(Duration.ofNanos(left))
         }
     }
 
