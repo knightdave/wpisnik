@@ -1,7 +1,12 @@
 package pl.rycerz.wpisnik
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.SystemClock
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import pl.rycerz.wpisnik.core.git.Auth
 import pl.rycerz.wpisnik.core.git.Publisher
 import pl.rycerz.wpisnik.core.git.RemoteAddress
@@ -50,6 +55,9 @@ open class AppContainer(
     val outboxScheduler: OutboxScheduler by lazy { createOutboxScheduler() }
     val outboxActions: OutboxActions by lazy { OutboxActions(outbox, siteStore, ::postCache, outboxScheduler, clock) }
 
+    /** Whether the phone has a default network. Made on first use, which registers a callback: read it first off the main thread. */
+    val online: StateFlow<Boolean> by lazy { createOnline() }
+
     init {
         siteStore.sweep()
     }
@@ -65,6 +73,23 @@ open class AppContainer(
         synchronized(postCaches) {
             if (generation == null) postCaches.clear() else postCaches.remove(generation)
         }
+    }
+
+    // Read before the callback is registered, which then reports the default network as it is. Never unregistered: the
+    // flow lives as long as the process. A captive network counts as online.
+    protected open fun createOnline(): StateFlow<Boolean> {
+        val connectivity = context.getSystemService(ConnectivityManager::class.java)
+        val online = MutableStateFlow(connectivity.activeNetwork != null)
+        connectivity.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                online.value = true
+            }
+
+            override fun onLost(network: Network) {
+                online.value = false
+            }
+        })
+        return online.asStateFlow()
     }
 
     protected open fun createOutboxScheduler(): OutboxScheduler = WorkOutboxScheduler(context)

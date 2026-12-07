@@ -2,6 +2,7 @@ package pl.rycerz.wpisnik.ui.home
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import java.time.Duration
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -13,9 +14,13 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.time.delay
 import kotlinx.coroutines.withContext
 import pl.rycerz.wpisnik.core.git.GitError
 import pl.rycerz.wpisnik.core.git.HostKeyOffer
@@ -26,6 +31,9 @@ import pl.rycerz.wpisnik.data.HostKeyStore
 import pl.rycerz.wpisnik.data.PostCache
 import pl.rycerz.wpisnik.data.PostMeta
 import pl.rycerz.wpisnik.data.redirectHost
+import pl.rycerz.wpisnik.outbox.OutboxActions
+import pl.rycerz.wpisnik.outbox.OutboxItem
+import pl.rycerz.wpisnik.outbox.OutboxState
 
 sealed interface HomeProblem {
     data class KeyChanged(val pinned: HostKeyOffer?, val offered: HostKeyOffer) : HomeProblem
@@ -44,6 +52,9 @@ data class HomeState(
     val refreshing: Boolean = false,
     val problem: HomeProblem? = null,
     val searchSessionId: String = "",
+    val outbox: List<OnPhoneRow> = emptyList(),
+    val unreadable: Int = 0,
+    val online: Boolean = true,
 )
 
 class HomeViewModel(
@@ -52,6 +63,8 @@ class HomeViewModel(
     private val hostKeys: HostKeyStore,
     private val open: () -> Publisher?,
     siteName: String,
+    private val actions: OutboxActions,
+    private val online: StateFlow<Boolean>,
     private val io: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(HomeState(siteName, emptyList()))
@@ -68,6 +81,11 @@ class HomeViewModel(
     // that neither can stand in for the other. Only the collector below publishes cached rows.
     private val shown = MutableStateFlow(-1L to -1L)
 
+    // One projection of the outbox at a time, in order; requests made while one runs conflate into the next. The timer
+    // for the nearest Undo deadline is replaced by every projection. Both are touched on the main thread only.
+    private val projectRequests = Channel<Unit>(Channel.CONFLATED)
+    private var deadlineTimer: Job? = null
+
     init {
         viewModelScope.launch {
             for (request in refreshRequests) refreshOnce()
@@ -75,6 +93,14 @@ class HomeViewModel(
         viewModelScope.launch {
             // Other writers share this cache. Each new snapshot, the first included, reaches the list and an active search.
             cache.changes.collect { change -> showPosts(withContext(io) { cache.posts() }, change) }
+        }
+        viewModelScope.launch {
+            for (request in projectRequests) projectOnce()
+        }
+        viewModelScope.launch {
+            // Each input, its first value included, asks for a projection that then reads all of them again.
+            merge(actions.items, actions.unreadable, online, hostKeys.changes, state.map { it.problem }.distinctUntilChanged())
+                .collect { project() }
         }
         refresh()
     }
@@ -84,6 +110,43 @@ class HomeViewModel(
     }
 
     fun reload() = refresh()
+
+    /** Projects the outbox at once: the clock may have run while no timer could fire (Decision 18). */
+    fun onResume() = project()
+
+    private fun project() {
+        projectRequests.trySend(Unit)
+    }
+
+    /** One projection's result; [wait]: until the nearest Undo deadline still ahead, null when there is none. */
+    private class Projection(val rows: List<OnPhoneRow>, val unreadable: Int, val online: Boolean, val wait: Duration?)
+
+    // Inputs are read when the projection is computed, off the main thread: the outbox and the host-key store are read
+    // there. Results are published in the order computed, so an older one never replaces a newer one.
+    private suspend fun projectOnce() {
+        deadlineTimer?.cancel()
+        val projection = withContext(io) {
+            val problem = state.value.problem
+            val isOnline = online.value
+            val unreadable = actions.unreadable.value
+            val items = actions.items.value
+            val elapsed = actions.elapsed()
+            val rows = onPhoneRows(items, isOnline, problem, { host, port -> hostKeys.mismatch(host, port) != null }, elapsed)
+            Projection(rows, unreadable, isOnline, nearestDeadline(items, elapsed)?.let { Duration.ofNanos(it - elapsed) })
+        }
+        mutableState.update { it.copy(outbox = projection.rows, unreadable = projection.unreadable, online = projection.online) }
+        val wait = projection.wait ?: return
+        deadlineTimer = viewModelScope.launch {
+            delay(wait)
+            project()
+        }
+    }
+
+    // The nearest Undo deadline still ahead of [elapsed]; the row of that item gains its tap and menu when it passes.
+    private fun nearestDeadline(items: List<OutboxItem>, elapsed: Long): Long? = items
+        .mapNotNull { (it.state as? OutboxState.Waiting)?.undoUntil }
+        .filter { it - elapsed > 0 }
+        .minOrNull()
 
     fun openSearch() {
         mutableState.update { current ->

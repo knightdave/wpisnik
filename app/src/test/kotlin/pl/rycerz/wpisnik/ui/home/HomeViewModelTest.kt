@@ -2,23 +2,29 @@ package pl.rycerz.wpisnik.ui.home
 
 import androidx.lifecycle.viewModelScope
 import java.io.File
+import java.time.OffsetDateTime
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -37,11 +43,22 @@ import pl.rycerz.wpisnik.core.git.RemoteSpec
 import pl.rycerz.wpisnik.core.git.SyncProgress
 import pl.rycerz.wpisnik.core.git.SyncResult
 import pl.rycerz.wpisnik.core.git.TreeEntry
+import pl.rycerz.wpisnik.core.post.PostDraft
+import pl.rycerz.wpisnik.core.post.PostFile
 import pl.rycerz.wpisnik.core.site.SiteProfile
 import pl.rycerz.wpisnik.data.CredentialsUnreadable
 import pl.rycerz.wpisnik.data.HostKeyStore
 import pl.rycerz.wpisnik.data.PostCache
+import pl.rycerz.wpisnik.data.SiteStore
 import pl.rycerz.wpisnik.data.trustForTest
+import pl.rycerz.wpisnik.R
+import pl.rycerz.wpisnik.RecordingScheduler
+import pl.rycerz.wpisnik.outbox.Attention
+import pl.rycerz.wpisnik.outbox.Destination
+import pl.rycerz.wpisnik.outbox.Outbox
+import pl.rycerz.wpisnik.outbox.OutboxActions
+import pl.rycerz.wpisnik.outbox.QueueResult
+import pl.rycerz.wpisnik.ui.parts.ChipKind
 import pl.rycerz.wpisnik.workedExample
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -107,6 +124,23 @@ class HomeViewModelTest {
         }
     }
 
+    // The outbox's elapsed clock: virtual time once a test runs in outboxTest, plus the jumps a test makes. Every read
+    // is counted; between two store operations, each read is one projection of the outbox.
+    private var virtualNanos: () -> Long = { 0L }
+    private var jump = 0L
+    private var elapsedReads = 0
+    private val outbox by lazy {
+        Outbox(File(tmp.root, "outbox")) {
+            elapsedReads++
+            jump + virtualNanos()
+        }
+    }
+    private val sentAt = OffsetDateTime.parse("2026-12-02T14:05:12+01:00")
+    private val actions by lazy {
+        OutboxActions(outbox, SiteStore(File(tmp.root, "site")), { cache }, RecordingScheduler()) { sentAt }
+    }
+    private val online = MutableStateFlow(true)
+
     private fun TestScope.vm(
         fake: Fake,
         io: CoroutineDispatcher = StandardTestDispatcher(testScheduler),
@@ -120,6 +154,8 @@ class HomeViewModelTest {
             open()
         },
         siteName = "blog",
+        actions = actions,
+        online = online,
         io = io,
     ).also { m = it }
 
@@ -449,5 +485,155 @@ class HomeViewModelTest {
         advanceUntilIdle()
         assertEquals(HomeProblem.KeyUnreadable, m.state.value.problem)
         assertEquals(2, m.state.value.posts.size)
+    }
+
+    /** Runs [body] with the outbox's clock on virtual time, then cancels what the model left running. */
+    private fun outboxTest(body: suspend TestScope.() -> Unit) = runTest {
+        virtualNanos = { testScheduler.currentTime * 1_000_000 }
+        try {
+            body()
+        } finally {
+            if (::m.isInitialized) m.viewModelScope.cancel()
+        }
+    }
+
+    private val destination = Destination("git@git.example.org:ola/blog.git", "main")
+    private fun draft(text: String) = PostDraft("$text\n", "src/content/post", language = "en")
+    private fun unfinished(text: String) = outbox.saveDraft(null, draft(text))!!
+
+    /** Queued now: its Undo period ends five seconds from now on the outbox's clock. */
+    private fun waiting(text: String): String {
+        val draft = draft(text)
+        val id = outbox.saveDraft(null, draft)!!
+        val queued = outbox.queue(id, draft, PostFile.prepare(workedExample, draft, sentAt), sentAt, destination, emptyList())
+        assertTrue(queued is QueueResult.Queued)
+        return id
+    }
+
+    /** Queued, then stopped by a run with [reason]; the clock jumps past its Undo period. Make these before waiting ones. */
+    private fun failed(text: String, reason: Attention): String {
+        val id = waiting(text)
+        jump += Outbox.UNDO_WINDOW.toNanos()
+        val run = outbox.beginRun()!!
+        assertEquals(listOf(id), outbox.claim(run, 20, Long.MAX_VALUE).map { it.id })
+        assertTrue(outbox.attention(run, id, reason, clearMark = false))
+        outbox.endRun(run)
+        return id
+    }
+
+    private fun row(id: String) = m.state.value.outbox.single { it.id == id }
+    private val noMismatch: (String, Int) -> Boolean = { _, _ -> false }
+
+    @Test fun outboxAndOnlineReachTheState() = outboxTest {
+        File(tmp.root, "outbox").mkdirs()
+        File(tmp.root, "outbox/00000000000000ff.json").writeText("{")
+        val failedId = failed("Fog over the harbour.", Attention.PushRefused("Posts are closed today"))
+        val draftId = unfinished("Notes from the ferry.")
+        val waitingId = waiting("Rain over the old bridge.")
+        vm(Fake(files))
+        advanceTimeBy(1_000)
+        runCurrent()
+        val items = actions.items.value
+        val elapsed = jump + virtualNanos()
+        assertEquals(listOf(failedId, waitingId, draftId), m.state.value.outbox.map { it.id })
+        assertEquals(onPhoneRows(items, true, null, noMismatch, elapsed), m.state.value.outbox)
+        assertEquals(1, m.state.value.unreadable)
+        assertTrue(m.state.value.online)
+        assertEquals(ChipKind.Sending, row(waitingId).chip)
+        assertEquals(R.string.home_sending, row(waitingId).chipLabel)
+
+        online.value = false
+        runCurrent()
+        assertFalse(m.state.value.online)
+        assertEquals(ChipKind.Waiting, row(waitingId).chip)
+        assertEquals(R.string.home_waiting, row(waitingId).chipLabel)
+        assertEquals(onPhoneRows(items, false, null, noMismatch, elapsed), m.state.value.outbox)
+    }
+
+    @Test fun rowGainsItsMenuWhenTheDeadlinePassesWithoutAnotherEmission() = outboxTest {
+        val id = waiting("Rain over the old bridge.")
+        val items = actions.items.value
+        vm(Fake(files))
+        advanceTimeBy(4_999)
+        runCurrent()
+        assertEquals(RowTap.None, row(id).tap)
+        assertEquals(RowMenu.None, row(id).menu)
+        val reads = elapsedReads
+        advanceTimeBy(1)
+        runCurrent()
+        assertSame(items, actions.items.value)
+        assertEquals(RowTap.Edit, row(id).tap)
+        assertEquals(RowMenu.EditDiscard, row(id).menu)
+        assertEquals(reads + 1, elapsedReads)
+        // Nothing is left to wait for.
+        advanceUntilIdle()
+        assertEquals(5_000, currentTime)
+        assertEquals(reads + 1, elapsedReads)
+    }
+
+    @Test fun resumeReprojects() = outboxTest {
+        val id = waiting("Rain over the old bridge.")
+        vm(Fake(files))
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertEquals(RowMenu.None, row(id).menu)
+        // The phone slept: the elapsed clock ran past the deadline, the scheduled delay did not.
+        jump += Outbox.UNDO_WINDOW.toNanos()
+        runCurrent()
+        assertEquals(RowMenu.None, row(id).menu)
+        m.onResume()
+        runCurrent()
+        assertEquals(RowTap.Edit, row(id).tap)
+        assertEquals(RowMenu.EditDiscard, row(id).menu)
+        // The projection on resume replaced the schedule: the old delay never fires.
+        val reads = elapsedReads
+        advanceUntilIdle()
+        assertEquals(1_000, currentTime)
+        assertEquals(reads, elapsedReads)
+    }
+
+    @Test fun problemAndMismatchChangesReproject() = outboxTest {
+        keys.trustForTest(a)
+        keys.accept(b)
+        val keyMissing = failed("Fog over the harbour.", Attention.KeyNotOnServer)
+        val keyChanged = failed("Rain over the old bridge.", Attention.KeyChanged(b.host, b.port))
+        val fake = Fake(files)
+        vm(fake)
+        advanceUntilIdle()
+        assertEquals(RowAction.Fix, row(keyMissing).action)
+        assertEquals(RowAction.Settings, row(keyChanged).action)
+
+        // The banner's Fix cures a key the server does not know; the row leaves the action to it.
+        fake.syncError = GitError.AuthRefused(null)
+        m.refresh()
+        advanceUntilIdle()
+        assertEquals(HomeProblem.SignInRefused, m.state.value.problem)
+        assertNull(row(keyMissing).action)
+        assertEquals(RowAction.Settings, row(keyChanged).action)
+        fake.syncError = null
+        m.refresh()
+        advanceUntilIdle()
+        assertNull(m.state.value.problem)
+        assertEquals(RowAction.Fix, row(keyMissing).action)
+
+        // Once the mismatch is gone, the row cannot offer the pin; it offers Retry (Decision 17).
+        assertEquals(HostKeyStore.PinResult.PINNED, keys.pin(keys.challenge(b)!!))
+        advanceUntilIdle()
+        assertEquals(RowAction.Retry, row(keyChanged).action)
+        assertEquals(RowAction.Fix, row(keyMissing).action)
+    }
+
+    @Test fun noScheduleWithoutADeadlineAhead() = outboxTest {
+        val failedId = failed("Fog over the harbour.", Attention.Failed)
+        val draftId = unfinished("Notes from the ferry.")
+        val late = waiting("Rain over the old bridge.")
+        // Its Undo period ended exactly when Home opens.
+        jump += Outbox.UNDO_WINDOW.toNanos()
+        vm(Fake(files))
+        advanceUntilIdle()
+        assertEquals(0, currentTime)
+        assertEquals(listOf(failedId, late, draftId), m.state.value.outbox.map { it.id })
+        assertEquals(RowTap.Edit, row(late).tap)
+        assertEquals(RowMenu.EditDiscard, row(late).menu)
     }
 }

@@ -1,6 +1,8 @@
 package pl.rycerz.wpisnik
 
 import android.content.SharedPreferences
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.job
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.runBlocking
@@ -51,6 +53,8 @@ class TestWpisnikApp : WpisnikApp() {
     val scheduler = RecordingScheduler()
     // Replaces the container's run of the sender when set.
     var runOutbox: ((AppContainer) -> SendRun)? = null
+    // The container's online flow: no test registers a network callback.
+    val online = MutableStateFlow(true)
 
     /** Waits until the work handed to the process scope so far has ended. */
     fun awaitProcessWork() = runBlocking {
@@ -68,6 +72,8 @@ class TestWpisnikApp : WpisnikApp() {
             override fun openPublisher(): Publisher? = publisherFactory(this)
 
             override fun createOutboxScheduler(): OutboxScheduler = scheduler
+
+            override fun createOnline(): StateFlow<Boolean> = this@TestWpisnikApp.online
 
             override fun runOutbox(): SendRun = this@TestWpisnikApp.runOutbox?.invoke(this) ?: super.runOutbox()
         }
