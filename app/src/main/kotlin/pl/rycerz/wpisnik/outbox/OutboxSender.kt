@@ -46,10 +46,12 @@ sealed interface SendRun {
  * was queued for (15), a Draft is never pushed under another draft rule (16), and only pinned host keys are trusted.
  *
  * What it guarantees about copies: it never gives one post two paths by its own choice, and it never publishes a post
- * whose exact bytes already stand at its path. What it does not: if an earlier push lands and another writer moves or
- * changes that copy in the seconds before the replay's push is rebuilt on the moved branch, the publisher finds the path
- * absent and the replay puts the post there again. Closing that needs a publish that refuses to rebuild, a change to the
- * core interface left for the milestone that adds edits.
+ * whose exact bytes already stand at its own path as a regular file (the same bytes elsewhere, or there as a link, do not
+ * count). If another writer changed the copy in place, the path is taken by other bytes and the item is kept for the
+ * user. What it does not guarantee: if an earlier push lands and another writer moves or deletes that copy in the
+ * seconds before the replay's push is rebuilt on the moved branch, the publisher finds the path absent and the replay
+ * puts the post there again. Closing that needs a publish that refuses to rebuild, a change to the core interface left
+ * for the milestone that adds edits.
  *
  * [run] blocks: call it off the main thread.
  */
