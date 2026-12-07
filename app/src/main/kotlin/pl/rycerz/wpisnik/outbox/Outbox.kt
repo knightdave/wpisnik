@@ -410,13 +410,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         val queued = current.queued!!
         val count = queued.failures + 1
         if (count < limit) return if (rewrite(current.copy(queued = queued.copy(failures = count)))) count else null
-        val record = current.copy(queued = queued.copy(failures = count), attention = Attention.Failed)
-        if (!writeRecord(record)) return null
-        files.sync(dir)
-        records[id] = record
-        claims.remove(id)
-        publish()
-        return count
+        return if (stopForAttention(current.copy(queued = queued.copy(failures = count), attention = Attention.Failed))) count else null
     }
 
     /** Deletes the record, the commit point of sending, then the payload. False: the record is still there. */
@@ -445,11 +439,18 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         val (current, _) = held(run, id)
         require(!clearMark || reason !is Attention.Uncertain) { "Uncertain keeps its mark until Send again" }
         val queued = current.queued!!
-        val record = current.copy(queued = if (clearMark) queued.copy(attempt = null) else queued, attention = reason)
+        return stopForAttention(current.copy(queued = if (clearMark) queued.copy(attempt = null) else queued, attention = reason))
+    }
+
+    /**
+     * The one transition of a claimed item to an attention, for [attention] and for [countFailure] at its limit: the record
+     * write, the folder sync, then the record installed, the claim ended and observers notified. False: nothing changed.
+     */
+    private fun stopForAttention(record: OutboxRecord): Boolean {
         if (!writeRecord(record)) return false
         files.sync(dir)
-        records[id] = record
-        claims.remove(id)
+        records[record.id] = record
+        claims.remove(record.id)
         publish()
         return true
     }

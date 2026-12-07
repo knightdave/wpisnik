@@ -25,6 +25,8 @@ import java.io.InterruptedIOException
 import java.net.SocketTimeoutException
 import java.nio.channels.ClosedByInterruptException
 import java.time.Duration
+import java.util.Collections
+import java.util.IdentityHashMap
 import java.util.concurrent.CancellationException
 
 /** One publish holds at most [maxItems] items and [maxBytes] of payload (at least one item); a run takes batches for [budget]. */
@@ -38,9 +40,11 @@ sealed interface SendRun {
 
 /**
  * Sends queued posts: one commit per item, one push per batch, in queue order. Every item of a batch is marked before its
- * push, and a later run reconciles a mark it finds instead of publishing again (Decision 14); a run never judges a mark it
- * made itself. An item never goes to another address or branch than the one it was queued for (15), a Draft is never
- * pushed under another draft rule (16), and only pinned host keys are trusted. [run] blocks: call it off the main thread.
+ * push, and a later run reconciles a mark it finds (Decision 14): delivered when its exact bytes are at its path, sent
+ * again at that same path while the branch is still at the mark's tip, else kept for the user. An attempted item is never
+ * renamed, and a run never judges a mark it made itself. An item never goes to another address or branch than the one it
+ * was queued for (15), a Draft is never pushed under another draft rule (16), and only pinned host keys are trusted.
+ * [run] blocks: call it off the main thread.
  */
 class OutboxSender(
     private val outbox: Outbox,
@@ -58,12 +62,16 @@ class OutboxSender(
      * turned into an answer; the claims are released either way.
      */
     fun run(): SendRun {
-        val run = outbox.beginRun() ?: return SendRun.Retry
-        try {
-            val pass = Pass(run)
+        val token = outbox.beginRun()
+        if (token == null) {
+            stopCheck()
+            return SendRun.Retry
+        }
+        val answer = try {
+            val pass = Pass(token)
             var primary: Throwable? = null
             try {
-                return pass.send()
+                pass.send()
             } catch (t: Throwable) {
                 primary = t
                 throw t
@@ -71,18 +79,23 @@ class OutboxSender(
                 pass.close(primary)
             }
         } finally {
-            outbox.endRun(run)
+            outbox.endRun(token)
         }
+        // A close that only set the interrupt flag is a stop too.
+        stopCheck()
+        return answer
     }
 
-    /** One run: its publisher, the ids it marked, the names it chose and how often each item was renamed. */
+    /** One run: its key and publisher, the ids it marked and replays, the names it chose and how often it renamed each item. */
     private inner class Pass(private val run: Run) {
         private val started = outbox.elapsed()
+        private var key: Auth? = null                 // read once per run
         private var publisher: Publisher? = null
         private var opened: Site? = null              // the record the publisher was opened for
         private var openingTip: String? = null        // the tip of this run's opening sync
         private var branch: String? = null
         private val marked = HashSet<String>()
+        private val replays = HashSet<String>()       // marked by an earlier run on this run's opening tip: kept at their path
         private val chosen = HashSet<String>()
         private val renames = HashMap<String, Int>()
 
@@ -160,24 +173,32 @@ class OutboxSender(
                 return SendRun.Retry
             }
             var site = sites.load() ?: return absentSite(claims)
+            var live = sameAddress(claims, site)
+            if (live.isEmpty()) return null
             val current = opened
             if (current != null && (site.generation != current.generation || site.address != current.address)) {
                 close(null)
                 return SendRun.Retry
             }
-            if (site.author == null) return holdAll(claims, Attention.NoAuthor)
+            if (site.author == null) return holdAll(live, Attention.NoAuthor)
             if (publisher == null) {
-                when (val connected = connect(site, claims)) {
-                    is Connected.Ready -> site = connected.site
-                    is Connected.Held -> return holdAll(claims, connected.reason)
-                    is Connected.Ended -> return connected.answer
+                var connected = connect(site, live, firstTry = true)
+                if (connected == Connected.Stale) {
+                    // Repair adopted another generation while this run waited for the repository: decide again on the
+                    // record stored now. Local work, outside the wrapper that counts failures of the remote.
+                    site = sites.load() ?: return absentSite(live)
+                    live = sameAddress(live, site)
+                    if (live.isEmpty()) return null
+                    if (site.author == null) return holdAll(live, Attention.NoAuthor)
+                    connected = connect(site, live, firstTry = false)
                 }
+                if (connected is Connected.Ended) return connected.answer
             }
             val publisher = checkNotNull(publisher)
             val author = checkNotNull(site.author)
 
-            val here = claims.filter { claim ->
-                val same = claim.destination.address == site.address && claim.destination.branch == branch
+            val here = live.filter { claim ->
+                val same = claim.destination.branch == branch
                 if (!same) hold(claim, Attention.OtherDestination, clearMark = false)
                 same
             }
@@ -188,23 +209,27 @@ class OutboxSender(
                 return endAfter(failure, here, site)
             }
 
-            // The same blob at the item's own path is this post: delivered. Otherwise the tip of this run's opening sync
-            // proves that an earlier run's push never landed. Anything else is kept for the user.
+            // The exact bytes at the exact path are the post: delivered. A mark on the tip of this run's opening sync is a
+            // replay: that push has not landed so far, so it is sent again at its own path, never renamed. Any other mark
+            // is kept for the user.
             val delivered = ArrayList<Claim>()
-            val unmarked = ArrayList<Claim>()
+            val sendable = ArrayList<Claim>()
             for (claim in here) {
                 val attempt = claim.attempt
                 when {
                     snapshot.holds(claim) -> delivered += claim
-                    attempt == null -> unmarked += claim
-                    attempt.base == openingTip -> unmarked += stored(outbox.clearAttempt(run, claim.id))
-                    else -> hold(claim, Attention.Uncertain(attempt.path), clearMark = false)
+                    attempt == null -> sendable += claim
+                    attempt.base == openingTip && snapshot.isFree(claim) -> {
+                        replays += claim.id
+                        sendable += claim
+                    }
+                    else -> hold(claim, Attention.Uncertain(claim.path), clearMark = false)
                 }
             }
             if (delivered.isNotEmpty()) deliver(site, publisher, delivered)
 
             val folders = site.profile.folders
-            val safe = unmarked.filter { claim ->
+            val safe = sendable.filter { claim ->
                 val rule = claim.draftRule ?: return@filter true
                 val kept = folders.firstOrNull { it.path == claim.layout.folder }?.draft == rule
                 if (!kept) hold(claim, Attention.DraftRuleChanged, clearMark = false)
@@ -224,10 +249,21 @@ class OutboxSender(
                     hold(claim, Attention.Damaged, clearMark = false)
                     continue
                 }
+                if (claim.id in replays) {
+                    items += Item(claim, bytes)
+                    continue
+                }
                 val named = name(claim, snapshot.paths)
                 if (named == null) hold(claim, Attention.NoFreeName, clearMark = false) else items += Item(named, bytes)
             }
             return publish(site, author, publisher, snapshot.tip, items)
+        }
+
+        /** Claims for another address than the record's never reach the repository: OtherDestination, before anything opens. */
+        private fun sameAddress(claims: List<Claim>, site: Site): List<Claim> = claims.filter { claim ->
+            val same = claim.destination.address == site.address
+            if (!same) hold(claim, Attention.OtherDestination, clearMark = false)
+            same
         }
 
         /** No record: OtherDestination for this batch when it is positively absent, else the run ends with Retry. */
@@ -242,42 +278,39 @@ class OutboxSender(
             return null
         }
 
-        /** Opens the publisher for [site], once per run, and syncs. */
-        private fun connect(site: Site, claims: List<Claim>): Connected {
-            val key = try {
-                auth()
-            } catch (_: CredentialsUnreadable) {
-                return Connected.Held(Attention.KeyUnreadable)
+        /**
+         * Opens the publisher for [site] and syncs, once per run; the key is read once per run. Stale: the record named
+         * another generation when the permit was taken (first try only; then it counts as a failure of the remote).
+         */
+        private fun connect(site: Site, claims: List<Claim>, firstTry: Boolean): Connected {
+            val credentials = key ?: try {
+                auth().also { key = it }
+            } catch (e: CredentialsUnreadable) {
+                if (e.isCancellation()) throw e
+                // The key is read once per run: this batch is parked, and the run ends.
+                holdAll(claims, Attention.KeyUnreadable)
+                return Connected.Ended(finish())
             } catch (e: Exception) {
                 return Connected.Ended(endAfter(failed(e), claims, site))
             }
-            var target = site
             val opened = try {
-                remote {
-                    try {
-                        // HostKeyStore.accept never pins: the background trusts only keys the user pinned.
-                        sites.open(target, key, hostKeys, open)
-                    } catch (_: SiteStore.StaleGeneration) {
-                        // Repair adopted another generation while this run waited for the repository.
-                        target = sites.load() ?: return Connected.Ended(absentSite(claims))
-                        if (target.author == null) return Connected.Held(Attention.NoAuthor)
-                        sites.open(target, key, hostKeys, open)
-                    }
-                }
+                // HostKeyStore.accept never pins: the background trusts only keys the user pinned.
+                remote { sites.open(site, credentials, hostKeys, open) }
             } catch (failure: RemoteFailure) {
-                return Connected.Ended(endAfter(failure, claims, target))
+                if (firstTry && failure.error is SiteStore.StaleGeneration) return Connected.Stale
+                return Connected.Ended(endAfter(failure, claims, site))
             }
             publisher = opened
-            this.opened = target
+            this.opened = site
             // The wait for the permit may outlast a stop: notice it before any network call.
             stopCheck()
             try {
                 openingTip = remote { opened.sync() }.tip
                 branch = remote { opened.syncedBranch() }
             } catch (failure: RemoteFailure) {
-                return Connected.Ended(endAfter(failure, claims, target))
+                return Connected.Ended(endAfter(failure, claims, site))
             }
-            return Connected.Ready(target)
+            return Connected.Ready
         }
 
         /** The local tip, read before the tree it shows, under the lease: the base of every mark made on this tree. */
@@ -334,31 +367,42 @@ class OutboxSender(
         }
 
         /**
-         * Stale proves nothing was pushed: every mark of the batch is cleared, also when the answer names no item of it
-         * (then it counts as unexpected). On the tree listed again, an item whose own path holds its blob is delivered;
-         * the stale item takes the next free name or keeps the conflict for the user. Answers the items to publish again
-         * and the tip to mark them on. Throws RemoteFailure only while every item of [items] is still claimed.
+         * Stale proves this call pushed nothing. On the tree listed again an item whose own path holds its blob is
+         * delivered. A replay is never renamed: it keeps its mark and becomes Uncertain when the Stale names it or its path
+         * is taken. A new item named by the Stale has its mark cleared and takes the next free name, or keeps the conflict
+         * for the user. Every other item is marked again on the new tip by the next publish, in one write. A Stale that
+         * names no item of the batch counts as unexpected; the marks this run gave new items go first. Answers the items
+         * to publish again and the tip to mark them on. Throws RemoteFailure only while every item of [items] is claimed.
          */
         private fun afterStale(site: Site, publisher: Publisher, items: List<Item>, stale: PublishResult.Stale): Pair<List<Item>, String> {
             val hit = items.getOrNull(stale.index)?.claim
-            val cleared = items.map { Item(stored(outbox.clearAttempt(run, it.claim.id)), it.bytes) }
             if (hit == null || !(stale.path == hit.path || hit.path.startsWith(stale.path + "/"))) {
+                for (item in items) if (item.claim.id !in replays) stored(outbox.clearAttempt(run, item.claim.id))
                 throw RemoteFailure(IllegalStateException("the publisher reported a conflict outside the batch"), afterPublish = false)
             }
             val snapshot = snapshot(publisher)
-            val (found, rest) = cleared.partition { snapshot.holds(it.claim) }
+            val (found, rest) = items.partition { snapshot.holds(it.claim) }
             if (found.isNotEmpty()) deliver(site, publisher, found.map { it.claim })
             val again = rest.mapNotNull { item ->
-                if (item.claim.id != hit.id) return@mapNotNull item
-                val renamed = renames.getOrDefault(hit.id, 0)
-                if (stale.path == item.claim.path && renamed < MAX_RENAMES) {
-                    renames[hit.id] = renamed + 1
-                    val named = name(item.claim, snapshot.paths)
-                    if (named == null) hold(item.claim, Attention.NoFreeName, clearMark = false)
-                    named?.let { Item(it, item.bytes) }
-                } else {
-                    hold(item.claim, Attention.Stale(stale.path, stale.actualBlobId), clearMark = true)
-                    null
+                val claim = item.claim
+                when {
+                    claim.id in replays -> if (claim.id != hit.id && snapshot.isFree(claim)) item else {
+                        hold(claim, Attention.Uncertain(claim.path), clearMark = false)
+                        null
+                    }
+                    claim.id != hit.id -> item
+                    stale.path == claim.path && renames.getOrDefault(claim.id, 0) < MAX_RENAMES -> {
+                        renames[claim.id] = renames.getOrDefault(claim.id, 0) + 1
+                        // The store keeps a marked item at its path: this new item's mark goes before the rename.
+                        val cleared = stored(outbox.clearAttempt(run, claim.id))
+                        val named = name(cleared, snapshot.paths)
+                        if (named == null) hold(cleared, Attention.NoFreeName, clearMark = false)
+                        named?.let { Item(it, item.bytes) }
+                    }
+                    else -> {
+                        hold(claim, Attention.Stale(stale.path, stale.actualBlobId), clearMark = true)
+                        null
+                    }
                 }
             }
             return again to snapshot.tip
@@ -390,7 +434,8 @@ class OutboxSender(
         /** Answers every item still claimed in the batch after [failure]; the run then ends. */
         private fun endAfter(failure: RemoteFailure, claims: List<Claim>, site: Site): SendRun = when (val outcome = outcomeOf(failure, site)) {
             is Outcome.Hold -> {
-                for (claim in claims) hold(claim, outcome.reason, outcome.clearMark)
+                // A replay keeps its mark whatever the answer: its earlier push may still land.
+                for (claim in claims) hold(claim, outcome.reason, outcome.clearMark && claim.id !in replays)
                 finish()
             }
             Outcome.Release -> {
@@ -448,19 +493,26 @@ class OutboxSender(
 }
 
 private sealed interface Connected {
-    class Ready(val site: Site) : Connected
-    /** The batch's items get [reason]; nothing was opened. */
-    class Held(val reason: Attention) : Connected
-    /** The batch is settled. Null: the run goes on; otherwise it ends with [answer]. */
-    class Ended(val answer: SendRun?) : Connected
+    data object Ready : Connected
+    /** The record names another generation than the one this batch was decided on. */
+    data object Stale : Connected
+    /** The batch is settled and the run ends with [answer]. */
+    class Ended(val answer: SendRun) : Connected
 }
 
 /** The local tip and the tree at it, read together under the lease. */
 private class Snapshot(val tip: String, private val tree: Map<String, TreeEntry>) {
     val paths: Collection<String> get() = tree.keys
 
-    /** The item's own path holds its blob as a regular file: this post is on the server. */
+    /**
+     * The exact bytes at the exact path are the post. When the tree holds the item's own path with the item's blob as a
+     * regular file, the post is on the site and the item is settled as delivered without a commit, whoever put the file
+     * there: the app never publishes an exact copy of a post under another name.
+     */
     fun holds(claim: Claim): Boolean = tree[claim.path]?.let { it.blobId == claim.blob && it.mode == REGULAR_FILE } == true
+
+    /** Nothing in the tree takes the item's own path: no entry at it, no file above it, nothing below it. */
+    fun isFree(claim: Claim): Boolean = PostFile.freePath(claim.layout, claim.path, tree.keys) == claim.path
 }
 
 private sealed interface Outcome {
@@ -494,11 +546,18 @@ private inline fun <T> remote(afterPublish: Boolean = false, call: () -> T): T =
 }
 
 /** A stop of the run, never an outcome: rethrown as it is. */
-private fun Throwable.isCancellation(): Boolean = Thread.currentThread().isInterrupted ||
-    generateSequence(this) { it.cause }.take(MAX_CAUSES).any {
-        it is InterruptedException || it is CancellationException || it is ClosedByInterruptException ||
-            (it is InterruptedIOException && it !is SocketTimeoutException)
+private fun Throwable.isCancellation(): Boolean {
+    if (Thread.currentThread().isInterrupted) return true
+    val seen = Collections.newSetFromMap(IdentityHashMap<Throwable, Boolean>())
+    var failure: Throwable? = this
+    while (failure != null && seen.add(failure)) {
+        if (failure is InterruptedException || failure is CancellationException || failure is ClosedByInterruptException ||
+            (failure is InterruptedIOException && failure !is SocketTimeoutException)
+        ) return true
+        failure = failure.cause
     }
+    return false
+}
 
 /**
  * A server's refusal as stored (Decision 22): at most 2 000 UTF-16 units, cut at a code point boundary, with control
@@ -526,5 +585,4 @@ private const val MAX_FAILURES = 5
 private const val MAX_RENAMES = 3
 private const val MAX_HOST_UNITS = 253          // a DNS name
 private const val MAX_SERVER_TEXT_UNITS = 2000
-private const val MAX_CAUSES = 16
 private const val NANOS_PER_MILLI = 1_000_000L

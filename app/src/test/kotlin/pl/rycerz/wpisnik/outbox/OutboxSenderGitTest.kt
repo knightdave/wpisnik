@@ -95,12 +95,23 @@ class OutboxSenderGitTest {
             caches.getOrPut(site.generation) { PostCache(File(sites.generationDir(site), "post-cache.json")) }
         val sender = OutboxSender(outbox, sites, keys(), ::auth, ::cache, open) { now += it.toNanos() }
 
-        fun queue(title: String, path: String): String {
+        fun queue(title: String, path: String, queuedAt: String = path): String {
             val draft = PostDraft("$title. The square was empty.\n", layout.folder)
             val id = outbox.saveDraft(null, draft)!!
             val prepared = PostFile.Prepared(layout, path, post(title), "post: $title", title, null)
-            assertEquals(QueueResult.Queued(path), outbox.queue(id, draft, prepared, sentAt, Destination(site.address, "main"), emptyList()))
+            assertEquals(QueueResult.Queued(queuedAt), outbox.queue(id, draft, prepared, sentAt, Destination(site.address, "main"), emptyList()))
             return id
+        }
+
+        /** A row parked for the user: it keeps its name reserved but is not sent. */
+        fun park(id: String) {
+            val run = outbox.beginRun()!!
+            try {
+                outbox.claim(run, 100, Long.MAX_VALUE).single { it.id == id }
+                assertTrue(outbox.attention(run, id, Attention.KeyNotOnServer, clearMark = false))
+            } finally {
+                outbox.endRun(run)
+            }
         }
 
         fun state(id: String) = outbox.items.value.single { it.id == id }.state
@@ -114,6 +125,14 @@ class OutboxSenderGitTest {
                 inner.publish(changes, author)
                 throw Death()
             }
+        }
+    }
+
+    /** Ends the process inside publish before anything is pushed. */
+    private val dyingBeforeThePush: (File, RemoteSpec, HostKeyTrust) -> Publisher = { dir, remote, trust ->
+        val inner = Publishers.open(dir, remote, trust)
+        object : Publisher by inner {
+            override fun publish(changes: List<Change>, author: Identity): PublishResult = throw Death()
         }
     }
 
@@ -188,11 +207,36 @@ class OutboxSenderGitTest {
         val id = app.queue("Rain over the old bridge", rain)
         now += 5 * second
         // An earlier push of this very post lands while this run pushes: the same bytes at the same path.
-        server.moveMainDuringNextPush("site", rain, post("Rain over the old bridge"))
+        val landed = server.moveMainDuringNextPush("site", rain, post("Rain over the old bridge"))
         assertEquals(SendRun.Finished, app.sender.run())
-        assertEquals(1, server.git("site", "log", "--format=%H", "--", rain).lines().size)
+        assertEquals(landed, server.git("site", "log", "--format=%H", "--", rain))
+        assertArrayEquals(post("Rain over the old bridge"), serverBytes(rain))
         assertEquals(emptyList<String>(), server.git("site", "ls-tree", "-r", "--name-only", "main").lines().filter { it.endsWith("-2.md") })
         assertTrue(app.outbox.items.value.none { it.id == id })
+    }
+
+    @Test fun lateReceiveAtAnotherReservedNameIsNotPublishedTwice() {
+        // A parked row reserves p, so the post goes to p-2; its run dies in publish before anything is pushed.
+        val renamed = "src/content/post/rain-over-the-old-bridge-2.md"
+        val first = App(dyingBeforeThePush)
+        val parked = first.queue("Rain over the old bridge, an older draft", rain)
+        now += 5 * second
+        first.park(parked)
+        val id = first.queue("Rain over the old bridge", rain, queuedAt = renamed)
+        now += 5 * second
+        assertThrows(Death::class.java) { first.sender.run() }
+        // The reservation of p is gone before the replay, and the earlier push of p-2 lands while the replay pushes.
+        assertTrue(first.outbox.discard(parked))
+        val bytes = post("Rain over the old bridge")
+        val landed = server.moveMainDuringNextPush("site", renamed, bytes)
+        val again = App()
+        assertEquals(SendRun.Finished, again.sender.run())
+        val blob = Publishers.blobId(bytes)
+        val copies = server.git("site", "ls-tree", "-r", "main").lines().filter { it.split(' ', '\t')[2] == blob }
+        assertEquals(listOf(renamed), copies.map { it.substringAfter('\t') })
+        assertEquals(emptyList<String>(), server.git("site", "ls-tree", "-r", "--name-only", "main", rain).lines().filter { it.isNotEmpty() })
+        assertEquals(landed, server.git("site", "log", "--format=%H", "--", renamed))
+        assertTrue(again.outbox.items.value.none { it.id == id })
     }
 
     @Test fun movedBranchIsRebuiltOnTheNewTip() {

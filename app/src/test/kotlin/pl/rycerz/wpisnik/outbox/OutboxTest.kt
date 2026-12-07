@@ -1089,6 +1089,40 @@ class OutboxTest {
         again.endRun(next)
     }
 
+    @Test fun attentionAndTheFailureLimitStopTheSameWay() {
+        val f = FaultyFiles()
+        val o = open(files = f)
+        val held = o.queued()
+        val counted = o.queued()
+        now += 5 * second
+        val run = o.beginRun()!!
+        o.claim(run, 20, all)
+        repeat(4) { assertEquals(it + 1, o.countFailure(run, counted, 5)) }
+        val seen = Collections.synchronizedList(mutableListOf<List<OutboxItem>>())
+        val observer = CoroutineScope(Dispatchers.Unconfined).launch { o.items.drop(1).collect { seen += it } }
+        /** The file operations and the notifications of one call, with the item's id taken out. */
+        fun observe(id: String, call: () -> Unit): Pair<List<String>, List<OutboxState>> {
+            f.log.clear()
+            seen.clear()
+            call()
+            return f.log.map { it.replace(id, "<id>") } to seen.map { items -> items.single { it.id == id }.state }
+        }
+        val stopped = try {
+            observe(held) { assertTrue(o.attention(run, held, Attention.Failed, clearMark = false)) } to
+                observe(counted) { assertEquals(5, o.countFailure(run, counted, 5)) }
+        } finally {
+            observer.cancel()
+        }
+        // One record write, the folder sync, then one notification that already shows the item stopped.
+        assertEquals(listOf("write outbox/<id>.json", "sync") to listOf(NeedsAttention(Attention.Failed)), stopped.first)
+        assertEquals(stopped.first, stopped.second)
+        // Both stored Failed, and both claims are over.
+        assertTrue(record(held).readText().contains("\"attention\":{\"type\":\"failed\"}"))
+        assertTrue(record(counted).readText().contains("\"attention\":{\"type\":\"failed\"}"))
+        for (id in listOf(held, counted)) assertThrows(IllegalStateException::class.java) { o.attention(run, id, Attention.Failed, false) }
+        o.endRun(run)
+    }
+
     @Test fun markStaysUnlessTheSenderClearsIt() {
         val o = open()
         val kept = o.queued()
