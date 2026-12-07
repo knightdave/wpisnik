@@ -400,6 +400,9 @@ bundle_ok() (
             scenario-key) phase_count=4 ;;
             scenario-read) phase_count=6 ;;
             scenario-offline) phase_count=2 ;;
+            scenario-send) phase_count=4 ;;
+            scenario-queued) phase_count=3 ;;
+            scenario-delivered) phase_count=2 ;;
         esac
         if [[ -n $phase_count ]]; then
             required+=("$img-$step.full.txt" "$img-$step.instrument.txt")
