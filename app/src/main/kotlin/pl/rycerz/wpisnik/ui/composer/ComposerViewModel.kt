@@ -133,7 +133,7 @@ class ComposerViewModel(
 
     // Not the view model's scope: what the session accepted is written also after onCleared, then the writer stops.
     private val writer = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    // Blocking work that is not a draft write: the author write and the live check.
+    // Blocking work that is not a draft write: the live check. The author write goes through the settings queue.
     private val plain = (io as? DraftLane)?.plain ?: io
     private val session = DraftSession(outbox, writer, io, ::read, ::revised, ::automaticSaveFailed, ::saveRecovered)
 

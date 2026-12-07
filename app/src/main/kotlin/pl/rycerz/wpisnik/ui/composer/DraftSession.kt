@@ -21,7 +21,8 @@ internal const val SAVE_INTERVAL_MS = 3_000L
  * The one serial lane for the draft writes of the process: every composer session's outbox calls run on it, one at a
  * time, in the order they were dispatched. It also keeps the writers of cleared sessions that still drain, and every
  * session's load waits for them first, so a later session loads what the earlier ones wrote. No draft id is compared:
- * none can be missing at the wrong moment. The author write does not belong here; it runs on [plain].
+ * none can be missing at the wrong moment. [plain] serves only the live check, which is not a draft write; the author
+ * write runs on neither: it goes through the application's settings queue.
  *
  * The writers a load waits for are taken when the load is asked for, right after its session was created and before
  * that session can be cleared. So a writer only ever waits for writers that were draining before its own session was
@@ -35,7 +36,7 @@ internal open class DraftLane(private val lane: CoroutineDispatcher, private val
     CoroutineDispatcher() {
     private val draining = HashSet<Job>()
 
-    /** Blocking work that is not a draft write. */
+    /** Blocking work that is not a draft write: the live check. */
     open val plain: CoroutineDispatcher get() = plainIo
 
     override fun isDispatchNeeded(context: CoroutineContext): Boolean = lane.isDispatchNeeded(context)

@@ -33,6 +33,9 @@
     <string name="home_unfinished">Niedokończony</string>
     <string name="home_waiting">Czeka na połączenie</string>
     <string name="home_sending">Wysyłanie</string>
+    <string name="home_sent">Wysłano</string>
+    <string name="home_will_send">Wyśle się po połączeniu z siecią</string>
+    <string name="home_undo">Cofnij</string>
     <string name="home_edit">Edytuj</string>
     <string name="home_discard">Odrzuć</string>
     <string name="home_send_again">Wyślij ponownie</string>

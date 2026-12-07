@@ -109,6 +109,8 @@ class ComposerViewModelTest {
     // The application's settings queue, which the route hands the author to; its worker can be held.
     private lateinit var settingsIo: TestIo
     private lateinit var settings: SettingsStorageQueue
+    // When set, the queue also stores each author there, as the route's write does.
+    private var disk: SiteStore? = null
     private var cures = 0
     private var usedReads = 0
 
@@ -158,7 +160,7 @@ class ComposerViewModelTest {
                         onIo += "author" to TestIo.active
                         settings.submit {
                             authors += author
-                            authorAnswer
+                            authorAnswer && disk?.update { stored -> stored.copy(author = author) } != false
                         }
                     },
                     cure = {
@@ -1353,6 +1355,8 @@ class ComposerViewModelTest {
      * kept. Nothing the composer runs on io has run yet when Settings saves.
      */
     @Test fun anOlderComposerSaveLandsBeforeANewerSettingsSave() = composerTest {
+        val folder = File(tmp.root, "site-on-disk")
+        disk = SiteStore(folder).also { assertTrue(it.save(site(author = null))) }
         val io = TestIo(StandardTestDispatcher(testScheduler))
         val m = askedForTheAuthor(FakeOutbox { currentTime }, io)
         io.hold()
@@ -1361,7 +1365,7 @@ class ComposerViewModelTest {
         val newer = Identity("Ola Kowalska", "ola.kowalska@example.org")
         settings.submit {
             authors += newer
-            true
+            checkNotNull(disk).update { it.copy(author = newer) }
         }
         settingsIo.release()
         runCurrent()
@@ -1370,6 +1374,8 @@ class ComposerViewModelTest {
         advanceTimeBy(10_000)
         runCurrent()
         assertEquals(listOf(ola, newer), authors)
+        // What a new reader of the site finds on disk: the newer identity.
+        assertEquals(newer, SiteStore(folder).load()?.author)
     }
 
     /** A save whose dialog is dismissed right after Save, and whose composer closes before its io ran, still lands. */

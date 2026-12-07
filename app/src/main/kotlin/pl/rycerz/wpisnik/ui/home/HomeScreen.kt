@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -25,14 +26,17 @@ import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -43,6 +47,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.listSaver
@@ -50,6 +55,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -58,6 +64,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -70,13 +77,16 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -114,6 +124,7 @@ fun HomeScreen(
     onOutboxDiscard: (String) -> Unit, // Discard, confirmed in the dialog, with the row's id
     onAuthorSave: (editId: Long, name: String, email: String) -> Unit, // the author dialog's Save
     onAuthorDismiss: (editId: Long) -> Unit, // the author dialog's Cancel, Back or a tap outside
+    onUndo: (UndoOffer) -> Unit, // the snackbar's Undo, with the offer it was shown for
 ) {
     val colors = MaterialTheme.colorScheme
     val keyboard = LocalSoftwareKeyboardController.current
@@ -158,11 +169,26 @@ fun HomeScreen(
     if (state.searching) {
         LaunchedEffect(state.query) { searchList.scrollToItem(0) }
     }
+    // The stock scaffold puts the Undo bar above the new-post button; while the bar is there, the end of the list clears
+    // both, so every row's action can be scrolled above them.
+    var snackbarHeight by remember { mutableIntStateOf(0) }
+    val snackbarRoom = if (state.undo != null) with(LocalDensity.current) { snackbarHeight.toDp() } else 0.dp
 
     Scaffold(
         modifier = Modifier.fillMaxSize().imePadding(),
         containerColor = colors.background,
         topBar = { HomeBar(state, onSearch, closeSearch, onQuery, onSettings) },
+        snackbarHost = {
+            state.undo?.let { offer ->
+                UndoBar(
+                    offer,
+                    online = state.online,
+                    working = offer.id in state.working,
+                    onUndo = onUndo,
+                    modifier = Modifier.testTag("home-snackbar").onSizeChanged { snackbarHeight = it.height },
+                )
+            }
+        },
         floatingActionButton = {
             if (!state.searching) {
                 FloatingActionButton(
@@ -186,9 +212,14 @@ fun HomeScreen(
                 LazyColumn(
                     state = if (state.searching) searchList else homeList,
                     modifier = Modifier.fillMaxSize(),
-                    // The last row, or an empty state under a banner or the card, clears the new-post button.
+                    // The last row, or an empty state under a banner or the card, clears the new-post button and the
+                    // snackbar.
                     contentPadding = PaddingValues(
-                        bottom = if (!state.searching && (state.posts.isNotEmpty() || state.problem != null || card)) 88.dp else 0.dp,
+                        bottom = if (!state.searching && (state.posts.isNotEmpty() || state.problem != null || card)) {
+                            88.dp + snackbarRoom
+                        } else {
+                            snackbarRoom
+                        },
                     ),
                 ) {
                     state.problem?.let { problem ->
@@ -228,7 +259,8 @@ fun HomeScreen(
                             HorizontalDivider(Modifier.padding(horizontal = 16.dp).testTag("site-rule"), color = colors.outlineVariant)
                         }
                         val date = post.date?.let { Instant.ofEpochMilli(it).atOffset(ZoneOffset.UTC).toLocalDate() }
-                        PostRow(post, date?.format(if (date.year == today.year) shortDate else longDate), refreshSemantics)
+                        val shown = date?.format(if (date.year == today.year) shortDate else longDate)
+                        PostRow(post, shown, sent = post.path in state.sentPaths, refreshSemantics)
                     }
                 }
             }
@@ -266,6 +298,44 @@ fun HomeScreen(
 
 /** Whether the last composition had the card. */
 private class CardSeen(var card: Boolean)
+
+/**
+ * The Undo bar (E.4, D.6), a function of the state, drawn as the stock snackbar draws in the scaffold's slot: while the
+ * state holds [offer], and gone the moment it does not (at its deadline, or once Undo has opened the post). No snackbar
+ * queue holds it, so a tap does not use it up: after a refusal Undo can be tapped again. While the item is [working] (its
+ * Undo runs), the action keeps its colour, place and width, takes no tap, and an 18 dp ring stands over its label, which
+ * keeps its place and stays the button's name but is not drawn. Online it says Sending, offline what will happen.
+ */
+@Composable
+private fun UndoBar(offer: UndoOffer, online: Boolean, working: Boolean, onUndo: (UndoOffer) -> Unit, modifier: Modifier) {
+    val colors = MaterialTheme.colorScheme
+    Snackbar(
+        modifier = modifier.padding(12.dp).semantics { liveRegion = LiveRegionMode.Polite },
+        action = {
+            TextButton(
+                onClick = { onUndo(offer) },
+                modifier = Modifier.semantics { if (working) progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate },
+                enabled = !working,
+                colors = ButtonDefaults.textButtonColors(
+                    contentColor = colors.inversePrimary,
+                    disabledContentColor = colors.inversePrimary,
+                ),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    // Not alpha: a node drawn fully transparent is left out by accessibility services.
+                    Text(stringResource(R.string.home_undo), modifier = Modifier.drawWithContent { if (!working) drawContent() })
+                    if (working) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp).testTag("home-undo-working").clearAndSetSemantics {},
+                            color = LocalContentColor.current,
+                            strokeWidth = 2.dp,
+                        )
+                    }
+                }
+            }
+        },
+    ) { Text(stringResource(if (online) R.string.home_sending else R.string.home_will_send)) }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -391,13 +461,14 @@ private fun EmptyHome(state: HomeState, modifier: Modifier, refreshSemantics: Mo
 
 /**
  * A post on the site (D.2): a note shows its text, a titled post its title and one line of its text, a post that was
- * not downloaded its file name. For a screen reader the row is the one node of its row text, which speaks the row
- * text, the chip and the meta items and carries the refresh action; the excerpt, the chip and the meta items are
+ * not downloaded its file name. A post this phone [sent] to the site in the last day carries the Sent mark after the
+ * chip (E.4). For a screen reader the row is the one node of its row text, which speaks the row text, the chip, the
+ * mark and the meta items and carries the refresh action; the excerpt, the chip, the mark and the meta items are
  * hidden from it.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PostRow(post: PostMeta, date: String?, refreshSemantics: Modifier) {
+private fun PostRow(post: PostMeta, date: String?, sent: Boolean, refreshSemantics: Modifier) {
     val colors = MaterialTheme.colorScheme
     val note = post.downloaded && post.isNote()
     val text = if (post.downloaded) post.rowText() else post.path.substringAfterLast('/')
@@ -414,7 +485,8 @@ private fun PostRow(post: PostMeta, date: String?, refreshSemantics: Modifier) {
         post.language?.uppercase(),
         if (post.photos > 0) pluralStringResource(R.plurals.home_photos, post.photos, post.photos) else null,
     )
-    val spoken = (listOf(text) + listOfNotNull(chip?.second) + meta).joinToString(", ")
+    val sentLabel = if (sent) stringResource(R.string.home_sent) else null
+    val spoken = (listOf(text) + listOfNotNull(chip?.second, sentLabel) + meta).joinToString(", ")
     Column(
         Modifier.fillMaxWidth().heightIn(min = 72.dp).testTag("site-row").padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 12.dp),
     ) {
@@ -440,7 +512,7 @@ private fun PostRow(post: PostMeta, date: String?, refreshSemantics: Modifier) {
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        if (chip != null || meta.isNotEmpty()) {
+        if (chip != null || sentLabel != null || meta.isNotEmpty()) {
             FlowRow(
                 Modifier.padding(top = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -458,9 +530,24 @@ private fun PostRow(post: PostMeta, date: String?, refreshSemantics: Modifier) {
                         },
                     )
                 }
+                sentLabel?.let { SentMark(it) }
                 meta.forEach { RowMeta(it) }
             }
         }
+    }
+}
+
+/** The Sent mark (E.4): the check in primary, 14 sp as dp, then the word, as a meta item. */
+@Composable
+private fun SentMark(label: String) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Icon(
+            WpisnikIcons.Check,
+            contentDescription = null,
+            modifier = Modifier.testTag("sent-check").size(with(LocalDensity.current) { 14.sp.toDp() }),
+            tint = MaterialTheme.colorScheme.primary,
+        )
+        RowMeta(label)
     }
 }
 

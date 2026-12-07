@@ -47,7 +47,7 @@ internal class TestIo(private val inner: CoroutineDispatcher) : DraftLane(inner,
     private var holdOne = false
     val waiting get() = held.size
 
-    /** The author write and the live check are marked and held here too. */
+    /** The live check, the one user of plain, is marked and held here too; the author write goes through the settings queue. */
     override val plain: CoroutineDispatcher get() = this
 
     fun hold() {
