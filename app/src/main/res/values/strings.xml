@@ -2,7 +2,6 @@
     <string name="app_name">Wpisnik</string>
     <string name="new_post">New post</string>
     <string name="new_post_close">Close</string>
-    <string name="new_post_placeholder">Writing posts comes in the next version.</string>
 
     <string name="home_search">Search</string>
     <string name="home_search_posts">Search posts</string>
@@ -64,7 +63,30 @@
     <string name="home_att_no_name_help">Change the title to get another file name.</string>
     <string name="home_att_attempt_help">This post may already be on the site it was queued for. Look there first, then discard it here.</string>
 
+    <string name="composer_folder">Folder: %1$s</string>
+    <string name="composer_language">Language: %1$s</string>
+    <string name="composer_visibility">Visibility: %1$s</string>
+    <string name="composer_public">Public</string>
+    <string name="composer_title">Title</string>
+    <string name="composer_title_auto">From the first sentence</string>
+    <string name="composer_description">Description</string>
+    <string name="composer_automatic">automatic</string>
+    <string name="composer_show_fields">Title and description</string>
+    <string name="composer_hide_fields">Hide title and description</string>
+    <string name="composer_placeholder">Write your post</string>
+    <string name="composer_tags_used">Tags used before</string>
+    <string name="composer_send">Send</string>
+    <string name="composer_send_draft">Send as draft</string>
+    <string name="composer_counter">%1$d / %2$d</string>
+    <plurals name="composer_title_limit">
+        <item quantity="one">Your site allows %1$d character.</item>
+        <item quantity="other">Your site allows %1$d characters.</item>
+    </plurals>
+    <string name="composer_required">Your site needs this field.</string>
     <string name="composer_author_help">Every post is saved under a name. Set yours once.</string>
+    <string name="composer_send_failed">Could not save the post. Try again.</string>
+    <string name="composer_save_failed">Could not save the post.</string>
+    <string name="composer_cannot_send_here">This post cannot be sent to this folder. Check Where posts go in Settings.</string>
 
 
     <string name="setup_add_site">Add your site</string>

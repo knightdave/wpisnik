@@ -23,13 +23,17 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -41,6 +45,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -92,8 +97,8 @@ fun WpisnikDialog(onDismiss: () -> Unit, content: @Composable () -> Unit) {
 
 /**
  * The author's name and email, shared by Settings and the composer (D.15). The typed values are remembered per
- * [editKey]. While [saving], the fields and Save are disabled and Cancel still works. Save needs a name that is not
- * blank and an email with an at sign.
+ * [editKey]. Opened with an empty name, the Name field takes focus. While [saving], the fields and Save are disabled and
+ * Cancel still works. Save needs a name that is not blank and an email with an at sign.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -109,6 +114,8 @@ fun AuthorDialog(
 ) {
     var name by rememberSaveable(editKey) { mutableStateOf(initialName) }
     var email by rememberSaveable(editKey) { mutableStateOf(initialEmail) }
+    // The first focus is given once per edit, remembered as the typed values are: a recreation does not pull it back.
+    var focusGiven by rememberSaveable(editKey) { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     val title = stringResource(R.string.settings_author)
     WpisnikDialog(onDismiss) {
@@ -120,8 +127,14 @@ fun AuthorDialog(
                 style = MaterialTheme.typography.headlineSmall,
             )
             if (sentence != null) {
-                Text(sentence, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                // Balanced lines, as the headlines: no last word alone on its line.
+                Text(
+                    sentence,
+                    color = colors.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium.copy(lineBreak = LineBreak.Heading),
+                )
             }
+            val nameFocus = remember { FocusRequester() }
             OutlinedTextField(
                 value = name,
                 enabled = !saving,
@@ -129,8 +142,14 @@ fun AuthorDialog(
                 label = { Text(stringResource(R.string.settings_author_name)) },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
-                modifier = Modifier.fillMaxWidth().testTag("author-name"),
+                modifier = Modifier.fillMaxWidth().focusRequester(nameFocus).testTag("author-name"),
             )
+            // Asked here, in the dialog's own window, where the field is attached: an empty, enabled Name takes it.
+            LaunchedEffect(editKey) {
+                if (focusGiven) return@LaunchedEffect
+                focusGiven = true
+                if (name.isEmpty() && !saving) nameFocus.requestFocus()
+            }
             OutlinedTextField(
                 value = email,
                 enabled = !saving,

@@ -4,9 +4,10 @@ import android.view.inputmethod.EditorInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.assertIsOn
@@ -287,17 +288,30 @@ class HomeRouteTest {
             assertEquals(2, syncs.get())
 
             rule.target("New post").performClick()
-            waitFor(hasText("Writing posts comes in the next version."))
+            waitFor(hasTestTag("composer-text") and hasSetTextAction())
+            rule.onNodeWithTag("composer-text").performTextInput("Fog on the pass this morning.")
+            val items = { c.outboxActions.items.value }
+            // The first meaningful edit is saved at once; the rest waits for the ticker or the activity's stop.
+            rule.waitUntil(10_000) { items().size == 1 }
+            val draft = items().single().id
+            rule.onNodeWithTag("composer-text").performTextInput(" Then the road appeared.")
+            val typed = "Fog on the pass this morning. Then the road appeared."
             scenario.recreate()
-            waitFor(hasTestTag("route-NewPost"))
+            waitFor(hasTestTag("route-Composer"))
+            waitFor(hasTestTag("composer-text") and hasSetTextAction())
+            assertEquals(typed, rule.onNodeWithTag("composer-text").fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+            rule.waitUntil(10_000) { items().singleOrNull()?.draft?.text == typed }
+            assertEquals("no second record", listOf(draft), items().map { it.id })
             rule.target("Close").performClick()
             waitFor(hasText("Travel notes"))
             assertSame(home, scenario.nav().topOwner)
+            assertEquals(listOf(draft), items().map { it.id })
             rule.target("New post").performClick()
-            waitFor(hasTestTag("route-NewPost"))
+            waitFor(hasTestTag("route-Composer"))
             pressBack()
             waitFor(hasTestTag("route-Home"))
             assertSame(home, scenario.nav().topOwner)
+            assertEquals(listOf(draft), items().map { it.id })
         }
     }
 
