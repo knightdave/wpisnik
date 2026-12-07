@@ -1,6 +1,10 @@
 package pl.rycerz.wpisnik
 
 import android.content.SharedPreferences
+import kotlinx.coroutines.job
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import pl.rycerz.wpisnik.core.git.Change
 import pl.rycerz.wpisnik.core.git.GitError
 import pl.rycerz.wpisnik.core.git.Identity
@@ -8,7 +12,11 @@ import pl.rycerz.wpisnik.core.git.Publisher
 import pl.rycerz.wpisnik.core.git.SyncProgress
 import pl.rycerz.wpisnik.core.git.TreeEntry
 import pl.rycerz.wpisnik.data.SiteSetup
+import pl.rycerz.wpisnik.outbox.OutboxScheduler
+import pl.rycerz.wpisnik.outbox.SendRun
+import java.time.Duration
 import java.time.OffsetDateTime
+import java.util.Collections
 import javax.crypto.KeyGenerator
 
 class TestWpisnikApp : WpisnikApp() {
@@ -39,6 +47,15 @@ class TestWpisnikApp : WpisnikApp() {
     var beforeContainerCreation: (() -> Unit)? = null
     var setupFactory: ((AppContainer) -> SiteSetup)? = null
     var publisherFactory: ((AppContainer) -> Publisher?) = { OfflinePublisher }
+    // The container never starts WorkManager here: it schedules through this recorder.
+    val scheduler = RecordingScheduler()
+    // Replaces the container's run of the sender when set.
+    var runOutbox: ((AppContainer) -> SendRun)? = null
+
+    /** Waits until the work handed to the process scope so far has ended. */
+    fun awaitProcessWork() = runBlocking {
+        withTimeout(30_000) { processScope.coroutineContext.job.children.toList().joinAll() }
+    }
 
     override fun createContainer(): AppContainer {
         beforeContainerCreation?.invoke()
@@ -49,7 +66,28 @@ class TestWpisnikApp : WpisnikApp() {
                 ?: SiteSetup(siteStore, hostKeys) { _, _, _ -> OfflinePublisher }
 
             override fun openPublisher(): Publisher? = publisherFactory(this)
+
+            override fun createOutboxScheduler(): OutboxScheduler = scheduler
+
+            override fun runOutbox(): SendRun = this@TestWpisnikApp.runOutbox?.invoke(this) ?: super.runOutbox()
         }
+    }
+}
+
+/** Records each call as "afterSend <delay>" or "onAppOpened"; [afterSend] answers [confirms] after [onAfterSend] ran. */
+class RecordingScheduler : OutboxScheduler {
+    val calls: MutableList<String> = Collections.synchronizedList(mutableListOf())
+    @Volatile var confirms = true
+    @Volatile var onAfterSend: (Duration) -> Unit = {}
+
+    override fun afterSend(delay: Duration): Boolean {
+        calls += "afterSend $delay"
+        onAfterSend(delay)
+        return confirms
+    }
+
+    override fun onAppOpened() {
+        calls += "onAppOpened"
     }
 }
 
