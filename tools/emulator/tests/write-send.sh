@@ -62,23 +62,57 @@ write_send_case() (
     write_send_hostile_git "$base"
     # Record every Git command on the server and keep the real bound. The
     # steps' own locals are dynamically scoped, so use a name they never declare.
-    write_send_git_calls=$base/git.calls
+    write_send_git_calls=$base/git.calls write_send_state=$S write_send_lines=$OUT/summary.txt
+    write_send_sibling=$base/sibling-done write_send_sibling_after='' write_send_variant=$variant
+    write_send_home=$HOME write_send_pid=$base/steps.pid
+    # Replace the ferry commit by a sibling once the summary holds this many
+    # lines, before the next server read: between send and queued, or between
+    # queued and delivered.
+    case $variant in
+        sibling-before-queued) write_send_sibling_after=5 ;;
+        sibling-before-delivered) write_send_sibling_after=6 ;;
+    esac
     bounded() {
-        if [[ $2 == env && $3 == -i ]]; then printf '%s\n' "$@" '---' >>"$write_send_git_calls"; fi
+        if [[ $2 == env && $3 == -i ]]; then
+            printf '%s\n' "$@" '---' >>"$write_send_git_calls"
+            # Interrupt the steps at the first server read after airplane mode was armed.
+            if [[ $write_send_variant == interrupted && ! -e $write_send_sibling ]] &&
+                [[ -n $(find "$write_send_home/tmp" -path '*/wpisnik-write-send.*/airplane' -print -quit) ]]; then
+                touch "$write_send_sibling" && kill -TERM "$(<"$write_send_pid")" || return 99
+            fi
+            if [[ -n $write_send_sibling_after && ! -e $write_send_sibling && -f $write_send_lines ]] &&
+                (( $(wc -l <"$write_send_lines") == write_send_sibling_after )); then
+                "$repo/tools/emulator/git-servers.sh" site "$write_send_state" sibling >/dev/null &&
+                    touch "$write_send_sibling" || return 99
+            fi
+        fi
         local seconds=$1
         shift
         timeout -k 5 "$seconds" "$@"
     }
     if [[ $variant == network-kept ]]; then _write_send_network_limit() { printf '2\n'; }; fi
     # Diagnostics, such as Git's on a broken repository, stay with the case.
+    if [[ $variant == interrupted ]]; then
+        # Each step runs in a child of the scenario's subshell: note that parent.
+        eval "_write_send_real_step() $(declare -f _write_send_step | tail -n +2)"
+        _write_send_step() {
+            local -a stat
+            read -r -a stat <"/proc/$BASHPID/stat" && printf '%s\n' "${stat[3]}" >"$write_send_pid" || return 99
+            _write_send_real_step "$@"
+        }
+    fi
     write_send_steps 2>"$base/steps.err"
 )
 
-# What the fixture's own Git sees, outside the steps under test.
-write_send_server() {
-    env -i PATH="$PATH" HOME="$t/write-send/$1/servers/site-home" LC_ALL=C GIT_CONFIG_NOSYSTEM=1 \
-        GIT_CONFIG_GLOBAL=/dev/null GIT_NO_REPLACE_OBJECTS=1 \
-        git --git-dir="$t/write-send/$1/servers/srv/site.git" "${@:2}"
+# What the fixture's repository holds, read through the fixture's own bounded Git.
+write_send_server() { "$repo/tools/emulator/git-servers.sh" git "$t/write-send/$1/servers" "${@:2}"; }
+
+# The scenario leaves no scratch files: not in its output, not in its HOME.
+write_send_clean() {
+    local leftovers
+    leftovers=$(find "$t/write-send/$1/out" "$t/write-send/$1/home/tmp" -mindepth 1 -maxdepth 1 \
+        \( -name '.scenario*' -o -name 'wpisnik-*' \) -print 2>&1) || leftovers="find failed: $leftovers"
+    [[ -z $leftovers ]] || fail_case "$1 left scratch files: $leftovers"
 }
 
 write_send_summary() { cat -- "$t/write-send/$1/out/summary.txt" 2>/dev/null || :; }
@@ -120,7 +154,8 @@ reverses = [c[2] for c in device if c[:2] == ['reverse', '--no-rebind']]
 assert len(reverses) == 2, reverses
 dexopt = [['shell', f'pm path {app}'], ['shell', 'getprop ro.product.cpu.abi'], ['shell', f'dumpsys package {app}']]
 tail = device[delivered + 1:]
-assert tail == [['shell', f'am force-stop {app}'], tail[1], tail[2],
+logcat = ['logcat', '-d', '-v', 'threadtime', '-T', '1241.000']
+assert tail == [['shell', f'am force-stop {app}'], [*logcat, '--uid=10125,10123'], logcat,
                 *[['reverse', '--remove', p] for p in reverses], ['reverse', '--list'], *dexopt], tail
 assert all(c[:2] != ['reverse', '--remove'] for c in device[:delivered]), device
 assert not list((root / 'device').glob('reverse-tcp:*'))
@@ -129,7 +164,7 @@ sequence = calls(root / 'sequence.calls')
 sites = [i for i, c in enumerate(sequence) if c[:1] == ['site']]
 assert [sequence[i][2] for i in sites] == ['send', 'queued', 'delivered'], sites
 starts = [i for i, c in enumerate(sequence) if 'WriteAndSendScenario#' in c[-1]]
-assert all(s < i for s, i in zip(starts, sites)), (starts, sites)
+assert len(starts) == 3 and all(s < i for s, i in zip(starts, sites)), (starts, sites)
 # Every server read runs bounded, with a cleared environment and its own empty HOME.
 servers = str(base / 'servers')
 git = calls(base / 'git.calls')
@@ -143,13 +178,19 @@ for c in git:
 assert len({c[4] for c in git}) == len(git)
 assert not list((base / 'home/tmp').glob('wpisnik-server-git.*'))
 PY_WRITE_SEND
-[[ $(write_send_server good log --format=%s main) == $'post: Rain on the pier\npost: Ferry at dawn\nCreate site' ]] ||
-    fail_case write-send-server-history
+if ! history=$(write_send_server good log --format=%s main); then
+    fail_case write-send-server-read
+elif [[ $history != $'post: Rain on the pier\npost: Ferry at dawn\nCreate site' ]]; then
+    fail_case "write-send-server-history: $history"
+fi
+write_send_clean good
 
 for variant in wrong-body wrong-subject already-present git-error git-error-start git-error-queued \
-    early-push extra-path duplicate-commit network-kept; do
+    early-push extra-path duplicate-commit network-kept sibling-before-queued sibling-before-delivered; do
     status=1
     case $variant in
+        sibling-before-queued) line='queued CHECK_FAILED server-post' ;;
+        sibling-before-delivered) line='delivered CHECK_FAILED server-post' ;;
         wrong-body|wrong-subject|extra-path|duplicate-commit) line='send CHECK_FAILED server-post' ;;
         already-present) status=2 line='send HARNESS_ERROR server-start' ;;
         git-error|git-error-start) status=2 line='send HARNESS_ERROR server-read' ;;
@@ -162,17 +203,50 @@ for variant in wrong-body wrong-subject already-present git-error git-error-star
     if [[ ! -s $summary ]]; then fail_case "$variant summary missing"; continue; fi
     line_is "newest-scenario-$line" "$summary"
     not_matching "^newest-scenario-${line%% *} PASS$" "$summary"
+    # Every step before the first failure passed.
+    failing=${line%% *} prefix=''
+    for step in $write_send_steps_list; do
+        [[ $step != "scenario-$failing" ]] || break
+        prefix+="newest-$step PASS"$'\n'
+    done
+    [[ $(head -n "$(grep -c . <<<"$prefix")" -- "$summary")$'\n' == "$prefix" &&
+        $(sed -n "$(( $(grep -c . <<<"$prefix") + 1 ))p" -- "$summary") == "newest-scenario-$line" ]] ||
+        fail_case "$variant passing prefix: $(write_send_summary "$variant")"
+    write_send_clean "$variant"
     if (( status == 2 )); then
         [[ $(tail -n 1 -- "$summary") == "newest-scenario-$line" ]] || fail_case "$variant did not stop at its harness error"
     fi
     # A start that cannot be established, or a network that stays, never reaches the app.
     case $variant in
         already-present|git-error-start) not_matching 'WriteAndSendScenario#send ' "$t/adb.calls" ;;
-        network-kept)
-            not_matching 'WriteAndSendScenario#queued ' "$t/adb.calls"
-            line_is 'cmd connectivity airplane-mode enable' "$t/adb.calls" ;;
+        network-kept) not_matching 'WriteAndSendScenario#queued ' "$t/adb.calls" ;;
+    esac
+    # Airplane mode, once enabled, is always switched off again; the first failure stays the verdict.
+    case $variant in
+        network-kept|git-error-queued)
+            python3 - "$t/adb.calls" <<'PY_RESTORED' || fail_case "$variant left airplane mode on"
+from pathlib import Path
+import sys
+calls = [c.splitlines() for c in Path(sys.argv[1]).read_text().split('\n---\n') if c]
+modes = [c[-1] for c in calls if c[-1].startswith('cmd connectivity airplane-mode ')]
+assert modes == ['cmd connectivity airplane-mode enable', 'cmd connectivity airplane-mode disable'], modes
+PY_RESTORED
+            [[ $(<"$dev/airplane") == disable ]] || fail_case "$variant airplane state" ;;
     esac
 done
+
+# An interrupt after the enable still switches airplane mode off and removes the scratch files.
+expect_result write-send-interrupted 143 '' write_send_case interrupted
+python3 - "$t/adb.calls" <<'PY_INTERRUPTED' || fail_case 'interrupted left airplane mode on'
+from pathlib import Path
+import sys
+calls = [c.splitlines() for c in Path(sys.argv[1]).read_text().split('\n---\n') if c]
+modes = [c[-1] for c in calls if c[-1].startswith('cmd connectivity airplane-mode ')]
+assert modes == ['cmd connectivity airplane-mode enable', 'cmd connectivity airplane-mode disable'], modes
+assert not any('WriteAndSendScenario#delivered' in c[-1] for c in calls)
+PY_INTERRUPTED
+[[ $(<"$dev/airplane") == disable ]] || fail_case 'interrupted airplane state'
+write_send_clean interrupted
 
 # The server oracle alone, on one fixture repository per variant: each check
 # sees its own mismatch, and a failed Git command is never a failed check.
@@ -180,8 +254,8 @@ write_send_oracle() (
     local variant=$1 s=$t/write-send-oracle/$1 start
     unset GATE_TEST_REMOTE GATE_TEST_PIXEL
     printf '%s\n' "$variant" >"$dev/site-variant"
-    SRV=$s/srv OUT=$s/out
-    mkdir -p -- "$OUT"
+    SRV=$s/srv OUT=$s/out scenario_dir=$s/scratch
+    mkdir -p -- "$OUT" "$scenario_dir"
     "$repo/tools/emulator/git-servers.sh" start "$s" 18700 18701 >/dev/null || return 99
     start=$(_gate_server_tip) || return 98
     "$repo/tools/emulator/git-servers.sh" site "$s" send || return 97
@@ -189,7 +263,7 @@ write_send_oracle() (
         'Ferry at dawn. The harbour was quiet.' 2>/dev/null
 )
 for variant in good with-body wrong-body wrong-subject extra-path duplicate-commit executable trailing-newline \
-    no-blank-line git-error; do
+    no-blank-line crlf-header open-quote nul-subject git-error; do
     case $variant in
         good|with-body) expect_result "oracle-$variant" 0 '' write_send_oracle "$variant" ;;
         git-error) expect_result "oracle-$variant" 2 'HARNESS_ERROR server-read' write_send_oracle "$variant" ;;

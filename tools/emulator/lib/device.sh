@@ -909,17 +909,20 @@ _setup_read_key() {
     return "$rc"
 }
 
-_setup_read_read() {
-    local result list rc=0 port="(^|[[:space:]])tcp:($SSH_PORT|$HTTP_PORT)($|[[:space:]])"
-    result=$(setup_read_phase read) || rc=$?
-    if (( rc < 2 )); then
-        if ! dadb reverse --remove "tcp:$SSH_PORT" >/dev/null ||
-            ! dadb reverse --remove "tcp:$HTTP_PORT" >/dev/null ||
-            ! list=$(dadb reverse --list) || [[ $list =~ $port ]]; then
-            _gate_harness reverse
-            return
-        fi
+# Remove both reverse port mappings and verify that neither is left.
+_scenario_unreverse() {
+    local list port="(^|[[:space:]])tcp:($SSH_PORT|$HTTP_PORT)($|[[:space:]])"
+    if ! dadb reverse --remove "tcp:$SSH_PORT" >/dev/null ||
+        ! dadb reverse --remove "tcp:$HTTP_PORT" >/dev/null ||
+        ! list=$(dadb reverse --list) || [[ $list =~ $port ]]; then
+        _gate_harness reverse
     fi
+}
+
+_setup_read_read() {
+    local result rc=0
+    result=$(setup_read_phase read) || rc=$?
+    if (( rc < 2 )); then _scenario_unreverse || return; fi
     printf '%s\n' "$result" || return 2
     return "$rc"
 }
@@ -1000,36 +1003,70 @@ _gate_server_absent() {
     [[ -z $listing ]]
 }
 
-# The file's bytes after its front matter block and the blank line must be the body.
+# _gate_server_pinned <commit> <path>: 0 when main is exactly the commit and
+# the path is absent from it, 1 when it is not, 2 when a read fails.
+_gate_server_pinned() {
+    local tip rc=0
+    tip=$(_gate_server_tip) || return 2
+    _gate_server_absent "$tip" "$2" || rc=$?
+    if (( rc == 2 )); then return 2; fi
+    (( rc == 0 )) && [[ $tip == "$1" ]]
+}
+
+# read -d '' keeps every byte but NUL and succeeds only when it meets a NUL:
+# _gate_server_bytes <file> <name> fails on a NUL, else sets <name> to all of it.
+# shellcheck disable=SC2034 # A name reference: the read sets the caller's variable.
+_gate_server_bytes() {
+    local -n bytes=$2
+    if IFS= read -r -d '' bytes <"$1"; then return 1; fi
+    return 0
+}
+
+# The commit object's message must start with exactly this subject paragraph.
+_gate_server_subject() {
+    local LC_ALL=C object paragraph
+    _gate_server_bytes "$1" object || return 1
+    [[ $object == *$'\n\n'* ]] || return 1
+    paragraph=${object#*$'\n\n'}
+    paragraph=${paragraph%%$'\n\n'*}
+    [[ ${paragraph%$'\n'} == "$2" ]]
+}
+
+# The post file must be a front matter block as the app writes it for the
+# fixture's folder (YAML, key: value lines, LF only), one empty line and then
+# exactly the body.
 _gate_server_body() {
-    local LC_ALL=C content
-    # read -d '' keeps trailing newlines on EOF and succeeds only at a NUL.
-    if IFS= read -r -d '' content <"$1"; then return 1; fi
+    local LC_ALL=C content line
+    local dq='"([^"\\]|\\.)*"' sq="'([^']|'')*'"
+    local value="($dq|$sq|\\[ *\\]|\\[ *$dq( *, *$dq)* *\\]|[A-Za-z0-9][A-Za-z0-9:._+-]*)"
+    local field="^[A-Za-z_][A-Za-z0-9_-]*: $value\$"
+    _gate_server_bytes "$1" content || return 1
     [[ $content == $'---\n'* ]] || return 1
-    content=$'\n'${content#$'---\n'}
-    [[ $content == *$'\n---\n'* ]] || return 1
-    content=${content#*$'\n---\n'}
+    content=${content#$'---\n'}
+    while :; do
+        [[ $content == *$'\n'* ]] || return 1
+        line=${content%%$'\n'*}
+        content=${content#*$'\n'}
+        if [[ $line == --- ]]; then break; fi
+        [[ $line != *$'\r'* && $line =~ $field ]] || return 1
+    done
     [[ $content == $'\n'"$2" ]]
 }
 
 # _gate_server_post <start> <base> <count> <path> <subject> <body>: main is
 # one new commit on <base>, <count> commits after <start>, that adds exactly
-# <path> as a regular file with this body. Prints nothing when it holds.
+# <path> as a regular file with this body. Prints nothing when it holds and
+# keeps the verified commit in the scenario's directory.
 _gate_server_post() {
-    local start=$1 base=$2 count=$3 path=$4 subject=$5 body=$6 tip answer message oid
-    local blob=$OUT/.scenario-blob
+    local start=$1 base=$2 count=$3 path=$4 subject=$5 body=$6 tip answer oid
+    local blob=$scenario_dir/blob commit=$scenario_dir/commit
     tip=$(_gate_server_tip) || { _gate_harness server-read; return; }
     answer=$(_gate_server_git rev-list --count "$start..$tip") || { _gate_harness server-read; return; }
     [[ $answer == "$count" ]] || { _gate_check_failed server-post; return; }
     answer=$(_gate_server_git rev-list --parents -n 1 "$tip") || { _gate_harness server-read; return; }
     [[ $answer == "$tip $base" ]] || { _gate_check_failed server-post; return; }
-    answer=$(_gate_server_git cat-file commit "$tip") || { _gate_harness server-read; return; }
-    # The subject is the message's first paragraph.
-    message=${answer#*$'\n\n'}
-    if [[ $answer != *$'\n\n'* ]] || [[ $message != "$subject" && $message != "$subject"$'\n\n'* ]]; then
-        _gate_check_failed server-post
-        return
-    fi
+    _gate_server_git cat-file commit "$tip" >"$commit" || { _gate_harness server-read; return; }
+    _gate_server_subject "$commit" "$subject" || { _gate_check_failed server-post; return; }
     answer=$(_gate_server_git diff-tree -r --no-renames --name-only "$base" "$tip") || { _gate_harness server-read; return; }
     [[ $answer == "$path" ]] || { _gate_check_failed server-post; return; }
     answer=$(_gate_server_git ls-tree "$tip" "$path") || { _gate_harness server-read; return; }
@@ -1041,6 +1078,7 @@ _gate_server_post() {
     fi
     _gate_server_git cat-file blob "$oid" >"$blob" || { _gate_harness server-read; return; }
     _gate_server_body "$blob" "$body" || { _gate_check_failed server-post; return; }
+    printf '%s\n' "$tip" >"$scenario_dir/verified" || { _gate_harness evidence; return; }
 }
 
 # Fixed limit for the emulator's default network to go or come back. The
@@ -1067,6 +1105,13 @@ _write_send_network() {
     return 1
 }
 
+# A saved commit id from the scenario's directory.
+_write_send_saved() {
+    local id
+    id=$(<"$scenario_dir/$1") && _gate_server_oid "$id" || return 1
+    printf '%s\n' "$id"
+}
+
 _write_send_send() {
     local result start answer rc=0 ferry=src/content/post/ferry-at-dawn.md
     start=$(_gate_server_tip) || { _gate_harness server-read; return; }
@@ -1076,7 +1121,7 @@ _write_send_send() {
         1) _gate_harness server-start; return ;;
         *) _gate_harness server-read; return ;;
     esac
-    printf '%s\n' "$start" >"$OUT/.scenario-start" || { _gate_harness evidence; return; }
+    printf '%s\n' "$start" >"$scenario_dir/start" || { _gate_harness evidence; return; }
     result=$(setup_read_phase send WriteAndSendScenario) || rc=$?
     if (( rc == 0 )); then
         answer=$(_gate_server_post "$start" "$start" 1 "$ferry" 'post: Ferry at dawn' \
@@ -1087,49 +1132,59 @@ _write_send_send() {
     return "$rc"
 }
 
+# The pin is the ferry commit that passed the send check. Without one (send
+# failed its check), queued pins the tip it finds, so delivered still checks
+# one commit on it. A pinned post replaced before the phase is the step's
+# first failure, but the phase still runs so delivered meets the state it expects.
 _write_send_queued() {
-    local result before tip rc=0 absent=0
-    before=$(_gate_server_tip) || { _gate_harness server-read; return; }
+    local result pin verified=yes replaced=no rc=0 pinned=0 rain=src/content/post/rain-on-the-pier.md
+    if ! pin=$(_write_send_saved verified); then
+        verified=no
+        pin=$(_gate_server_tip) || { _gate_harness server-read; return; }
+    fi
+    printf '%s\n' "$pin" >"$scenario_dir/pin" || { _gate_harness evidence; return; }
+    if [[ $verified == yes ]]; then
+        # Another child of the start in place of the verified post.
+        _gate_server_pinned "$pin" "$rain" || pinned=$?
+        if (( pinned == 2 )); then _gate_harness server-read; return; fi
+        if (( pinned != 0 )); then replaced=yes pinned=0; fi
+    fi
+    # Armed before the enable: the scenario's exit switches airplane mode off again.
+    : >"$scenario_dir/airplane" || { _gate_harness evidence; return; }
     if ! dadb shell 'cmd connectivity airplane-mode enable' >/dev/null || ! _write_send_network none; then
         _gate_harness offline
         return
     fi
     result=$(setup_read_phase queued WriteAndSendScenario) || rc=$?
     if (( rc == 0 )); then
-        tip=$(_gate_server_tip) || { _gate_harness server-read; return; }
-        _gate_server_absent "$tip" src/content/post/rain-on-the-pier.md || absent=$?
-        if (( absent == 2 )); then _gate_harness server-read; return; fi
-        if (( absent != 0 )) || [[ $tip != "$before" ]]; then result='CHECK_FAILED sent-offline' rc=1; fi
+        _gate_server_pinned "$pin" "$rain" || pinned=$?
+        if (( pinned == 2 )); then _gate_harness server-read; return; fi
+        if (( pinned != 0 )); then result='CHECK_FAILED sent-offline' rc=1; fi
     fi
+    if (( rc < 2 )) && [[ $replaced == yes ]]; then result='CHECK_FAILED server-post' rc=1; fi
     printf '%s\n' "$result" || return 2
     return "$rc"
 }
 
 _write_send_delivered() {
-    local result start before answer list rc=0 rain=src/content/post/rain-on-the-pier.md
-    local port="(^|[[:space:]])tcp:($SSH_PORT|$HTTP_PORT)($|[[:space:]])"
-    if ! start=$(<"$OUT/.scenario-start") || ! _gate_server_oid "$start"; then
+    local result start pin answer rc=0
+    if ! start=$(_write_send_saved start) || ! pin=$(_write_send_saved pin); then
         _gate_harness server-start
         return
     fi
-    before=$(_gate_server_tip) || { _gate_harness server-read; return; }
     if ! dadb shell 'cmd connectivity airplane-mode disable' >/dev/null || ! _write_send_network online; then
         _gate_harness online
         return
     fi
+    rm -f -- "$scenario_dir/airplane" || { _gate_harness evidence; return; }
     result=$(setup_read_phase delivered WriteAndSendScenario) || rc=$?
     if (( rc == 0 )); then
-        answer=$(_gate_server_post "$start" "$before" 2 "$rain" 'post: Rain on the pier' \
+        answer=$(_gate_server_post "$start" "$pin" 2 src/content/post/rain-on-the-pier.md 'post: Rain on the pier' \
             'Rain on the pier. Nobody fished.') || rc=$?
         if (( rc != 0 )); then result=$answer; fi
     fi
     if (( rc < 2 )); then
-        if ! dadb reverse --remove "tcp:$SSH_PORT" >/dev/null ||
-            ! dadb reverse --remove "tcp:$HTTP_PORT" >/dev/null ||
-            ! list=$(dadb reverse --list) || [[ $list =~ $port ]]; then
-            _gate_harness reverse
-            return
-        fi
+        _scenario_unreverse || return
         compile_speed scenario 2 pl.rycerz.wpisnik || return
     fi
     printf '%s\n' "$result" || return 2
@@ -1150,4 +1205,28 @@ _write_send_step() {
     esac
 }
 
-write_send_steps() { _scenario_steps _write_send_step install compile key read send queued delivered; }
+# On every way out: airplane mode off again if it may still be on, then the
+# scenario's directory removed. Neither changes the scenario's verdict.
+_write_send_leave() {
+    if [[ -e $scenario_dir/airplane ]]; then
+        dadb shell 'cmd connectivity airplane-mode disable' >/dev/null 2>&1 || :
+    fi
+    find "$scenario_dir" -depth -delete 2>/dev/null || :
+}
+
+# The scenario's scratch files (the start, the verified commit, the pin, Git
+# objects read back) live in its own directory, not with the evidence.
+# A subshell: its traps and scenario_dir stay inside, and the exit trap sees both.
+write_send_steps() (
+    rc=0
+    if ! mkdir -p -- "$HOME/tmp" || ! scenario_dir=$(mktemp -d -- "$HOME/tmp/wpisnik-write-send.XXXXXX"); then
+        _gate_harness scratch
+        exit 2
+    fi
+    trap _write_send_leave EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    _scenario_steps _write_send_step install compile key read send queued delivered || rc=$?
+    exit "$rc"
+)
