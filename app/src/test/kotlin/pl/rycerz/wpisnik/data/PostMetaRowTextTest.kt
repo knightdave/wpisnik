@@ -42,7 +42,7 @@ class PostMetaRowTextTest {
         assertEquals("", m.excerpt())
     }
 
-    /** The cut never falls inside a surrogate pair, and a shortened note says so: one ellipsis after trailing whitespace. */
+    /** The cut never falls inside a surrogate pair; a shortened note ends in one ellipsis after its trailing whitespace is trimmed. */
     @Test fun theNoteCutNeverSplitsASurrogatePairAndEndsInAnEllipsis() {
         val m = meta(null, "a".repeat(199) + "\uD83D\uDE00" + " tail")
         assertEquals("a".repeat(199) + "\u2026", m.rowText())
