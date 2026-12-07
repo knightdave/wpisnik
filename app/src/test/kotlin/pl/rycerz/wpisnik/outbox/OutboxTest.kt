@@ -1442,4 +1442,286 @@ class OutboxTest {
             if (!readable) assertEquals(name, before, tree(where))
         }
     }
+
+    /** What the record of [id] says on disk: its queued part and its attention, as JSON text. */
+    private fun recordParts(id: String, at: File = dir): Pair<String, String> {
+        val text = record(id, at).readText()
+        val queued = text.substringAfter("\"queued\":").substringBeforeLast(",\"attention\":")
+        return queued to text.substringAfterLast("\"attention\":").removeSuffix("}")
+    }
+
+    /** Collects, at each emission of [o]'s items, the file operations of [f] so far. Cancel the returned job. */
+    private fun emissions(o: Outbox, f: FaultyFiles, seen: MutableList<List<String>>) =
+        CoroutineScope(Dispatchers.Unconfined).launch { o.items.drop(1).collect { seen += f.log.toList() } }
+
+    @Test fun editRewritesTheSameRecord() {
+        val f = FaultyFiles()
+        val o = open(files = f)
+        val seen = Collections.synchronizedList(mutableListOf<List<String>>())
+        val observer = emissions(o, f, seen)
+        try {
+            // Unfinished: opened as it is, without a write and without an emission.
+            val ferry = draft.copy(title = "Ferry", text = "Fog over the harbour.\n")
+            val unfinished = o.saveDraft(null, ferry)!!
+            val unfinishedBytes = record(unfinished).readBytes()
+            f.log.clear()
+            seen.clear()
+            assertEquals(EditResult.Opened(ferry), o.edit(unfinished))
+            assertEquals(emptyList<String>(), f.log)
+            assertEquals(emptyList<List<String>>(), seen)
+            assertArrayEquals(unfinishedBytes, record(unfinished).readBytes())
+
+            // Waiting after its grace period: the record is rewritten under the same id and seq, synced, then the payload goes.
+            val id = o.queued()
+            now += 5 * second
+            val seq = o.item(id).seq
+            assertTrue(o.item(id).state is Waiting)
+            f.log.clear()
+            seen.clear()
+            assertEquals(EditResult.Opened(draft), o.edit(id))
+            val expected = listOf(rec(id), "sync") + gone(id)
+            assertEquals(expected, f.log)
+            // One emission, after every file operation.
+            assertEquals(listOf(expected), seen)
+            assertEquals(OutboxItem(id, seq, draft, null, Unfinished), o.item(id))
+            assertEquals("null" to "null", recordParts(id))
+            assertFalse(payloadDir(id).exists())
+            assertEquals(o.items.value, fresh().items.value)
+
+            // The name is free again, and the item is an ordinary draft: it can be saved and queued again.
+            val other = o.saveDraft(null, draft)!!
+            assertEquals(QueueResult.Queued(p), o.queueDraft(other))
+            assertEquals(id, o.saveDraft(id, draft.copy(text = "Rain again.\n")))
+            assertEquals(QueueResult.Queued(p2), o.queueDraft(id))
+            assertFalse(o.items.value.single { it.id == id }.queued!!.attempted)
+
+            // An item in attention whose mark the sender cleared: the attention and the failure count go with the queue.
+            now += 5 * second
+            val run = o.beginRun()!!
+            val claims = o.claim(run, 20, all)
+            assertEquals(listOf(other, id), claims.map { it.id })
+            assertEquals(1, o.countFailure(run, id, 5))
+            assertNotNull(o.markAttempt(run, id, Attempt("4".repeat(40), p2, goldenBlob)))
+            assertTrue(o.attention(run, id, Attention.PushRefused("Posts are closed today"), clearMark = true))
+            o.release(run, other)
+            o.endRun(run)
+            assertEquals(NeedsAttention(Attention.PushRefused("Posts are closed today")), o.item(id).state)
+            assertFalse(o.item(id).queued!!.attempted)
+            val refusedDraft = o.item(id).draft
+            f.log.clear()
+            seen.clear()
+            assertEquals(EditResult.Opened(refusedDraft), o.edit(id))
+            assertEquals(listOf(listOf(rec(id), "sync") + gone(id)), seen)
+            assertEquals(Unfinished, o.item(id).state)
+            assertEquals("null" to "null", recordParts(id))
+            assertEquals(Unfinished, fresh().item(id).state)
+
+            // Waiting inside the Undo window: the same transition, and the deadline is gone with it.
+            val early = o.queued()
+            assertTrue(o.item(early).state.let { it is Waiting && it.undoUntil != null })
+            assertEquals(EditResult.Opened(draft), o.edit(early))
+            assertEquals(Unfinished, o.item(early).state)
+            assertNull(o.undo(early))
+            assertNull(o.nanosUntilClaimable())
+            assertEquals(listOf("$early.json", "$id.json", other, "$other.json", "$unfinished.json").sorted(), names())
+        } finally {
+            observer.cancel()
+        }
+    }
+
+    @Test fun editRefusesClaimedAttemptedAndUncertain() {
+        val f = FaultyFiles()
+        val o = open(files = f)
+        val claimed = o.queued()
+        val markedClaimed = o.queued()
+        val attempted = o.queued()
+        val replayRefused = o.queued()
+        val uncertain = o.queued()
+        val unmarked = o.queued()
+        now += 5 * second
+        val run = o.beginRun()!!
+        val claims = o.claim(run, 20, all).associateBy { it.id }
+        assertEquals(listOf(claimed, markedClaimed, attempted, replayRefused, uncertain, unmarked), o.items.value.map { it.id })
+        for (id in listOf(markedClaimed, attempted, replayRefused, uncertain)) {
+            val claim = claims.getValue(id)
+            assertNotNull(o.markAttempt(run, id, Attempt("5".repeat(40), claim.path, claim.blob)))
+        }
+        // The mark is visible as attempted, also while claimed, and only while it is stored.
+        assertTrue(o.item(markedClaimed).queued!!.attempted)
+        assertFalse(o.item(claimed).queued!!.attempted)
+        o.release(run, attempted)
+        assertTrue(o.attention(run, replayRefused, Attention.PushRefused("Posts are closed today"), clearMark = false))
+        assertTrue(o.attention(run, uncertain, Attention.Uncertain(claims.getValue(uncertain).path), clearMark = false))
+        val unmarkedClaim = claims.getValue(unmarked)
+        assertNotNull(o.markAttempt(run, unmarked, Attempt("5".repeat(40), unmarkedClaim.path, unmarkedClaim.blob)))
+        assertTrue(o.item(unmarked).queued!!.attempted)
+        assertNull(o.clearAttempt(run, unmarked)!!.attempt)
+        assertFalse(o.item(unmarked).queued!!.attempted)
+        o.release(run, unmarked)
+        assertEquals(listOf(Sending, Sending, Waiting(null), NeedsAttention(Attention.PushRefused("Posts are closed today")),
+            NeedsAttention(Attention.Uncertain(claims.getValue(uncertain).path)), Waiting(null)), o.items.value.map { it.state })
+        assertEquals(listOf(false, true, true, true, true, false), o.items.value.map { it.queued!!.attempted })
+
+        val items = o.items.value
+        val disk = tree(dir)
+        val seen = Collections.synchronizedList(mutableListOf<List<String>>())
+        val observer = emissions(o, f, seen)
+        try {
+            f.log.clear()
+            assertEquals(EditResult.Claimed, o.edit(claimed))
+            assertEquals(EditResult.Claimed, o.edit(markedClaimed))
+            assertEquals(EditResult.Attempted, o.edit(attempted))
+            assertEquals(EditResult.Attempted, o.edit(replayRefused))
+            assertEquals(EditResult.Uncertain, o.edit(uncertain))
+            val unknown = "00000000000000ff"
+            assertEquals(EditResult.Gone, o.edit(unknown))
+            assertEquals(emptyList<String>(), f.log)
+            assertEquals(emptyList<List<String>>(), seen)
+            assertEquals(items, o.items.value)
+            assertEquals(disk, tree(dir))
+        } finally {
+            observer.cancel()
+        }
+
+        // Released by its run, the unmarked item can be edited; the marked one stays refused until it is settled.
+        o.release(run, claimed)
+        o.release(run, markedClaimed)
+        o.endRun(run)
+        assertEquals(EditResult.Opened(draft), o.edit(claimed))
+        assertEquals(EditResult.Attempted, o.edit(markedClaimed))
+        assertEquals(EditResult.Opened(draft), o.edit(unmarked))
+        assertEquals(listOf(Unfinished, Waiting(null), Waiting(null)),
+            listOf(claimed, markedClaimed, attempted).map { o.item(it).state })
+        // The marks, and with them the refusals, survive a restart.
+        val again = fresh()
+        assertEquals(listOf(true, true, true, true), again.items.value.mapNotNull { it.queued?.attempted })
+        assertEquals(EditResult.Attempted, again.edit(markedClaimed))
+        assertEquals(EditResult.Uncertain, again.edit(uncertain))
+    }
+
+    @Test fun editAndARunNeverBothHoldTheItem() {
+        // The run first: it holds the item, edit changes nothing, and the run sends the post it holds.
+        val o = open()
+        val id = o.queued()
+        now += 5 * second
+        val run = o.beginRun()!!
+        val claim = o.claim(run, 20, all).single()
+        assertEquals(id, claim.id)
+        val disk = tree(dir)
+        assertEquals(EditResult.Claimed, o.edit(id))
+        assertEquals(Sending, o.item(id).state)
+        assertEquals(disk, tree(dir))
+        assertArrayEquals(golden.encodeToByteArray(), o.payload(run, claim)!!.single().bytes)
+        assertTrue(o.sent(run, id))
+        o.endRun(run)
+        assertEquals(EditResult.Gone, o.edit(id))
+
+        // The edit first: a run that starts or claims just after it finds an Unfinished item and sends nothing.
+        val later = o.queued()
+        val soon = o.queued()
+        now += 5 * second
+        val next = o.beginRun()!!
+        assertEquals(EditResult.Opened(draft), o.edit(later))
+        assertEquals(listOf(soon), o.claim(next, 20, all).map { it.id })
+        o.release(next, soon)
+        assertEquals(EditResult.Opened(draft), o.edit(soon))
+        assertTrue(o.claim(next, 20, all).isEmpty())
+        assertNull(o.nanosUntilClaimable())
+        assertFalse(o.hasWaiting())
+        o.endRun(next)
+        assertEquals(listOf(Unfinished, Unfinished), fresh().items.value.map { it.state })
+        assertEquals(listOf("$later.json", "$soon.json").sorted(), names())
+    }
+
+    @Test fun editAfterAnInterruptedPayloadDeleteLeavesAnUnfinishedItem() {
+        var case = 0
+        for (point in listOf("record written", "synced", "payload file deleted")) {
+            val f = FaultyFiles()
+            val where = File(File(tmp.root, "edit-${case++}"), "outbox")
+            val o = open(where, files = f)
+            val id = o.queued()
+            now += 5 * second
+            when (point) {
+                "record written" -> f.dieAfter = { it == rec(id) }
+                "synced" -> f.dieBefore = { it == "delete $id/$goldenBlob" }
+                else -> f.dieBefore = { it == "delete outbox/$id" }
+            }
+            assertThrows(point, Death::class.java) { o.edit(id) }
+            // The process ended: the record already says Unfinished, the payload is still (partly) there.
+            assertEquals(point, "null" to "null", recordParts(id, where))
+            assertTrue(point, payloadDir(id, where).exists())
+            val again = fresh(where)
+            assertEquals(point, listOf(OutboxItem(id, 1, draft, null, Unfinished)), again.items.value)
+            // The next open swept the payload.
+            assertEquals(point, listOf("$id.json"), names(where))
+            val run = again.beginRun()!!
+            assertTrue(point, again.claim(run, 20, all).isEmpty())
+            again.endRun(run)
+            assertEquals(point, EditResult.Opened(draft), again.edit(id))
+        }
+    }
+
+    @Test fun editWriteFailureChangesNothing() {
+        val f = FaultyFiles()
+        val o = open(files = f)
+        val waiting = o.queued()
+        val attention = o.queued()
+        now += 5 * second
+        val run = o.beginRun()!!
+        assertEquals(listOf(waiting, attention), o.claim(run, 20, all).map { it.id })
+        assertTrue(o.attention(run, attention, Attention.NoAuthor, clearMark = false))
+        o.endRun(run)
+        // One more inside its Undo window.
+        val early = o.queued()
+        assertEquals(Waiting(now + 5 * second), o.item(early).state)
+        val items = o.items.value
+        val disk = tree(dir)
+        val seen = Collections.synchronizedList(mutableListOf<List<String>>())
+        val observer = emissions(o, f, seen)
+        try {
+            for (id in listOf(waiting, early, attention)) {
+                f.fail = { it == rec(id) }
+                f.log.clear()
+                assertEquals(id, EditResult.WriteFailed, o.edit(id))
+                assertEquals(id, listOf(rec(id)), f.log)
+            }
+            assertEquals(emptyList<List<String>>(), seen)
+            assertEquals(items, o.items.value)
+            assertEquals(disk, tree(dir))
+        } finally {
+            observer.cancel()
+        }
+        assertEquals(listOf(Waiting(null), NeedsAttention(Attention.NoAuthor), Waiting(null)), fresh().items.value.map { it.state })
+        f.fail = { false }
+        for (id in listOf(waiting, early, attention)) assertEquals(EditResult.Opened(draft), o.edit(id))
+        assertEquals(List(3) { Unfinished }, fresh().items.value.map { it.state })
+    }
+
+    @Test fun discardOfAStaleDialogTargetIsRefusedWhileClaimed() {
+        val o = open()
+        val id = o.queued()
+        now += 5 * second
+        // The dialog was opened for a Waiting item after its Undo window; a run claims it before Discard is confirmed.
+        assertTrue(o.item(id).state is Waiting)
+        val run = o.beginRun()!!
+        o.claim(run, 20, all).single()
+        val disk = tree(dir)
+        val items = o.items.value
+        assertFalse(o.discard(id))
+        assertEquals(items, o.items.value)
+        assertEquals(disk, tree(dir))
+        // The run parks it: the item is unclaimed again and Discard works on it.
+        assertTrue(o.attention(run, id, Attention.Failed, clearMark = false))
+        assertTrue(o.discard(id))
+        assertTrue(o.items.value.isEmpty())
+        assertEquals(emptyList<String>(), names())
+        // The dialog of an item that was sent meanwhile: nothing is left to discard.
+        val sent = o.queued()
+        now += 5 * second
+        o.claim(run, 20, all).single()
+        assertTrue(o.sent(run, sent))
+        o.endRun(run)
+        assertFalse(o.discard(sent))
+        assertEquals(emptyList<String>(), names())
+    }
 }

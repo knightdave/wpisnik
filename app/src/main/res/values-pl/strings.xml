@@ -30,6 +30,45 @@
     <string name="home_refresh_failed">Nie udało się odświeżyć.</string>
     <string name="home_fix">Napraw</string>
     <string name="home_retry">Ponów</string>
+    <string name="home_on_phone">Na tym telefonie</string>
+    <string name="home_unfinished">Niedokończony</string>
+    <string name="home_waiting">Czeka na połączenie</string>
+    <string name="home_sending">Wysyłanie</string>
+    <string name="home_edit">Edytuj</string>
+    <string name="home_discard">Odrzuć</string>
+    <string name="home_send_again">Wyślij ponownie</string>
+    <string name="home_discard_title">Odrzucić ten wpis?</string>
+    <string name="home_discard_text">Istnieje tylko na tym telefonie. Tej operacji nie można cofnąć.</string>
+    <string name="home_discard_text_phone">Usuwa to kopię z tego telefonu. Jeśli wpis trafił na stronę, zostanie tam.</string>
+    <plurals name="home_unreadable">
+        <item quantity="one">Nie udało się odczytać %d zapisanego wpisu</item>
+        <item quantity="few">Nie udało się odczytać %d zapisanych wpisów</item>
+        <item quantity="many">Nie udało się odczytać %d zapisanych wpisów</item>
+        <item quantity="other">Nie udało się odczytać %d zapisanych wpisów</item>
+    </plurals>
+    <string name="home_server_refused">Serwer odrzucił wpis</string>
+    <string name="home_att_key_missing">Klucza nie ma na serwerze</string>
+    <string name="home_att_read_only">Klucz bez prawa zapisu</string>
+    <string name="home_att_unknown_server">Nieznany klucz serwera</string>
+    <string name="home_att_key_unreadable">Klucz telefonu nieczytelny</string>
+    <string name="home_att_no_author">Nie ustawiono autora</string>
+    <string name="home_att_redirected">Serwer podał inny adres</string>
+    <string name="home_att_not_found">Nie znaleziono repozytorium</string>
+    <string name="home_att_no_filter">Serwer wysyła tylko całość</string>
+    <string name="home_att_failed">Nie udało się wysłać</string>
+    <string name="home_att_name_taken">Nazwa zajęta na stronie</string>
+    <string name="home_att_uncertain">Nie wiadomo, czy wysłano</string>
+    <string name="home_att_other_site">Wpis dla innej strony</string>
+    <string name="home_att_draft_rule">Zmieniono ustawienie szkiców</string>
+    <string name="home_att_no_name">Brak wolnej nazwy pliku</string>
+    <string name="home_att_damaged">Zapisana kopia uszkodzona</string>
+    <string name="home_att_uncertain_help">Połączenie zostało przerwane podczas wysyłania. Sprawdź stronę: jeśli wpis tam jest, odrzuć go tutaj. Jeśli nie, wyślij ponownie.</string>
+    <string name="home_att_other_site_help">Ten wpis czekał na wysłanie do innego repozytorium lub gałęzi. Otwórz go, aby wysłać na tę stronę.</string>
+    <string name="home_att_resend_help">Otwórz wpis i wyślij go ponownie.</string>
+    <string name="home_att_no_name_help">Zmień tytuł, aby uzyskać inną nazwę pliku.</string>
+    <string name="home_att_attempt_help">Ten wpis może już być na stronie, do której czekał. Sprawdź ją, a potem odrzuć go tutaj.</string>
+
+    <string name="composer_author_help">Każdy wpis jest zapisywany z nazwą autora. Ustaw ją raz.</string>
 
 
     <string name="setup_add_site">Dodaj swoją stronę</string>
