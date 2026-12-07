@@ -23,6 +23,10 @@ internal const val SAVE_INTERVAL_MS = 3_000L
  * session's load waits for them first, so a later session loads what the earlier ones wrote. No draft id is compared:
  * none can be missing at the wrong moment. The author write does not belong here; it runs on [plain].
  *
+ * The writers a load waits for are taken when the load is asked for, right after its session was created and before
+ * that session can be cleared. So a writer only ever waits for writers that were draining before its own session was
+ * created, and the waits cannot form a cycle.
+ *
  * Two live sessions of one draft are not supported and do not occur: the app shows one composer at a time, a route
  * leaves only after its close was acknowledged, and a cleared session enters the set here on the main thread before a
  * later session can be created there.
@@ -44,10 +48,8 @@ internal open class DraftLane(private val lane: CoroutineDispatcher, private val
         writer.invokeOnCompletion { synchronized(draining) { draining -= writer } }
     }
 
-    /** Returns once every writer that drained when this was called, except [self], has finished. */
-    suspend fun awaitDrained(self: Job) {
-        synchronized(draining) { draining.filter { it !== self } }.joinAll()
-    }
+    /** The writers that drain now. */
+    fun drainingNow(): List<Job> = synchronized(draining) { draining.toList() }
 }
 
 /** The process's draft lane: one thread of the io dispatcher at a time. The default of ComposerViewModel's io. */
@@ -137,10 +139,16 @@ internal class DraftSession(
         if (accepting && !over) jobs.trySend(job)
     }
 
-    /** Runs [load] as a job, after every cleared session's writer that still drains has finished. */
-    fun load(load: suspend () -> Unit) = run {
-        lane?.awaitDrained(loop)
-        load()
+    /**
+     * Runs [load] as a job, after the writers of cleared sessions that drain now have finished. They are taken in this
+     * call, on the main thread, before the job is queued; the job joins that fixed list.
+     */
+    fun load(load: suspend () -> Unit) {
+        val older = lane?.drainingNow().orEmpty()
+        run {
+            older.joinAll()
+            load()
+        }
     }
 
     /** Revision 0 is [base]: the stored draft of [id], or a new draft when [id] is null. The ticker starts. */

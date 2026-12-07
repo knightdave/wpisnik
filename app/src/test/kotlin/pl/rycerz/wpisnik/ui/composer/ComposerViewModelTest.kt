@@ -1304,11 +1304,11 @@ class ComposerViewModelTest {
         val fifth = ViewModelStore()
         val five = vm(outbox, id = z, io = io, site = env.site, store = fifth)
         input(five.text, "H")
-        io.hold()
+        io.holdNext()                              // only the older writer's next call, not the other draft's load
         fifth.clear()
         runCurrent()                               // its final write of H is held
         val six = vm(outbox, id = w, io = io, site = env.site, store = ViewModelStore())
-        assertFalse(six.now.loaded)
+        assertFalse(six.now.loaded)                // it waits for the drain, though nothing holds its own call
         io.release()
         runCurrent()
         assertTrue(six.now.loaded)
@@ -1492,6 +1492,8 @@ class ComposerViewModelTest {
         runCurrent()
         assertTrue(two.now.closed)
         assertEquals(PostDraft("B", post, title = "Bridge", language = "en"), actions.items.value.single().draft)
+        val onDisk = Outbox(env.dir) { 0L }.items.value.single().draft    // read back from the folder
+        assertEquals(PostDraft("B", post, title = "Bridge", language = "en"), onDisk)
         assertEquals(1, records(env.dir).size)
     }
 

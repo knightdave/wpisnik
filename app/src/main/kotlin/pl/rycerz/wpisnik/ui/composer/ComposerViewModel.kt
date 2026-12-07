@@ -158,7 +158,7 @@ class ComposerViewModel(
 
     init {
         // Loaded once, first in the writer's order (Decision 5: a stored draft is shown as stored).
-        // After every cleared session's accepted writes (the lane's set), so this one loads what they wrote.
+        // After the accepted writes of every cleared session that drains now, so this one loads what they wrote.
         session.load {
             val (current, stored) = withContext(io) { site() to id?.let { outbox.draft(it) } }
             open(current, stored)

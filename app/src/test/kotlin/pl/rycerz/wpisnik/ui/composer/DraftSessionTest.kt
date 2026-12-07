@@ -9,6 +9,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -224,6 +225,43 @@ class DraftSessionTest {
         assertEquals("v4", texts.last())
         assertEquals(1, fake.saves.count { it.id == null })
         assertEquals(draft("v4"), fake.drafts.getValue("d1"))
+    }
+
+    @Test fun twoClearsBeforeEitherLoadRunsDoNotBlockTheNextLoad() = runTest {
+        val fake = FakeOutbox { currentTime }
+        val io = testIo()
+        val loaded = mutableListOf<String>()
+        // A session whose load (one call on the lane, then the start) is asked for at once, as the view model does.
+        fun opened(name: String): DraftSession {
+            val session = newSession(fake, io)
+            session.load {
+                withContext(io) { fake.draft(name) }
+                session.start(null, draft(""))
+                loaded += name
+            }
+            return session
+        }
+
+        // Both loads, then both clears, then a third session, before the scheduler runs at all.
+        val a = opened("A")
+        val b = opened("B")
+        a.finish()
+        b.finish()
+        val c = opened("C")
+        runCurrent()
+        assertEquals(listOf("A", "B", "C"), loaded)
+        c.edit(draft("Rain"))                       // the third one is fully open: its first edit is saved
+        runCurrent()
+        assertEquals(listOf(FakeOutbox.Call("save", null, draft("Rain"), currentTime, true)), fake.saves)
+
+        // The same with each clear right after its own load.
+        val d = opened("D")
+        d.finish()
+        val e = opened("E")
+        e.finish()
+        opened("F")
+        runCurrent()
+        assertEquals(listOf("A", "B", "C", "D", "E", "F"), loaded)
     }
 
     @Test fun flushDuringTheFirstSaveRunsRightAfterIt() = runTest {
