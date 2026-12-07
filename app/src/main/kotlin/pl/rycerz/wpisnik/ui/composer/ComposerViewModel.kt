@@ -80,9 +80,9 @@ data class ComposerState(
 
 /**
  * One composer entry (E.2). The editor's fields live here, so a configuration change keeps them and the draft's id.
- * The fields are the truth: every outbox write goes through one [DraftSession], which reads them itself whenever it
- * decides or writes. The outbox, the site, the author write and [cure] run on [io], never on the main thread; the
- * state changes only on the main thread.
+ * The fields are the truth: every outbox write goes through one [DraftSession], which looks at them itself whenever it
+ * decides or writes. The outbox calls, the site and [cure] run on [io] (by default the process's one draft lane); the
+ * author write and the live check run off the main thread outside it. The state changes only on the main thread.
  */
 class ComposerViewModel(
     private val outbox: ComposerOutbox,
@@ -92,16 +92,17 @@ class ComposerViewModel(
     @Suppress("unused") private val usedTags: () -> List<String>,   // the suggestions of Task 10b
     private val defaultLanguage: String?,
     private val id: String?,
-    private val io: CoroutineDispatcher = Dispatchers.IO,
+    private val io: CoroutineDispatcher = draftLane,
 ) : ViewModel() {
     val text = TextFieldState()
     val title = TextFieldState()
     val description = TextFieldState()
 
     /**
-     * The input transformation of all three fields (Task 10c). It refuses every edit while the editor is frozen: before
-     * a stored draft is loaded, while busy, while the author dialog is shown and once closed. Nothing is rolled back
-     * later; an edit either gets through here or never happens.
+     * The input transformation of all three fields (Task 10c). It refuses every edit while the editor is frozen: until
+     * the session is loaded (a new draft too), while busy, while the author dialog is shown and once closed. Nothing is
+     * rolled back later; an edit either gets through here or never happens. The keyboard's Undo and Redo change a field
+     * without passing an input transformation, so the screen also makes the three fields read-only while frozen.
      */
     val gate: InputTransformation = object : InputTransformation {
         override fun TextFieldBuffer.transformInput() {
@@ -120,6 +121,8 @@ class ComposerViewModel(
 
     // Not the view model's scope: what the session accepted is written also after onCleared, then the writer stops.
     private val writer = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    // Blocking work that is not a draft write: the author write and the live check.
+    private val plain = (io as? DraftLane)?.plain ?: io
     private val session = DraftSession(outbox, writer, io, ::read, ::revised, ::automaticSaveFailed, ::saveRecovered)
 
     private enum class Failed { Save, Send, Close }
@@ -156,6 +159,8 @@ class ComposerViewModel(
     init {
         // Loaded once, first in the writer's order (Decision 5: a stored draft is shown as stored).
         session.run {
+            // An older session for the same draft finishes its accepted writes first, so this one loads what it wrote.
+            if (id != null) (io as? DraftLane)?.awaitDrained(id)
             val (current, stored) = withContext(io) { site() to id?.let { outbox.draft(it) } }
             open(current, stored)
         }
@@ -227,7 +232,7 @@ class ComposerViewModel(
         authorWriting = true
         publish()
         viewModelScope.launch {
-            val saved = withContext(io) { saveAuthor(identity) }
+            val saved = withContext(plain) { saveAuthor(identity) }
             authorWriting = false
             val current = author
             when {
@@ -252,33 +257,35 @@ class ComposerViewModel(
         publish()
     }
 
-    /** SaveFailed stays while saving is stopped; it goes when a save succeeds. */
+    /** SaveFailed stays while saving is stopped; it goes when a write succeeds. */
     fun messageShown() {
-        clearMessage()
+        message = null
         publish()
     }
 
     /**
-     * Saves the newest revision once. After a failed Close it then closes; after a failed Send it then sends only when
-     * the editor still holds the snapshot that Send was for.
+     * One job: saves the newest fields; after a failed Close it then closes (or discards), after a failed Send it then
+     * sends, only while the editor still holds the snapshot that Send was for. SaveFailed goes only when a write
+     * succeeds.
      */
     fun retrySave() {
         val op = failed ?: return
         if (!loaded || busy != null || closed) return
         val expected = sendFor
+        val then = when (op) {
+            Failed.Save -> DraftSession.Then.Stay
+            Failed.Close -> DraftSession.Then.Close
+            Failed.Send -> if (expected != null) DraftSession.Then.Send(expected) else DraftSession.Then.Stay
+        }
         busy = Busy.Saving
         publish()
-        session.retry { saved ->
+        session.retry(then) { result ->
             busy = null
-            if (!saved) {
-                failed = op
-                message = ComposerMessage.SaveFailed
-            } else {
-                when (op) {
-                    Failed.Close -> close()
-                    Failed.Send -> if (expected != null && session.snapshot == expected) beginSend(expected)
-                    Failed.Save -> Unit
-                }
+            when (result) {
+                DraftSession.RetryResult.NotSaved -> failed = op
+                DraftSession.RetryResult.Saved -> Unit
+                DraftSession.RetryResult.Closed -> closed = true
+                is DraftSession.RetryResult.Answered -> answer(result.outcome)
             }
             publish()
         }
@@ -294,7 +301,7 @@ class ComposerViewModel(
         if (busy != null || closed) return
         busy = Busy.Closing
         author = null
-        clearMessage()
+        message = null
         publish()
         session.close { result ->
             when (result) {
@@ -364,7 +371,7 @@ class ComposerViewModel(
         publish()
     }
 
-    private fun frozen() = closed || busy != null || author != null || (id != null && !loaded)
+    private fun frozen() = closed || busy != null || author != null || !loaded
 
     private fun editable() = loaded && !frozen()
 
@@ -379,7 +386,7 @@ class ComposerViewModel(
     private fun beginSend(expected: PostDraft) {
         busy = Busy.Sending
         sendFor = expected
-        clearMessage()
+        message = null
         publish()
         session.send(expected) { result ->
             when (result) {
@@ -419,10 +426,6 @@ class ComposerViewModel(
         if (blocksMarked()) fieldsOpen = true
     }
 
-    private fun clearMessage() {
-        message = if (failed != null) ComposerMessage.SaveFailed else null
-    }
-
     private fun saveFailed(op: Failed) {
         busy = null
         failed = op
@@ -435,9 +438,10 @@ class ComposerViewModel(
         publish()
     }
 
+    // Only after a write the store acknowledged. A refusal hidden behind SaveFailed meanwhile is not shown late.
     private fun saveRecovered() {
         failed = null
-        if (message == ComposerMessage.SaveFailed) message = null
+        message = null
         publish()
     }
 
@@ -448,7 +452,7 @@ class ComposerViewModel(
         val profile = profile
         checking = viewModelScope.launch {
             delay(wait)
-            val result = withContext(io) { checkDraft(profile, draft, revision) }
+            val result = withContext(plain) { checkDraft(profile, draft, revision) }
             if (result.revision != session.revision) return@launch
             check = result
             if (blocksMarked()) fieldsOpen = true
@@ -481,7 +485,7 @@ class ComposerViewModel(
             busy = busy,
             suggestions = emptyList(),
             author = author,
-            message = message,
+            message = if (failed != null) ComposerMessage.SaveFailed else message,   // saving stopped comes first
             closed = closed,
         )
     }

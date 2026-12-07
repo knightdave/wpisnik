@@ -27,6 +27,8 @@ import pl.rycerz.wpisnik.outbox.OutboxActions
 import pl.rycerz.wpisnik.outbox.OutboxState
 import pl.rycerz.wpisnik.outbox.SendOutcome
 import pl.rycerz.wpisnik.ui.composer.DraftSession.CloseResult
+import pl.rycerz.wpisnik.ui.composer.DraftSession.RetryResult
+import pl.rycerz.wpisnik.ui.composer.DraftSession.Then
 import pl.rycerz.wpisnik.ui.composer.DraftSession.SendResult
 import pl.rycerz.wpisnik.workedExample
 import java.io.File
@@ -38,11 +40,14 @@ import kotlin.coroutines.CoroutineContext
  * dispatcher, and while [hold] is on (or for the one dispatch after [holdNext]) it keeps dispatches until [release]: a
  * call that waits there is in flight for the code that made it, as a blocked disk write would be.
  */
-internal class TestIo(private val inner: CoroutineDispatcher) : CoroutineDispatcher() {
+internal class TestIo(private val inner: CoroutineDispatcher) : DraftLane(inner, inner) {
     private val held = ArrayDeque<Pair<CoroutineContext, Runnable>>()
     private var holding = false
     private var holdOne = false
     val waiting get() = held.size
+
+    /** The author write and the live check are marked and held here too. */
+    override val plain: CoroutineDispatcher get() = this
 
     fun hold() {
         holding = true
@@ -162,11 +167,14 @@ class DraftSessionTest {
         assertEquals(listOf(null, "d1", "d1", "d1", "d1"), fake.saves.map { it.id })
         assertEquals(100L, session.revision)
 
-        // After a pause the next edit is saved at once.
+        // After a pause the next edit waits for the next tick (decided by looking, nothing armed by the edit).
         advanceTimeBy(4_000)
         session.edit(draft(typed + "b"))
         runCurrent()
-        assertEquals(currentTime, fake.saves.last().at)
+        assertEquals(5, fake.saves.size)
+        advanceTimeBy(2_000)
+        runCurrent()
+        assertEquals(21_000L, fake.saves.last().at)
         assertEquals(typed + "b", fake.saves.last().draft!!.text)
         assertTrue(fake.calls.all { it.onIo })
     }
@@ -266,8 +274,8 @@ class DraftSessionTest {
         assertEquals(2, fake.saves.size)
 
         // Explicit operations still save, always under the known id.
-        var retried: Boolean? = null
-        session.retry { retried = it }
+        var retried: RetryResult? = null
+        session.retry(Then.Stay) { retried = it }
         runCurrent()
         var closed: CloseResult? = null
         session.close { closed = it }
@@ -275,7 +283,7 @@ class DraftSessionTest {
         var sent: SendResult? = null
         session.send(editor) { sent = it }
         runCurrent()
-        assertEquals(false, retried)
+        assertEquals(RetryResult.NotSaved, retried)
         assertEquals(CloseResult.NotSaved, closed)
         assertEquals(SendResult.NotSaved, sent)
         assertEquals(5, fake.saves.size)
@@ -308,10 +316,10 @@ class DraftSessionTest {
         assertEquals(1, fake.saves.size)
 
         fake.failSave = { false }
-        var retried: Boolean? = null
-        session.retry { retried = it }
+        var retried: RetryResult? = null
+        session.retry(Then.Stay) { retried = it }
         runCurrent()
-        assertEquals(true, retried)
+        assertEquals(RetryResult.Saved, retried)
         assertEquals(2, fake.saves.size)
         assertEquals(FakeOutbox.Call("save", null, draft(typed), currentTime, true), fake.saves.last())
         assertEquals("d1", session.id)
@@ -335,10 +343,10 @@ class DraftSessionTest {
         session.start(null, draft(""))
         session.edit(draft("R"))
         runCurrent()
-        var retried: Boolean? = null
-        session.retry { retried = it }
+        var retried: RetryResult? = null
+        session.retry(Then.Stay) { retried = it }
         runCurrent()
-        assertEquals(false, retried)
+        assertEquals(RetryResult.NotSaved, retried)
         advanceTimeBy(10_000)
         session.edit(draft("Ra"))
         runCurrent()
@@ -377,7 +385,7 @@ class DraftSessionTest {
         session.edit(draft("Rain over the old bridge. Later."))
         session.flush()
         session.close { error("closed after Queued") }
-        session.retry { error("retried after Queued") }
+        session.retry(Then.Stay) { error("retried after Queued") }
         advanceTimeBy(10_000)
         runCurrent()
         assertEquals(3, fake.calls.size)
