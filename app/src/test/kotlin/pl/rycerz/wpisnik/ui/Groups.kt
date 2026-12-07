@@ -102,6 +102,7 @@ internal fun ComposeTestRule.assertInsidePanel(label: String) {
     val textNode = onNode(hasText(label) and hasAnyAncestor(isDialog()) and !hasClickAction(), useUnmergedTree = true)
     val text = textNode.textLayout()
     val labelNode = textNode.fetchSemanticsNode()
+    assertDrawnAsMeasured(label, text)
     assertLinesInside(label, labelNode, text, within = shown)
     assertFalse("$label is cut by its height", text.didOverflowHeight)
     assertEquals("$label is laid out whole", label.length, text.getLineEnd(text.lineCount - 1, visibleEnd = true))
@@ -111,6 +112,16 @@ internal fun ComposeTestRule.assertInsidePanel(label: String) {
         labelBounds.width >= text.size.width - 1f && labelBounds.height >= text.size.height - 1f &&
             labelBounds.left >= shown.left - 0.5f && labelBounds.right <= shown.right + 0.5f,
     )
+}
+
+/**
+ * The layout the test reads is the layout that is drawn: [text] wraps and no line limit cuts it. For a text that does not
+ * wrap, the layout reported to tests can wrap where the screen draws one line cut off at the box's edge.
+ */
+private fun assertDrawnAsMeasured(what: String, text: TextLayoutResult) {
+    assertTrue("$what is laid out without soft wrap", text.layoutInput.softWrap)
+    val limit = text.layoutInput.maxLines
+    assertTrue("$what is cut by a limit of $limit lines (${text.lineCount} laid out)", limit == Int.MAX_VALUE || text.lineCount < limit)
 }
 
 /**
@@ -148,6 +159,7 @@ internal fun ComposeTestRule.assertDialogTitleWhole(title: String) {
     val node = onNode(hasText(title) and isHeading() and hasAnyAncestor(isDialog()), useUnmergedTree = true)
     val layout = node.textLayout()
     val titleNode = node.fetchSemanticsNode()
+    assertDrawnAsMeasured(title, layout)
     assertLinesInside(title, titleNode, layout)
     assertFalse("$title is cut by its height", layout.didOverflowHeight)
     val shown = titleNode.boundsInRoot
