@@ -1,0 +1,535 @@
+package pl.rycerz.wpisnik.ui.composer
+
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.TextFieldBuffer
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.runtime.snapshotFlow
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import pl.rycerz.wpisnik.core.git.Identity
+import pl.rycerz.wpisnik.core.post.PostDraft
+import pl.rycerz.wpisnik.core.post.PostFile
+import pl.rycerz.wpisnik.core.post.PostFile.Problem
+import pl.rycerz.wpisnik.core.post.PostRules
+import pl.rycerz.wpisnik.core.site.Folder
+import pl.rycerz.wpisnik.core.site.SiteProfile
+import pl.rycerz.wpisnik.data.Site
+import pl.rycerz.wpisnik.outbox.SendOutcome
+import java.time.OffsetDateTime
+
+/** The live check runs this long after the last edit and belongs to the revision it checked (Decision 3). */
+internal const val CHECK_DELAY_MS = 300L
+
+/** The lowest title limit a folder may store; below it the site's rules cannot make a title (part A). */
+private const val MIN_TITLE_LIMIT = 4
+
+enum class ComposerField { Title, Description, Language }
+
+sealed interface FieldError {
+    data class TitleTooLong(val limit: Int, val length: Int) : FieldError   // shown with plural composer_title_limit
+    data object Required : FieldError                                       // shown with composer_required
+}
+
+sealed interface ComposerMessage {
+    data object CannotSendHere : ComposerMessage
+    data object NoFreeName : ComposerMessage
+    data object SendFailed : ComposerMessage
+    data object SaveFailed : ComposerMessage   // shown with the action home_retry
+}
+
+enum class Busy { Saving, Sending, Closing }
+
+data class AuthorAsk(val editId: Long, val saving: Boolean, val failed: Boolean)
+
+data class ComposerState(
+    val loaded: Boolean,
+    val folders: List<String>,
+    val folder: String,
+    val folderKnown: Boolean,            // false: the draft's folder is not in the profile
+    val languageShown: Boolean,          // the folder has a language key
+    val languages: List<String>,
+    val language: String?,
+    val visibilityShown: Boolean,
+    val draftAllowed: Boolean,
+    val draft: Boolean,
+    val titleLimit: Int?,
+    val hasDescription: Boolean,
+    val autoTitle: String,
+    val autoDescription: String,
+    val fieldsOpen: Boolean,
+    val errors: Map<ComposerField, FieldError>,
+    val canSend: Boolean,
+    val busy: Busy?,
+    val suggestions: List<String>,       // filled from Task 10b
+    val author: AuthorAsk?,
+    val message: ComposerMessage?,
+    val closed: Boolean,
+)
+
+/**
+ * One composer entry (E.2). The editor's fields live here, so a configuration change keeps them and the draft's id.
+ * The fields are the truth: every outbox write goes through one [DraftSession], which looks at them itself whenever it
+ * decides or writes. The outbox calls, the site and [cure] run on [io] (by default the process's one draft lane); the
+ * author write and the live check run off the main thread outside it. The state changes only on the main thread.
+ */
+class ComposerViewModel(
+    private val outbox: ComposerOutbox,
+    private val site: () -> Site?,
+    private val saveAuthor: (Identity) -> Boolean,
+    private val cure: () -> Unit,
+    @Suppress("unused") private val usedTags: () -> List<String>,   // the suggestions of Task 10b
+    private val defaultLanguage: String?,
+    private val id: String?,
+    private val io: CoroutineDispatcher = draftLane,
+) : ViewModel() {
+    val text = TextFieldState()
+    val title = TextFieldState()
+    val description = TextFieldState()
+
+    /**
+     * The input transformation of all three fields (Task 10c). It refuses every edit while the editor is frozen: until
+     * the session is loaded (a new draft too), while busy, while the author dialog is shown and once closed. Nothing is
+     * rolled back later; an edit either gets through here or never happens. The keyboard's Undo and Redo change a field
+     * without passing an input transformation, so the screen also makes the three fields read-only while frozen.
+     */
+    val gate: InputTransformation = object : InputTransformation {
+        override fun TextFieldBuffer.transformInput() {
+            if (frozen()) revertAllChanges()
+        }
+    }
+
+    private val _state = MutableStateFlow(
+        ComposerState(loaded = false, folders = emptyList(), folder = "", folderKnown = false, languageShown = false,
+            languages = emptyList(), language = null, visibilityShown = false, draftAllowed = false, draft = false,
+            titleLimit = null, hasDescription = false, autoTitle = "", autoDescription = "", fieldsOpen = false,
+            errors = emptyMap(), canSend = false, busy = null, suggestions = emptyList(), author = null, message = null,
+            closed = false),
+    )
+    val state: StateFlow<ComposerState> = _state.asStateFlow()
+
+    // Not the view model's scope: what the session accepted is written also after onCleared, then the writer stops.
+    private val writer = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    // Blocking work that is not a draft write: the author write and the live check.
+    private val plain = (io as? DraftLane)?.plain ?: io
+    private val session = DraftSession(outbox, writer, io, ::read, ::revised, ::automaticSaveFailed, ::saveRecovered)
+
+    private enum class Failed { Save, Send, Close }
+
+    /** What the user chose, or the stored draft holds; with the three fields it makes the editor's draft. */
+    private data class Choice(val folder: String, val language: String?, val draft: Boolean)
+
+    /** The live check of one revision. */
+    private class Check(
+        val revision: Long,
+        val errors: Map<ComposerField, FieldError>,
+        val autoTitle: String,
+        val autoDescription: String,
+        val bodyBlank: Boolean,
+        val languageGone: Boolean,          // the folder shows a language and no longer offers the stored one
+    )
+
+    // Main thread only.
+    private var loaded = false
+    private var profile: SiteProfile? = null
+    private var choice = Choice("", null, false)
+    private var check: Check? = null
+    private var checking: Job? = null
+    private var fieldsOpen = false
+    private var busy: Busy? = null
+    private var author: AuthorAsk? = null
+    private var authorWriting = false
+    private var message: ComposerMessage? = null
+    private var closed = false
+    private var failed: Failed? = null          // what retrySave repeats; SaveFailed stays while it is set
+    private var sendFor: PostDraft? = null      // the snapshot the last Send was for: its author dialog and its retry
+    private var nextEditId = 0L
+
+    init {
+        // Loaded once, first in the writer's order (Decision 5: a stored draft is shown as stored).
+        // After the accepted writes of every cleared session that drains now, so this one loads what they wrote.
+        session.load {
+            val (current, stored) = withContext(io) { site() to id?.let { outbox.draft(it) } }
+            open(current, stored)
+        }
+        // Only a wake-up: the session reads the fields itself.
+        viewModelScope.launch {
+            snapshotFlow { listOf(text.text.toString(), title.text.toString(), description.text.toString()) }
+                .collect { if (loaded) session.wake() }
+        }
+    }
+
+    fun chooseFolder(path: String) {
+        if (!editable()) return
+        val target = folderOf(path) ?: return
+        if (choice.folder == path) return
+        val language = choice.language?.takeIf { target.languageKey != null && it in target.languages }
+            ?: languageFor(target)
+        // A folder without a draft rule sets the visibility back to Public (D.14).
+        choose(Choice(path, language, choice.draft && target.draft != null))
+    }
+
+    fun chooseLanguage(code: String) {
+        if (!editable() || choice.language == code || code !in folderOf(choice.folder)?.languages.orEmpty()) return
+        choose(choice.copy(language = code))
+    }
+
+    fun chooseDraft(draft: Boolean) {
+        if (!editable() || choice.draft == draft || (draft && folderOf(choice.folder)?.draft == null)) return
+        choose(choice.copy(draft = draft))
+    }
+
+    /** A marked title or description keeps the blocks open (D.10). */
+    fun toggleFields() {
+        if (blocksMarked()) return
+        fieldsOpen = !fieldsOpen
+        publish()
+    }
+
+    /** Suggestions come with Task 10b; until then there is none to take. */
+    fun takeSuggestion(tag: String) = Unit
+
+    /**
+     * Sends the editor's draft as it is now (E.2): only when the live check of exactly this revision passed, and never
+     * while the editor is frozen or an author write runs. A language the folder no longer offers answers
+     * CannotSendHere without asking the outbox.
+     */
+    fun send() {
+        if (!loaded || frozen() || authorWriting) return
+        session.take()
+        val checked = check?.takeIf { it.revision == session.revision }
+        if (checked != null && checked.languageGone && !checked.bodyBlank) {
+            message = ComposerMessage.CannotSendHere
+            publish()
+            return
+        }
+        if (canSend()) beginSend(session.snapshot)
+    }
+
+    /**
+     * Stores the author on the plain io dispatcher, outside the draft lane and the draft writer (L3). On success, while
+     * the dialog that asked is still shown and the editor still holds the snapshot its Send was for, the dialog closes,
+     * [cure] runs and that snapshot is sent; with other fields the dialog closes and nothing is sent. A failure keeps
+     * the dialog and its values.
+     */
+    fun saveAuthorAndSend(name: String, email: String) {
+        val ask = author ?: return
+        val snapshot = sendFor ?: return
+        val identity = Identity(name.trim(), email.trim())
+        if (ask.saving || identity.name.isBlank() || '@' !in identity.email) return
+        author = ask.copy(saving = true, failed = false)
+        authorWriting = true
+        publish()
+        viewModelScope.launch {
+            val saved = withContext(plain) { saveAuthor(identity) }
+            authorWriting = false
+            val current = author
+            when {
+                current == null || current.editId != ask.editId -> Unit   // dismissed: stored, nothing sent or retried
+                !saved -> author = current.copy(saving = false, failed = true)
+                else -> {
+                    author = null
+                    session.take()
+                    if (busy == null && !closed && session.snapshot == snapshot) {
+                        busy = Busy.Sending             // frozen until the answer
+                        session.run { withContext(io) { cure() } }
+                        beginSend(snapshot)             // queued behind the cure
+                    }
+                }
+            }
+            publish()
+        }
+    }
+
+    fun dismissAuthor() {
+        author = null
+        publish()
+    }
+
+    /** SaveFailed stays while saving is stopped; it goes when a write succeeds. */
+    fun messageShown() {
+        message = null
+        publish()
+    }
+
+    /**
+     * One job: saves the newest fields; after a failed Close it then closes (or discards), after a failed Send it then
+     * sends, only while the editor still holds the snapshot that Send was for. SaveFailed goes only when a write
+     * succeeds.
+     */
+    fun retrySave() {
+        val op = failed ?: return
+        if (!loaded || busy != null || closed) return
+        val expected = sendFor
+        val then = when (op) {
+            Failed.Save -> DraftSession.Then.Stay
+            Failed.Close -> DraftSession.Then.Close
+            Failed.Send -> if (expected != null) DraftSession.Then.Send(expected) else DraftSession.Then.Stay
+        }
+        busy = Busy.Saving
+        publish()
+        session.retry(then) { result ->
+            busy = null
+            when (result) {
+                DraftSession.RetryResult.NotSaved -> failed = op
+                DraftSession.RetryResult.Saved -> Unit
+                DraftSession.RetryResult.Closed -> closed = true
+                is DraftSession.RetryResult.Answered -> answer(result.outcome)
+            }
+            publish()
+        }
+    }
+
+    /** Saves the newest revision now; nothing after a failed save until the user retries. */
+    fun onBackground() {
+        if (!closed) session.flush()
+    }
+
+    /** Keeps the post as Unfinished, or discards it when nothing is authored (Decision 8); closes once that is done. */
+    fun close() {
+        if (busy != null || closed) return
+        busy = Busy.Closing
+        author = null
+        message = null
+        publish()
+        session.close { result ->
+            when (result) {
+                DraftSession.CloseResult.Closed -> closed = true
+                DraftSession.CloseResult.NotSaved -> saveFailed(Failed.Close)
+            }
+            publish()
+        }
+    }
+
+    override fun onCleared() {
+        session.finish()
+    }
+
+    private fun open(current: Site?, stored: PostDraft?) {
+        if (id != null && stored == null) {
+            // Not an Unfinished item now (or not readable): nothing is written, the screen leaves.
+            closed = true
+            publish()
+            return
+        }
+        profile = current?.profile
+        // An empty title or description is automatic, as an empty field is.
+        val base = stored?.let {
+            it.copy(title = it.title?.ifEmpty { null }, description = it.description?.ifEmpty { null })
+        } ?: newDraft()
+        choice = Choice(base.folder, base.language, base.draft)
+        if (stored != null) {
+            text.setTextAndPlaceCursorAtEnd(base.text)
+            title.setTextAndPlaceCursorAtEnd(base.title.orEmpty())
+            description.setTextAndPlaceCursorAtEnd(base.description.orEmpty())
+            for (field in listOf(text, title, description)) field.undoState.clearHistory()
+        }
+        session.start(id.takeIf { stored != null }, base)
+        // The gate was shut until now (a new draft too), so the fields hold exactly the baseline when it opens.
+        loaded = true
+        scheduleCheck(0)
+        publish()
+    }
+
+    // Decision 5: the folder's offer decides; a reopened draft is never retargeted.
+    private fun newDraft(): PostDraft {
+        val folder = profile?.defaultFolder.orEmpty()
+        return PostDraft("", folder, language = languageFor(folderOf(folder)))
+    }
+
+    private fun languageFor(folder: Folder?): String? {
+        if (folder?.languageKey == null) return null
+        return defaultLanguage?.takeIf { it in folder.languages } ?: folder.languages.firstOrNull()
+    }
+
+    private fun folderOf(path: String): Folder? = profile?.folders?.firstOrNull { it.path == path }
+
+    /** The editor's draft now: the three fields and the choices. The session calls this whenever it decides. */
+    private fun read() = PostDraft(text.text.toString(), choice.folder, title.text.toString().ifEmpty { null },
+        description.text.toString().ifEmpty { null }, choice.language, choice.draft)
+
+    private fun choose(next: Choice) {
+        choice = next
+        session.wake()
+        publish()
+    }
+
+    /** Every new revision passes here (the session took different fields or choices): check it, show it. */
+    private fun revised() {
+        scheduleCheck(CHECK_DELAY_MS)
+        publish()
+    }
+
+    private fun frozen() = closed || busy != null || author != null || !loaded
+
+    private fun editable() = loaded && !frozen()
+
+    private fun blocksMarked() = check?.errors.orEmpty().keys.any { it != ComposerField.Language }
+
+    private fun canSend(): Boolean {
+        val checked = check ?: return false
+        return loaded && !frozen() && !authorWriting && checked.revision == session.revision && !checked.bodyBlank &&
+            checked.errors.isEmpty()
+    }
+
+    private fun beginSend(expected: PostDraft) {
+        busy = Busy.Sending
+        sendFor = expected
+        message = null
+        publish()
+        session.send(expected) { result ->
+            when (result) {
+                DraftSession.SendResult.NotSaved -> saveFailed(Failed.Send)
+                DraftSession.SendResult.Changed -> busy = null
+                is DraftSession.SendResult.Answered -> answer(result.outcome)
+            }
+            publish()
+        }
+    }
+
+    // E.2's table of what Send answers.
+    private fun answer(outcome: SendOutcome) {
+        when (outcome) {
+            is SendOutcome.Queued -> {
+                closed = true
+                return
+            }
+            is SendOutcome.Refused -> {
+                val marks = fieldErrors(outcome.problems)
+                if (marks.isNotEmpty()) mark(marks)
+                if (outcome.problems.any { it.waitsForSend() }) message = ComposerMessage.CannotSendHere
+            }
+            SendOutcome.NoAuthor -> author = AuthorAsk(nextEditId++, saving = false, failed = false)
+            SendOutcome.NoFreeName -> message = ComposerMessage.NoFreeName
+            SendOutcome.NoSite, SendOutcome.NotADraft, SendOutcome.NotScheduled, SendOutcome.WriteFailed ->
+                message = ComposerMessage.SendFailed
+        }
+        busy = null
+    }
+
+    /** Send's refusal marks the fields as the live check does, for the revision it sent. */
+    private fun mark(marks: Map<ComposerField, FieldError>) {
+        val current = check
+        check = Check(session.revision, marks, current?.autoTitle.orEmpty(), current?.autoDescription.orEmpty(),
+            bodyBlank = false, languageGone = current?.languageGone == true)
+        if (blocksMarked()) fieldsOpen = true
+    }
+
+    private fun saveFailed(op: Failed) {
+        busy = null
+        failed = op
+        message = ComposerMessage.SaveFailed
+    }
+
+    private fun automaticSaveFailed() {
+        failed = Failed.Save
+        message = ComposerMessage.SaveFailed
+        publish()
+    }
+
+    // Only after a write the store acknowledged. A refusal hidden behind SaveFailed meanwhile is not shown late.
+    private fun saveRecovered() {
+        failed = null
+        message = null
+        publish()
+    }
+
+    private fun scheduleCheck(wait: Long) {
+        checking?.cancel()
+        val revision = session.revision
+        val draft = session.snapshot
+        val profile = profile
+        checking = viewModelScope.launch {
+            delay(wait)
+            val result = withContext(plain) { checkDraft(profile, draft, revision) }
+            if (result.revision != session.revision) return@launch
+            check = result
+            if (blocksMarked()) fieldsOpen = true
+            publish()
+        }
+    }
+
+    private fun publish() {
+        val folder = folderOf(choice.folder)
+        val listed = profile?.folders.orEmpty().filter { it.listed }
+        val checked = check
+        _state.value = ComposerState(
+            loaded = loaded,
+            folders = listed.map { it.path },
+            folder = choice.folder,
+            folderKnown = folder != null,
+            languageShown = folder?.languageKey != null,
+            languages = folder?.languages.orEmpty(),
+            language = choice.language,
+            visibilityShown = choice.draft || folder?.draft != null || listed.any { it.draft != null },
+            draftAllowed = folder?.draft != null,
+            draft = choice.draft,
+            titleLimit = folder?.titleLimit?.takeIf { it >= MIN_TITLE_LIMIT },
+            hasDescription = folder?.template?.any { it.kind == "description" } ?: description.text.isNotBlank(),
+            autoTitle = checked?.autoTitle.orEmpty(),
+            autoDescription = checked?.autoDescription.orEmpty(),
+            fieldsOpen = fieldsOpen,
+            errors = checked?.errors.orEmpty(),
+            canSend = canSend(),
+            busy = busy,
+            suggestions = emptyList(),
+            author = author,
+            message = if (failed != null) ComposerMessage.SaveFailed else message,   // saving stopped comes first
+            closed = closed,
+        )
+    }
+
+    /**
+     * Off the main thread. Marks fields only when the body is not blank; a missing folder, or one whose title limit is
+     * below 4, gives empty automatic values instead of an exception. A language the folder no longer offers is marked
+     * like a missing one (Decision 5 keeps it; the composer does not send it).
+     */
+    private fun checkDraft(profile: SiteProfile?, draft: PostDraft, revision: Long): Check {
+        val bodyBlank = PostRules.splitHashtags(draft.text).body.isBlank()
+        val time = OffsetDateTime.now()
+        val problems = profile?.let { PostFile.validate(it, draft, time) }.orEmpty()
+        val folder = profile?.folders?.firstOrNull { it.path == draft.folder }
+        val auto = folder?.takeIf { it.titleLimit.let { limit -> limit == null || limit >= MIN_TITLE_LIMIT } }
+            ?.let { PostFile.newPost(it, draft.copy(title = null, description = null), time) }
+        val language = draft.language
+        val languageGone =
+            folder != null && folder.languageKey != null && language != null && language !in folder.languages
+        val errors = when {
+            bodyBlank -> emptyMap()
+            languageGone -> fieldErrors(problems) + (ComposerField.Language to FieldError.Required)
+            else -> fieldErrors(problems)
+        }
+        return Check(revision, errors, auto?.title.orEmpty(), auto?.description.orEmpty(), bodyBlank, languageGone)
+    }
+}
+
+/** The problems a field can show (E.2); the others wait for Send. */
+private fun fieldErrors(problems: List<Problem>): Map<ComposerField, FieldError> = buildMap {
+    for (problem in problems) when (problem) {
+        is Problem.TitleTooLong -> put(ComposerField.Title, FieldError.TitleTooLong(problem.limit, problem.length))
+        is Problem.Missing -> when (problem.kind) {
+            "title" -> put(ComposerField.Title, FieldError.Required)
+            "description" -> put(ComposerField.Description, FieldError.Required)
+            "language" -> put(ComposerField.Language, FieldError.Required)
+        }
+        Problem.Empty, Problem.BadTitleLimit, Problem.DraftNotOffered, Problem.UnknownFolder,
+        Problem.Unrenderable -> Unit
+    }
+}
+
+/** A refusal Send answers with "cannot be sent to this folder". */
+private fun Problem.waitsForSend(): Boolean = when (this) {
+    Problem.BadTitleLimit, Problem.DraftNotOffered, Problem.UnknownFolder, Problem.Unrenderable -> true
+    Problem.Empty, is Problem.Missing, is Problem.TitleTooLong -> false
+}
