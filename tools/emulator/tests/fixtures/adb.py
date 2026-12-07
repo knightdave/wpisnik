@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import base64
 import datetime
 import hashlib
 import json
@@ -457,6 +458,50 @@ elif args[0] == 'shell':
                             '/' + match[2] + '/servers', phase], check=True, stdout=subprocess.DEVNULL)
         put('scenario-buffer', read('scenario-buffer') + read(f'{phase}.log').replace('synthetic-nonce', nonce))
         print(read(f'{phase}.instrument'), end='')
+    elif cmd == 'cmd uimode night no':
+        assert exists('scenario-fixture'), args
+        put('night', 'no')
+        print('Night mode: no')
+    elif cmd == ('l=$(am start -n pl.rycerz.wpisnik/.MainActivity 2>&1); s=$?; { '
+                 + ' && '.join(f'screencap -p /data/local/tmp/wpisnik-frame-{n}.png' for n in range(1, 7))
+                 + '; } >/dev/null 2>&1; c=$?; printf \'%s\\n\' "$l"; '
+                 + 'printf \'wpisnik-launch=%s wpisnik-capture=%s\\n\' "$s" "$c"'):
+        # The first frame burst: a cold, day-mode start of the app, then six
+        # captures; the start's output and status come back apart from theirs.
+        assert exists('scenario-fixture') and read('night') == 'no' and exists('stopped'), args
+        launch, launch_status, capture_status = 'Starting: Intent { cmp=pl.rycerz.wpisnik/.MainActivity }', 0, 0
+        if exists('frame-launch-alias'):
+            # Another component whose name only starts like the app's.
+            launch = 'Starting: Intent { cmp=pl.rycerz.wpisnik/.MainActivityAlias }'
+        if exists('frame-launch-refused'):
+            # A refused launch with a zero status.
+            launch += ('\nError type 3\nError: Activity class {pl.rycerz.wpisnik/pl.rycerz.wpisnik.MainActivity}'
+                       ' does not exist.')
+        if exists('frame-launch-failed'):
+            # A start that began, then failed with a nonzero status.
+            launch += "\nException occurred while executing 'start':\njava.lang.SecurityException: synthetic"
+            launch_status = 255
+        if exists('frame-capture-fail'):
+            capture_status = 1
+        else:
+            for n in range(1, 7):
+                (dev / f'frame-{n}.png').write_bytes(b'\x89PNG\r\n\x1a\n' + f'synthetic frame {n}'.encode())
+        print(launch)
+        print(f'wpisnik-launch={launch_status} wpisnik-capture={capture_status}')
+    elif match := re.fullmatch(r'base64 -w0 /data/local/tmp/wpisnik-frame-([1-6])[.]png', cmd):
+        frame = dev / f'frame-{match[1]}.png'
+        if read('frame-read-fail').strip() == match[1] or not frame.exists():
+            sys.exit('base64: synthetic read failure')
+        data = frame.read_bytes()
+        if read('frame-not-png').strip() == match[1]:
+            data = b'not a picture'
+        print(base64.b64encode(data).decode())
+    elif match := re.fullmatch(r'rm -f((?: /data/local/tmp/wpisnik-frame-[1-6][.]png)+)', cmd):
+        if len(match[1].split()) == 6 and exists('frame-rm-fail-once'):
+            remove('frame-rm-fail-once')
+            sys.exit('rm: synthetic removal failure')
+        for path in match[1].split():
+            remove(path.rsplit('/', 1)[1].removeprefix('wpisnik-'))
     elif tokens[:3] == ['cmd', 'connectivity', 'airplane-mode']:
         assert exists('scenario-fixture') and tokens[3:] in (['enable'], ['disable']), tokens
         put('airplane', tokens[3])
