@@ -17,6 +17,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -28,6 +29,7 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.assertWidthIsEqualTo
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isHeading
@@ -154,7 +156,7 @@ class PartsTest {
             assertEquals("$withIcon: the message starts after an occupied icon slot only", start, message.left, 1f)
             assertEquals("$withIcon: one gap before the action", gap, action.left - message.right, 1f)
             assertTrue("$withIcon: the action stays beside the message", action.top < message.bottom)
-            assertTrue("$withIcon: the line is no wider than its content", action.right <= line.right + 1f)
+            assertEquals("$withIcon: the line is as wide as its content", action.right, line.right, 1f)
         }
     }
 
@@ -211,19 +213,35 @@ class PartsTest {
                 chips.forEachIndexed { i, (kind, label, icon) -> StateChip(kind, label, icon, Modifier.testTag("chip-$i")) }
             }
         }
-        val slots = rule.onAllNodesWithTag(CHIP_ICON_TAG, useUnmergedTree = true).fetchSemanticsNodes().map { it.boundsInRoot }
-        assertEquals(chips.size, slots.size)
-        chips.forEachIndexed { i, (_, label, _) ->
+        // The drawn icon or spinner itself, not the slot around it: a small or top-aligned one must fail.
+        val drawn = rule.onAllNodesWithTag(CHIP_ICON_TAG, useUnmergedTree = true).fetchSemanticsNodes().map { it.boundsInRoot }
+        assertEquals(chips.size, drawn.size)
+        val unit = with(rule.density) { 12.sp.toDp().toPx() } / 12
+        chips.forEachIndexed { i, (kind, label, _) ->
             val node = rule.onNode(hasText(label), useUnmergedTree = true)
             val text = node.fetchSemanticsNode().boundsInRoot
             val layout = node.textLayout()
             val lineCentre = text.top + (layout.getLineTop(0) + layout.getLineBottom(0)) / 2
-            val slot = slots.single { it.top >= bounds("chip-$i").top && it.bottom <= bounds("chip-$i").bottom }
-            assertEquals("$label: icon centre against its first line", lineCentre, slot.center.y, 1f)
+            val art = drawn.single { it.top >= bounds("chip-$i").top && it.bottom <= bounds("chip-$i").bottom }
+            assertEquals("$label: icon centre against its first line", lineCentre, art.center.y, 1f)
+            val side = unit * if (kind == ChipKind.Sending) 12 else 14
+            assertEquals("$label: width", side, art.width, 1f)
+            assertEquals("$label: height", side, art.height, 1f)
         }
-        val icon = slots.first()
-        val unit = with(rule.density) { 12.sp.toDp().toPx() } / 12
-        assertEquals("the icon's slot is 14 units wide", unit * 14, icon.width, 1f)
+    }
+
+    /** The screenshot comparison tolerates more pixels than the ring has, so the ring's ink is counted here. */
+    @Test fun sendingSpinnerDrawsARing() {
+        rule.mainClock.autoAdvance = false // an endless animation only runs under a manual clock
+        set { StateChip(ChipKind.Sending, "Sending", null) }
+        rule.mainClock.advanceTimeBy(3000)
+        rule.waitForIdle()
+        val ring = rule.onNodeWithTag(CHIP_ICON_TAG, useUnmergedTree = true).captureToImage().asAndroidBitmap()
+        val ground = ring.getPixel(0, 0) // a ring leaves its box's corners empty
+        var ink = 0
+        for (y in 0 until ring.height) for (x in 0 until ring.width) if (ring.getPixel(x, y) != ground) ink++
+        val share = ink.toFloat() / (ring.width * ring.height)
+        assertTrue("the ring's ink covers $share of its box", share in 0.25f..0.6f)
     }
 
     @Test fun authorDialogSaveRule() {

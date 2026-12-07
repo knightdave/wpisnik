@@ -39,13 +39,18 @@ private fun GoldenTheme(dark: Boolean, content: @Composable () -> Unit) = Wpisni
  * endless animation (a progress indicator) is recorded at that moment and not at its first frame.
  */
 fun ComposeContentTestRule.shot(name: String, dark: Boolean = false, atMillis: Long = 0, content: @Composable () -> Unit) {
+    val autoAdvance = mainClock.autoAdvance
     if (atMillis > 0) mainClock.autoAdvance = false
-    setContent { GoldenTheme(dark) { Box(Modifier.testTag(GOLDEN)) { content() } } }
-    if (atMillis > 0) mainClock.advanceTimeBy(atMillis)
-    waitForIdle()
-    // Roborazzi's own view capture sometimes read nothing Compose had drawn (a page-colored golden, in long runs);
-    // Compose's capture waits for a drawn frame, so the golden is that bitmap.
-    onNodeWithTag(GOLDEN).captureToImage().asAndroidBitmap().captureRoboImage("src/test/screenshots/$name.png", options())
+    try {
+        setContent { GoldenTheme(dark) { Box(Modifier.testTag(GOLDEN)) { content() } } }
+        if (atMillis > 0) mainClock.advanceTimeBy(atMillis)
+        waitForIdle()
+        // Roborazzi's own view capture sometimes read nothing Compose had drawn (a page-colored golden, in long runs);
+        // Compose's capture waits for a drawn frame, so the golden is that bitmap.
+        onNodeWithTag(GOLDEN).captureToImage().asAndroidBitmap().captureRoboImage("src/test/screenshots/$name.png", options())
+    } finally {
+        mainClock.autoAdvance = autoAdvance // later assertions of the same test wait for frames as usual
+    }
 }
 
 private const val GOLDEN = "golden"

@@ -24,7 +24,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/** The tag of a chip's icon or spinner slot, for layout tests. */
+/** The tag of a chip's icon or spinner, for layout tests. */
 internal const val CHIP_ICON_TAG = "state-chip-icon"
 
 /** Outline: hidden on the site or not in the queue. The filled kinds: a post that has not left the phone. */
@@ -63,16 +63,16 @@ fun StateChip(kind: ChipKind, label: String, icon: ImageVector?, modifier: Modif
             verticalAlignment = Alignment.Top,
         ) {
             if (kind == ChipKind.Sending) {
-                Box(Modifier.testTag(CHIP_ICON_TAG).size(width = slot, height = line).clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
+                Box(Modifier.size(width = slot, height = line).clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(
-                        modifier = Modifier.size(with(density) { 12.sp.toDp() }),
+                        modifier = Modifier.testTag(CHIP_ICON_TAG).size(with(density) { 12.sp.toDp() }),
                         color = LocalContentColor.current,
                         strokeWidth = 2.dp,
                     )
                 }
             } else if (icon != null) {
-                Box(Modifier.testTag(CHIP_ICON_TAG).size(width = slot, height = line), contentAlignment = Alignment.Center) {
-                    Icon(icon, contentDescription = null, modifier = Modifier.size(slot))
+                Box(Modifier.size(width = slot, height = line), contentAlignment = Alignment.Center) {
+                    Icon(icon, contentDescription = null, modifier = Modifier.testTag(CHIP_ICON_TAG).size(slot))
                 }
             }
             Text(label, modifier = Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelMedium)
