@@ -1,5 +1,6 @@
 package pl.rycerz.wpisnik.ui.composer
 
+import androidx.compose.foundation.text.input.OutputTransformation
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
@@ -9,6 +10,7 @@ import androidx.compose.ui.unit.sp
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import pl.rycerz.wpisnik.ui.theme.wpisnikColors
@@ -28,14 +30,14 @@ class MarkdownStyleTest {
     private val order = compareBy<S>({ it.start }, { it.end }, { it.style.hashCode() })
 
     /**
-     * Runs the transformation on a real text field buffer, as the field does on every keystroke. Asserts that the text
-     * is unchanged unit for unit and that no style starts or ends inside a surrogate pair; returns the styles added.
+     * Runs [transformation] on a real text field buffer, as the field does on every keystroke. Asserts that the text is
+     * unchanged unit for unit and that no style starts or ends inside a surrogate pair; returns the styles added.
      */
-    private fun styled(text: String): List<S> {
+    private fun styled(text: String, transformation: OutputTransformation = markdownStyle(scheme)): List<S> {
         val state = TextFieldState(text)
         var seen = emptyList<S>()
         state.edit {
-            with(markdownStyle(scheme)) { transformOutput() }
+            with(transformation) { transformOutput() }
             assertEquals(text, toString())
             seen = getSpanStyles(TextRange(0, length)).map {
                 val range = it.textRange
@@ -57,7 +59,7 @@ class MarkdownStyleTest {
         at in 1 until text.length && text[at - 1].isHighSurrogate() && text[at].isLowSurrogate()
 
     private fun assertStyles(text: String, vararg expected: S) =
-        assertEquals(text, expected.sortedWith(order), styled(text))
+        assertEquals(text.take(40), expected.sortedWith(order), styled(text))
 
     @Test fun bold() {
         assertStyles("A **bold** word", S(2, 10, bold), S(2, 4, mark), S(8, 10, mark))
@@ -75,10 +77,14 @@ class MarkdownStyleTest {
     }
 
     @Test fun heading() {
-        assertStyles("## Rain *here*\n\nText", S(0, 14, heading), S(0, 3, mark), S(8, 14, italic), S(8, 9, mark),
+        assertStyles("## Rain *here*\n\nText", S(0, 14, heading), S(0, 2, mark), S(8, 14, italic), S(8, 9, mark),
             S(13, 14, mark))
-        assertStyles("# Rain #", S(0, 8, heading), S(0, 2, mark), S(6, 8, mark))
+        assertStyles("# Rain #", S(0, 8, heading), S(0, 1, mark), S(7, 8, mark))
+        assertStyles("  # x #  ", S(0, 9, heading), S(2, 3, mark), S(6, 7, mark))
+        assertStyles("# Rain#", S(0, 7, heading), S(0, 1, mark))                // "Rain#" is the heading's text
+        assertStyles("# #", S(0, 3, heading), S(0, 1, mark), S(2, 3, mark))      // an empty heading with a closing #
         assertStyles("Rain\n====", S(0, 4, heading), S(5, 9, heading), S(5, 9, mark))
+        assertStyles("#a\n---", S(0, 2, heading), S(3, 6, heading), S(3, 6, mark))
     }
 
     @Test fun link() {
@@ -86,6 +92,22 @@ class MarkdownStyleTest {
         assertStyles("<https://example.org>", S(0, 1, mark), S(20, 21, mark))
         assertStyles("![a rose](rose.png)", S(0, 2, mark), S(8, 19, mark))
         assertStyles("[b]: https://example.org\n\nSee [b]", S(0, 24, mark), S(30, 31, mark), S(32, 33, mark))
+        assertStyles("[*a*](https://example.org)", S(0, 1, mark), S(1, 4, italic), S(1, 2, mark), S(3, 4, mark),
+            S(4, 26, mark))
+        assertStyles("[a\nb](https://example.org)", S(0, 1, mark), S(4, 26, mark))
+        assertStyles("[a](\nhttps://example.org)", S(0, 1, mark), S(2, 4, mark), S(5, 25, mark))
+    }
+
+    @Test fun emptyLabelsAreAllMarks() {
+        assertStyles("[](https://example.org)", S(0, 1, mark), S(1, 23, mark))
+        assertStyles("![](rose.png)", S(0, 2, mark), S(2, 13, mark))
+        assertStyles("#", S(0, 1, heading), S(0, 1, mark))
+    }
+
+    /** A label whose end no source span gives is never taken for a mark: only the opening bracket is known. */
+    @Test fun anUnmappedLabelEndIsNoMark() {
+        // The label ends in a hard line break, a node without a source span.
+        assertStyles("[a  \n](https://example.org)", S(0, 1, mark))
     }
 
     @Test fun hashtagBlock() {
@@ -93,19 +115,29 @@ class MarkdownStyleTest {
         assertStyles("#bridge #rain", S(0, 13, tags))
         assertStyles("Rain.\n\n#bridge\n#rain  \n\n", S(7, 20, tags))
         assertStyles("Rain #bridge #rain")                                  // prose, not a block
-        assertStyles("# Rain\n#bridge", S(0, 6, heading), S(0, 2, mark))    // right under a heading: not set apart
+        assertStyles("# Rain\n#bridge", S(0, 6, heading), S(0, 1, mark))    // right under a heading: not set apart
         assertStyles("Rain.\n\n#bridge c++")
     }
 
     @Test fun otherMarks() {
-        assertStyles("Use `ls -l` here", S(4, 5, mark), S(10, 11, mark))
+        assertStyles("Say `hello there` now", S(4, 5, mark), S(16, 17, mark))
         assertStyles("``a ` b``", S(0, 2, mark), S(7, 9, mark))
-        assertStyles("> Rain\n> more", S(0, 2, mark), S(7, 9, mark))
-        assertStyles("- one\n- two", S(0, 2, mark), S(6, 8, mark))
-        assertStyles("1. one", S(0, 3, mark))
+        assertStyles("> Rain\n> more", S(0, 1, mark), S(7, 8, mark))
+        assertStyles("> a\n> > b\nc", S(0, 1, mark), S(4, 5, mark), S(6, 7, mark))   // "c" continues lazily
+        assertStyles("- one\n- two", S(0, 1, mark), S(6, 7, mark))
+        assertStyles("- > a\n  > b", S(0, 1, mark), S(2, 3, mark), S(8, 9, mark))
+        assertStyles("1. one", S(0, 2, mark))
         assertStyles("Rain\n\n***\n\nMore", S(6, 9, mark))
         assertStyles("```kt\nval a = 1\n```", S(0, 5, mark), S(16, 19, mark))
         assertStyles("```kt\nval a = 1", S(0, 5, mark))                    // never closed
+    }
+
+    /** D.11 names no style for these: they keep the field's own. */
+    @Test fun escapesHardBreaksAndHtmlGetNoStyle() {
+        assertStyles("\\*not italic\\* and a break  \nhere")
+        assertStyles("a\\\nb")
+        assertStyles("<div>\n**x**\n</div>")
+        assertStyles("<b>x</b> and <i>y</i>")
     }
 
     @Test fun surrogatePairsAndCombiningMarks() {
@@ -119,33 +151,47 @@ class MarkdownStyleTest {
     @Test fun lineEndingsAndTabs() {
         assertStyles("Rain\r\n\r\n**b**", S(8, 13, bold), S(8, 10, mark), S(11, 13, mark))
         assertStyles("Rain\r**b**\r\r#bridge", S(5, 10, bold), S(5, 7, mark), S(8, 10, mark), S(12, 19, tags))
-        assertStyles("-\t**a**", S(0, 2, mark), S(2, 7, bold), S(2, 4, mark), S(5, 7, mark))
+        assertStyles("-\t**a**", S(0, 1, mark), S(2, 7, bold), S(2, 4, mark), S(5, 7, mark))
     }
 
-    @Test fun malformedTextGetsNoStyleAndNeverThrows() {
-        for (text in listOf("", "**", "*a", "**a", "[a](", "[a]( b", "```", "> ", "<", "![", "\r", "\n\n\n", "\t",
-            "\uD83D", "\uDE00", "#bridge #", "* * *x", "_\uD83D\uDE00")) {
-            styled(text)
+    @Test fun malformedText() {
+        for (text in listOf("", "**", "*a", "**a", "[a](", "[a]( b", "<", "![", "\r", "\n\n\n", "\t", "\uD83D",
+            "\uDE00", "#bridge #", "_\uD83D\uDE00")) {
+            assertStyles(text)
         }
-        assertStyles("")
-        assertStyles("**")
-        assertStyles("*a")
-        assertStyles("[a](")
-        assertStyles("#", S(0, 1, heading), S(0, 1, mark))
+        assertStyles("```", S(0, 3, mark))
+        assertStyles("> ", S(0, 1, mark))
+        assertStyles("* * *x", S(0, 1, mark), S(2, 3, mark))
         assertStyles("\u0000**x**", S(1, 6, bold), S(1, 3, mark), S(4, 6, mark))
         assertStyles("\uDE00**x**", S(1, 6, bold), S(1, 3, mark), S(4, 6, mark))
         assertStyles("a\uD83D**b**", S(2, 7, bold), S(2, 4, mark), S(5, 7, mark))
     }
 
-    @Test fun pathologicalTextNeverThrows() {
-        for (text in listOf("a".repeat(20_000), "*a ".repeat(7_000), ">".repeat(20_000) + " x", "[".repeat(20_000),
-            "[a](".repeat(5_000), "**a ".repeat(5_000) + "b" + "**".repeat(5_000), "- ".repeat(10_000) + "x",
-            "`".repeat(20_000), "\uD83D\uDE00".repeat(10_000), "#".repeat(20_000), "\uD83D".repeat(20_000))) {
-            styled(text)
+    @Test fun pathologicalText() {
+        for (text in listOf("a".repeat(20_000), "*a ".repeat(7_000), "[".repeat(20_000), "[a](".repeat(5_000),
+            "\uD83D\uDE00".repeat(10_000), "#".repeat(20_000), "\uD83D".repeat(20_000))) {
+            assertStyles(text)
         }
+        // commonmark nests containers at most 100 deep; the markers of those are known.
+        assertStyles(">".repeat(20_000) + " x", *Array(100) { S(it, it + 1, mark) })
+        assertStyles("- ".repeat(10_000) + "x", *Array(50) { S(2 * it, 2 * it + 1, mark) })
+        assertStyles("`".repeat(20_000), S(0, 20_000, mark))                         // an opening fence
+        val nested = "**a ".repeat(5_000) + "b" + "**".repeat(5_000)
+        val spans = styled(nested)
+        assertEquals(100, spans.count { it.style == bold })
+        assertEquals(200, spans.count { it.style == mark })
+        assertTrue(spans.filter { it.style == mark }.all { nested.substring(it.start, it.end) == "**" })
+        assertEquals(300, spans.size)
     }
 
-    /** A long post is styled in one pass; only that it finishes and leaves the text alone is asserted. */
+    /** One block quote of 5 000 short lines: every line's marker, in one pass over the quote's lines. */
+    @Test fun longQuoteIsStyled() {
+        val text = "> x\n".repeat(5_000)
+        assertEquals(20_000, text.length)
+        assertStyles(text, *Array(5_000) { S(4 * it, 4 * it + 1, mark) })
+    }
+
+    /** A long post is styled in one pass; only that it finishes and leaves the text alone is asserted of its time. */
     @Test fun longPostIsStyled() {
         val paragraph = "## Rain *over* the bridge\n\nSome **bold** words, a [link](https://example.org/rain) " +
             "and `code`, \uD83C\uDF27\uFE0F and Zo\u0301lw.\n\n> A quote\n\n- an item\n\n"
@@ -153,5 +199,34 @@ class MarkdownStyleTest {
         assertTrue(text.length >= 20_000)
         val spans = styled(text)
         assertEquals(S(text.length - 13, text.length, tags), spans.last { it.style == tags })
+        val first = listOf(S(0, 25, heading), S(0, 2, mark), S(8, 14, italic), S(8, 9, mark), S(13, 14, mark),
+            S(32, 40, bold), S(32, 34, mark), S(38, 40, mark), S(50, 51, mark), S(55, 82, mark), S(87, 88, mark),
+            S(92, 93, mark))
+        assertEquals(first.sortedWith(order), spans.filter { it.end <= 93 })
+        val repeats = text.length / paragraph.length
+        assertEquals(repeats, spans.count { it.style == heading })
+        assertEquals(repeats, spans.count { it.style == bold })
+        assertEquals(repeats, spans.count { it.style == italic })
+    }
+
+    /** One transformation kept across texts of the same length styles each by its own markup. */
+    @Test fun aKeptTransformationStylesEachText() {
+        val kept = markdownStyle(scheme)
+        assertEquals(listOf(S(0, 6, bold), S(0, 2, mark), S(4, 6, mark)).sortedWith(order), styled("**ab** cd", kept))
+        assertEquals(listOf(S(3, 9, bold), S(3, 5, mark), S(7, 9, mark)).sortedWith(order), styled("ab **cd**", kept))
+        assertEquals(listOf(S(0, 6, bold), S(0, 2, mark), S(4, 6, mark)).sortedWith(order), styled("**ab** cd", kept))
+        assertEquals(kept, markdownStyle(scheme))
+    }
+
+    /** Styling and suggestions read one analysis of a text: a cursor move or a suggestion does not parse it again. */
+    @Test fun oneAnalysisServesStylingAndSuggestions() {
+        val text = "Rain.\n\n#bridge #r"
+        styled(text)
+        val first = analysis(text)
+        assertEquals(listOf("rain"), suggestTags(text, text.length, listOf("rain")))
+        assertEquals(emptyList<String>(), suggestTags(text, 3, listOf("rain")))
+        applyTag(text, text.length, "rain")
+        styled(text)
+        assertSame(first, analysis(text))
     }
 }

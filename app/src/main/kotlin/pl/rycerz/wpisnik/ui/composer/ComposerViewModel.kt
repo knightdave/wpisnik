@@ -185,6 +185,7 @@ class ComposerViewModel(
         val typed = text.selection
         if (!typed.collapsed) return
         val before = text.text.toString()
+        if (tag !in suggestTags(before, typed.end, usedTags())) return   // only where it would be offered now
         val (after, cursor) = applyTag(before, typed.end, tag)
         if (after == before) return
         val prefix = before.commonPrefixWith(after).length
@@ -439,8 +440,9 @@ class ComposerViewModel(
     /** The tags used before that fit the hashtag the cursor ends (Decision 4). */
     private fun suggest() {
         val typed = text.selection
-        val found = if (!editable() || !typed.collapsed) emptyList() else
-            suggestTags(text.text.toString(), typed.end, usedTags())
+        val now = text.text.toString()
+        val found = if (!editable() || !typed.collapsed || !endsTypedHashtag(now, typed.end)) emptyList() else
+            suggestTags(now, typed.end, usedTags())
         if (found == suggestions) return
         suggestions = found
         publish()

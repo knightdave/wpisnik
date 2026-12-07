@@ -41,7 +41,17 @@ class TagsTest {
         assertEquals(listOf("river"), atEnd("$rain\n\n#bridge #rain #", used))
         assertEquals(listOf("rain", "river"), atEnd("#rain\n\n#r", used))               // an earlier paragraph
         assertEquals(listOf("rain", "river"), atEnd("$rain\n\n#rain c++ #r", used))       // not a tag block
-        assertEquals(emptyList<String>(), atEnd("$rain\n\n#bridge #rain", used))          // typed in full
+        // Judged on the paragraph as it is: removing "#r" would split it, and "rain" would come back.
+        assertEquals(listOf("rome"), suggestTags("#rain\n#r\n#river", 8, used + "rome"))
+        // A tag typed in full is left out only when the block has it as another token.
+        assertEquals(listOf("rain"), atEnd("$rain\n\n#bridge #rain", used))
+        assertEquals(emptyList<String>(), atEnd("$rain\n\n#rain #bridge #rain", used))
+    }
+
+    @Test fun proseOffersTheExactMatch() {
+        val used = listOf("rain", "rainbow")
+        assertEquals(listOf("rain", "rainbow"), atEnd("Today #rain", used))
+        assertEquals(listOf("rain", "rainbow"), atEnd("Today #rain was #rain", used))      // no tag block
     }
 
     @Test fun usedTagsThatAreNoHashtagAreLeftOut() {
@@ -88,6 +98,11 @@ class TagsTest {
         assertEquals("$rain\n\n#\u017c\u00f3\u0142w " to rain.length + 8,
             applyTag("$rain\n\n#z\u0307", rain.length + 5, "\u017c\u00f3\u0142w"))
         assertEquals("Rain #rain " to 11, applyTag("Rain #", 6, "rain"))
+        // A supplementary letter inside the replaced token.
+        assertEquals("$rain\n\n#\uD835\uDC1Abc " to rain.length + 8,
+            applyTag("$rain\n\n#\uD835\uDC1A", rain.length + 5, "\uD835\uDC1Abc"))
+        assertEquals("$rain\n\n#bridge #\uD835\uDC1Abc " to rain.length + 16,
+            applyTag("$rain\n\n#bridge #\uD835\uDC1Ab", rain.length + 14, "\uD835\uDC1Abc"))
     }
 
     @Test fun applyTagLeavesOtherTextAlone() {

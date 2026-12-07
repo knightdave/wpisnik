@@ -71,6 +71,7 @@ class ComposerViewModelTest {
     private val authors = mutableListOf<Identity>()
     private var authorAnswer = true
     private var cures = 0
+    private var usedReads = 0
 
     @Before fun setMain() = Dispatchers.setMain(StandardTestDispatcher())
 
@@ -107,7 +108,10 @@ class ComposerViewModelTest {
                         onIo += "cure" to TestIo.active
                         cures++
                     },
-                    usedTags = { usedTags },
+                    usedTags = {
+                        usedReads++
+                        usedTags
+                    },
                     defaultLanguage = defaultLanguage,
                     id = id,
                     io = io,
@@ -739,9 +743,16 @@ class ComposerViewModelTest {
 
     @Test fun suggestionBecomesARevision() = runTest {
         val fake = FakeOutbox { currentTime }
-        val m = vm(fake, usedTags = listOf("rain", "bridge", "rain", "river"))
+        val io = TestIo(StandardTestDispatcher(testScheduler))
+        val m = vm(fake, io = io, usedTags = listOf("rain", "bridge", "rain", "river", "sea"))
+        type(m.text, "$rain\n\n#bridge ")
+        m.text.edit { selection = TextRange(3) }
+        Snapshot.sendApplyNotifications()
+        runCurrent()
+        assertEquals(0, usedReads)               // read only while the cursor ends a tag
         type(m.text, "$rain\n\n#bridge #r")
         assertEquals(listOf("rain", "river"), m.now.suggestions)
+        assertTrue(usedReads > 0)
         checked()
         assertTrue(m.now.canSend)
 
@@ -761,29 +772,43 @@ class ComposerViewModelTest {
         assertTrue(m.now.canSend)
         advanceTimeBy(3_000)
         runCurrent()
-        assertEquals(listOf(Triple(0L, null, "$rain\n\n#bridge #r"), Triple(3_000L, "d1", tagged)),
+        assertEquals(listOf(Triple(0L, null, "$rain\n\n#bridge "), Triple(3_000L, "d1", tagged)),
             fake.saves.map { Triple(it.at, it.id, it.draft!!.text) })
 
-        // The cursor moved off the tag: no suggestions.
-        type(m.text, "$tagged#r")
+        // A chip offered for "#r" does not land on another token the cursor moved to.
+        type(m.text, "$tagged#s #r")
         assertEquals(listOf("river"), m.now.suggestions)
+        m.text.edit { selection = TextRange(tagged.length + 2) }
+        m.takeSuggestion("river")
+        assertEquals("$tagged#s #r", m.text.text.toString())
+        Snapshot.sendApplyNotifications()
+        runCurrent()
+        assertEquals(listOf("sea"), m.now.suggestions)
+
+        // The cursor moved off the tags: no suggestions, nothing to take.
         m.text.edit { selection = TextRange(3) }
         Snapshot.sendApplyNotifications()
         runCurrent()
         assertEquals(emptyList<String>(), m.now.suggestions)
         m.takeSuggestion("river")
-        assertEquals("$tagged#r", m.text.text.toString())
+        assertEquals("$tagged#s #r", m.text.text.toString())
 
         m.text.edit { selection = TextRange(length) }
         Snapshot.sendApplyNotifications()
         runCurrent()
-        m.takeSuggestion("river")
+        assertEquals(listOf("river"), m.now.suggestions)
         checked()
+        io.hold()
         m.send()
         runCurrent()
-        assertEquals(PostDraft("$tagged#river ", post, language = "en"), fake.sends.single().draft)
-        m.takeSuggestion("rain")                // the editor is frozen while sending and after
-        assertEquals("$tagged#river ", m.text.text.toString())
+        assertEquals(Busy.Sending, m.now.busy)
+        assertEquals(emptyList<String>(), m.now.suggestions)
+        m.takeSuggestion("river")               // the token is still actionable, but the editor is frozen
+        assertEquals("$tagged#s #r", m.text.text.toString())
+        io.release()
+        runCurrent()
+        assertEquals(PostDraft("$tagged#s #r", post, language = "en"), fake.sends.single().draft)
+        assertTrue(m.now.closed)
     }
 
     @Test fun recreationKeepsTheEditorAndId() = runTest {

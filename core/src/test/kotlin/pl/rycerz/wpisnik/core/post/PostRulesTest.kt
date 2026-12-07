@@ -1,16 +1,40 @@
 package pl.rycerz.wpisnik.core.post
 
+import org.commonmark.parser.IncludeSourceSpans
+import org.commonmark.parser.Parser
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Test
+import pl.rycerz.wpisnik.core.post.PostRules.LastParagraph
+import pl.rycerz.wpisnik.core.post.PostRules.TagBlock
+import pl.rycerz.wpisnik.core.post.PostRules.Token
 
 class PostRulesTest {
     private fun title(body: String, limit: Int = PostRules.DEFAULT_TITLE_LIMIT) = PostRules.autoTitle(body, limit)
 
-    private fun assertUnchanged(text: String) = assertEquals(PostRules.Hashtags(text, emptyList()), PostRules.splitHashtags(text))
+    // The editor parses with inline spans too; the block answer must not depend on that.
+    private val editorParser = Parser.builder().includeSourceSpans(IncludeSourceSpans.BLOCKS_AND_INLINES).build()
 
-    private fun assertSplit(text: String, body: String, tags: List<String>) =
+    private fun tagBlock(text: String) = PostRules.tagBlock(text, editorParser.parse(text))
+
+    private fun assertUnchanged(text: String) {
+        assertEquals(PostRules.Hashtags(text, emptyList()), PostRules.splitHashtags(text))
+        assertAgrees(text)
+    }
+
+    private fun assertSplit(text: String, body: String, tags: List<String>) {
         assertEquals(PostRules.Hashtags(body, tags), PostRules.splitHashtags(text))
+        assertAgrees(text)
+    }
+
+    /** splitHashtags and tagBlock over a document with inline spans give one answer. */
+    private fun assertAgrees(text: String) {
+        val block = tagBlock(text)
+        val split = PostRules.splitHashtags(text)
+        assertEquals(split.tags, block.tags)
+        assertEquals(if (block.tags.isEmpty()) text.length else split.body.length, block.bodyEnd)
+    }
 
     @Test fun titleIsTheFirstSentenceWithoutItsFullStop() {
         assertEquals("Ferry day at last", title("Ferry day at last. We waited two hours."))
@@ -220,6 +244,49 @@ class PostRulesTest {
             PostRules.autoTitle(text, PostRules.DEFAULT_TITLE_LIMIT)
             PostRules.autoDescription(text)
             PostRules.splitHashtags(text)
+        }
+    }
+
+    @Test fun tagBlockGivesTheLastParagraphAndItsTokens() {
+        val text = "Rain.\n\n#Rain #r\r\n#river  "
+        assertEquals(TagBlock(LastParagraph(7, 25, setApart = true,
+            tokens = listOf(Token(7, 12, "rain"), Token(13, 15, "r"), Token(17, 23, "river"))), bodyEnd = 6,
+            tags = listOf("rain", "r", "river")), tagBlock(text))
+    }
+
+    @Test fun tagBlockOfProseHasTokensButNoTags() {
+        assertEquals(TagBlock(LastParagraph(0, 11, setApart = true,
+            tokens = listOf(Token(0, 5, null), Token(6, 11, "rain"))), bodyEnd = 11, tags = emptyList()),
+            tagBlock("Today #rain"))
+        // A half-typed token makes no block; its paragraph is still described.
+        assertEquals(listOf(Token(7, 14, "bridge"), Token(15, 16, null)),
+            tagBlock("Rain.\n\n#bridge #").paragraph!!.tokens)
+    }
+
+    @Test fun tagBlockUnderAHeadingIsNotSetApart() {
+        assertEquals(TagBlock(LastParagraph(10, 14, setApart = false, tokens = listOf(Token(10, 14, "van"))),
+            bodyEnd = 14, tags = emptyList()), tagBlock("# Morning\n#van"))
+    }
+
+    @Test fun tagBlockWithoutALastParagraph() {
+        for (text in listOf("", "Text.\n\n- #van", "# Morning", "Text.\n\n```\n#van\n```", "#")) {
+            assertEquals(text, TagBlock(null, text.length, emptyList()), tagBlock(text))
+        }
+    }
+
+    @Test fun tagBlockKeepsUnitsOfSupplementaryLetters() {
+        val text = "\uD83C\uDF27\n\n#\uD835\uDC1Abc #z\u0307o\u0301\u0142w"
+        assertEquals(listOf(Token(4, 9, "\uD835\uDC1Abc"), Token(10, 17, "\u017c\u00f3\u0142w")),
+            tagBlock(text).paragraph!!.tokens)
+    }
+
+    @Test fun tagOfAToken() {
+        assertEquals("zażółć", PostRules.tagOf("#Zażółć"))
+        assertEquals("zażółć", PostRules.tagOf("#Zaz\u0307o\u0301\u0142c\u0301"))
+        assertEquals("a".repeat(64), PostRules.tagOf("#" + "a".repeat(64)))
+        val notTags = listOf("#2026", "#van,", "##van", "#", "#\uD83D\uDE90", "van", "#a b", "#" + "a".repeat(65), "")
+        for (token in notTags) {
+            assertNull(token, PostRules.tagOf(token))
         }
     }
 }
