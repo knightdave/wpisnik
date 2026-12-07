@@ -1072,12 +1072,12 @@ _gate_server_body() {
     [[ $content == "$3" ]]
 }
 
-# _gate_server_post <start> <base> <count> <path> <subject> <body>: main is
-# one new commit on <base>, <count> commits after <start>, that adds exactly
-# <path> as a regular file with this body. Prints nothing when it holds and
-# keeps the verified commit in the scenario's directory.
+# _gate_server_post <start> <base> <count> <path> <subject> <body> [<handoff>]:
+# main is one new commit on <base>, <count> commits after <start>, that adds
+# exactly <path> as a regular file with this body. Prints nothing when it holds
+# and, given a handoff file, writes the verified commit there for the runner.
 _gate_server_post() {
-    local start=$1 base=$2 count=$3 path=$4 subject=$5 body=$6 tip answer oid
+    local start=$1 base=$2 count=$3 path=$4 subject=$5 body=$6 handoff=${7-} tip answer oid
     local blob=$scenario_dir/blob commit=$scenario_dir/commit
     tip=$(_gate_server_tip) || { _gate_harness server-read; return; }
     answer=$(_gate_server_git rev-list --count "$start..$tip") || { _gate_harness server-read; return; }
@@ -1097,7 +1097,7 @@ _gate_server_post() {
     fi
     _gate_server_git cat-file blob "$oid" >"$blob" || { _gate_harness server-read; return; }
     _gate_server_body "$blob" "$path" "$body" || { _gate_check_failed server-post; return; }
-    printf '%s\n' "$tip" >"$scenario_dir/verified" || { _gate_harness evidence; return; }
+    if [[ -n $handoff ]]; then printf '%s\n' "$tip" >"$handoff" || { _gate_harness evidence; return; }; fi
 }
 
 # Fixed limit for the emulator's default network to go or come back. The
@@ -1144,7 +1144,7 @@ _write_send_send() {
     result=$(setup_read_phase send WriteAndSendScenario) || rc=$?
     if (( rc == 0 )); then
         answer=$(_gate_server_post "$start" "$start" 1 "$ferry" 'post: Ferry at dawn' \
-            'Ferry at dawn. The harbour was quiet.') || rc=$?
+            'Ferry at dawn. The harbour was quiet.' "$scenario_dir/verified") || rc=$?
         if (( rc != 0 )); then result=$answer; fi
     fi
     printf '%s\n' "$result" || return 2
@@ -1218,10 +1218,49 @@ _write_send_delivered() {
     return "$rc"
 }
 
+# The first frame: day mode, a verified cold start of the app and six screen
+# captures in the same shell call, each read back, decoded into the evidence
+# and removed from the device. Whatever fails is a harness error of this step,
+# never a check failure, and leaves no capture on the device.
+_write_send_frame() {
+    local n data file failure='' app=pl.rycerz.wpisnik
+    local captures=/data/local/tmp/wpisnik-frame-1.png
+    for n in 2 3 4 5 6; do captures+=" /data/local/tmp/wpisnik-frame-$n.png"; done
+    dadb shell 'cmd uimode night no' >/dev/null || { _gate_harness frame night-mode; return; }
+    dadb shell 'input keyevent KEYCODE_WAKEUP && wm dismiss-keyguard' >/dev/null ||
+        { _gate_harness frame prepare-screen; return; }
+    dadb shell 'am force-stop %s' "$app" >/dev/null || { _gate_harness frame force-stop; return; }
+    if ! dadb shell 'am start -n pl.rycerz.wpisnik/.MainActivity && screencap -p /data/local/tmp/wpisnik-frame-1.png && screencap -p /data/local/tmp/wpisnik-frame-2.png && screencap -p /data/local/tmp/wpisnik-frame-3.png && screencap -p /data/local/tmp/wpisnik-frame-4.png && screencap -p /data/local/tmp/wpisnik-frame-5.png && screencap -p /data/local/tmp/wpisnik-frame-6.png' >/dev/null; then
+        failure='frame capture'
+    fi
+    for n in 1 2 3 4 5 6; do
+        [[ -z $failure ]] || break
+        file=$OUT/$IMAGE-scenario-frame-$n.png
+        if ! data=$(dadb shell 'base64 -w0 /data/local/tmp/wpisnik-frame-%s.png' "$n") ||
+            [[ ! $data =~ ^[A-Za-z0-9+/]+=*$ ]]; then
+            failure="frame read $n"
+        elif ! printf '%s' "$data" | base64 -d >"$file" 2>/dev/null || ! _gate_png "$file"; then
+            rm -f -- "$file"
+            failure="frame decode $n"
+        elif ! dadb shell 'rm -f /data/local/tmp/wpisnik-frame-%s.png' "$n" >/dev/null; then
+            failure="frame remove $n"
+        fi
+    done
+    if [[ -n $failure ]]; then
+        dadb shell "rm -f $captures" >/dev/null || failure+=' (captures may remain)'
+        _gate_harness "$failure"
+        return
+    fi
+    # The instrumented phases start the app themselves.
+    dadb shell 'am force-stop %s' "$app" >/dev/null || { _gate_harness frame force-stop; return; }
+    printf 'PASS\n'
+}
+
 _write_send_step() {
     case $1 in
         install) _setup_read_install ;;
         compile) compile_speed scenario 1 pl.rycerz.wpisnik ;;
+        frame) _write_send_frame ;;
         key) _setup_read_key ;;
         # The reverse mappings stay: the app sends through them later.
         read) setup_read_phase read ;;
@@ -1281,6 +1320,6 @@ write_send_steps() (
         _gate_harness scratch
         exit 2
     fi
-    _scenario_steps _write_send_step _write_send_after install compile key read send queued delivered || rc=$?
+    _scenario_steps _write_send_step _write_send_after install compile frame key read send queued delivered || rc=$?
     exit "$rc"
 )

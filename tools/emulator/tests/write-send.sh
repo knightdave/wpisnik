@@ -10,7 +10,7 @@ check=32
 # phase-driven site.git. Only the synthetic app's pushes are scripted.
 write_send_run=20261207-080000-a1b2
 write_send_phases='key read send queued delivered'
-write_send_steps_list='scenario-install scenario-compile scenario-key scenario-read scenario-send scenario-queued scenario-delivered'
+write_send_steps_list='scenario-install scenario-compile scenario-frame scenario-key scenario-read scenario-send scenario-queued scenario-delivered'
 
 write_send_log() {
     local phase=$1 phase_nonce=$2 variant=${3:-good} i
@@ -286,7 +286,7 @@ write_send_history
 
 # An interrupt after the enable still switches airplane mode off and removes the scratch files.
 expect_result write-send-interrupted 143 '' write_send_case interrupted
-printf 'newest-scenario-%s PASS\n' install compile key read send | cmp -s -- - "$t/write-send/interrupted/out/summary.txt" ||
+printf 'newest-scenario-%s PASS\n' install compile frame key read send | cmp -s -- - "$t/write-send/interrupted/out/summary.txt" ||
     fail_case "interrupted summary: $(write_send_summary interrupted)"
 python3 - "$t/adb.calls" <<'PY_INTERRUPTED' || fail_case 'interrupted left airplane mode on'
 from pathlib import Path
@@ -336,7 +336,7 @@ done
 write_send_bundle() (
     local fault=${1:-} out=$t/write-send/good/out bundle=$t/write-send-bundle/${1:-good}/$write_send_run entry file
     mkdir -p -- "$bundle"
-    cp -- "$out/summary.txt" "$out"/newest-scenario-*.txt "$bundle/"
+    cp -- "$out/summary.txt" "$out"/newest-scenario-*.txt "$out"/newest-scenario-frame-*.png "$bundle/"
     cp -- "$t/write-send/good/servers/sshd/sshd.log" "$t/write-send/good/servers/http.log" "$bundle/"
     {
         printf '%s\n' "RUN_ID=$write_send_run" "IMAGE=$(image_for newest)" SERIAL=emulator-5554 "SDK=$(sdk_for newest)" \
@@ -357,7 +357,7 @@ write_send_bundle() (
         no-output) rm -f -- newest-scenario-delivered.instrument.txt ;;
         empty-full) : >newest-scenario-queued.full.txt ;;
     esac
-    sha256sum -- ./*.txt ./*.log | sed 's@  \./@  @' >SHA256SUMS
+    sha256sum -- ./*.txt ./*.log ./*.png | sed 's@  \./@  @' >SHA256SUMS
     bundle_ok "$bundle" newest "$commit" "$write_send_steps_list" 'app devicetest instr'
 )
 expect_result write-send-bundle 0 "BUNDLE OK $write_send_run" write_send_bundle

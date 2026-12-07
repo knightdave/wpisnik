@@ -208,3 +208,45 @@ bundle_ok "$evidence" newest "$sha" \
 ```
 
 Repeat with `min` for the release candidate checks in RELEASING.md.
+
+## Write and send scenario
+
+Run from the build host with the full candidate commit ID in `sha`:
+
+```bash
+tools/emulator/run-device-gate.sh --image newest --scenario write-send --commit "$sha"
+```
+
+The scenario builds, signs, installs and speed-compiles the same three APKs as
+the setup and reading scenario. It then captures the first frame: day mode, a
+cold start of the app and six screen captures in one device shell call. The
+driver reads each capture back, writes it into the evidence as
+`<image>-scenario-frame-<n>.png` and removes it from the emulator. Judge the six
+pictures by eye for the brief's first frame: paper background, the app's own
+icon, no dark frame. A capture that cannot be taken, read back or decoded ends
+the run with `frame HARNESS_ERROR`.
+
+The instrumentation then adds the site as in the setup and reading scenario,
+and the reverse port mappings stay for the rest of the run. It writes and sends
+one post online and one offline, then lets the second one go out after the
+network returns. The driver reads the fixture's `site.git` itself before and
+after each of these phases. It checks every commit, its parent, subject, path,
+file mode, header lines and exact body. Offline means that the emulator reports
+no active default network. Airplane mode is switched off again on every way out
+of the scenario. The driver finally removes the reverse mappings and checks
+speed compilation again.
+
+The summary lists `install`, `compile`, `frame`, `key`, `read`, `send`,
+`queued` and `delivered`. A later harness error outranks an earlier check
+failure in the run's outcome. Verify the imported run directory with the same
+image and commit:
+
+```bash
+WPISNIK_GATE_LIB=1 source tools/emulator/run-device-gate.sh
+bundle_ok "$evidence" newest "$sha" \
+    "scenario-install scenario-compile scenario-frame scenario-key scenario-read scenario-send scenario-queued scenario-delivered" \
+    "app devicetest instr"
+```
+
+The bundle needs the six frame files, each nonempty and starting with the PNG
+signature, besides the logs of every phase. Repeat with `min`.
