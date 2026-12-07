@@ -466,6 +466,14 @@ elif args[0] == 'shell':
             f'screencap -p /data/local/tmp/wpisnik-frame-{n}.png' for n in range(1, 7)):
         # The first frame burst: a cold, day-mode start of the app, then six captures.
         assert exists('scenario-fixture') and read('night') == 'no' and exists('stopped'), args
+        if exists('frame-launch-refused'):
+            # Android's am start reports a refused launch with a zero status; the
+            # captures then show whatever is on screen.
+            print('Starting: Intent { cmp=pl.rycerz.wpisnik/.MainActivity }')
+            print('Error type 3')
+            print('Error: Activity class {pl.rycerz.wpisnik/pl.rycerz.wpisnik.MainActivity} does not exist.')
+        else:
+            print('Starting: Intent { cmp=pl.rycerz.wpisnik/.MainActivity }')
         if exists('frame-capture-fail'):
             sys.exit('synthetic screencap failure')
         for n in range(1, 7):

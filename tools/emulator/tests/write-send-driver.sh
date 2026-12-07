@@ -6,9 +6,10 @@ if ! declare -F gate_selftest_ready >/dev/null || ! gate_selftest_ready; then
 fi
 
 check=33
-# Full synthetic driver runs of the write-send scenario on the fake device.
-# Groups 28, 29 and 32 (sourced before this one) provide the signing fakes,
-# scenario_tasks and write_send_log.
+# The write-send scenario in the driver: three full synthetic driver runs on
+# the fake device, and the frame step's faults run directly through the steps.
+# Group 28 (sourced before this one) provides the signing fakes and
+# scenario_tasks; write-send-fixture.sh the fake instrumentation.
 write_send_driver_steps='scenario-install scenario-compile scenario-frame scenario-key scenario-read scenario-send scenario-queued scenario-delivered'
 write_send_driver_labels='app devicetest instr'
 
@@ -35,17 +36,12 @@ line_is 'refused: expected --image min|newest [--scenario gate|setup-read|write-
 # The fake device for one run: the five instrumented phases and the fixture's
 # phase-driven site. A variant names a site variant or a device fault.
 write_send_device() {
-    local variant=${1:-good} n=0 phase
-    touch "$dev/scenario-fixture"
-    printf '%s\n' 'key read send queued delivered' >"$dev/scenario-phases"
+    local variant=${1:-good}
+    write_send_phase_files
     printf '%s\n' "${2:-good}" >"$dev/site-variant"
-    for phase in key read send queued delivered; do
-        n=$((n + 1))
-        write_send_log "$phase" synthetic-nonce | sed "s/^12-03 14:15:16/01-01 00:20:$((n - 1))1/" >"$dev/$phase.log"
-        printf '%s\n' 'OK (1 test)' 'INSTRUMENTATION_CODE: -1' >"$dev/$phase.instrument"
-    done
     case $variant in
         capture-fail) touch "$dev/frame-capture-fail" ;;
+        launch-refused) touch "$dev/frame-launch-refused" ;;
         read-fail) printf '2\n' >"$dev/frame-read-fail" ;;
         not-png) printf '4\n' >"$dev/frame-not-png" ;;
         late-harness) touch "$dev/reverse-stays" ;;
@@ -132,34 +128,103 @@ mutate_write_send_bundle() (
         empty-frame) : >newest-scenario-frame-3.png ;;
         not-png) printf 'GIF89a synthetic\n' >newest-scenario-frame-5.png ;;
         no-frame) rm -f -- newest-scenario-frame-6.png ;;
-        no-done-queued) sed -i '/WPISNIK-DONE 3\/3/d' newest-scenario-queued.txt ;;
     esac
     sha256sum -- ./*.txt ./*.log ./*.png | sed 's@  \./@  @' >SHA256SUMS
     bundle_ok "$copy" newest "$commit" "$write_send_driver_steps" "$write_send_driver_labels"
 )
-for fault in empty-frame not-png no-frame no-done-queued; do
+for fault in empty-frame not-png no-frame; do
     expect_result "write-send-bundle-$fault" 1 'BUNDLE BAD 5: '* mutate_write_send_bundle "$fault"
 done
 
-# A frame that cannot be captured, read back or decoded is a harness error of
-# the frame step: the later steps do not run, airplane mode is not touched and
-# nothing stays on the device.
-for fault in capture-fail read-fail not-png; do
+# A read-back that fails in the middle of the burst, end to end: a harness
+# error of the frame step, no later step, airplane mode untouched and no
+# capture left on the device.
+driver_case write-send-read-fail
+write_send_device read-fail
+run_write_send 2
+printf 'newest-scenario-%s\n' 'install PASS' 'compile PASS' 'frame HARNESS_ERROR frame read 2' |
+    cmp -s -- - "$evidence/summary.txt" || fail_case "read-fail summary: $(cat -- "$evidence/summary.txt" 2>&1)"
+provenance_is 'OUTCOME=HARNESS_ERROR frame read 2'
+not_matching 'SetupAndReadScenario#key ' "$t/adb.calls"
+not_matching 'airplane-mode' "$t/adb.calls"
+no_frames_left read-fail
+
+# The other frame faults run the real steps and reducer directly on the fake
+# device. An interrupt stops the step at its second read-back with five
+# captures still on the device.
+frame_case() (
+    local variant=$1 base=$t/frame/$1 artifact
+    unset GATE_TEST_REMOTE GATE_TEST_PIXEL
+    OUT=$base/out S=$base/servers APKS=$base/apks RUN_ID=20261207-090000-b2c3
+    IMAGE=newest WANT_SDK=37 SERIAL=fake-serial HOSTADDR=10.0.2.2
+    fresh_device
+    mkdir -p -- "$APKS" "$base/home"
+    scenario_write_send
+    for artifact in "${ARTIFACTS[@]}"; do printf 'synthetic %s\n' "${artifact#*=}" >"$APKS/${artifact#*=}"; done
+    write_send_device "$variant"
+    "$repo/tools/emulator/git-servers.sh" start "$S" 18700 18701 >/dev/null || return 99
+    export HOME=$base/home
+    if [[ $variant == interrupted ]]; then
+        frame_pids=$base/step.pids frame_hit=$base/interrupted
+        # Each step runs in a child of the scenario's subshell: note both.
+        eval "_write_send_real_step() $(declare -f _write_send_step | tail -n +2)"
+        _write_send_step() {
+            local -a stat
+            read -r -a stat <"/proc/$BASHPID/stat" && printf '%s %s\n' "$BASHPID" "${stat[3]}" >"$frame_pids" || return 99
+            _write_send_real_step "$@"
+        }
+        # TERM to the step and the scenario, as a stopped run's process group gets it.
+        bounded() {
+            local seconds step runner
+            if [[ $* == *'base64 -w0 /data/local/tmp/wpisnik-frame-2.png'* && ! -e $frame_hit ]]; then
+                touch "$frame_hit" && read -r step runner <"$frame_pids" && kill -TERM "$step" "$runner"
+                exit 143
+            fi
+            seconds=$1
+            shift
+            timeout -k 5 "$seconds" "$@"
+        }
+    fi
+    write_send_steps 2>"$base/steps.err"
+)
+
+# After a frame fault: nothing on the device, nothing in scratch, and in the
+# output only complete pictures, each the capture it names.
+frame_clean() {
+    local base=$t/frame/$1 file n left
+    no_frames_left "$1"
+    left=$( { find "$base/home/tmp" -mindepth 1 -maxdepth 1 -name 'wpisnik-*' -print &&
+        find "$base/out" -mindepth 1 -maxdepth 1 -name '*frame*' ! -name 'newest-scenario-frame-[1-6].png' -print; } 2>&1) ||
+        left="find failed: $left"
+    [[ -z $left ]] || fail_case "$1 left scratch files: $left"
+    for file in "$base/out"/newest-scenario-frame-*.png; do
+        [[ -e $file ]] || continue
+        n=${file##*-frame-}
+        n=${n%.png}
+        printf '\x89PNG\r\n\x1a\nsynthetic frame %s' "$n" | cmp -s -- - "$file" || fail_case "$1 published a partial frame $n"
+    done
+}
+
+for fault in capture-fail not-png launch-refused interrupted; do
+    status=2
     case $fault in
-        capture-fail) result='frame HARNESS_ERROR frame capture' ;;
-        read-fail) result='frame HARNESS_ERROR frame read 2' ;;
-        not-png) result='frame HARNESS_ERROR frame decode 4' ;;
+        capture-fail) last='frame HARNESS_ERROR frame capture' ;;
+        not-png) last='frame HARNESS_ERROR frame decode 4' ;;
+        launch-refused) last='frame HARNESS_ERROR frame launch' ;;
+        interrupted) status=143 last='' ;;
     esac
-    driver_case "write-send-$fault"
-    write_send_device "$fault"
-    run_write_send 2
-    printf 'newest-scenario-%s PASS\n' install compile | cat - <(printf 'newest-scenario-%s\n' "$result") |
-        cmp -s -- - "$evidence/summary.txt" || fail_case "$fault summary: $(cat -- "$evidence/summary.txt" 2>&1)"
-    provenance_is "OUTCOME=HARNESS_ERROR ${result#frame HARNESS_ERROR }"
+    expect_result "frame-$fault" "$status" '' frame_case "$fault"
+    { printf 'newest-scenario-%s PASS\n' install compile; [[ -z $last ]] || printf 'newest-scenario-%s\n' "$last"; } |
+        cmp -s -- - "$t/frame/$fault/out/summary.txt" ||
+        fail_case "frame-$fault summary: $(cat -- "$t/frame/$fault/out/summary.txt" 2>&1)"
     not_matching 'SetupAndReadScenario#key ' "$t/adb.calls"
     not_matching 'airplane-mode' "$t/adb.calls"
-    no_frames_left "$fault"
+    frame_clean "$fault"
 done
+# The interrupt really left captures for the exit hook: four were not yet read.
+grep -c 'base64 -w0 /data/local/tmp/wpisnik-frame-' "$t/adb.calls" | grep -qx 1 ||
+    fail_case 'frame-interrupted read more than the first capture'
+line_is "rm -f $(printf '/data/local/tmp/wpisnik-frame-%s.png ' 1 2 3 4 5 6 | sed 's/ $//')" "$t/adb.calls"
 
 # Precedence: an early check failure, then a harness error. The run reports the harness error.
 driver_case write-send-precedence

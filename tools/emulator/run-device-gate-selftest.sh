@@ -169,6 +169,7 @@ fi
 
 if wants scenario; then
     source "$here/tests/setup-read.sh"
+    source "$here/tests/write-send-fixture.sh"
     source "$here/tests/write-send.sh"
     source "$here/tests/write-send-driver.sh"
 fi

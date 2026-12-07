@@ -1218,39 +1218,61 @@ _write_send_delivered() {
     return "$rc"
 }
 
+# The six capture paths on the device, for one removal call.
+_write_send_captures() {
+    printf '%s\n' '/data/local/tmp/wpisnik-frame-1.png /data/local/tmp/wpisnik-frame-2.png /data/local/tmp/wpisnik-frame-3.png /data/local/tmp/wpisnik-frame-4.png /data/local/tmp/wpisnik-frame-5.png /data/local/tmp/wpisnik-frame-6.png'
+}
+
 # The first frame: day mode, a verified cold start of the app and six screen
-# captures in the same shell call, each read back, decoded into the evidence
-# and removed from the device. Whatever fails is a harness error of this step,
-# never a check failure, and leaves no capture on the device.
+# captures in the same shell call, each read back, decoded in scratch and
+# published into the evidence by a rename, then removed from the device.
+# Whatever fails is a harness error of this step, never a check failure. A
+# marker armed before the burst lets the scenario's exit remove the captures
+# when the step itself cannot.
 _write_send_frame() {
-    local n data file failure='' app=pl.rycerz.wpisnik
-    local captures=/data/local/tmp/wpisnik-frame-1.png
-    for n in 2 3 4 5 6; do captures+=" /data/local/tmp/wpisnik-frame-$n.png"; done
+    local n data file part launch rc=0 failure='' app=pl.rycerz.wpisnik
     dadb shell 'cmd uimode night no' >/dev/null || { _gate_harness frame night-mode; return; }
     dadb shell 'input keyevent KEYCODE_WAKEUP && wm dismiss-keyguard' >/dev/null ||
         { _gate_harness frame prepare-screen; return; }
     dadb shell 'am force-stop %s' "$app" >/dev/null || { _gate_harness frame force-stop; return; }
-    if ! dadb shell 'am start -n pl.rycerz.wpisnik/.MainActivity && screencap -p /data/local/tmp/wpisnik-frame-1.png && screencap -p /data/local/tmp/wpisnik-frame-2.png && screencap -p /data/local/tmp/wpisnik-frame-3.png && screencap -p /data/local/tmp/wpisnik-frame-4.png && screencap -p /data/local/tmp/wpisnik-frame-5.png && screencap -p /data/local/tmp/wpisnik-frame-6.png' >/dev/null; then
+    : >"$scenario_dir/captures" || { _gate_harness evidence; return; }
+    # The start does not wait, so the first capture can show the splash. A
+    # refused launch can still exit 0: its diagnostics decide.
+    launch=$(dadb shell 'am start -n pl.rycerz.wpisnik/.MainActivity && screencap -p /data/local/tmp/wpisnik-frame-1.png && screencap -p /data/local/tmp/wpisnik-frame-2.png && screencap -p /data/local/tmp/wpisnik-frame-3.png && screencap -p /data/local/tmp/wpisnik-frame-4.png && screencap -p /data/local/tmp/wpisnik-frame-5.png && screencap -p /data/local/tmp/wpisnik-frame-6.png' 2>&1) || rc=$?
+    if ! LC_ALL=C awk '
+            /^(Error|Warning)/ { refused = 1 }
+            index($0, "Starting: Intent {") == 1 && index($0, "cmp=pl.rycerz.wpisnik/.MainActivity") { started = 1 }
+            END { exit !(started && !refused) }
+        ' <<<"$launch"; then
+        failure='frame launch'
+    elif (( rc != 0 )); then
         failure='frame capture'
     fi
     for n in 1 2 3 4 5 6; do
         [[ -z $failure ]] || break
-        file=$OUT/$IMAGE-scenario-frame-$n.png
+        file=$OUT/$IMAGE-scenario-frame-$n.png part=$scenario_dir/frame-$n.png
         if ! data=$(dadb shell 'base64 -w0 /data/local/tmp/wpisnik-frame-%s.png' "$n") ||
             [[ ! $data =~ ^[A-Za-z0-9+/]+=*$ ]]; then
             failure="frame read $n"
-        elif ! printf '%s' "$data" | base64 -d >"$file" 2>/dev/null || ! _gate_png "$file"; then
-            rm -f -- "$file"
+        elif ! printf '%s' "$data" | base64 -d >"$part" 2>/dev/null || ! _gate_png "$part"; then
             failure="frame decode $n"
+        elif ! mv -f -- "$part" "$file"; then
+            failure="frame publish $n"
         elif ! dadb shell 'rm -f /data/local/tmp/wpisnik-frame-%s.png' "$n" >/dev/null; then
             failure="frame remove $n"
         fi
     done
     if [[ -n $failure ]]; then
-        dadb shell "rm -f $captures" >/dev/null || failure+=' (captures may remain)'
+        rm -f -- "$scenario_dir/frame-"[1-6].png
+        if dadb shell "rm -f $(_write_send_captures)" >/dev/null; then
+            rm -f -- "$scenario_dir/captures"
+        else
+            failure+=' (captures may remain)'
+        fi
         _gate_harness "$failure"
         return
     fi
+    rm -f -- "$scenario_dir/captures" || { _gate_harness evidence; return; }
     # The instrumented phases start the app themselves.
     dadb shell 'am force-stop %s' "$app" >/dev/null || { _gate_harness frame force-stop; return; }
     printf 'PASS\n'
@@ -1293,11 +1315,15 @@ _write_send_after() {
     esac
 }
 
-# On every way out: airplane mode off again if it may still be on, then the
-# scenario's directory removed. Neither changes the scenario's verdict; what
-# could not be done is said on stderr.
+# On every way out: the frame captures removed from the device and airplane
+# mode switched off again if either may remain, then the scenario's directory
+# removed. None of it changes the scenario's verdict; what could not be done
+# is said on stderr.
 _write_send_leave() {
     [[ -n ${scenario_dir-} ]] || return 0
+    if [[ -e $scenario_dir/captures ]] && ! dadb shell "rm -f $(_write_send_captures)" >/dev/null 2>&1; then
+        printf '%s\n' 'write-send cleanup: the frame captures could not be removed from the device' >&2
+    fi
     if [[ -e $scenario_dir/airplane ]] && ! dadb shell 'cmd connectivity airplane-mode disable' >/dev/null 2>&1; then
         printf '%s\n' 'write-send cleanup: airplane mode could not be switched off' >&2
     fi

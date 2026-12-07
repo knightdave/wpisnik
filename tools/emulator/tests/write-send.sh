@@ -9,25 +9,7 @@ check=32
 # Run the real write and send steps against the fake device and the fixture's
 # phase-driven site.git. Only the synthetic app's pushes are scripted.
 write_send_run=20261207-080000-a1b2
-write_send_phases='key read send queued delivered'
 write_send_steps_list='scenario-install scenario-compile scenario-frame scenario-key scenario-read scenario-send scenario-queued scenario-delivered'
-
-write_send_log() {
-    local phase=$1 phase_nonce=$2 variant=${3:-good} i
-    local -a phase_names
-    case $phase in
-        key) phase_names=(add-site-shown key-card trust-dialog key-not-known) ;;
-        read) phase_names=(no-second-dialog folders preview home-list search home-after-restart) ;;
-        send) phase_names=(composer-open author-asked queued-with-undo sent-row) ;;
-        queued) phase_names=(composer-offline waiting-snackbar waiting-chip) ;;
-        delivered) phase_names=(sent-after-reconnect both-rows) ;;
-    esac
-    record 'process starting' AndroidRuntime 4300
-    start "scenario-$phase" 4242 "$phase_nonce"
-    if [[ $phase == key || $variant == extra-key ]]; then record "$key_record"; fi
-    for i in "${!phase_names[@]}"; do record "WPISNIK-CHECK $((i + 1)) PASS ${phase_names[i]}: synthetic"; done
-    record "WPISNIK-DONE ${#phase_names[@]}/${#phase_names[@]}"
-}
 
 # Variables that would redirect or reconfigure a Git command that inherits them.
 write_send_hostile_git() {
@@ -38,7 +20,7 @@ write_send_hostile_git() {
 }
 
 write_send_case() (
-    local variant=$1 base=$t/write-send/$1 n=0 phase artifact
+    local variant=$1 base=$t/write-send/$1 artifact
     unset GATE_TEST_REMOTE GATE_TEST_PIXEL
     OUT=$base/out S=$base/servers APKS=$base/apks RUN_ID=$write_send_run
     IMAGE=newest WANT_SDK=37 SERIAL=fake-serial HOSTADDR=10.0.2.2
@@ -46,18 +28,12 @@ write_send_case() (
     mkdir -p -- "$APKS"
     scenario_setup_read
     for artifact in "${ARTIFACTS[@]}"; do printf 'synthetic %s\n' "${artifact#*=}" >"$APKS/${artifact#*=}"; done
-    touch "$dev/scenario-fixture"
-    printf '%s\n' "$write_send_phases" >"$dev/scenario-phases"
+    write_send_phase_files
     printf '%s\n' "$variant" >"$dev/site-variant"
     case $variant in
         good) printf '1\n' >"$dev/network-settle" ;;
         network-kept) touch "$dev/network-kept" ;;
     esac
-    for phase in $write_send_phases; do
-        n=$((n + 1))
-        write_send_log "$phase" synthetic-nonce | sed "s/^12-03 14:15:16/01-01 00:20:$((n - 1))1/" >"$dev/$phase.log"
-        printf '%s\n' 'OK (1 test)' 'INSTRUMENTATION_CODE: -1' >"$dev/$phase.instrument"
-    done
     "$repo/tools/emulator/git-servers.sh" start "$S" 18700 18701 >/dev/null || return 99
     write_send_hostile_git "$base"
     # Record every Git command on the server and keep the real bound. The

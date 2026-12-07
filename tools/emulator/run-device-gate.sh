@@ -48,7 +48,7 @@ scenario_setup_read() {
 scenario_write_send() {
     scenario_setup_read
     STEPS=write_send_steps
-    EVIDENCE=('*-scenario-*.txt' '*-scenario-frame-*.png')
+    EVIDENCE+=('*-scenario-frame-*.png')
 }
 
 _gate_scenario_valid() { [[ $1 == gate || $1 == setup-read || $1 == write-send ]]; }
