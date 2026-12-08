@@ -2,6 +2,7 @@ package pl.rycerz.wpisnik.ui.home
 
 import android.view.inputmethod.EditorInfo
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasSetTextAction
@@ -10,6 +11,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performClick
@@ -21,6 +23,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.espresso.Espresso.pressBack
 import java.io.File
+import java.time.Duration
 import java.time.OffsetDateTime
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -78,7 +81,6 @@ import androidx.compose.ui.test.isDialog
 import kotlin.concurrent.thread
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.runBlocking
-import androidx.compose.ui.semantics.SemanticsActions
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import pl.rycerz.wpisnik.outbox.Attempt
@@ -992,6 +994,181 @@ class HomeRouteTest {
             assertEquals(Identity("Ola", "ola@example.invalid"), c.siteStore.load()!!.author)
             assertEquals(OutboxState.NeedsAttention(Attention.Uncertain("src/content/post/snow.md")), state(unsure))
             assertEquals(listOf(Route.Home), scenario.nav().routes)
+        }
+    }
+
+    // Undo after Send (Task 12b). The item is queued through the container's outbox inside its Undo period, as Send leaves
+    // it. The outbox's clock is the shadowed system clock: only a test and the frames drawn move it, never real time, so
+    // the period lasts as long as a test needs it.
+
+    /** Queued now, inside its Undo period: Home offers Undo for it. */
+    private fun justSent(text: String): String {
+        val draft = post(text)
+        val id = c.outbox.saveDraft(null, draft)!!
+        val queued = c.outbox.queue(id, draft, PostFile.prepare(workedExample, draft, queuedAt), queuedAt,
+            Destination(address, "main"), emptyList())
+        assertTrue(queued is QueueResult.Queued)
+        return id
+    }
+
+    private val undo = hasText("Undo") and hasClickAction()
+
+    /**
+     * Undo opens the same record in the composer, once: two taps before the screen draws again and a rotation while the
+     * store is busy make one call and one composer. While the call runs the bar stays, its Undo busy and off.
+     */
+    @Test @Config(qualifiers = PHONE) fun undoReopensTheSameIdOnce() {
+        val id = justSent("Fog on the pass this morning.")
+        launchHome().use { scenario ->
+            waitFor(undo)
+            val home = scenario.homeModel()
+            assertEquals(id, settled(home).undo?.id)
+            val changes = scenario.stackChanges {
+                val held = Held()
+                val click = checkNotNull(rule.onNode(undo).fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+                rule.runOnUiThread {
+                    click()
+                    click()
+                }
+                rule.waitForIdle()
+                assertEquals(setOf(id), home.state.value.working)
+                rule.onNode(undo).assertIsNotEnabled()
+                scenario.recreate()
+                waitFor(hasText("Fog on the pass this morning."))
+                rule.onNode(undo).assertIsNotEnabled().performClick()
+                held.release()
+                awaitComposer()
+                settle(home)
+            }
+            assertEquals("one push, nothing else", 1L, changes)
+            assertEquals(listOf(Route.Home, Route.Composer(id)), scenario.nav().routes)
+            assertEquals(listOf(id), items().map { it.id })
+            assertEquals(OutboxState.Unfinished, state(id))
+            assertEquals("Fog on the pass this morning.\n", composerText())
+        }
+    }
+
+    /**
+     * An answer that arrives after Home was left, after the user left and came back, or after a newer post replaced the
+     * offer, opens nothing.
+     */
+    @Test @Config(qualifiers = PHONE) fun staleUndoResultNavigatesNothing() {
+        val first = justSent("Fog on the pass this morning.")
+        launchHome().use { scenario ->
+            waitFor(undo)
+            val home = scenario.homeModel()
+            val whileAway = scenario.stackChanges {
+                Held().apply {
+                    rule.onNode(undo).performClick()
+                    rule.onNodeWithTag("nav-settings").performClick()
+                    waitFor(hasTestTag("route-Settings"))
+                    release()
+                }
+                settle(home)
+            }
+            assertEquals("only the user's own push to Settings", 1L, whileAway)
+            assertEquals(listOf(Route.Home, Route.Settings), scenario.nav().routes)
+            assertEquals(OutboxState.Unfinished, state(first))
+            pressBack()
+            waitFor(row("Fog on the pass this morning."))
+            rule.onAllNodes(undo).assertCountEquals(0)
+
+            // Left and back on Home before the answer: the request belongs to the navigation it was made in.
+            val again = justSent("Snow at the harbour.")
+            rule.waitUntil(10_000) { settled(home).undo?.id == again }
+            waitFor(undo)
+            val afterReturn = scenario.stackChanges {
+                Held().apply {
+                    rule.onNode(undo).performClick()
+                    rule.onNodeWithTag("nav-settings").performClick()
+                    waitFor(hasTestTag("route-Settings"))
+                    pressBack()
+                    waitFor(hasTestTag("route-Home"))
+                    release()
+                }
+                settle(home)
+            }
+            assertEquals("only the user's own push and pop", 2L, afterReturn)
+            assertEquals(listOf(Route.Home), scenario.nav().routes)
+            assertEquals(OutboxState.Unfinished, state(again))
+
+            val second = justSent("Rain over the old bridge.")
+            rule.waitUntil(10_000) { settled(home).undo?.id == second }
+            waitFor(undo)
+            // The next post is queued a second later, while Undo for this one waits for the store.
+            ShadowSystemClock.advanceBy(Duration.ofSeconds(1))
+            var third: String? = null
+            val replaced = scenario.stackChanges {
+                Held().apply {
+                    rule.onNode(undo).performClick()
+                    release { third = justSent("Wind on the pier.") }
+                }
+                settle(home)
+            }
+            assertEquals("no push", 0L, replaced)
+            assertEquals(listOf(Route.Home), scenario.nav().routes)
+            assertEquals(OutboxState.Unfinished, state(second))
+            rule.waitUntil(10_000) { settled(home).undo?.id == checkNotNull(third) }
+        }
+    }
+
+
+    /**
+     * X3: the store refuses an Undo (it cannot write) inside the window; the offer stands, and a second tap, once the store
+     * can write again, opens the same record. The deadline does not move in between.
+     */
+    @Test @Config(qualifiers = PHONE) fun aRefusedUndoCanBeTappedAgain() {
+        assumeFalse(System.getProperty("user.name") == "root")
+        val id = justSent("Fog on the pass this morning.")
+        launchHome().use { scenario ->
+            waitFor(undo)
+            val home = scenario.homeModel()
+            val offer = checkNotNull(settled(home).undo)
+            val folder = File(c.siteDir, "outbox")
+            assertTrue(folder.setWritable(false))
+            try {
+                rule.onNode(undo).performClick()
+                settle(home)
+            } finally {
+                folder.setWritable(true)
+            }
+            assertTrue(state(id) is OutboxState.Waiting)
+            assertEquals(listOf(Route.Home), scenario.nav().routes)
+            assertEquals(offer, settled(home).undo)
+            val changes = scenario.stackChanges {
+                rule.onNode(undo).performClick()
+                awaitComposer()
+                settle(home)
+            }
+            assertEquals("one push, nothing else", 1L, changes)
+            assertTrue("the second tap came inside the same window", offer.until - c.outbox.elapsed() > 0)
+            assertEquals(listOf(Route.Home, Route.Composer(id)), scenario.nav().routes)
+            assertEquals(OutboxState.Unfinished, state(id))
+            assertEquals("Fog on the pass this morning.\n", composerText())
+        }
+    }
+
+    /** The period ends while Undo waits for the store: the store answers null, nothing opens and the offer goes. */
+    @Test @Config(qualifiers = PHONE) fun undoAfterTheWindowOpensNothing() {
+        val id = justSent("Fog on the pass this morning.")
+        launchHome().use { scenario ->
+            waitFor(undo)
+            val home = scenario.homeModel()
+            val changes = scenario.stackChanges {
+                Held().apply {
+                    rule.onNode(undo).performClick()
+                    ShadowSystemClock.advanceBy(Outbox.UNDO_WINDOW)
+                    release()
+                }
+                settle(home)
+            }
+            assertEquals("no push", 0L, changes)
+            assertEquals(listOf(Route.Home), scenario.nav().routes)
+            assertTrue(state(id) is OutboxState.Waiting)
+            rule.waitUntil(10_000) { settled(home).undo == null }
+            rule.onAllNodes(undo).assertCountEquals(0)
+            // The row has its tap now: Edit.
+            waitFor(row("Fog on the pass this morning."))
         }
     }
 }

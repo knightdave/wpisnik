@@ -2,7 +2,9 @@ package pl.rycerz.wpisnik.ui.home
 
 import androidx.lifecycle.viewModelScope
 import java.io.File
+import java.nio.file.Path
 import java.time.OffsetDateTime
+import java.util.Collections
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineName
@@ -13,6 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -29,6 +32,7 @@ import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -62,8 +66,10 @@ import pl.rycerz.wpisnik.R
 import pl.rycerz.wpisnik.RecordingScheduler
 import pl.rycerz.wpisnik.outbox.Attention
 import pl.rycerz.wpisnik.outbox.Destination
+import pl.rycerz.wpisnik.outbox.DiskFiles
 import pl.rycerz.wpisnik.outbox.Outbox
 import pl.rycerz.wpisnik.outbox.OutboxActions
+import pl.rycerz.wpisnik.outbox.OutboxFiles
 import pl.rycerz.wpisnik.outbox.QueueResult
 import pl.rycerz.wpisnik.outbox.OutboxState
 import pl.rycerz.wpisnik.ui.composer.AuthorAsk
@@ -142,16 +148,52 @@ class HomeViewModelTest {
     private var virtualNanos: () -> Long = { 0L }
     private var jump = 0L
     private var afterNextRead: (() -> Unit)? = null // runs once, after the next read has returned its value
-    private val outbox by lazy {
-        Outbox(File(tmp.root, "outbox")) {
-            (jump + virtualNanos()).also {
-                afterNextRead?.let { hook ->
-                    afterNextRead = null
+    // The outbox's wall clock, which its sent history is kept on: virtual time once a test runs in outboxTest.
+    private var wallMillis: () -> Long = { WALL }
+    private var nextId = 0x3000L
+    /** Every write and deletion of the store's files, with whether it ran on [TestIo]. */
+    private val changes = Collections.synchronizedList(mutableListOf<Pair<String, Boolean>>())
+    private var duringWrite: (() -> Unit)? = null // runs once, inside the next write of the store's files
+    private val recording = object : OutboxFiles by DiskFiles {
+        override fun write(file: File, bytes: ByteArray): Boolean {
+            changes += "write ${file.name}" to TestIo.active
+            return DiskFiles.write(file, bytes).also {
+                duringWrite?.let { hook ->
+                    duringWrite = null
+                    hook()
+                }
+            }
+        }
+
+        override fun delete(path: Path): Boolean {
+            changes += "delete ${path.fileName}" to TestIo.active
+            return DiskFiles.delete(path)
+        }
+    }
+    private var afterTimerRead: (() -> Unit)? = null // runs once, after the next read a timer of the model makes as it waits
+    private val elapsed: () -> Long = {
+        (jump + virtualNanos()).also {
+            afterNextRead?.let { hook ->
+                afterNextRead = null
+                hook()
+            }
+            afterTimerRead?.let { hook ->
+                if (readByATimer()) {
+                    afterTimerRead = null
                     hook()
                 }
             }
         }
     }
+
+    /** Whether the clock is being read by the model's wait for a deadline (a timer), not by a projection or a check. */
+    private fun readByATimer(): Boolean = Thread.currentThread().stackTrace.any {
+        it.className == HomeViewModel::class.java.name && it.methodName == "awaitElapsed"
+    }
+    private val outbox by lazy { store() }
+
+    /** A store over the outbox folder; a second one is the store of a new process. */
+    private fun store() = Outbox(File(tmp.root, "outbox"), elapsed, { "%016x".format(nextId++) }, recording) { wallMillis() }
     private val sentAt = OffsetDateTime.parse("2026-12-02T14:05:12+01:00")
     private val scheduler = RecordingScheduler()
     private val actions by lazy {
@@ -162,6 +204,8 @@ class HomeViewModelTest {
     private val authorWrites = mutableListOf<Identity>()
     private var authorAnswer: suspend () -> Boolean = { true }
     private val online = MutableStateFlow(true)
+    /** Every call of the store's Undo the model made, with whether it ran on [TestIo]. */
+    private val undoCalls = Collections.synchronizedList(mutableListOf<Boolean>())
 
     /** Passes dispatches on and counts those of the model's projections, which run under their own coroutine name. */
     private class Counting(private val inner: CoroutineDispatcher) : CoroutineDispatcher() {
@@ -209,6 +253,8 @@ class HomeViewModelTest {
     private fun TestScope.vm(
         fake: Fake,
         io: CoroutineDispatcher = Counting(StandardTestDispatcher(testScheduler)).also { counting = it },
+        actions: OutboxActions = this@HomeViewModelTest.actions,
+        destination: Destination? = this@HomeViewModelTest.destination,
         open: () -> Publisher? = { fake },
     ) = HomeViewModel(
         profile = { profile },
@@ -221,10 +267,16 @@ class HomeViewModelTest {
         siteName = "blog",
         actions = actions,
         online = online,
+        destination = destination,
         // Handed on in the Save handler; the answer comes later, as the settings queue's would.
         saveAuthor = { author ->
             authorWrites += author
             async { authorAnswer() }
+        },
+        now = { wallMillis() },
+        undoPost = { id ->
+            undoCalls += TestIo.active
+            actions.undo(id)
         },
         io = io,
     ).also { m = it }
@@ -560,6 +612,7 @@ class HomeViewModelTest {
     /** Runs [body] with the outbox's clock on virtual time, then cancels what the model left running. */
     private fun outboxTest(body: suspend TestScope.() -> Unit) = runTest {
         virtualNanos = { testScheduler.currentTime * 1_000_000 }
+        wallMillis = { WALL + testScheduler.currentTime }
         try {
             body()
         } finally {
@@ -795,7 +848,8 @@ class HomeViewModelTest {
         runCurrent()
         assertEquals(RowMenu.None, row(id).menu)
         val before = projections
-        afterNextRead = { jump += 2_000_000_000L } // the projection's own clock read, then two seconds of mapping
+        // Resume's own check of the Undo offer, then the projection's clock read, then two seconds of mapping.
+        afterNextRead = { afterNextRead = { jump += 2_000_000_000L } }
         m.onResume()
         runCurrent()
         assertEquals(RowMenu.EditDiscard, row(id).menu)
@@ -816,8 +870,8 @@ class HomeViewModelTest {
         advanceTimeBy(4_000)
         runCurrent()
         assertEquals(RowMenu.None, row(id).menu)
-        // The projection's clock read, then the timer's: right after the timer has read the clock, the main thread is busy.
-        afterNextRead = { afterNextRead = { gate.closed = true } }
+        // Right after the timer has read the clock (one second left), the main thread is busy.
+        afterTimerRead = { gate.closed = true }
         m.onResume()
         runCurrent()
         assertTrue(gate.closed)
@@ -1215,4 +1269,381 @@ class HomeViewModelTest {
         assertTrue(state(noAuthor) is OutboxState.Waiting)
         assertEquals(emptySet<String>(), m.state.value.working)
     }
+
+    // Undo after Send, and the Sent mark (Task 12b).
+
+    private val undo get() = m.state.value.undo
+    private fun offer(id: String, untilMillis: Long) = UndoOffer(id, untilMillis * 1_000_000)
+
+    /** Queued for [to] and delivered by a run, now on the wall clock: the sent history holds its path for [to]. */
+    private fun delivered(text: String, to: Destination = destination): String {
+        val draft = draft(text)
+        val id = outbox.saveDraft(null, draft)!!
+        val queued = outbox.queue(id, draft, PostFile.prepare(workedExample, draft, sentAt), sentAt, to, emptyList())
+        assertTrue(queued is QueueResult.Queued)
+        jump += Outbox.UNDO_WINDOW.toNanos()
+        val run = outbox.beginRun()!!
+        assertEquals(listOf(id), outbox.claim(run, 20, Long.MAX_VALUE).map { it.id })
+        assertTrue(outbox.sent(run, id))
+        outbox.endRun(run)
+        return (queued as QueueResult.Queued).path
+    }
+
+    @Test fun sentMarkOnlyForTheCurrentDestination() = outboxTest {
+        val here = delivered("Rain over the old bridge.")
+        delivered("Fog over the harbour.", destination.copy(address = "git@git.example.org:ola/notes.git"))
+        delivered("Wind on the pier.", destination.copy(branch = "drafts"))
+        // The same path, sent to another branch as well: the entry for this destination marks it, the other one nothing.
+        delivered("Rain over the old bridge.", destination.copy(branch = "drafts"))
+        assertEquals(4, actions.sent.value.size)
+        vm(Fake(files))
+        runCurrent()
+        assertEquals(setOf(here), m.state.value.sentPaths)
+        // A site without a known branch has no destination: nothing is marked.
+        m.viewModelScope.cancel()
+        vm(Fake(files), destination = null)
+        runCurrent()
+        assertEquals(emptySet<String>(), m.state.value.sentPaths)
+    }
+
+    @Test fun lastSentMarkExpiresWithoutADiskWrite() = outboxTest {
+        val hour = 3_600_000L
+        val older = delivered("Rain over the old bridge.") // at 0 h on the wall clock
+        advanceTimeBy(hour)
+        val newer = delivered("Fog over the harbour.") // at 1 h
+        val history = File(tmp.root, "outbox/sent.json")
+        val written = history.readBytes()
+        val entries = actions.sent.value
+        vm(Fake(files))
+        runCurrent()
+        assertEquals(setOf(older, newer), m.state.value.sentPaths)
+        changes.clear()
+        advanceTimeBy(23 * hour - 1)
+        runCurrent()
+        assertEquals(setOf(older, newer), m.state.value.sentPaths)
+        advanceTimeBy(1) // the older entry is 24 hours old
+        runCurrent()
+        assertEquals(setOf(newer), m.state.value.sentPaths)
+        advanceTimeBy(hour - 1)
+        runCurrent()
+        assertEquals(setOf(newer), m.state.value.sentPaths)
+        advanceTimeBy(1) // the last one too
+        runCurrent()
+        assertEquals(emptySet<String>(), m.state.value.sentPaths)
+        // Nothing is left to wait for, and the store was neither written nor told: the marks went by time alone.
+        advanceUntilIdle()
+        assertEquals(25 * hour, currentTime)
+        assertEquals(emptyList<Pair<String, Boolean>>(), changes.toList())
+        assertTrue(written.contentEquals(history.readBytes()))
+        assertSame(entries, actions.sent.value)
+    }
+
+    @Test fun twoOverlappingUndoOffers() = outboxTest {
+        val first = waiting("Rain over the old bridge.") // queued at 0 s: its Undo period ends at 5 s
+        vm(Fake(files))
+        advanceTimeBy(2_000)
+        runCurrent()
+        assertEquals(offer(first, 5_000), undo)
+        val second = waiting("Fog over the harbour.") // queued at 2 s: ends at 7 s
+        runCurrent()
+        assertEquals(offer(second, 7_000), undo)
+        // The first one's period ends: the offer stays the newer one's.
+        advanceTimeBy(3_000)
+        runCurrent()
+        assertEquals(offer(second, 7_000), undo)
+        advanceTimeBy(1_999)
+        runCurrent()
+        assertEquals(offer(second, 7_000), undo)
+        advanceTimeBy(1)
+        runCurrent()
+        assertNull(undo)
+        advanceUntilIdle()
+        assertEquals(7_000, currentTime)
+        assertNull(undo)
+    }
+
+    @Test fun rotationKeepsTheOfferDeadline() = outboxTest {
+        val id = waiting("Rain over the old bridge.") // ends at 5 s
+        vm(Fake(files))
+        advanceTimeBy(2_000)
+        runCurrent()
+        assertEquals(offer(id, 5_000), undo)
+        // A new model over the same store, two seconds in: the same deadline, not a fresh five seconds.
+        m.viewModelScope.cancel()
+        vm(Fake(files))
+        runCurrent()
+        assertEquals(offer(id, 5_000), undo)
+        advanceTimeBy(2_999)
+        runCurrent()
+        assertEquals(offer(id, 5_000), undo)
+        advanceTimeBy(1)
+        runCurrent()
+        assertNull(undo)
+    }
+
+    @Test fun processRestartHasNoOffer() = outboxTest {
+        val id = waiting("Rain over the old bridge.")
+        advanceTimeBy(1_000)
+        // The process ends inside the Undo period: the store of the next one has no deadline for the item.
+        val restarted = OutboxActions(store(), SiteStore(File(tmp.root, "site")), { cache }, scheduler) { sentAt }
+        assertEquals(listOf(OutboxState.Waiting(null)), restarted.items.value.map { it.state })
+        vm(Fake(files), actions = restarted)
+        runCurrent()
+        assertNull(undo)
+        assertEquals(RowTap.Edit, row(id).tap)
+    }
+
+    @Test fun offerAbsentWhenTheDeadlineHasPassed() = outboxTest {
+        val late = waiting("Rain over the old bridge.") // queued at 0 s: its period ended at 5 s
+        jump += 3_000_000_000L
+        val later = waiting("Fog over the harbour.") // queued at 3 s: its period ends at 8 s
+        // Home shows the items at 8 s: the later period ends exactly then, the first one ended three seconds before.
+        jump += Outbox.UNDO_WINDOW.toNanos()
+        vm(Fake(files))
+        runCurrent()
+        assertNull(undo)
+        assertEquals(RowTap.Edit, row(late).tap)
+        assertEquals(RowTap.Edit, row(later).tap)
+        advanceUntilIdle()
+        assertEquals(0, currentTime)
+        assertNull(undo)
+    }
+
+    /** Undo asks the store once, on the io dispatcher, and opens the same id with its answer. */
+    @Test fun undoRunsOnceOffTheMainThread() = outboxTest {
+        val id = waiting("Rain over the old bridge.")
+        val io = TestIo(StandardTestDispatcher(testScheduler))
+        vm(Fake(files), io = io)
+        advanceTimeBy(1_000)
+        runCurrent()
+        val tapped = checkNotNull(undo)
+        val opened = mutableListOf<String>()
+        changes.clear()
+        io.hold()
+        m.undo(tapped) { opened += it }
+        m.undo(tapped) { opened += it }
+        assertEquals(setOf(id), m.state.value.working)
+        runCurrent()
+        assertTrue(state(id) is OutboxState.Waiting)
+        io.release()
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertEquals(listOf(id), opened)
+        assertEquals("the store's undo was called once, on io", listOf(true), undoCalls.toList())
+        assertEquals(OutboxState.Unfinished, state(id))
+        assertTrue(changes.isNotEmpty())
+        assertTrue("the store ran on the main thread: $changes", changes.all { it.second })
+        assertNull(undo)
+        assertEquals(emptySet<String>(), m.state.value.working)
+    }
+
+    /** A post sent after the tapped one replaced its offer while Undo ran: the draft opens nothing. */
+    @Test fun undoAnswerAfterANewerOfferOpensNothing() = outboxTest {
+        val first = waiting("Rain over the old bridge.")
+        val io = TestIo(StandardTestDispatcher(testScheduler))
+        vm(Fake(files), io = io)
+        advanceTimeBy(1_000)
+        runCurrent()
+        val tapped = checkNotNull(undo)
+        val opened = mutableListOf<String>()
+        io.hold()
+        m.undo(tapped) { opened += it }
+        val second = waiting("Fog over the harbour.")
+        io.release()
+        runCurrent()
+        assertEquals(OutboxState.Unfinished, state(first))
+        assertEquals(emptyList<String>(), opened)
+        assertEquals(offer(second, 6_000), undo)
+    }
+
+    /** The period ended while Undo waited for the store: nothing opens, and the offer is gone at once. */
+    @Test fun undoAfterThePeriodOpensNothing() = outboxTest {
+        val id = waiting("Rain over the old bridge.")
+        val io = TestIo(StandardTestDispatcher(testScheduler))
+        vm(Fake(files), io = io)
+        advanceTimeBy(4_000)
+        runCurrent()
+        val tapped = checkNotNull(undo)
+        val opened = mutableListOf<String>()
+        io.hold()
+        m.undo(tapped) { opened += it }
+        jump += 1_000_000_000L // the period ends while the call waits; the timer has not fired yet
+        io.release()
+        runCurrent()
+        assertEquals(emptyList<String>(), opened)
+        assertTrue(state(id) is OutboxState.Waiting)
+        assertNull(undo)
+        assertEquals(emptySet<String>(), m.state.value.working)
+    }
+    // Fix round 1: the offer and the mark at their edges.
+
+    /** X1: mapping crossed the deadline after the clock was read for it: that reading's offer is not published. */
+    @Test fun anOfferIsNeverPublishedPastItsDeadline() = outboxTest {
+        waiting("Rain over the old bridge.") // its period ends at 5 s
+        jump += 4_000_000_000L
+        afterNextRead = { jump += 2_000_000_000L } // the projection's clock read, then two seconds of mapping
+        vm(Fake(files))
+        val seen = mutableListOf<UndoOffer?>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { m.state.collect { seen += it.undo } }
+        runCurrent()
+        assertEquals(1, m.state.value.outbox.size)
+        assertEquals("an offer was shown past its deadline", listOf<UndoOffer?>(null), seen.distinct())
+    }
+
+    /** X1: at the deadline the offer leaves the state at once, while the projection that follows still waits for its io. */
+    @Test fun theOfferGoesAtItsDeadlineWhileTheRowsWait() = outboxTest {
+        val id = waiting("Rain over the old bridge.") // its period ends at 5 s
+        val io = TestIo(StandardTestDispatcher(testScheduler))
+        vm(Fake(files), io = io)
+        advanceTimeBy(4_000)
+        runCurrent()
+        assertEquals(offer(id, 5_000), undo)
+        io.hold()
+        m.onResume() // a projection that now waits for io, as behind a slow disk
+        runCurrent()
+        assertTrue(io.waiting > 0)
+        advanceTimeBy(999)
+        runCurrent()
+        assertEquals(offer(id, 5_000), undo)
+        advanceTimeBy(1)
+        runCurrent()
+        assertTrue("the rows' io is still held", io.waiting > 0)
+        assertNull(undo)
+        assertEquals(RowMenu.None, row(id).menu)
+        io.release()
+        runCurrent()
+        assertNull(undo)
+        assertEquals(RowMenu.EditDiscard, row(id).menu)
+    }
+
+    /**
+     * X2: the store's order decides. Of equal deadlines the newer item is offered; an Undo of the shown one, replaced on the
+     * same clock tick by a newer post while it waits, opens nothing.
+     */
+    @Test fun onEqualDeadlinesTheNewerItemWins() = outboxTest {
+        waiting("Rain over the old bridge.")
+        val second = waiting("Fog over the harbour.") // the same instant: the same deadline
+        val io = TestIo(StandardTestDispatcher(testScheduler))
+        vm(Fake(files), io = io)
+        runCurrent()
+        assertEquals(offer(second, 5_000), undo)
+        val opened = mutableListOf<String>()
+        io.holdNext() // the store's undo
+        m.undo(checkNotNull(undo)) { opened += it }
+        val third = waiting("Wind on the pier.") // still the same tick
+        runCurrent()
+        assertEquals(offer(third, 5_000), undo)
+        io.release()
+        runCurrent()
+        assertEquals(OutboxState.Unfinished, state(second))
+        assertEquals(emptyList<String>(), opened)
+        assertEquals(emptySet<String>(), m.state.value.working)
+    }
+
+    /** X2: a newer offer shown while Undo ran keeps the answer from opening, also when that post left Waiting before it. */
+    @Test fun aReplacementThatLeftBeforeTheAnswerStillCounts() = outboxTest {
+        val first = waiting("Rain over the old bridge.")
+        val io = TestIo(StandardTestDispatcher(testScheduler))
+        vm(Fake(files), io = io)
+        advanceTimeBy(1_000)
+        runCurrent()
+        val tapped = checkNotNull(undo)
+        val opened = mutableListOf<String>()
+        io.holdNext() // the store's undo
+        m.undo(tapped) { opened += it }
+        val second = waiting("Fog over the harbour.")
+        runCurrent()
+        assertEquals(offer(second, 6_000), undo)
+        // The newer post is undone elsewhere before the answer: the first one is offered again.
+        assertNotNull(outbox.undo(second))
+        runCurrent()
+        assertEquals(tapped, undo)
+        io.release()
+        runCurrent()
+        assertEquals(OutboxState.Unfinished, state(first))
+        assertEquals(emptyList<String>(), opened)
+    }
+
+    /** X4: an entry dated after the wall clock (the clock was moved back) is no mark, as the store keeps no such entry. */
+    @Test fun aSentEntryFromTheFutureIsNoMark() = outboxTest {
+        val hour = 3_600_000L
+        delivered("Rain over the old bridge.") // at the wall clock's start
+        val entries = actions.sent.value
+        assertEquals(1, entries.size)
+        wallMillis = { WALL - hour + testScheduler.currentTime } // then the clock is moved back an hour
+        changes.clear()
+        vm(Fake(files))
+        runCurrent()
+        assertEquals(emptySet<String>(), m.state.value.sentPaths)
+        m.onResume()
+        runCurrent()
+        assertEquals(emptySet<String>(), m.state.value.sentPaths)
+        // Nothing is waited for on its account, and the store was neither written nor told.
+        advanceUntilIdle()
+        assertEquals(0, currentTime)
+        assertEquals(emptyList<Pair<String, Boolean>>(), changes.toList())
+        assertSame(entries, actions.sent.value)
+    }
+    // Fix round 2.
+
+    /**
+     * The store's answer decides, not the bar: a tap inside the window that the store accepts opens the composer once,
+     * under the same id, also when that answer arrives at or after the deadline (here the write takes the period's last
+     * millisecond, after the store has checked the time).
+     */
+    @Test fun anAcceptedUndoWhoseAnswerComesAtTheDeadlineOpens() = outboxTest {
+        val id = waiting("Rain over the old bridge.") // its period ends at 5 s
+        val io = TestIo(StandardTestDispatcher(testScheduler))
+        vm(Fake(files), io = io)
+        advanceTimeBy(4_999)
+        runCurrent()
+        val tapped = checkNotNull(undo)
+        val opened = mutableListOf<String>()
+        var answeredAt = 0L
+        duringWrite = { jump += 1_000_000L }
+        m.undo(tapped) {
+            opened += it
+            answeredAt = jump + virtualNanos()
+        }
+        runCurrent()
+        assertTrue("the answer came at or after the deadline", answeredAt - tapped.until >= 0)
+        assertEquals(listOf(id), opened)
+        assertEquals(listOf(true), undoCalls.toList())
+        assertEquals(OutboxState.Unfinished, state(id))
+        advanceUntilIdle()
+        assertEquals(listOf(id), opened)
+        assertNull(undo)
+    }
+
+    /**
+     * V1: a tap that is already stale does nothing. A newer post is in the store and collected, but the projection that
+     * would show its offer still waits for io, so the bar still shows the older offer: a tap on it neither holds the row
+     * nor asks the store, and the newer offer shows once the rows arrive.
+     */
+    @Test fun aTapOnAnOfferAlreadyReplacedDoesNothing() = outboxTest {
+        val first = waiting("Rain over the old bridge.")
+        val io = TestIo(StandardTestDispatcher(testScheduler))
+        vm(Fake(files), io = io)
+        advanceTimeBy(1_000)
+        runCurrent()
+        val shown = checkNotNull(undo)
+        assertEquals(first, shown.id)
+        io.hold() // the rows' io is slow
+        val second = waiting("Fog over the harbour.") // queued at 1 s: ends at 6 s
+        runCurrent()
+        assertEquals("the bar still shows the older offer", shown, undo)
+        val opened = mutableListOf<String>()
+        changes.clear()
+        m.undo(shown) { opened += it }
+        assertEquals(emptySet<String>(), m.state.value.working)
+        io.release()
+        runCurrent()
+        assertTrue(state(first) is OutboxState.Waiting)
+        assertEquals(emptyList<String>(), opened)
+        assertEquals("the store was asked", emptyList<Boolean>(), undoCalls.toList())
+        assertEquals(emptyList<Pair<String, Boolean>>(), changes.toList())
+        assertEquals(offer(second, 6_000), undo)
+    }
 }
+
+private const val WALL = 1_796_000_000_000L // the fake wall clock's start, in milliseconds

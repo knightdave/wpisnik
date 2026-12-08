@@ -31,9 +31,19 @@ import java.time.format.DateTimeFormatter.ISO_OFFSET_DATE_TIME
 @Serializable
 data class Destination(val address: String, val branch: String)
 
-/** One delivered item in the sent history: its path, where it went and when, in wall-clock milliseconds. */
+/**
+ * One delivered item in the sent history: its path, where it went and when, in wall-clock milliseconds. Its age rule is
+ * the history's one rule: the store keeps an entry, and Home marks its post, only while [freshAt] holds.
+ */
 @Serializable
-data class SentEntry(val path: String, val destination: Destination, val at: Long)
+data class SentEntry(val path: String, val destination: Destination, val at: Long) {
+    /** Fresh at the wall-clock time [now]: not dated after it (as when the clock was moved back) and younger than a day. */
+    // The age is checked from both sides: for a damaged time far in the past the subtraction wraps to a negative age.
+    fun freshAt(now: Long): Boolean = at <= now && now - at in 0 until HISTORY_AGE_MILLIS
+
+    /** The wall-clock time from which it is no longer fresh; until then it stays fresh, unless the clock is moved back. */
+    fun expiresAt(): Long = at + HISTORY_AGE_MILLIS
+}
 
 sealed interface QueueResult {
     data class Queued(val path: String) : QueueResult
@@ -743,12 +753,12 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     }
 
     /**
-     * The entries younger than 24 hours and not after [now] on the wall clock, oldest first, and of several entries for
-     * the same path and destination only the newest (the later one of equal times).
+     * The entries fresh at [now] on the wall clock ([SentEntry.freshAt]: younger than 24 hours and not after [now]),
+     * oldest first, and of several entries for the same path and destination only the newest (the later one of equal times).
      */
     private fun kept(entries: List<SentEntry>, now: Long): List<SentEntry> {
         val seen = HashSet<Pair<String, Destination>>()
-        return entries.filter { it.at <= now && it.at > now - HISTORY_AGE_MILLIS }.sortedBy { it.at }
+        return entries.filter { it.freshAt(now) }.sortedBy { it.at }
             .asReversed().filter { seen.add(it.path to it.destination) }.asReversed()
     }
 
