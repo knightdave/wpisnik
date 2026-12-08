@@ -56,6 +56,7 @@ import pl.rycerz.wpisnik.data.ConnectOutcome
 import pl.rycerz.wpisnik.data.PostCache
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteStore
+import pl.rycerz.wpisnik.outbox.Destination
 import pl.rycerz.wpisnik.outbox.retryCured
 import pl.rycerz.wpisnik.ui.composer.ComposerScreen
 import pl.rycerz.wpisnik.ui.composer.ComposerViewModel
@@ -63,6 +64,7 @@ import pl.rycerz.wpisnik.ui.composer.asComposerOutbox
 import pl.rycerz.wpisnik.ui.home.HomeScreen
 import pl.rycerz.wpisnik.ui.home.HomeViewModel
 import pl.rycerz.wpisnik.ui.home.RowAction
+import pl.rycerz.wpisnik.ui.home.UndoOffer
 import pl.rycerz.wpisnik.ui.settings.SettingsScreen
 import pl.rycerz.wpisnik.ui.settings.SettingsViewModel
 import pl.rycerz.wpisnik.ui.setup.AddSiteScreen
@@ -236,6 +238,7 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
             siteName = container.siteName(site),
             actions = container.outboxActions,
             online = online,
+            destination = (site.branch ?: site.resolvedBranch)?.let { Destination(site.address, it) },
             saveAuthor = container::saveAuthor,
         )
     }
@@ -256,6 +259,12 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
     val edit: (String) -> Unit = { id ->
         val asked = nav.revision
         model.edit(id) { opened -> if (nav.revision == asked && nav.isTop(owner)) nav.go(Route.Composer(opened)) }
+    }
+    // Undo (E.4) opens the same way: a returned draft opens the composer under the same id, once, and only while the
+    // navigation is still the one the tap was made in and this Home is the top entry.
+    val undo: (UndoOffer) -> Unit = { offer ->
+        val asked = nav.revision
+        model.undo(offer) { opened -> if (nav.revision == asked && nav.isTop(owner)) nav.go(Route.Composer(opened)) }
     }
     Box(Modifier.fillMaxSize().testTag("route-Home")) {
         HomeScreen(
@@ -286,6 +295,7 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
             onOutboxDiscard = model::discard,
             onAuthorSave = model::saveAuthor,
             onAuthorDismiss = model::dismissAuthor,
+            onUndo = undo,
         )
     }
 }

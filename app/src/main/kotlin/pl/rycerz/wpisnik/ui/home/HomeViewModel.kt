@@ -28,6 +28,7 @@ import pl.rycerz.wpisnik.core.git.GitError
 import pl.rycerz.wpisnik.core.git.HostKeyOffer
 import pl.rycerz.wpisnik.core.git.Identity
 import pl.rycerz.wpisnik.core.git.Publisher
+import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.core.site.SiteProfile
 import pl.rycerz.wpisnik.data.CredentialsUnreadable
 import pl.rycerz.wpisnik.data.HostKeyStore
@@ -35,10 +36,12 @@ import pl.rycerz.wpisnik.data.PostCache
 import pl.rycerz.wpisnik.data.PostMeta
 import pl.rycerz.wpisnik.data.redirectHost
 import pl.rycerz.wpisnik.outbox.Attention
+import pl.rycerz.wpisnik.outbox.Destination
 import pl.rycerz.wpisnik.outbox.EditResult
 import pl.rycerz.wpisnik.outbox.OutboxActions
 import pl.rycerz.wpisnik.outbox.OutboxItem
 import pl.rycerz.wpisnik.outbox.OutboxState
+import pl.rycerz.wpisnik.outbox.SentEntry
 import pl.rycerz.wpisnik.outbox.eachCured
 import pl.rycerz.wpisnik.outbox.forEachThenThrow
 import pl.rycerz.wpisnik.ui.composer.AuthorAsk
@@ -67,7 +70,12 @@ data class HomeState(
     val online: Boolean = true,
     val working: Set<String> = emptySet(),   // the rows whose call runs: their action shows a ring, nothing on them takes a press
     val author: AuthorAsk? = null,           // the author dialog on Home, asked for by a row's action Author
+    val undo: UndoOffer? = null,             // the Undo bar (E.4), while the newest post sent is inside its Undo period
+    val sentPaths: Set<String> = emptySet(), // the site rows marked Sent: delivered from this phone to this site in the last day
 )
+
+/** The Undo Home offers for the item [id] until [until], its Undo deadline on `OutboxActions.elapsed()`. */
+data class UndoOffer(val id: String, val until: Long)
 
 class HomeViewModel(
     private val profile: () -> SiteProfile?,
@@ -77,9 +85,12 @@ class HomeViewModel(
     siteName: String,
     private val actions: OutboxActions,
     private val online: StateFlow<Boolean>,
+    private val destination: Destination?, // the site's address and branch; null: no row is marked Sent
     // Hands the site's author to the application's settings queue and returns its answer to wait for. Called on the
     // main thread, in the Save handler, so the write takes its place in the queue at the tap.
     private val saveAuthor: (Identity) -> Deferred<Boolean>,
+    private val now: () -> Long = System::currentTimeMillis, // the wall clock the sent history's entries are on
+    private val undoPost: (String) -> PostDraft? = actions::undo, // blocking: the store's Undo (E.4)
     private val io: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(HomeState(siteName, emptyList()))
@@ -98,14 +109,39 @@ class HomeViewModel(
 
     /** What a projection maps: the latest value collected from each source ([keyChanges] only marks a new one). */
     private data class Inputs(
-        val items: List<OutboxItem>, val unreadable: Int, val online: Boolean, val problem: HomeProblem?, val keyChanges: Long,
+        val items: List<OutboxItem>, val sent: List<SentEntry>, val unreadable: Int, val online: Boolean,
+        val problem: HomeProblem?, val keyChanges: Long,
     )
 
-    // One projection of the outbox at a time, in order; requests made while one runs conflate into the next. The inputs
-    // and the timer for the nearest Undo deadline, which every projection replaces, are touched on the main thread only.
+    /**
+     * What a projection publishes, and the moments the next one is due: the nearest Undo deadline on the elapsed clock and
+     * the nearest Sent expiry on the wall clock. [undoSeq] is the store's sequence of the offered item.
+     */
+    private class Projection(
+        val rows: List<OnPhoneRow>, val undo: UndoOffer?, val undoSeq: Long, val sentPaths: Set<String>, val deadline: Long?,
+        val expiry: Long?,
+    )
+
+    // One projection of the outbox at a time, in order; requests made while one runs conflate into the next, and one
+    // made before a projection starts (two timers due at the same moment) is served by it. The inputs and the timers for
+    // the nearest Undo deadline and the nearest Sent expiry, which every projection replaces, are touched on the main
+    // thread only.
     private val projectRequests = Channel<Unit>(Channel.CONFLATED)
     private var inputs: Inputs? = null
     private var deadlineTimer: Job? = null
+    private var expiryTimer: Job? = null
+
+    // The offer in the state, its item's sequence and the timer that withdraws it at its deadline: armed when an offer is
+    // published and kept, through the projections that follow, until another one is (main thread only). The Undo requests
+    // that run, each with whether a newer offer was shown while it ran.
+    private var timedOffer: UndoOffer? = null
+    private var offeredSeq = -1L
+    private var offerTimer: Job? = null
+    private val undoRequests = mutableListOf<UndoRequest>()
+
+    private class UndoRequest(val seq: Long) {
+        var superseded = false
+    }
 
     init {
         viewModelScope.launch {
@@ -122,7 +158,10 @@ class HomeViewModel(
             // Each new combination, the first included, is kept and asks for a projection. A projection maps only what
             // was collected here, never a value read again elsewhere, which might be one this collector skipped.
             val problem = state.map { it.problem }.distinctUntilChanged()
-            combine(actions.items, actions.unreadable, online, problem, hostKeys.changes, ::Inputs).collect {
+            combine(combine(actions.items, actions.sent, ::Pair), actions.unreadable, online, problem, hostKeys.changes) {
+                    (items, sent), unreadable, online, problem, keyChanges ->
+                Inputs(items, sent, unreadable, online, problem, keyChanges)
+            }.collect {
                 inputs = it
                 project()
             }
@@ -136,26 +175,61 @@ class HomeViewModel(
 
     fun reload() = refresh()
 
-    /** Projects the outbox at once: the clock may have run while no timer could fire (Decision 18). */
-    fun onResume() = project()
+    /**
+     * Projects the outbox at once: the clock may have run while no timer could fire (Decision 18). An offer whose deadline
+     * has passed meanwhile goes first, without waiting for the projection.
+     */
+    fun onResume() {
+        state.value.undo?.let { if (it.until - actions.elapsed() <= 0) withdraw(it) }
+        project()
+    }
 
     private fun project() {
         projectRequests.trySend(Unit)
     }
 
-    // Maps the collected [inputs] off the main thread, where the elapsed clock and the host-key store's mismatch files
-    // are read. Results are published in the order computed, so an older one never replaces a newer one.
+    // Maps the collected [inputs] off the main thread, where the two clocks and the host-key store's mismatch files are
+    // read. Results are published in the order computed, so an older one never replaces a newer one. Time passing
+    // changes three things without any emission (Decision 18): a row gains its tap and menu, the Undo offer ends, a Sent
+    // mark ages out. Each projection arms one timer for the nearest Undo deadline and one for the nearest Sent expiry,
+    // and the projection they ask for maps the same inputs again; nothing is written. The offer has its own timer (see
+    // [offerShown]), and the clock was read before the rows were mapped: the offer is checked against it again when it
+    // is published, so one whose deadline passed meanwhile is never shown.
     private suspend fun projectOnce(inputs: Inputs) {
+        // A request already waiting was made before this projection reads the inputs and the clocks: it serves that one.
+        projectRequests.tryReceive()
         deadlineTimer?.cancel()
-        val (rows, deadline) = withContext(io + PROJECTION) {
+        expiryTimer?.cancel()
+        val projection = withContext(io + PROJECTION) {
             val elapsed = actions.elapsed()
+            val wall = now()
             val mismatch = { host: String, port: Int -> hostKeys.mismatch(host, port) != null }
-            onPhoneRows(inputs.items, inputs.online, inputs.problem, mismatch, elapsed) to nearestDeadline(inputs.items, elapsed)
+            val marked = sentHere(inputs.sent, wall)
+            val offered = offeredItem(inputs.items, elapsed)
+            Projection(
+                rows = onPhoneRows(inputs.items, inputs.online, inputs.problem, mismatch, elapsed),
+                undo = offered?.let { (item, until) -> UndoOffer(item.id, until) },
+                undoSeq = offered?.first?.seq ?: -1L,
+                sentPaths = marked.mapTo(HashSet()) { it.path },
+                deadline = nearestDeadline(inputs.items, elapsed),
+                expiry = marked.minOfOrNull { it.expiresAt() },
+            )
         }
-        mutableState.update { it.copy(outbox = rows, unreadable = inputs.unreadable, online = inputs.online) }
-        if (deadline != null) {
+        val offer = projection.undo?.takeIf { it.until - actions.elapsed() > 0 }
+        mutableState.update {
+            it.copy(outbox = projection.rows, unreadable = inputs.unreadable, online = inputs.online, undo = offer,
+                sentPaths = projection.sentPaths)
+        }
+        offerShown(offer, projection.undoSeq)
+        projection.deadline?.let { deadline ->
             deadlineTimer = viewModelScope.launch {
                 awaitElapsed(deadline)
+                project()
+            }
+        }
+        projection.expiry?.let { expiry ->
+            expiryTimer = viewModelScope.launch {
+                awaitWall(expiry)
                 project()
             }
         }
@@ -172,6 +246,60 @@ class HomeViewModel(
             delay(Duration.ofNanos(left))
         }
     }
+
+    // As [awaitElapsed], on the wall clock the sent history is kept on, in milliseconds: until it reaches [expiry].
+    private suspend fun awaitWall(expiry: Long) {
+        while (true) {
+            val left = expiry - now()
+            if (left <= 0) return
+            delay(Duration.ofMillis(left))
+        }
+    }
+
+    /**
+     * The item the Undo offer (E.4) is for, with its deadline: in the store's order (the sequence, which queueing renews),
+     * the newest item whose deadline is still ahead of [elapsed]. None after a process restart, where the store keeps no
+     * deadline.
+     */
+    private fun offeredItem(items: List<OutboxItem>, elapsed: Long): Pair<OutboxItem, Long>? = items
+        .mapNotNull { item ->
+            (item.state as? OutboxState.Waiting)?.undoUntil?.takeIf { it - elapsed > 0 }?.let { until -> item to until }
+        }
+        .maxByOrNull { (item, _) -> item.seq }
+
+    /**
+     * After the state took [offer] (of the item with the sequence [seq]), on the main thread: an Undo request of an older
+     * item that runs is superseded, and the offer's timer is armed once per offer. The timer outlives the projections
+     * that follow: at the deadline it withdraws the offer from the state at once, whatever the rows' io is doing, and
+     * then asks for a projection.
+     */
+    private fun offerShown(offer: UndoOffer?, seq: Long) {
+        if (offer != null) for (request in undoRequests) if (seq > request.seq) request.superseded = true
+        if (offer == timedOffer) return
+        offerTimer?.cancel()
+        timedOffer = offer
+        offeredSeq = seq
+        offerTimer = offer?.let {
+            viewModelScope.launch {
+                awaitElapsed(it.until)
+                withdraw(it)
+                project()
+            }
+        }
+    }
+
+    /** Takes [offer] out of the state, if it is still the one there. */
+    private fun withdraw(offer: UndoOffer) {
+        mutableState.update { if (it.undo == offer) it.copy(undo = null) else it }
+    }
+
+    /**
+     * The entries of the history that mark a row: sent to this site's destination (none without one) and fresh at [wall]
+     * by the store's own age rule ([SentEntry.freshAt]). An entry the store has not yet dropped stops marking once it is
+     * a day old ([SentEntry.expiresAt]); one dated after [wall] (the clock was moved back) marks nothing.
+     */
+    private fun sentHere(sent: List<SentEntry>, wall: Long): List<SentEntry> =
+        sent.filter { it.destination == destination && it.freshAt(wall) }
 
     // The nearest Undo deadline still ahead of [elapsed]; the row of that item gains its tap and menu when it passes.
     private fun nearestDeadline(items: List<OutboxItem>, elapsed: Long): Long? = items
@@ -221,6 +349,48 @@ class HomeViewModel(
                 }
             }
         })
+    }
+
+    /**
+     * The Undo bar's action for [offer], while the state still offers it: the store's Undo ([undoPost]) off the main
+     * thread, once while it runs.
+     *
+     * The store's answer decides, not the bar. A tap inside the window that the store accepts calls [open] with the id, on
+     * the main thread, also when the answer arrives at or after the deadline and the bar has gone meanwhile: the user
+     * asked for exactly this a moment ago, and not opening would leave the post Unfinished in the card with nothing to
+     * show why. The answer opens nothing only when a newer item's offer replaced this one, by the store's order: one that
+     * was shown while the request ran (also if that item has left Waiting since), or one the store holds at the answer
+     * and the next projection shows. The tapped item's own change to Unfinished is not a newer offer. The opener [open]
+     * keeps the other conditions: Home is still the top entry and the navigation has not changed since the tap.
+     *
+     * A tap that is stale already does nothing: when the collected items hold a newer item still inside its window (the
+     * rows that would show its offer are still on their way), the older post is not undone; the bar shows the newer offer
+     * at the next projection. A null answer opens nothing: when the period has ended (the tap came as it closed) the
+     * offer goes at once; otherwise (the store could not write) it stays, so Undo can be tapped again.
+     */
+    fun undo(offer: UndoOffer, open: (String) -> Unit) {
+        if (state.value.undo != offer || newerOffered(offeredSeq, inputs?.items.orEmpty())) return
+        val request = UndoRequest(offeredSeq)
+        call(offer.id) {
+            undoRequests += request
+            try {
+                val draft = withContext(io) { undoPost(offer.id) }
+                when {
+                    draft == null -> if (offer.until - actions.elapsed() <= 0) withdraw(offer)
+                    !request.superseded && !newerOffered(request.seq, actions.items.value) -> open(offer.id)
+                }
+            } finally {
+                undoRequests -= request
+            }
+        }
+    }
+
+    // Of [items], one newer than the item of sequence [seq] is inside its Undo period: a projection offers it instead.
+    private fun newerOffered(seq: Long, items: List<OutboxItem>): Boolean {
+        val elapsed = actions.elapsed()
+        return items.any { item ->
+            item.seq > seq && (item.state as? OutboxState.Waiting)?.undoUntil?.let { it - elapsed > 0 } == true
+        }
     }
 
     fun sendAgain(id: String) = call(id) { withContext(io) { actions.sendAgain(id) } }

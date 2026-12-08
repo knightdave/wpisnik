@@ -106,6 +106,7 @@ import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.view.accessibility.AccessibilityManager
 import androidx.compose.ui.test.isPopup
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.text.style.TextOverflow
 import org.robolectric.Shadows
@@ -163,6 +164,7 @@ class HomeScreenTest {
             onOutboxDiscard = { calls += "discard" },
             onAuthorSave = { _, _, _ -> calls += "author" },
             onAuthorDismiss = { calls += "author dismissed" },
+            onUndo = { calls += "undo ${it.id}" },
         )
     }
 
@@ -817,7 +819,9 @@ class HomeScreenTest {
         val discards = mutableListOf<String>()
         val authors = mutableListOf<String>()
         val other = mutableListOf<String>()
-        fun none() = taps.isEmpty() && actions.isEmpty() && edits.isEmpty() && discards.isEmpty() && authors.isEmpty() && other.isEmpty()
+        val undos = mutableListOf<UndoOffer>()
+        fun none() = taps.isEmpty() && actions.isEmpty() && edits.isEmpty() && discards.isEmpty() && authors.isEmpty() && other.isEmpty() &&
+            undos.isEmpty()
     }
 
     /** While false, Home is out of the composition, and with it every menu and dialog window it opened. */
@@ -850,6 +854,7 @@ class HomeScreenTest {
             onOutboxDiscard = { calls.discards += it },
             onAuthorSave = { id, name, email -> calls.authors += "save $id $name $email" },
             onAuthorDismiss = { calls.authors += "dismiss $it" },
+            onUndo = { calls.undos += it },
         )
     }
 
@@ -1545,5 +1550,186 @@ class HomeScreenTest {
         s = s.copy(author = null)
         rule.onNode(isDialog()).assertDoesNotExist()
         closeCard()
+    }
+
+    // Undo after Send, and the Sent mark (Task 12b), against look-send.html.
+
+    private val ferryNote = "Prom spóźnił się dwie godziny. Siedzimy na nabrzeżu, jemy czereśnie z papierowej torby i nikt się nigdzie nie spieszy."
+    private val undoUntil = 5_000_000_000L
+
+    /** The post just sent, newest in the card and inside its Undo period, under [before] (failed items sort first). */
+    private fun justSent(online: Boolean, vararg before: OutboxItem): HomeState {
+        val sent = item(9, OutboxState.Waiting(undoUntil), ferryNote, language = "pl")
+        val rows = onPhoneRows(before.toList() + sent, online, null, hasMismatch = { _, _ -> false }, elapsedNow = 0L)
+        return home.copy(outbox = rows, online = online, undo = UndoOffer(sent.id, undoUntil))
+    }
+
+    private val snackbar = hasTestTag("home-snackbar")
+
+    @Test fun goldenUndoOnline() {
+        rule.shot("home-undo-online", atMillis = ringAt) { CardScreen(justSent(online = true)) }
+        assertUndoClear("Sending", "Undo")
+    }
+
+    @Test fun goldenUndoOnlineDark() =
+        rule.shot("home-undo-online-dark", dark = true, atMillis = ringAt) { CardScreen(justSent(online = true)) }
+
+    @Test fun goldenUndoOffline() {
+        rule.shot("home-undo-offline") { CardScreen(justSent(online = false)) }
+        assertUndoClear("Will send when you are online", "Undo")
+    }
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun goldenUndoLargePolish() {
+        RuntimeEnvironment.setFontScale(2f)
+        rule.shot("home-undo-pl-large") { CardScreen(justSent(online = false)) }
+        assertUndoClear("Wyśle się po połączeniu z siecią", "Cofnij")
+    }
+
+    @Test fun goldenSent() = rule.shot("home-sent") { Screen(home.copy(sentPaths = setOf(posts[0].path))) }
+
+    /**
+     * The snackbar of the offer holds its [message] and [action] whole; the action is a 48 dp target; the snackbar stands
+     * on the new-post button, as the stock scaffold places it, so neither it nor its action covers the button's target;
+     * and it covers no target of the card.
+     */
+    private fun assertUndoClear(message: String, action: String) {
+        val bar = rule.onNode(snackbar).fetchSemanticsNode().boundsInRoot
+        val text = rule.onNode(hasText(message) and hasAnyAncestor(snackbar)).assertIsDisplayed().fetchSemanticsNode()
+        val undo = rule.onNode(hasText(action) and hasClickAction() and hasAnyAncestor(snackbar)).assertIsDisplayed().assertTarget48()
+            .fetchSemanticsNode()
+        val fab = rule.target(RuntimeEnvironment.getApplication().getString(pl.rycerz.wpisnik.R.string.new_post)).fetchSemanticsNode()
+        val layouts = mutableListOf<TextLayoutResult>()
+        text.config[SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
+        val layout = layouts.single()
+        // Whole: every character laid out, no line limit, nothing cut by its height or by the box, every line inside it.
+        // (Not hasVisualOverflow: for a wrap-content text that also reports the paragraph being narrower than its constraint.)
+        assertTrue("$message wraps", layout.layoutInput.softWrap)
+        assertEquals("$message has no line limit", Int.MAX_VALUE, layout.layoutInput.maxLines)
+        assertEquals("$message is laid out whole", message.length, layout.getLineEnd(layout.lineCount - 1, visibleEnd = true))
+        assertFalse("$message is cut by its height", layout.didOverflowHeight)
+        assertEquals("$message is not cut across", text.size.width.toFloat(), text.boundsInRoot.width, 1f)
+        assertEquals("$message is not cut down", text.size.height.toFloat(), text.boundsInRoot.height, 1f)
+        for (line in 0 until layout.lineCount) {
+            val left = text.positionInRoot.x + layout.getLineLeft(line)
+            val right = text.positionInRoot.x + layout.getLineRight(line)
+            assertTrue("$message line $line spans $left..$right outside ${text.boundsInRoot}",
+                left >= text.boundsInRoot.left - 0.5f && right <= text.boundsInRoot.right + 0.5f)
+        }
+        assertTrue("$message ends before $action", text.boundsInRoot.right <= undo.boundsInRoot.left + 0.5f)
+        assertTrue("$action inside the snackbar", undo.boundsInRoot.left >= bar.left && undo.boundsInRoot.right <= bar.right + 0.5f)
+        assertFalse("$action ${undo.touchBoundsInRoot} covers the button ${fab.touchBoundsInRoot}",
+            undo.touchBoundsInRoot.overlaps(fab.touchBoundsInRoot))
+        assertFalse("the snackbar $bar covers the button ${fab.touchBoundsInRoot}", bar.overlaps(fab.touchBoundsInRoot))
+        assertEquals("the snackbar stands on the button", fab.boundsInRoot.top, bar.bottom, 0.5f)
+        val card = rule.onAllNodes(hasClickAction() and hasAnyAncestor(hasTestTag("outbox-card"))).fetchSemanticsNodes()
+        for (target in card) assertFalse("the snackbar $bar covers ${target.config} ${target.touchBoundsInRoot}", bar.overlaps(target.touchBoundsInRoot))
+    }
+
+    /** E.4: a named Undo with a 48 dp target while the offer holds, clear of the new-post button and of the card's last action. */
+    @Test fun undoActionIsReachableWhileOffered() {
+        val calls = CardCalls()
+        // A refused post above the one just sent: its Retry is the card's last action.
+        var s by mutableStateOf(justSent(online = true, failed(1, Attention.PushRefused(hook), ferryText, title = ferry)))
+        rule.setContent { WpisnikTheme { CardScreen(s, calls) } }
+        rule.onNode(hasText("Retry") and hasClickAction()).assertTarget48()
+        assertUndoClear("Sending", "Undo")
+        val retry = rule.target("Retry").fetchSemanticsNode().touchBoundsInRoot
+        assertFalse("the snackbar covers Retry", rule.onNode(snackbar).fetchSemanticsNode().boundsInRoot.overlaps(retry))
+        // Offline it says what will happen, for the same offer.
+        s = s.copy(online = false)
+        rule.onNode(hasText("Will send when you are online") and hasAnyAncestor(snackbar)).assertIsDisplayed()
+        rule.onNode(hasText("Undo") and hasClickAction() and hasAnyAncestor(snackbar)).performClick()
+        rule.runOnIdle { assertEquals(listOf(checkNotNull(s.undo)), calls.undos) }
+    }
+
+    /**
+     * X3: the Undo bar is a function of the state, like the composer's message bar. A tap leaves it as it is, so after a
+     * refusal that came back before the next frame Undo can be tapped again; while the item works, its action shows that
+     * it is busy and takes no tap; and it goes with the offer, at once.
+     */
+    @Test fun theUndoBarIsDrawnFromTheState() {
+        val calls = CardCalls()
+        var s by mutableStateOf(justSent(online = false))
+        rule.setContent { WpisnikTheme { CardScreen(s, calls) } }
+        val offer = checkNotNull(s.undo)
+        val action = hasText("Undo") and hasClickAction() and hasAnyAncestor(snackbar)
+        rule.onNode(action).performClick()
+        rule.runOnIdle { assertEquals(listOf(offer), calls.undos) }
+        // The store refused at once: the state holds the same offer and was never drawn working.
+        rule.onNode(action).assertIsDisplayed().assertIsEnabled().performClick()
+        rule.runOnIdle { assertEquals(listOf(offer, offer), calls.undos) }
+        s = s.copy(working = setOf(offer.id))
+        rule.onNode(action).assertIsDisplayed().assertIsNotEnabled()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.ProgressBarRangeInfo, ProgressBarRangeInfo.Indeterminate))
+        rule.onNode(hasTestTag("home-undo-working"), useUnmergedTree = true).assertIsDisplayed()
+        rule.onNode(action).performClick()
+        rule.runOnIdle { assertEquals(2, calls.undos.size) }
+        s = s.copy(working = emptySet(), undo = null)
+        rule.onNode(snackbar).assertDoesNotExist()
+        rule.onAllNodes(hasText("Will send when you are online")).assertCountEquals(0)
+    }
+
+    /**
+     * X5: a short window at twice the font size, where the bar lies over the last row's action (the dots of an unfinished
+     * post) at rest. While the bar is shown the list ends its height higher, so after scrolling to the end the dots stand
+     * above it and take a touch. The card is the list's last item here: a first refresh still runs, no post is cached.
+     */
+    @Test @Config(qualifiers = "pl-w360dp-h460dp-xhdpi")
+    fun aRowActionCanBeScrolledClearOfTheBar() {
+        RuntimeEnvironment.setFontScale(2f)
+        val unfinished = item(1, OutboxState.Unfinished, "Mgła.", language = "pl")
+        rule.setContent { WpisnikTheme { CardScreen(justSent(online = false, unfinished).copy(posts = emptyList(), refreshing = true)) } }
+        val app = RuntimeEnvironment.getApplication()
+        val dots = hasContentDescription(app.getString(pl.rycerz.wpisnik.R.string.setup_more_options)) and hasClickAction()
+        val bar = rule.onNode(snackbar).fetchSemanticsNode().boundsInRoot
+        val atRest = rule.onNode(dots).fetchSemanticsNode().touchBoundsInRoot
+        assertTrue("at rest the bar $bar lies over the dots $atRest", atRest.overlaps(bar))
+        repeat(3) { rule.onNode(hasScrollToIndexAction()).performTouchInput { swipeUp() } }
+        val list = rule.onNode(hasScrollToIndexAction()).fetchSemanticsNode().boundsInRoot
+        val card = rule.onNodeWithTag("outbox-card", useUnmergedTree = true).fetchSemanticsNode()
+        assertTrue("the end of the list stands above the bar", card.positionInRoot.y + card.size.height <= bar.top + 0.5f)
+        val atEnd = rule.onNode(dots).fetchSemanticsNode().touchBoundsInRoot
+        assertTrue("the dots $atEnd stand above the bar $bar", atEnd.bottom <= bar.top + 0.5f && atEnd.top >= list.top - 0.5f)
+        rule.onNode(dots).performTouchInput { click() }
+        rule.onNode(hasText(app.getString(pl.rycerz.wpisnik.R.string.home_discard)) and hasClickAction()).assertIsDisplayed()
+        closeCard()
+    }
+
+    /** E.4: the Sent mark is read in the row's text, after the Draft chip and before the date; the row stays one stop, unclicked. */
+    @Test fun sentMarkIsReadInTheRowText() {
+        val draft = posts[4]
+        val marked = setOf(posts[0].path, draft.path)
+        rule.setContent { WpisnikTheme { Screen(home.copy(posts = listOf(posts[0], draft, fog), sentPaths = marked)) } }
+        val spoken = mapOf(
+            posts[0].text to "Bread from the new oven came out flat and still good, Sent, 14 Nov, EN, 3 photos",
+            checkNotNull(draft.title) to "A short note written on the night train, Draft, Sent, 12 Nov, EN",
+            fogText to "$fogText, 12 Nov, EN",
+        )
+        val rows = rule.onAllNodesWithTag("site-row", useUnmergedTree = true).fetchSemanticsNodes()
+        for ((text, expected) in spoken) {
+            val row = rows.single { r -> r.descendants().any { it.says(text) } }
+            val heard = row.reachable().filter { n ->
+                SemanticsProperties.HideFromAccessibility !in n.config &&
+                    (SemanticsProperties.Text in n.config || SemanticsProperties.ContentDescription in n.config)
+            }
+            val one = heard.singleOrNull() ?: error("$text is heard as ${heard.map { it.config }}")
+            assertEquals("post-row", one.config[SemanticsProperties.TestTag])
+            assertEquals(listOf(expected), one.config[SemanticsProperties.ContentDescription])
+            for (node in listOf(row) + row.descendants()) {
+                assertFalse("${node.config} in a site row has a click", SemanticsActions.OnClick in node.config)
+            }
+        }
+        // The check: 14 dp at this font scale, before the word, which is drawn and hidden from speech.
+        val checks = rule.onAllNodesWithTag("sent-check", useUnmergedTree = true).fetchSemanticsNodes().sortedBy { it.boundsInRoot.top }
+        val words = rule.onAllNodes(hasText("Sent"), useUnmergedTree = true).fetchSemanticsNodes().sortedBy { it.boundsInRoot.top }
+        assertEquals(2, checks.size)
+        assertEquals(2, words.size)
+        for ((check, word) in checks.zip(words)) {
+            assertEquals(dp(14f), check.size.width.toFloat(), 0.5f)
+            assertEquals(dp(14f), check.size.height.toFloat(), 0.5f)
+            assertEquals("4 dp between the check and the word", check.boundsInRoot.right + dp(4f), word.boundsInRoot.left, 0.5f)
+            assertTrue(SemanticsProperties.HideFromAccessibility in word.config)
+        }
     }
 }
