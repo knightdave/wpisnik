@@ -38,7 +38,8 @@ data class Destination(val address: String, val branch: String)
 @Serializable
 data class SentEntry(val path: String, val destination: Destination, val at: Long) {
     /** Fresh at the wall-clock time [now]: not dated after it (as when the clock was moved back) and younger than a day. */
-    fun freshAt(now: Long): Boolean = at <= now && now - at < HISTORY_AGE_MILLIS
+    // The age is checked from both sides: for a damaged time far in the past the subtraction wraps to a negative age.
+    fun freshAt(now: Long): Boolean = at <= now && now - at in 0 until HISTORY_AGE_MILLIS
 
     /** The wall-clock time from which it is no longer fresh; until then it stays fresh, unless the clock is moved back. */
     fun expiresAt(): Long = at + HISTORY_AGE_MILLIS

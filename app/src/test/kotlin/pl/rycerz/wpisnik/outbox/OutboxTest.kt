@@ -1959,6 +1959,7 @@ class OutboxTest {
             SentEntry(other, destination, start - day + 1),       // kept until it ages out
             SentEntry(p, elsewhere, start - 2000),                // the same path elsewhere: its own entry
             SentEntry(ferry, elsewhere, start + 1),               // in the future: dropped
+            SentEntry(other, elsewhere, Long.MIN_VALUE),          // a damaged time whose age wraps: dropped
             SentEntry(p, destination, start - 1000),
             SentEntry(ferry, elsewhere, start - 5000),
         ))
