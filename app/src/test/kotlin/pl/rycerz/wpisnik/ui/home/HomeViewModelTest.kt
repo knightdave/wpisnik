@@ -153,10 +153,16 @@ class HomeViewModelTest {
     private var nextId = 0x3000L
     /** Every write and deletion of the store's files, with whether it ran on [TestIo]. */
     private val changes = Collections.synchronizedList(mutableListOf<Pair<String, Boolean>>())
+    private var duringWrite: (() -> Unit)? = null // runs once, inside the next write of the store's files
     private val recording = object : OutboxFiles by DiskFiles {
         override fun write(file: File, bytes: ByteArray): Boolean {
             changes += "write ${file.name}" to TestIo.active
-            return DiskFiles.write(file, bytes)
+            return DiskFiles.write(file, bytes).also {
+                duringWrite?.let { hook ->
+                    duringWrite = null
+                    hook()
+                }
+            }
         }
 
         override fun delete(path: Path): Boolean {
@@ -164,13 +170,25 @@ class HomeViewModelTest {
             return DiskFiles.delete(path)
         }
     }
+    private var afterTimerRead: (() -> Unit)? = null // runs once, after the next read a timer of the model makes as it waits
     private val elapsed: () -> Long = {
         (jump + virtualNanos()).also {
             afterNextRead?.let { hook ->
                 afterNextRead = null
                 hook()
             }
+            afterTimerRead?.let { hook ->
+                if (readByATimer()) {
+                    afterTimerRead = null
+                    hook()
+                }
+            }
         }
+    }
+
+    /** Whether the clock is being read by the model's wait for a deadline (a timer), not by a projection or a check. */
+    private fun readByATimer(): Boolean = Thread.currentThread().stackTrace.any {
+        it.className == HomeViewModel::class.java.name && it.methodName == "awaitElapsed"
     }
     private val outbox by lazy { store() }
 
@@ -186,6 +204,8 @@ class HomeViewModelTest {
     private val authorWrites = mutableListOf<Identity>()
     private var authorAnswer: suspend () -> Boolean = { true }
     private val online = MutableStateFlow(true)
+    /** Every call of the store's Undo the model made, with whether it ran on [TestIo]. */
+    private val undoCalls = Collections.synchronizedList(mutableListOf<Boolean>())
 
     /** Passes dispatches on and counts those of the model's projections, which run under their own coroutine name. */
     private class Counting(private val inner: CoroutineDispatcher) : CoroutineDispatcher() {
@@ -194,16 +214,6 @@ class HomeViewModelTest {
         override fun dispatch(context: CoroutineContext, block: Runnable) {
             if (context[CoroutineName]?.name == "HomeProjection") projections++
             inner.dispatch(context, block)
-        }
-    }
-
-    /** Passes dispatches on and counts the blocks that run under the coroutine name [name], when they run. */
-    private class Runs(private val inner: CoroutineDispatcher, private val name: String) : CoroutineDispatcher() {
-        @Volatile var count = 0
-
-        override fun dispatch(context: CoroutineContext, block: Runnable) {
-            val counted = context[CoroutineName]?.name == name
-            inner.dispatch(context, if (counted) Runnable { count++; block.run() } else block)
         }
     }
 
@@ -264,6 +274,10 @@ class HomeViewModelTest {
             async { authorAnswer() }
         },
         now = { wallMillis() },
+        undoPost = { id ->
+            undoCalls += TestIo.active
+            actions.undo(id)
+        },
         io = io,
     ).also { m = it }
 
@@ -856,8 +870,8 @@ class HomeViewModelTest {
         advanceTimeBy(4_000)
         runCurrent()
         assertEquals(RowMenu.None, row(id).menu)
-        // The projection's clock read, then the timer's: right after the timer has read the clock, the main thread is busy.
-        afterNextRead = { afterNextRead = { gate.closed = true } }
+        // Right after the timer has read the clock (one second left), the main thread is busy.
+        afterTimerRead = { gate.closed = true }
         m.onResume()
         runCurrent()
         assertTrue(gate.closed)
@@ -1399,8 +1413,7 @@ class HomeViewModelTest {
     @Test fun undoRunsOnceOffTheMainThread() = outboxTest {
         val id = waiting("Rain over the old bridge.")
         val io = TestIo(StandardTestDispatcher(testScheduler))
-        val undos = Runs(io, "HomeUndo") // the blocks that call the store's undo
-        vm(Fake(files), io = undos)
+        vm(Fake(files), io = io)
         advanceTimeBy(1_000)
         runCurrent()
         val tapped = checkNotNull(undo)
@@ -1416,7 +1429,7 @@ class HomeViewModelTest {
         advanceTimeBy(1_000)
         runCurrent()
         assertEquals(listOf(id), opened)
-        assertEquals("the store's undo was called once", 1, undos.count)
+        assertEquals("the store's undo was called once, on io", listOf(true), undoCalls.toList())
         assertEquals(OutboxState.Unfinished, state(id))
         assertTrue(changes.isNotEmpty())
         assertTrue("the store ran on the main thread: $changes", changes.all { it.second })
@@ -1570,6 +1583,66 @@ class HomeViewModelTest {
         assertEquals(0, currentTime)
         assertEquals(emptyList<Pair<String, Boolean>>(), changes.toList())
         assertSame(entries, actions.sent.value)
+    }
+    // Fix round 2.
+
+    /**
+     * The store's answer decides, not the bar: a tap inside the window that the store accepts opens the composer once,
+     * under the same id, also when that answer arrives at or after the deadline (here the write takes the period's last
+     * millisecond, after the store has checked the time).
+     */
+    @Test fun anAcceptedUndoWhoseAnswerComesAtTheDeadlineOpens() = outboxTest {
+        val id = waiting("Rain over the old bridge.") // its period ends at 5 s
+        val io = TestIo(StandardTestDispatcher(testScheduler))
+        vm(Fake(files), io = io)
+        advanceTimeBy(4_999)
+        runCurrent()
+        val tapped = checkNotNull(undo)
+        val opened = mutableListOf<String>()
+        var answeredAt = 0L
+        duringWrite = { jump += 1_000_000L }
+        m.undo(tapped) {
+            opened += it
+            answeredAt = jump + virtualNanos()
+        }
+        runCurrent()
+        assertTrue("the answer came at or after the deadline", answeredAt - tapped.until >= 0)
+        assertEquals(listOf(id), opened)
+        assertEquals(listOf(true), undoCalls.toList())
+        assertEquals(OutboxState.Unfinished, state(id))
+        advanceUntilIdle()
+        assertEquals(listOf(id), opened)
+        assertNull(undo)
+    }
+
+    /**
+     * V1: a tap that is already stale does nothing. A newer post is in the store and collected, but the projection that
+     * would show its offer still waits for io, so the bar still shows the older offer: a tap on it neither holds the row
+     * nor asks the store, and the newer offer shows once the rows arrive.
+     */
+    @Test fun aTapOnAnOfferAlreadyReplacedDoesNothing() = outboxTest {
+        val first = waiting("Rain over the old bridge.")
+        val io = TestIo(StandardTestDispatcher(testScheduler))
+        vm(Fake(files), io = io)
+        advanceTimeBy(1_000)
+        runCurrent()
+        val shown = checkNotNull(undo)
+        assertEquals(first, shown.id)
+        io.hold() // the rows' io is slow
+        val second = waiting("Fog over the harbour.") // queued at 1 s: ends at 6 s
+        runCurrent()
+        assertEquals("the bar still shows the older offer", shown, undo)
+        val opened = mutableListOf<String>()
+        changes.clear()
+        m.undo(shown) { opened += it }
+        assertEquals(emptySet<String>(), m.state.value.working)
+        io.release()
+        runCurrent()
+        assertTrue(state(first) is OutboxState.Waiting)
+        assertEquals(emptyList<String>(), opened)
+        assertEquals("the store was asked", emptyList<Boolean>(), undoCalls.toList())
+        assertEquals(emptyList<Pair<String, Boolean>>(), changes.toList())
+        assertEquals(offer(second, 6_000), undo)
     }
 }
 
