@@ -74,8 +74,10 @@ class WriteAndSendScenario {
         check(2, "author-asked") {
             writeAndSend(FERRY)
             ui.waitText(AUTHOR_HELP, 20_000)
-            val focused = ui.await(5_000) { ui.isFocused("author-name") }
-            "author dialog with its help sentence; Name field focused: $focused"
+            require(ui.await(5_000) { ui.isFocused("author-name") }) {
+                "Name field did not receive focus; ${onScreen()}"
+            }
+            "author dialog with its help sentence; Name field focused"
         }
         check(3, "queued-with-undo") {
             ui.typeInto("author-name", AUTHOR)
@@ -119,34 +121,24 @@ class WriteAndSendScenario {
             require(WAITING in ui.cardRowWords(RAIN) && !ui.hasText(UNDO)) {
                 "card row ${ui.cardRowWords(RAIN)}; ${onScreen()}"
             }
-            "card row waiting for connection, no Undo; after locking and unlocking: ${lockedAndUnlocked()}"
+            checkWaitingAfterUnlock()
+            "card row waiting for connection, no Undo, both before and after locking and unlocking"
         }
     }
 
     /** Locks and unlocks the screen, then reads the card row again: the pending post is still shown as waiting. */
-    private fun lockedAndUnlocked(): String {
+    private fun checkWaitingAfterUnlock() {
         ui.sh("input keyevent KEYCODE_SLEEP")
-        if (!ui.await(10_000) { "mWakefulness=Asleep" in ui.sh("dumpsys power") }) return "screen did not lock"
-        ui.sh("input keyevent KEYCODE_WAKEUP && wm dismiss-keyguard")
-        if (!ui.await(10_000) { "mWakefulness=Awake" in ui.sh("dumpsys power") }) return "screen did not wake"
-        val shown = ui.await(10_000) { WAITING in ui.cardRowWords(RAIN) && !ui.hasText(UNDO) }
-        return if (shown) "still waiting, no Undo" else "not shown as waiting (${ui.cardRowWords(RAIN)}); ${onScreen()}"
-    }
-
-    /**
-     * Only for a failed delivery: what the screen shows then, and whether a second relaunch lists the post. The check
-     * has failed already; this tells a post that never left the phone from one Home did not show.
-     */
-    private fun afterTimeout(): String {
-        val card = if (ui.hasText(ON_PHONE)) "card shown ${ui.cardRowWords(RAIN)}" else "card gone"
-        val row = when {
-            ui.siteRowContains(RAIN, SENT) -> "row marked Sent"
-            RAIN in ui.rowTitles() -> "row without Sent"
-            else -> "no row"
+        require(ui.await(10_000) { "mWakefulness=Asleep" in ui.sh("dumpsys power") }) {
+            "screen did not lock; ${onScreen()}"
         }
-        freshLaunch()
-        val again = ui.await(30_000) { ui.siteRowContains(RAIN, SENT) }
-        return "at the deadline: $card, $row; after a second relaunch the row marked Sent is ${if (again) "shown" else "not shown"}"
+        ui.sh("input keyevent KEYCODE_WAKEUP && wm dismiss-keyguard")
+        require(ui.await(10_000) { "mWakefulness=Awake" in ui.sh("dumpsys power") }) {
+            "screen did not wake; ${onScreen()}"
+        }
+        require(ui.await(10_000) { WAITING in ui.cardRowWords(RAIN) && !ui.hasText(UNDO) }) {
+            "expected the waiting post without Undo after unlock; ${onScreen()}"
+        }
     }
 
     @Test fun delivered() = phase("delivered") {
@@ -154,7 +146,7 @@ class WriteAndSendScenario {
             freshLaunch()
             val started = SystemClock.elapsedRealtime()
             val shown = ui.await(180_000) { !ui.hasText(ON_PHONE) && ui.siteRowContains(RAIN, SENT) }
-            require(shown) { "the card is still there or the post has no site row marked Sent; ${onScreen()}; ${afterTimeout()}" }
+            require(shown) { "at the delivery deadline the card remains or the site row lacks Sent; ${onScreen()}" }
             "card gone, site row marked Sent after ${(SystemClock.elapsedRealtime() - started) / 1000} s"
         }
         check(2, "both-rows") {
