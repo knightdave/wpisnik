@@ -33,6 +33,10 @@ write_send_case() (
     case $variant in
         good) printf '1\n' >"$dev/network-settle" ;;
         network-kept) touch "$dev/network-kept" ;;
+        delivery-check)
+            # A named failure also fails the instrumentation test. The summary should retain the check name.
+            sed -i 's/PASS sent-after-reconnect/FAIL sent-after-reconnect/; s/DONE 2\/2/DONE 1\/2/' "$dev/delivered.log"
+            printf '%s\n' 'FAILURES!!!' 'INSTRUMENTATION_CODE: -1' >"$dev/delivered.instrument" ;;
     esac
     "$repo/tools/emulator/git-servers.sh" start "$S" 18700 18701 >/dev/null || return 99
     write_send_hostile_git "$base"
@@ -173,12 +177,13 @@ write_send_clean good
 
 for variant in wrong-body wrong-subject already-present git-error git-error-start git-error-queued \
     early-push extra-path duplicate-commit network-kept sibling-before-queued sibling-before-delivered lost-pin \
-    forged-pin forged-verdict; do
+    forged-pin forged-verdict delivery-check; do
     status=1
     case $variant in
         lost-pin) status=2 line='send HARNESS_ERROR server-read' ;;
         forged-pin) line='delivered CHECK_FAILED server-post' ;;
         forged-verdict) line='queued CHECK_FAILED server-post' ;;
+        delivery-check) line='delivered CHECK_FAILED check 1 sent-after-reconnect' ;;
         sibling-before-queued) line='queued CHECK_FAILED server-post' ;;
         sibling-before-delivered) line='delivered CHECK_FAILED server-post' ;;
         wrong-body|wrong-subject|extra-path|duplicate-commit) line='send CHECK_FAILED server-post' ;;
