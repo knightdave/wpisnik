@@ -1003,17 +1003,31 @@ class HomeScreenTest {
         }
     }
 
-    @Test fun deliveredPostAppearsWhenTheCardLeavesBeforeTheNewListingArrives() {
+    @Test fun deliveredPostAppearsWhenTheCardLeavesFirst() = checkDelivery(cardLeavesFirst = true)
+
+    @Test fun deliveredPostAppearsWhenTheListingArrivesFirst() = checkDelivery(cardLeavesFirst = false)
+
+    private fun checkDelivery(cardLeavesFirst: Boolean) {
         val delivered = posts.first().copy(path = "src/content/post/post-9.md", title = null, text = "Rain on the pier.")
         val queue = cardRows(item(9, OutboxState.Waiting(null), delivered.text))
         var state by mutableStateOf(home.copy(outbox = queue, online = false))
         rule.setContent { WpisnikTheme { CardScreen(state) } }
-        rule.onNodeWithTag("outbox-card", useUnmergedTree = true).assertIsDisplayed()
+        val card = rule.onNodeWithTag("outbox-card", useUnmergedTree = true)
+        card.assertIsDisplayed()
         // The outbox and post cache reach the screen through separate collectors.
-        state = home.copy(sentPaths = setOf(delivered.path))
-        rule.onNodeWithText(posts.first().text).assertIsDisplayed()
-        rule.onNodeWithText(delivered.text).assertDoesNotExist()
-        state = state.copy(posts = listOf(delivered) + posts)
+        val listing = listOf(delivered) + posts
+        if (cardLeavesFirst) {
+            state = home.copy(sentPaths = setOf(delivered.path))
+            card.assertDoesNotExist()
+            rule.onNodeWithText(posts.first().text).assertIsDisplayed()
+            rule.onNodeWithText(delivered.text).assertDoesNotExist()
+        } else {
+            state = state.copy(posts = listing)
+            card.assertIsDisplayed()
+            rule.onAllNodesWithText(delivered.text).assertCountEquals(2)
+        }
+        state = home.copy(posts = listing, sentPaths = setOf(delivered.path))
+        card.assertDoesNotExist()
         rule.onNodeWithText(delivered.text).assertIsDisplayed()
         rule.onNodeWithText("Sent", useUnmergedTree = true).assertIsDisplayed()
     }
