@@ -1003,6 +1003,45 @@ class HomeScreenTest {
         }
     }
 
+    @Test fun deliveredPostAppearsWhenTheCardLeavesFirst() = checkDelivery(cardLeavesFirst = true)
+
+    @Test fun deliveredPostAppearsWhenTheListingArrivesFirst() = checkDelivery(cardLeavesFirst = false)
+
+    private fun checkDelivery(cardLeavesFirst: Boolean) {
+        val delivered = posts.first().copy(path = "src/content/post/post-9.md", title = null, text = "Rain on the pier.")
+        val queue = cardRows(item(9, OutboxState.Waiting(null), delivered.text))
+        var state by mutableStateOf(home.copy(outbox = queue, online = false))
+        rule.setContent { WpisnikTheme { CardScreen(state) } }
+        val card = rule.onNodeWithTag("outbox-card", useUnmergedTree = true)
+        card.assertIsDisplayed()
+        // The outbox and post cache reach the screen through separate collectors.
+        val listing = listOf(delivered) + posts
+        if (cardLeavesFirst) {
+            state = home.copy(sentPaths = setOf(delivered.path))
+            card.assertDoesNotExist()
+            rule.onNodeWithText(posts.first().text).assertIsDisplayed()
+            rule.onNodeWithText(delivered.text).assertDoesNotExist()
+        } else {
+            state = state.copy(posts = listing)
+            card.assertIsDisplayed()
+            rule.onAllNodesWithText(delivered.text).assertCountEquals(2)
+        }
+        state = home.copy(posts = listing, sentPaths = setOf(delivered.path))
+        card.assertDoesNotExist()
+        rule.onNodeWithText(delivered.text).assertIsDisplayed()
+        rule.onNodeWithText("Sent", useUnmergedTree = true).assertIsDisplayed()
+    }
+
+    @Test fun deliveryKeepsTheReadersPlaceFurtherDownTheList() {
+        var state by mutableStateOf(home)
+        rule.setContent { WpisnikTheme { Screen(state) } }
+        rule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(posts.last().text))
+        val before = rule.onNodeWithText(posts.last().text).fetchSemanticsNode().boundsInRoot
+        val delivered = posts.first().copy(path = "p/rain.md", title = null, text = "Rain on the pier.")
+        state = home.copy(posts = listOf(delivered) + posts, sentPaths = setOf(delivered.path))
+        assertEquals(before, rule.onNodeWithText(posts.last().text).fetchSemanticsNode().boundsInRoot)
+    }
+
     /** A card that comes while the list is at its start is shown there; one that comes while the list is scrolled moves nothing. */
     @Test fun aCardThatComesAtTheStartIsShown() {
         var s by mutableStateOf(home)
