@@ -153,18 +153,19 @@ fun HomeScreen(
     LaunchedEffect(asked == null) { if (asked == null) discarding = null }
     val homeList = rememberLazyListState()
     val searchList = rememberLazyListState()
-    // A list keeps its first visible item in place when an item comes above it. The card, when it comes while the shown
-    // list (Home's or the search results) is at its start and not being scrolled, is shown there and not above the view:
-    // asked before the measure that adds it. A drag in progress is left alone.
-    val seen = remember { CardSeen(card) }
+    // A keyed list keeps the first visible row in place. At the top, show a new card or leading post instead:
+    // delivery can remove the card a frame before the post arrives. Leave readers further down and drags alone.
+    val firstPost = state.posts.firstOrNull()?.path
+    val seen = remember { ListStart(card, firstPost) }
     SideEffect {
-        if (seen.card != card) {
-            seen.card = card
+        if ((card && !seen.card) || firstPost != seen.firstPost) {
             val shown = if (state.searching) searchList else homeList
-            if (card && shown.firstVisibleItemIndex == 0 && shown.firstVisibleItemScrollOffset == 0 && !shown.isScrollInProgress) {
+            if (shown.firstVisibleItemIndex == 0 && shown.firstVisibleItemScrollOffset == 0 && !shown.isScrollInProgress) {
                 shown.requestScrollToItem(0)
             }
         }
+        seen.card = card
+        seen.firstPost = firstPost
     }
     if (state.searching) {
         LaunchedEffect(state.query) { searchList.scrollToItem(0) }
@@ -296,8 +297,7 @@ fun HomeScreen(
     }
 }
 
-/** Whether the last composition had the card. */
-private class CardSeen(var card: Boolean)
+private class ListStart(var card: Boolean, var firstPost: String?)
 
 /**
  * The Undo bar (E.4, D.6), a function of the state, drawn as the stock snackbar draws in the scaffold's slot: while the
