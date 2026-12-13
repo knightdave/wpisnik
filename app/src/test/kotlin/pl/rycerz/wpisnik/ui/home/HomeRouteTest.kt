@@ -46,6 +46,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowSystemClock
 import pl.rycerz.wpisnik.MainActivity
+import pl.rycerz.wpisnik.R
 import pl.rycerz.wpisnik.TestWpisnikApp
 import pl.rycerz.wpisnik.core.git.Change
 import pl.rycerz.wpisnik.core.git.CheckResult
@@ -676,7 +677,17 @@ class HomeRouteTest {
             waitFor(hasText("Could not open this post."))
             rule.target("Retry").performClick()
             waitFor(hasText("Could not open this post."))
+            // Another action finishing in the background must not stack two notices or lose its error.
+            scenario.homeModel().message(R.string.home_action_failed)
+            rule.waitForIdle()
+            val failure = "Could not save your choice. Check the post and try again."
+            rule.onNodeWithText(failure).assertDoesNotExist()
+            rule.onNodeWithText("Could not open this post.").assertIsDisplayed()
             scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+            waitFor(hasText(failure))
+            rule.onNodeWithText("Could not open this post.").assertDoesNotExist()
+            rule.target("Close").performClick()
+            rule.onNodeWithText(failure).assertDoesNotExist()
             waitFor(hasText("Harbour notes"))
             assertSame(home, scenario.nav().topOwner)
             assertTrue(c.outbox.items.value.isEmpty())

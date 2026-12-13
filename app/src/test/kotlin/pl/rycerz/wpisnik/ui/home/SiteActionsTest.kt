@@ -135,6 +135,23 @@ class SiteActionsTest {
         openNotice("home-site-unavailable", OpenNotice.Unavailable, "Could not open this post.", "Retry", "Close")
     }
 
+    @Test @Config(qualifiers = "pl-w760dp-h360dp-land-xhdpi")
+    fun openNoticeWaitsForUndoAndStillOffersRefresh() {
+        RuntimeEnvironment.setFontScale(2f)
+        val offer = UndoOffer("other", 10_000, deleting = true)
+        var state by mutableStateOf(
+            home.copy(posts = listOf(post.copy(title = "Low tide", text = "")), online = false, undo = offer),
+        )
+        rule.setContent { WpisnikTheme(dark = false, dynamicColor = false) { Page(state, OpenNotice.Changed) } }
+        rule.target("Cofnij").assertTarget48().assertIsDisplayed()
+        rule.onNodeWithText("Odśwież wpisy").assertDoesNotExist()
+        rule.assertTextsWhole()
+        rule.runOnIdle { state = state.copy(undo = null) }
+        rule.onNodeWithText("Cofnij").assertDoesNotExist()
+        rule.target("Odśwież wpisy").assertTarget48().performClick()
+        assertEquals(listOf("Retry"), calls)
+    }
+
     private fun uncertain(delete: Boolean): HomeState {
         val item = OutboxItem("local", 1, PostDraft(post.text, "posts", title = title),
             Queued(title, post.path, whenWritten, "edit", Destination("git@git.example.org:sample/blog.git", "main"),

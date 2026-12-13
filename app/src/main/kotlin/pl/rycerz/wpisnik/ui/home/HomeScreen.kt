@@ -194,7 +194,8 @@ fun HomeScreen(
             shownQuery = state.query
         }
     }
-    // Reserve room for the whole stack, including an open-post notice above Undo.
+    // Only Undo has a deadline. Give it the whole slot so a second notice cannot cover
+    // the toolbar. When Undo ends, show the current notice, if it still applies.
     var snackbarHeight by remember { mutableIntStateOf(0) }
     val snackbarRoom = with(LocalDensity.current) { snackbarHeight.toDp() }
 
@@ -203,9 +204,11 @@ fun HomeScreen(
         containerColor = colors.background,
         topBar = { HomeBar(state, onSearch, closeSearch, onQuery, onSettings) },
         snackbarHost = {
-            Column(Modifier.onSizeChanged { snackbarHeight = it.height }) {
-                postNotice()
-                state.undo?.let { offer ->
+            Box(Modifier.onSizeChanged { snackbarHeight = it.height }) {
+                val offer = state.undo
+                if (offer == null) {
+                    postNotice()
+                } else {
                     UndoBar(
                         offer,
                         online = state.online,
