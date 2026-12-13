@@ -1164,12 +1164,14 @@ class HomeScreenTest {
     /** Where Compose writes, for tests, the node a screen reader visits after this one. */
     private val traversalBeforeKey = "android.view.accessibility.extra.EXTRA_DATA_TEST_TRAVERSALBEFORE_VAL"
 
-    @Test fun siteRowsHaveNoClick() {
+    @Test fun eachSiteRowOffersOneEditActionBesideTheOutbox() {
         rule.setContent { WpisnikTheme { CardScreen(home.copy(posts = posts.take(2), outbox = fourStates())) } }
         val siteRows = rule.onAllNodesWithTag("site-row", useUnmergedTree = true).fetchSemanticsNodes()
         assertEquals(2, siteRows.size)
-        for (row in siteRows) for (node in listOf(row) + row.descendants()) {
-            assertFalse("${node.config} in a site row has a click", SemanticsActions.OnClick in node.config)
+        for (row in siteRows) {
+            val only = (listOf(row) + row.descendants()).single { SemanticsActions.OnClick in it.config }
+            assertEquals("post-row", only.config[SemanticsProperties.TestTag])
+            assertEquals("Edit", only.config[SemanticsActions.OnClick].label)
         }
         rule.onAllNodesWithTag("post-row", useUnmergedTree = true).assertCountEquals(2)
         val cardTexts = rule.onAllNodesWithTag("outbox-row", useUnmergedTree = true).fetchSemanticsNodes()
@@ -1851,7 +1853,7 @@ class HomeScreenTest {
         closeCard()
     }
 
-    /** E.4: the Sent mark is read in the row's text, after the Draft chip and before the date; the row stays one stop, unclicked. */
+    /** E.4: the Sent mark is read in the row's text, after the Draft chip and before the date; Edit and the text share one stop. */
     @Test fun sentMarkIsReadInTheRowText() {
         val draft = posts[4]
         val marked = setOf(posts[0].path, draft.path)
@@ -1871,9 +1873,9 @@ class HomeScreenTest {
             val one = heard.singleOrNull() ?: error("$text is heard as ${heard.map { it.config }}")
             assertEquals("post-row", one.config[SemanticsProperties.TestTag])
             assertEquals(listOf(expected), one.config[SemanticsProperties.ContentDescription])
-            for (node in listOf(row) + row.descendants()) {
-                assertFalse("${node.config} in a site row has a click", SemanticsActions.OnClick in node.config)
-            }
+            val editable = (listOf(row) + row.descendants()).single { SemanticsActions.OnClick in it.config }
+            assertEquals(one.id, editable.id)
+            assertEquals("Edit", editable.config[SemanticsActions.OnClick].label)
         }
         // The check: 14 dp at this font scale, before the word, which is drawn and hidden from speech.
         val checks = rule.onAllNodesWithTag("sent-check", useUnmergedTree = true).fetchSemanticsNodes().sortedBy { it.boundsInRoot.top }

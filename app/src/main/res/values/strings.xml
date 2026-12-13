@@ -31,6 +31,10 @@
     <string name="home_refresh_posts">Refresh posts</string>
     <string name="home_refresh_failed">Could not refresh.</string>
     <string name="home_fix">Fix</string>
+    <string name="home_open_reading">Opening post...</string>
+    <string name="home_open_failed">Could not open this post.</string>
+    <string name="home_open_changed">This post changed. Refresh the list and try again.</string>
+    <string name="home_open_pending">This post already has changes waiting to be sent.</string>
     <string name="home_retry">Retry</string>
     <string name="home_on_phone">On this phone</string>
     <string name="home_unfinished">Unfinished</string>

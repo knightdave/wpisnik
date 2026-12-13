@@ -12,10 +12,15 @@ import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.text.TextRange
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
@@ -51,6 +56,7 @@ import pl.rycerz.wpisnik.core.git.Identity
 import pl.rycerz.wpisnik.core.git.PublishResult
 import pl.rycerz.wpisnik.core.git.Publisher
 import pl.rycerz.wpisnik.core.git.Publishers
+import pl.rycerz.wpisnik.core.git.SiteRepoBuilder
 import pl.rycerz.wpisnik.core.git.RemoteAddress
 import pl.rycerz.wpisnik.core.git.SyncProgress
 import pl.rycerz.wpisnik.core.git.SyncResult
@@ -60,6 +66,7 @@ import pl.rycerz.wpisnik.core.post.PostFile
 import pl.rycerz.wpisnik.data.ConnectOutcome
 import pl.rycerz.wpisnik.data.HostKeyStore
 import pl.rycerz.wpisnik.data.Site
+import pl.rycerz.wpisnik.data.repoDir
 import pl.rycerz.wpisnik.data.trustForTest
 import pl.rycerz.wpisnik.data.SiteSetup
 import pl.rycerz.wpisnik.outbox.Attention
@@ -331,6 +338,125 @@ class HomeRouteTest {
             waitFor(hasTestTag("route-Home"))
             assertSame(home, scenario.nav().topOwner)
             assertEquals(listOf(draft), items().map { it.id })
+        }
+    }
+
+    /** A local checkout with a real tracking ref. FakeSite supplies the listing and never fetches a post. */
+    private fun savedSite(replaceFirst: Boolean = false) {
+        val c = app.container
+        val root = c.siteStore.newGeneration()
+        val repo = SiteRepoBuilder.build(root, "fixture")
+        val dir = repoDir(root)
+        assertTrue(repo.dir.renameTo(dir))
+        File(dir, "config").appendText(
+            "\n[remote \"origin\"]\n\turl = $address\n[wpisnik]\n\trequestedBranch = main\n\tbranch = main\n",
+        )
+        val ref = File(dir, "refs/remotes/origin/main")
+        assertTrue(ref.parentFile!!.mkdirs())
+        ref.writeText(repo.tip + "\n")
+        val files = repo.posts.associate { post ->
+            val extra = if (replaceFirst && post.path.endsWith("01.md")) "Something new.\n" else ""
+            post.path to post.content.decodeToString() + extra
+        }
+        app.publisherFactory = { FakeSite(files, { true }, offer) }
+        assertTrue(c.siteStore.create(Site(address, "main", workedExample, Identity("Ola", "ola@example.org"),
+            generation = root.name)))
+    }
+
+    @Test fun existingCacheOpensTheActualPostAndKeepsTheReadersPlace() {
+        savedSite()
+        val c = app.container
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitFor(hasText("Post 12"))
+            rule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Post 01"))
+            rule.onNodeWithText("Post 01").performClick()
+            waitFor(hasTestTag("composer-text") and hasText("This is a fixture post.", substring = true))
+            rule.target("Update").assertIsNotEnabled()
+            scenario.recreate()
+            waitFor(hasTestTag("composer-text"))
+            assertTrue(c.outbox.items.value.isEmpty())
+            scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+            waitFor(hasText("Post 01"))
+            rule.onNodeWithText("Post 01").assertIsDisplayed()
+            assertTrue(c.outbox.items.value.isEmpty())
+
+            rule.onNodeWithText("Post 01").performClick()
+            waitFor(hasTestTag("composer-text"))
+            rule.onNodeWithTag("composer-text").performClick().performTextReplacement("New text.\n\n#microblog")
+            rule.waitUntil(10_000) {
+                rule.onAllNodes(hasText("Update") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+            }
+            rule.target("Update").performClick()
+            waitFor(hasTestTag("route-Home"))
+            val item = c.outbox.items.value.single()
+            assertTrue(item.state is OutboxState.Waiting)
+            assertEquals("src/content/post/post-01.md", item.queued!!.path)
+        }
+    }
+
+    @Test fun existingRowWithChangedIdentityOffersRefreshInsteadOfOpeningDifferentBytes() {
+        savedSite(replaceFirst = true)
+        ActivityScenario.launch(MainActivity::class.java).use {
+            waitFor(hasText("Post 12"))
+            rule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Post 01"))
+            rule.onNodeWithText("Post 01").performClick()
+            waitFor(hasText("This post changed. Refresh the list and try again."))
+            rule.target("Refresh posts").assertIsDisplayed()
+            rule.onNodeWithTag("route-Composer").assertDoesNotExist()
+            assertTrue(app.container.outbox.items.value.isEmpty())
+        }
+    }
+
+    @Test fun existingSiteRowReopensItsSavedEditAndKeepsSearchAfterRotation() {
+        val c = app.container
+        val path = "src/content/post/a.md"
+        val source = "---\ntitle: Harbour notes\n---\n\nRain.\n"
+        val other = "src/content/post/b.md" to "---\ntitle: Ferry day\n---\n\nBoat.\n"
+        app.publisherFactory = { FakeSite(mapOf(path to source, other), { true }, offer) }
+        assertTrue(c.siteStore.save(Site(address, "main", workedExample)))
+        val bytes = source.encodeToByteArray()
+        val entry = TreeEntry(path, Publishers.blobId(bytes), 0x81a4)
+        val box = c.outbox
+        val key = box.revisions.capture(Destination(address, "main"), workedExample, entry, bytes, listOf(entry))!!
+        val original = box.revisions.open(key)!!.post.initial
+        val id = box.saveEdit(null, key, original.copy(draft = original.draft.copy(text = "Local words.")))!!
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitFor(hasText("Ferry day"))
+            val home = scenario.nav().topOwner
+            rule.target("Search").performClick()
+            rule.onNodeWithTag("home-query").performTextInput("harbour")
+            rule.waitUntil(10_000) { rule.onAllNodes(hasText("Ferry day")).fetchSemanticsNodes().isEmpty() }
+            rule.onNodeWithTag("site-row", useUnmergedTree = true).performClick()
+            waitFor(hasText("Local words.") and hasTestTag("composer-text"))
+            rule.onNodeWithTag("composer-text").performClick().performTextReplacement("Fresh words.")
+            scenario.recreate()
+            waitFor(hasText("Fresh words.") and hasTestTag("composer-text"))
+            scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+            waitFor(hasText("harbour") and hasTestTag("home-query"))
+            assertSame(home, scenario.nav().topOwner)
+            assertEquals("Fresh words.", box.loadEdit(id)!!.draft.text)
+            assertEquals(listOf(id), box.items.value.map { it.id })
+            rule.onNodeWithText("Ferry day").assertDoesNotExist()
+        }
+    }
+
+    @Test fun existingUnavailablePostCanRetryOrGoBackWithoutCreatingADraft() {
+        val c = app.container
+        val files = mapOf("src/content/post/a.md" to "---\ntitle: Harbour notes\n---\n\nRain.\n")
+        // The listing has a row but this fixture deliberately has no local Git objects.
+        app.publisherFactory = { FakeSite(files, { true }, offer) }
+        assertTrue(c.siteStore.save(Site(address, "main", workedExample)))
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitFor(hasText("Harbour notes"))
+            val home = scenario.nav().topOwner
+            rule.onNodeWithText("Harbour notes").performClick()
+            waitFor(hasText("Could not open this post."))
+            rule.target("Retry").performClick()
+            waitFor(hasText("Could not open this post."))
+            scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+            waitFor(hasText("Harbour notes"))
+            assertSame(home, scenario.nav().topOwner)
+            assertTrue(c.outbox.items.value.isEmpty())
         }
     }
 

@@ -33,6 +33,10 @@
     <string name="home_refresh_posts">Odśwież wpisy</string>
     <string name="home_refresh_failed">Nie udało się odświeżyć.</string>
     <string name="home_fix">Napraw</string>
+    <string name="home_open_reading">Otwieranie wpisu...</string>
+    <string name="home_open_failed">Nie udało się otworzyć wpisu.</string>
+    <string name="home_open_changed">Wpis się zmienił. Odśwież listę i spróbuj ponownie.</string>
+    <string name="home_open_pending">Zmiany tego wpisu już czekają na wysłanie.</string>
     <string name="home_retry">Ponów</string>
     <string name="home_on_phone">Na tym telefonie</string>
     <string name="home_unfinished">Niedokończony</string>

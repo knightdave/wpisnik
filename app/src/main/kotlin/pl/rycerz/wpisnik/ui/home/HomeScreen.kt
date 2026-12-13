@@ -1,6 +1,9 @@
 package pl.rycerz.wpisnik.ui.home
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -130,6 +133,8 @@ fun HomeScreen(
     onAuthorDismiss: (editId: Long) -> Unit, // the author dialog's Cancel, Back or a tap outside
     onUndo: (UndoOffer) -> Unit, // the snackbar's Undo, with the offer it was shown for
     preview: PhotoPreview = { _, _ -> },
+    onPost: (PostMeta) -> Unit = {},
+    postNotice: @Composable () -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
     val keyboard = LocalSoftwareKeyboardController.current
@@ -173,7 +178,11 @@ fun HomeScreen(
         seen.firstPost = firstPost
     }
     if (state.searching) {
-        LaunchedEffect(state.query) { searchList.scrollToItem(0) }
+        var shownQuery by rememberSaveable { mutableStateOf<String?>(null) }
+        LaunchedEffect(state.query) {
+            if (state.query != shownQuery) searchList.scrollToItem(0)
+            shownQuery = state.query
+        }
     }
     // The stock scaffold puts the Undo bar above the new-post button; while the bar is there, the end of the list clears
     // both, so every row's action can be scrolled above them.
@@ -185,14 +194,17 @@ fun HomeScreen(
         containerColor = colors.background,
         topBar = { HomeBar(state, onSearch, closeSearch, onQuery, onSettings) },
         snackbarHost = {
-            state.undo?.let { offer ->
-                UndoBar(
-                    offer,
-                    online = state.online,
-                    working = offer.id in state.working,
-                    onUndo = onUndo,
-                    modifier = Modifier.testTag("home-snackbar").onSizeChanged { snackbarHeight = it.height },
-                )
+            Column {
+                postNotice()
+                state.undo?.let { offer ->
+                    UndoBar(
+                        offer,
+                        online = state.online,
+                        working = offer.id in state.working,
+                        onUndo = onUndo,
+                        modifier = Modifier.testTag("home-snackbar").onSizeChanged { snackbarHeight = it.height },
+                    )
+                }
             }
         },
         floatingActionButton = {
@@ -267,7 +279,7 @@ fun HomeScreen(
                         }
                         val date = post.date?.let { Instant.ofEpochMilli(it).atOffset(ZoneOffset.UTC).toLocalDate() }
                         val shown = date?.format(if (date.year == today.year) shortDate else longDate)
-                        PostRow(post, shown, sent = post.path in state.sentPaths, refreshSemantics, preview)
+                        PostRow(post, shown, sent = post.path in state.sentPaths, refreshSemantics, preview, onPost)
                     }
                 }
             }
@@ -474,7 +486,9 @@ private fun EmptyHome(state: HomeState, modifier: Modifier, refreshSemantics: Mo
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PostRow(post: PostMeta, date: String?, sent: Boolean, refreshSemantics: Modifier, preview: PhotoPreview) {
+private fun PostRow(
+    post: PostMeta, date: String?, sent: Boolean, refreshSemantics: Modifier, preview: PhotoPreview, onPost: (PostMeta) -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
     val note = post.downloaded && post.isNote()
     val count = if (post.photos > 0) pluralStringResource(R.plurals.home_photos, post.photos, post.photos) else null
@@ -495,13 +509,19 @@ private fun PostRow(post: PostMeta, date: String?, sent: Boolean, refreshSemanti
     )
     val sentLabel = if (sent) stringResource(R.string.home_sent) else null
     val spoken = (listOf(text) + listOfNotNull(chip?.second, sentLabel) + meta).joinToString(", ")
+    // The title is the single keyboard and accessibility stop. Extend touch to its
+    // thumbnail, padding and metadata. Taps handled by the title are consumed there.
+    val edit = stringResource(R.string.home_edit)
     WithThumbnail(
-        Modifier.fillMaxWidth().heightIn(min = 72.dp).testTag("site-row").padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 12.dp),
+        Modifier.fillMaxWidth().heightIn(min = 72.dp).testTag("site-row")
+            .pointerInput(post, onPost) { detectTapGestures { onPost(post) } }
+            .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 12.dp),
         post.thumbnail?.photo(), preview,
     ) {
         Text(
             text,
-            modifier = refreshSemantics.testTag("post-row").semantics { contentDescription = spoken },
+            modifier = refreshSemantics.testTag("post-row").clickable(onClickLabel = edit) { onPost(post) }
+                .semantics { contentDescription = spoken },
             style = when {
                 !post.downloaded -> PostType.code
                 note -> PostType.note
