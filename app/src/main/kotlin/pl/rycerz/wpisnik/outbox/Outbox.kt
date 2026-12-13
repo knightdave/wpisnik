@@ -9,7 +9,9 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import pl.rycerz.wpisnik.core.git.Publishers
+import pl.rycerz.wpisnik.core.git.TreeEntry
 import pl.rycerz.wpisnik.core.post.PostDraft
+import pl.rycerz.wpisnik.core.post.PostEdit
 import pl.rycerz.wpisnik.core.post.PostFile
 import pl.rycerz.wpisnik.core.post.PostPhotos
 import pl.rycerz.wpisnik.core.site.DraftRule
@@ -119,16 +121,27 @@ internal class Run
 @Serializable
 internal data class Attempt(val base: String, val path: String, val blob: String,
     @OptIn(ExperimentalSerializationApi::class)
-    @EncodeDefault(EncodeDefault.Mode.NEVER) val manifest: String? = null)
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val manifest: String? = null,
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val removals: List<Int> = emptyList())
 
 internal class Payload(val path: String, val bytes: ByteArray, val blobId: String)
 
 /** A queued item held by one run. [size] is the payload length measured when it was claimed. */
 internal class Claim(val id: String, val layout: PostFile.Layout, val renderedPath: String, val path: String,
     val message: String, val sentAt: OffsetDateTime, val destination: Destination, val draftRule: DraftRule?,
-    val attempt: Attempt?, val files: List<FileRecord>, val size: Long) {
-    val blob: String get() = files.first().blob
-    fun attemptOn(base: String) = Attempt(base, path, blob, manifest(files))
+    val attempt: Attempt?, val files: List<FileRecord>, val size: Long, val change: PostChange? = null) {
+    val blob: String get() = files.firstOrNull()?.blob ?: requireNotNull(change).original.blobId
+    val absent: Set<String> get() = buildSet {
+        if (change?.delete == true) add(path)
+        for (index in attempt?.removals.orEmpty()) add(requireNotNull(change).removals[index].path)
+    }
+
+    fun attemptOn(base: String, remove: Set<String> = emptySet()): Attempt {
+        require(change != null || remove.isEmpty())
+        val indices = change?.selected(remove).orEmpty()
+        return Attempt(base, path, blob, manifest(files, change, indices), indices)
+    }
 }
 
 /**
@@ -189,6 +202,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     private var activeRun: Run? = null
     private var listed = false
     internal val photos = DraftPhotos(dir.toPath().resolve("photos"), files)
+    internal val revisions = RevisionStore(dir.toPath().resolve("revisions"), files)
 
     init {
         synchronized(this) {
@@ -209,7 +223,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
             if (!ensureListed()) return null
             OutboxRecord(VERSION, drawId() ?: return null, nextSeq(except = null), draft, queued = null, attention = null)
         } else {
-            records[id]?.takeIf { it.queued == null }?.copy(draft = draft) ?: return null
+            records[id]?.takeIf { it.queued == null && it.editing == null }?.copy(draft = draft) ?: return null
         }
         if (!writeRecord(record, NEW_RECORD_LIMIT)) return null
         records[record.id] = record
@@ -225,7 +239,8 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     fun queue(id: String, draft: PostDraft, prepared: PostFile.Prepared, sentAt: OffsetDateTime,
         destination: Destination, taken: Collection<String>): QueueResult {
         if (!ensureListed()) return QueueResult.WriteFailed
-        val current = records[id]?.takeIf { it.queued == null && id !in claims } ?: return QueueResult.NotADraft
+        val current = records[id]?.takeIf { it.queued == null && it.editing == null && id !in claims }
+            ?: return QueueResult.NotADraft
         // Rule 3 bounds what names are made from, whatever taken holds; the chosen name adds only a suffix.
         if (prepared.renderedPath.length > MAX_RENDERED_UNITS || prepared.layout.folder.length > MAX_RENDERED_UNITS) {
             return QueueResult.WriteFailed
@@ -233,10 +248,89 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         val path = PostFile.freePath(prepared.layout, prepared.renderedPath, taken + reservedPaths(id))
             ?: return QueueResult.NoFreeName
         if (!photos.fits(draft.photos) || prepared.photos.size > PostPhotos.LIMIT) return QueueResult.WriteFailed
-        val blob = Publishers.blobId(prepared.bytes)
-        val content = linkedMapOf(blob to prepared.bytes)
-        val entries = mutableListOf(FileRecord(path, blob))
-        val referenced = PostPhotos.referenced(draft).associateBy { it.sha256 to it.extension }
+        return enqueue(current, draft, prepared, sentAt, destination, path)
+    }
+
+    @Synchronized
+    internal fun editId(destination: Destination, path: String): String? =
+        records.values.firstOrNull { it.editing?.destination == destination && it.editing.original.path == path }?.id
+
+    @Synchronized
+    internal fun saveEdit(id: String?, revision: String, edit: PostEdit): String? {
+        if (!ensureListed()) return null
+        val base = revisions.open(revision) ?: return null
+        val editing = Editing(revision, base.destination, base.post.entry, edit.strip.toList())
+        val draft = edit.draft
+        if (!editing.matches(base) || draft.folder != base.post.initial.draft.folder || draft.awaitingSetup) return null
+        if (!photos.fits(draft.photos, records[id]?.draft?.photos.orEmpty())) return null
+        val record = if (id == null) {
+            if (editId(base.destination, base.post.entry.path) != null) return null
+            OutboxRecord(EDIT_VERSION, drawId() ?: return null, nextSeq(null), draft, null, null, editing)
+        } else {
+            val current = records[id] ?: return null
+            if (current.queued != null || current.editing?.revision != revision || !current.editing.matches(base)) return null
+            current.copy(draft = draft, editing = editing)
+        }
+        if (!writeRecord(record, NEW_RECORD_LIMIT)) return null
+        records[record.id] = record
+        publish()
+        return record.id
+    }
+
+    @Synchronized
+    internal fun loadEdit(id: String): PostEdit? {
+        val record = records[id] ?: return null
+        val editing = record.editing ?: return null
+        if (!editing.matches(revisions.open(editing.revision) ?: return null)) return null
+        return PostEdit(record.draft, editing.strip)
+    }
+
+    @Synchronized
+    internal fun queueEdit(id: String, sentAt: OffsetDateTime, destination: Destination, delete: Boolean = false,
+        used: Set<String> = emptySet()): QueueResult {
+        val current = records[id]?.takeIf { it.queued == null } ?: return QueueResult.NotADraft
+        val editing = current.editing ?: return QueueResult.NotADraft
+        val base = revisions.open(editing.revision) ?: return QueueResult.WriteFailed
+        if (destination != editing.destination || !editing.matches(base)) return QueueResult.WriteFailed
+        val draft = current.draft
+        val folder = base.profile.folders.singleOrNull { it.path == draft.folder } ?: return QueueResult.WriteFailed
+        if (draft.folder != base.post.initial.draft.folder || !delete && !photos.fits(draft.photos))
+            return QueueResult.WriteFailed
+        val (change, update) = try {
+            base.change(PostEdit(draft, editing.strip), delete, used + photoReservations(id))
+        } catch (_: IllegalArgumentException) {
+            null
+        } ?: return QueueResult.WriteFailed
+        // A reservation in another draft is not proof of a file. Count only known paths
+        // and actual photo writes already queued for this destination. Recheck on the live tip at send.
+        if (change.required.isNotEmpty()) {
+            val additions = records.values.asSequence().mapNotNull { it.queued }
+                .filter { it.destination == destination }.flatMap { it.files.asSequence() }
+                .filter { it.photo != null }.map { it.path }.toHashSet()
+            if (change.required.any { it !in used && it !in additions }) return QueueResult.WriteFailed
+        }
+        val path = editing.original.path
+        val layout = PostFile.Layout(folder.path, folder.fileName, folder.bundle)
+        val named = if (delete) base.post.initial.draft else draft
+        val title = named.title?.takeUnless { it.isBlank() } ?: path.substringAfterLast('/')
+        val message = PostFile.message(if (delete) "delete" else "edit", title, layout, path)
+        val prepared = PostFile.Prepared(layout, path, update?.bytes ?: byteArrayOf(), message, title,
+            if (draft.draft && !delete) folder.draft else null, update?.photos.orEmpty())
+        return enqueue(current, draft, prepared, sentAt, destination, path, change)
+    }
+
+    private fun enqueue(current: OutboxRecord, draft: PostDraft, prepared: PostFile.Prepared, sentAt: OffsetDateTime,
+        destination: Destination, path: String, change: PostChange? = null): QueueResult {
+        val id = current.id
+        val content = linkedMapOf<String, ByteArray>()
+        val entries = mutableListOf<FileRecord>()
+        if (change?.delete != true) {
+            val blob = Publishers.blobId(prepared.bytes)
+            content[blob] = prepared.bytes
+            entries += FileRecord(path, blob)
+        }
+        val referenced = if (change?.delete == true) emptyMap() else
+            PostPhotos.referenced(draft).associateBy { it.sha256 to it.extension }
         for (photo in prepared.photos) {
             val source = referenced[photo.sha256 to photo.extension] ?: return QueueResult.WriteFailed
             val data = photos.read(source) ?: return QueueResult.WriteFailed
@@ -249,9 +343,16 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
             return QueueResult.WriteFailed
         }
         val queued = QueuedRecord(prepared.title, prepared.layout, prepared.renderedPath, path, ISO_OFFSET_DATE_TIME.format(sentAt),
-            prepared.message, destination, prepared.draftRule, entries, attempt = null, failures = 0)
+            prepared.message, destination, prepared.draftRule, entries, attempt = null, failures = 0, change = change)
         val record = current.copy(seq = nextSeq(except = id), draft = draft, queued = queued, attention = null)
         val bytes = encode(record, NEW_RECORD_LIMIT) ?: return QueueResult.WriteFailed
+        if (change != null) {
+            // Reserve enough room for every possible removal plus a later refusal.
+            val all = change.removals.mapTo(hashSetOf()) { it.path }
+            val largest = claimOf(record, 0).attemptOn("0".repeat(40), all)
+            val marked = record.copy(queued = queued.copy(attempt = largest))
+            if (encode(marked, MAX_RECORD_BYTES - RECORD_HEADROOM_BYTES / 2) == null) return QueueResult.WriteFailed
+        }
         val payloadDir = payloadDir(id)
         var madeDir = false
         val created = mutableListOf<Path>()
@@ -415,7 +516,8 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
             for (record in ordered()) {
                 if (taken.size >= maxItems) break
                 if (!isWaiting(record) || inGrace(record.id, now)) continue
-                val size = payloadSize(record) ?: if (record.queued!!.attempt != null) 0L else null
+                val size = if (!validRevision(record)) null else
+                    payloadSize(record) ?: if (record.queued!!.attempt != null) 0L else null
                 if (size == null) {
                     val damaged = record.copy(attention = Attention.Damaged)
                     if (!writeRecord(damaged)) throw IOException("A damaged item could not be marked")
@@ -494,7 +596,12 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     /** Every path the queued items other than [exceptId] will write. */
     @Synchronized
     internal fun reservedPaths(exceptId: String): Set<String> =
-        records.values.filter { it.id != exceptId }.flatMapTo(HashSet()) { r -> r.queued?.files.orEmpty().map { it.path } }
+        buildSet {
+            for (record in records.values) if (record.id != exceptId) {
+                record.editing?.let { add(it.original.path) }
+                for (file in record.queued?.files.orEmpty()) add(file.path)
+            }
+        }
 
     @Synchronized
     internal fun photoReservations(exceptId: String?): Set<String> = buildSet {
@@ -518,6 +625,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     internal fun repath(run: Run, id: String, path: String): Claim? {
         val (current, held) = held(run, id)
         val queued = current.queued!!
+        check(queued.change == null) { "An existing post keeps its original path" }
         check(queued.attempt == null) { "A marked item keeps its path until the mark is cleared" }
         require(isSafePath(path)) { "Not a relative repository path" }
         val files = queued.files.mapIndexed { index, file ->
@@ -540,6 +648,10 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         val (current, held) = held(run, id)
         val queued = current.queued!!
         require(attempt.fits(queued)) { "The mark must name the item's path, its blob and a commit" }
+        if (queued.change != null) {
+            require(queued.attempt == null || queued.attempt == attempt) { "A pending edit keeps its original outcome" }
+            if (!validRevision(current)) return null
+        }
         val record = current.copy(queued = queued.copy(attempt = attempt))
         if (!writeRecord(record)) return null
         records[id] = record
@@ -578,7 +690,11 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     @Synchronized
     internal fun sent(run: Run, id: String): Boolean {
         val queued = held(run, id).first.queued!!
-        val written = writeHistory { now -> history.value + SentEntry(queued.path, queued.destination, now) }
+        val written = writeHistory { now ->
+            if (queued.change?.delete == true) history.value.filterNot {
+                it.path == queued.path && it.destination == queued.destination
+            } else history.value + SentEntry(queued.path, queued.destination, now)
+        }
         if (!files.delete(recordFile(id).toPath())) {
             if (written != null) history.value = written
             return false
@@ -693,7 +809,17 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     private fun claimOf(record: OutboxRecord, size: Long): Claim {
         val q = record.queued!!
         return Claim(record.id, q.layout, q.renderedPath, q.path, q.message, parseSentAt(q.sentAt), q.destination, q.draftRule,
-            q.attempt, q.files, size)
+            q.attempt, q.files, size, q.change)
+    }
+
+    /** A well-formed record still cannot authorize a change to an unrelated image. */
+    private fun validRevision(record: OutboxRecord): Boolean {
+        val editing = record.editing ?: return true
+        val base = revisions.open(editing.revision) ?: return false
+        val change = record.queued?.change ?: return false
+        if (!editing.matches(base) || record.draft.folder != base.post.initial.draft.folder) return false
+        val originals = base.images.toSet()
+        return originals.containsAll(change.retained) && originals.containsAll(change.removals)
     }
 
     /** The total length of the item's payload files; null when one is missing. */
@@ -796,6 +922,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         }
         if (coldStart && complete && unreadableEntries == 0) {
             photos.prune(found.values.flatMapTo(HashSet()) { it.draft.photos.map { photo -> photo.sha256 } })
+            revisions.prune(found.values.mapNotNullTo(HashSet()) { it.editing?.revision })
         }
         records.clear()
         records.putAll(found)
@@ -904,6 +1031,8 @@ private data class OutboxRecord(
     val draft: PostDraft,
     val queued: QueuedRecord?,
     val attention: Attention?,
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val editing: Editing? = null,
 )
 
 @Serializable
@@ -919,6 +1048,8 @@ private data class QueuedRecord(
     val files: List<FileRecord>,
     val attempt: Attempt?,
     val failures: Int,
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val change: PostChange? = null,
 )
 
 @Serializable
@@ -932,6 +1063,7 @@ internal data class PhotoRecord(val sha256: String, val url: String) {
 }
 
 private const val VERSION = 1
+private const val EDIT_VERSION = 2
 private const val RECORD = ".json"
 private const val STAGE = ".tmp"
 /** The sent history: not a record, though it ends in [RECORD]. */
@@ -983,10 +1115,24 @@ private fun encode(record: OutboxRecord, limit: Long): ByteArray? {
  * [MAX_PATH_UNITS]. A draft has no attention; an attempt mark names a 40 hex base and the item's path and first blob.
  */
 private fun OutboxRecord.isReadable(): Boolean {
-    if (version != VERSION || !idPattern.matches(id) || seq < 1) return false
+    if (!idPattern.matches(id) || seq < 1) return false
+    if (editing == null) {
+        if (version != VERSION) return false
+    } else {
+        if (version != EDIT_VERSION || !editing.valid() || draft.awaitingSetup ||
+            editing.strip.size + draft.photos.size > PostPhotos.LIMIT) return false
+    }
     if (draft.photos.size > PostPhotos.LIMIT || draft.photos.any { !DraftPhotos.valid(it) }) return false
     val q = queued ?: return attention == null
-    if (q.files.size !in 1..PostPhotos.LIMIT + 1 || q.files[0].path != q.path || q.files[0].photo != null) return false
+    if (editing == null) {
+        if (q.change != null) return false
+    } else {
+        val change = q.change ?: return false
+        if (editing.destination != q.destination || editing.original != change.original ||
+            q.path != editing.original.path || q.path != q.renderedPath || !change.valid(q.files)) return false
+    }
+    if (q.change?.delete != true &&
+        (q.files.size !in 1..PostPhotos.LIMIT + 1 || q.files[0].path != q.path || q.files[0].photo != null)) return false
     if (q.files.map { it.path }.distinct().size != q.files.size) return false
     for (entry in q.files.drop(1)) {
         val photo = entry.photo ?: return false
@@ -999,7 +1145,8 @@ private fun OutboxRecord.isReadable(): Boolean {
     if (q.attempt != null && !q.attempt.fits(q)) return false
     val paths = listOf(q.path, q.renderedPath) + q.files.map { it.path }
     if (!paths.all(::isSafePath) || (q.layout.folder.isNotEmpty() && !isSafePath(q.layout.folder))) return false
-    if (q.renderedPath.length > MAX_RENDERED_UNITS || q.layout.folder.length > MAX_RENDERED_UNITS) return false
+    if (editing == null && (q.renderedPath.length > MAX_RENDERED_UNITS || q.layout.folder.length > MAX_RENDERED_UNITS))
+        return false
     return try {
         parseSentAt(q.sentAt)
         true
@@ -1009,9 +1156,34 @@ private fun OutboxRecord.isReadable(): Boolean {
 }
 
 // The files are ordered and safe paths cannot contain NUL. Keep the legacy mark for a text-only post.
-private fun manifest(files: List<FileRecord>): String? {
-    if (files.size == 1) return null
+private fun manifest(files: List<FileRecord>, change: PostChange?, removals: List<Int>): String? {
+    if (files.size == 1 && change == null) return null
     val digest = MessageDigest.getInstance("SHA-256")
+    if (change != null) {
+        // The edit-v2 wire format must survive added fields and serializer changes.
+        // NUL-terminated UTF-8 fields, decimal counts, modes and indices. Keep the legacy files below.
+        fun field(value: String) {
+            digest.update(value.encodeToByteArray())
+            digest.update(0)
+        }
+        fun identity(entry: TreeEntry) {
+            field(entry.path)
+            field(entry.blobId)
+            field(entry.mode.toString())
+        }
+        field("edit-v2")
+        field(if (change.delete) "delete" else "update")
+        identity(change.original)
+        field(change.retained.size.toString())
+        change.retained.forEach(::identity)
+        field(change.removals.size.toString())
+        change.removals.forEach(::identity)
+        field(change.required.size.toString())
+        change.required.forEach(::field)
+        field(removals.size.toString())
+        removals.forEach { field(it.toString()) }
+        field(files.size.toString())
+    }
     for (file in files) {
         digest.update(file.path.encodeToByteArray())
         digest.update(0)
@@ -1020,11 +1192,19 @@ private fun manifest(files: List<FileRecord>): String? {
     return digest.digest().toHexString()
 }
 
-private fun Attempt.fits(queued: QueuedRecord): Boolean =
-    blobPattern.matches(base) && path == queued.path && blob == queued.files[0].blob && manifest == manifest(queued.files)
+private fun Attempt.fits(queued: QueuedRecord): Boolean {
+    val change = queued.change
+    if (removals.isNotEmpty()) {
+        if (change == null || removals.any { it !in change.removals.indices } ||
+            removals.zipWithNext().any { (a, b) -> a >= b }) return false
+    }
+    return blobPattern.matches(base) && path == queued.path &&
+        blob == (queued.files.firstOrNull()?.blob ?: change?.original?.blobId) &&
+        manifest == manifest(queued.files, change, removals)
+}
 
 /** At most [MAX_PATH_UNITS] units, relative, without empty, "." or ".." segments, backslashes or control characters. */
-private fun isSafePath(path: String): Boolean = path.length <= MAX_PATH_UNITS &&
+internal fun isSafePath(path: String): Boolean = path.length <= MAX_PATH_UNITS &&
     path.none { it == '\\' || it.isISOControl() } && path.split('/').none { it.isEmpty() || it == "." || it == ".." }
 
 private fun attributesOf(path: Path): BasicFileAttributes? = try {
