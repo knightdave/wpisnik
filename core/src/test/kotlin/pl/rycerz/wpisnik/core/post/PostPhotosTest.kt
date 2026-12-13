@@ -97,6 +97,29 @@ class PostPhotosTest {
         assertFalse(PostFile.validate(moved, placed.copy(photos = placed.photos + bad), now).isEmpty())
     }
 
+    @Test fun aDraftInTheOldFolderReservesItsPublicUrlForOtherDrafts() {
+        val moved = numbered.copy(media = numbered.media.copy(folder = "other"))
+        val original = PostPhotos.place(numbered, base, 0, 5).draft
+        val used = PostPhotos.reservations(original)
+        assertEquals(setOf("images/snow-1.webp", "/images/snow-1.webp"), used)
+        assertTrue(PostPhotos.reservations(original.copy(text = "Removed")).isEmpty())
+        val queued = prepared(base, numbered).photos.single()
+        assertEquals(used, setOf(queued.path, queued.url))
+        val different = base.copy(photos = listOf(a.copy(sha256 = "e".repeat(64))))
+        val placed = PostPhotos.place(moved, different, 0, 5, used)
+        assertEquals("/images/snow-2.webp", images(placed.draft.text).single().destination)
+        assertEquals("other/snow-2.webp", prepared(different, moved, used).photos.single().path)
+    }
+
+    @Test fun pastedControlsInDescriptionsBecomeSpacesInBothKindsOfImage() {
+        val draft = base.copy(photos = listOf(a.copy(description = "a\tb\u0001c\u007fd\r\ne\u2028f")))
+        val placed = PostPhotos.place(numbered, draft, 0, 5).draft
+        for (post in listOf(placed, draft)) {
+            val image = images(prepared(post, numbered).bytes.decodeToString()).single()
+            assertEquals("a b c d e f", (image.firstChild as Text).literal)
+        }
+    }
+
     @Test fun UnicodeAndMarkdownPunctuationInThePrefixCannotBreakTheLink() {
         val unusual = profile.copy(media = rule.copy(urlPrefix = "/łódź/(grafiki)"))
         val result = prepared(base, unusual)

@@ -22,7 +22,9 @@ data class DraftPhoto(
 @Serializable
 data class PhotoTarget(val rule: MediaRule, val name: String)
 
-data class PreparedPhoto(val path: String, val sha256: String, val extension: String, val beside: Boolean) {
+data class PreparedPhoto(
+    val path: String, val url: String, val sha256: String, val extension: String, val beside: Boolean,
+) {
     fun atPost(postPath: String): String =
         if (beside) PostFiles.join(postPath.substringBeforeLast('/', ""), path.substringAfterLast('/')) else path
 }
@@ -32,12 +34,12 @@ object PostPhotos {
     private val digest = Regex("[0-9a-f]{64}")
     private val numbered = Regex("[a-z0-9]+(?:-[a-z0-9]+)*-[1-9][0-9]{0,5}")
     private val parser = Parser.builder().build()
-    private val breaks = Regex("[\\r\\n\\u0085\\u2028\\u2029]+")
+    private val breaks = Regex("[\\p{Cc}\\u2028\\u2029]+")
 
     data class Placed(val draft: PostDraft, val cursor: Int)
     internal data class Content(val suffix: String, val files: List<PreparedPhoto>)
 
-    /** [used] includes the known tree and names reserved by other drafts and queued posts. */
+    /** [used] includes relative repository paths and public URLs (starting with /) reserved by other posts. */
     fun place(profile: SiteProfile, draft: PostDraft, index: Int, cursor: Int, used: Set<String> = emptySet()): Placed {
         require(index in draft.photos.indices && cursor in 0..draft.text.length)
         require(draft.photos.size <= LIMIT)
@@ -71,6 +73,17 @@ object PostPhotos {
         return draft.photos.filter { it.placement == null || it.placement.url() in urls }
     }
 
+    /** A numbered name is taken even if the storage folder or the public prefix has since changed. */
+    fun reservations(draft: PostDraft): Set<String> = buildSet {
+        for (photo in referenced(draft)) {
+            val target = photo.placement ?: continue
+            if (target.rule.naming == "slug-n") {
+                add(target.path())
+                add(target.url())
+            }
+        }
+    }
+
     internal fun render(profile: SiteProfile, draft: PostDraft, post: PostFile.NewPost, path: String,
         used: Set<String>): Content {
         if (draft.photos.isEmpty()) return Content("", emptyList())
@@ -95,10 +108,11 @@ object PostPhotos {
                 strip.add(image(photo, target))
                 destinations.add(target.url())
             }
-            val file = PreparedPhoto(target.path(), photo.sha256, photo.extension, target.rule.naming == "beside-post")
+            val file = PreparedPhoto(target.path(), target.url(), photo.sha256, photo.extension,
+                target.rule.naming == "beside-post")
             val resolved = file.copy(path = file.atPost(path))
             require(resolved.path != path && resolved.path.length <= 2048)
-            val digest = publicFiles.put(target.url(), photo.sha256)
+            val digest = publicFiles.put(file.url, photo.sha256)
             require(digest == null || digest == photo.sha256)
             val previous = files.put(resolved.path, resolved)
             require(previous == null || previous == resolved)
@@ -129,7 +143,6 @@ object PostPhotos {
         val description = breaks.replace(photo.description, " ")
         val alt = buildString {
             for (char in description) {
-                require(!char.isISOControl())
                 if (char in '!'..'~' && !char.isLetterOrDigit()) append('\\')
                 append(char)
             }
@@ -149,9 +162,12 @@ object PostPhotos {
         if (rule.naming != "slug-n") return PhotoTarget(rule, photo.hashName(rule))
         val names = reserved.filter { it.rule.folder == rule.folder || it.rule.urlPrefix == rule.urlPrefix }
             .mapTo(mutableSetOf()) { it.name }
+        val prefix = rule.encodedPrefix()
         for (number in 1..999999) {
             val name = "$slug-$number." + photo.extension
-            if (name !in names && PostFiles.join(rule.folder, name) !in used) return PhotoTarget(rule, name)
+            if (name !in names && PostFiles.join(rule.folder, name) !in used && prefix + name !in used) {
+                return PhotoTarget(rule, name)
+            }
         }
         throw IllegalArgumentException("No available photo name")
     }
@@ -171,16 +187,17 @@ object PostPhotos {
 
     private fun PhotoTarget.path(): String = PostFiles.join(rule.folder, name)
 
-    private fun PhotoTarget.url(): String {
-        if (rule.naming == "beside-post") return name
-        val prefix = rule.urlPrefix.removeSuffix("/")
+    private fun PhotoTarget.url(): String = if (rule.naming == "beside-post") name else rule.encodedPrefix() + name
+
+    private fun MediaRule.encodedPrefix(): String {
+        val prefix = urlPrefix.removeSuffix("/")
         return buildString {
             for (byte in prefix.encodeToByteArray()) {
                 val c = (byte.toInt() and 255).toChar()
                 if (c in 'A'..'Z' || c in 'a'..'z' || c in '0'..'9' || c in "-._~/") append(c)
                 else append('%').append(byte.toHexString().uppercase())
             }
-            append('/').append(name)
+            append('/')
         }
     }
 }
