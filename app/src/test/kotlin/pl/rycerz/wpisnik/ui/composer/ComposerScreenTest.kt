@@ -320,9 +320,18 @@ class ComposerScreenTest {
         node("photo-remove-9").performScrollTo().assertTarget48().assertIsDisplayed()
     }
 
+    @Test fun tappingAPhotoOpensItsDescription() {
+        setScreen(pictured, field(FERRY))
+        node("photo-edit-0").performClick()
+        node("photo-description").assertIsDisplayed()
+        rule.target("Done").performClick()
+        assertEquals(listOf("describe:0:Green hills above the bay"), calls)
+    }
+
     @Test fun goldenPhotoDescriptionDark() {
         rule.setContent { WpisnikTheme(dark = true, dynamicColor = false) { Screen(pictured, field(FERRY)) } }
-        node("photo-edit-0").performClick()
+        // Capture the sheet without the transient touch ripple on the thumbnail behind it.
+        node("photo-edit-0").performSemanticsAction(SemanticsActions.OnClick)
         node("photo-description").assertIsDisplayed()
         rule.captureWindows("composer-photo-description-dark")
         node("photo-description").performTextReplacement("Green hills")
@@ -334,7 +343,7 @@ class ComposerScreenTest {
     fun goldenPhotoDescriptionPolishLarge() {
         val caption = "Zielone wzgórza nad zatoką"
         setScreen(polish.copy(photos = listOf(photos.first().copy(description = caption))), field("Prom."))
-        node("photo-edit-0").performScrollTo().performClick()
+        node("photo-edit-0").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
         node("photo-description").assertIsDisplayed()
         rule.captureWindows("composer-photo-description-pl-large")
         rule.target("Wstaw tutaj w tekście").performScrollTo().assertTarget48().assertIsDisplayed()
@@ -398,7 +407,7 @@ class ComposerScreenTest {
 
     @Test fun goldenLanguageMenu() {
         setScreen(base, field())
-        rule.target("Language: EN").performClick()
+        rule.target("Language: EN").performSemanticsAction(SemanticsActions.OnClick)
         rule.onNode(isPopup()).assertIsDisplayed()
         rule.captureWindows("composer-language-menu")
     }
