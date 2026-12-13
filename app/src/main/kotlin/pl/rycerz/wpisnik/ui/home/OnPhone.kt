@@ -2,6 +2,8 @@ package pl.rycerz.wpisnik.ui.home
 
 import androidx.annotation.StringRes
 import pl.rycerz.wpisnik.R
+import pl.rycerz.wpisnik.core.post.DraftPhoto
+import pl.rycerz.wpisnik.core.post.PostPhotos
 import pl.rycerz.wpisnik.outbox.Attention
 import pl.rycerz.wpisnik.outbox.OutboxItem
 import pl.rycerz.wpisnik.outbox.OutboxState
@@ -26,6 +28,8 @@ data class OnPhoneRow(
     val sentence: UiText?, val server: String?, val action: RowAction?,
     val tap: RowTap, val menu: RowMenu, val phoneOnlyDiscard: Boolean,   // true: Discard says home_discard_text_phone
     val reason: Attention? = null,   // a stopped item's attention, the one this row shows: its Retry acts on it
+    val photoCount: Int = 0,
+    val thumbnail: DraftPhoto? = null,
 )
 
 /**
@@ -59,6 +63,7 @@ private data class Cause(val reason: Attention, val sentence: UiText?, val serve
 
 private fun rowOf(item: OutboxItem, online: Boolean, hasMismatch: (String, Int) -> Boolean, elapsedNow: Long): OnPhoneRow {
     val draft = item.draft
+    val photos = PostPhotos.referenced(draft)
     val title = draft.title?.trim().orEmpty()
     val titled = title.isNotEmpty()
     val text = (if (titled) title else draft.text.trim().ifEmpty { draft.description?.trim().orEmpty() }).shortened()
@@ -68,6 +73,7 @@ private fun rowOf(item: OutboxItem, online: Boolean, hasMismatch: (String, Int) 
         item.id, text, titled, ChipKind.Outline, R.string.home_unfinished, draft.draft,
         draft.language?.takeIf { it.isNotBlank() }, sentence = null, server = null, action = null, tap = RowTap.None,
         menu = RowMenu.None, phoneOnlyDiscard = attempted,
+        photoCount = photos.size, thumbnail = photos.firstOrNull(),
     )
     return when (val state = item.state) {
         OutboxState.Unfinished -> base.copy(tap = RowTap.OpenDraft, menu = RowMenu.EditDiscard)
@@ -83,7 +89,8 @@ private fun rowOf(item: OutboxItem, online: Boolean, hasMismatch: (String, Int) 
         OutboxState.Sending -> base.copy(chip = ChipKind.Sending, chipLabel = R.string.home_sending)
         is OutboxState.NeedsAttention -> {
             val reason = reasonOf(state.reason, hasMismatch)
-            val locked = attempted || state.reason is Attention.Uncertain
+            val locked = attempted || state.reason is Attention.Uncertain ||
+                (state.reason as? Attention.Stale)?.missingFromPost == true
             val row = base.copy(chip = ChipKind.Failed, chipLabel = reason.label, sentence = reason.sentence,
                 server = reason.server, action = reason.action, phoneOnlyDiscard = locked, reason = state.reason)
             when {
@@ -97,7 +104,7 @@ private fun rowOf(item: OutboxItem, online: Boolean, hasMismatch: (String, Int) 
     }
 }
 
-private class Reason(@StringRes val label: Int, val sentence: UiText?, val action: RowAction, val server: String? = null)
+private class Reason(@StringRes val label: Int, val sentence: UiText?, val action: RowAction?, val server: String? = null)
 
 private fun says(@StringRes id: Int) = UiText(id)
 
@@ -125,7 +132,9 @@ private fun reasonOf(attention: Attention, hasMismatch: (String, Int) -> Boolean
     Attention.NotFound -> Reason(R.string.home_att_not_found, says(R.string.setup_not_found), RowAction.Retry)
     Attention.NoFilter -> Reason(R.string.home_att_no_filter, says(R.string.setup_no_filter), RowAction.Retry)
     Attention.Failed -> Reason(R.string.home_att_failed, null, RowAction.Retry)
-    is Attention.Stale -> Reason(R.string.home_att_name_taken, null,
+    is Attention.Stale -> if (attention.missingFromPost) Reason(
+        R.string.home_att_photo_missing, says(R.string.home_att_photo_missing_help), null, server = attention.path,
+    ) else Reason(R.string.home_att_name_taken, null,
         if (attention.photo) RowAction.Edit else RowAction.Retry, server = attention.path)
     is Attention.Uncertain -> Reason(R.string.home_att_uncertain, says(R.string.home_att_uncertain_help), RowAction.SendAgain)
     Attention.OtherDestination -> Reason(R.string.home_att_other_site, says(R.string.home_att_other_site_help), RowAction.Edit)

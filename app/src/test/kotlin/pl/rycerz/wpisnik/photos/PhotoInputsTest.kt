@@ -89,6 +89,20 @@ class PhotoInputsTest {
         assertNull(restored.cameraResult(id, true, emptyList()))
     }
 
+    @Test fun deliveredThumbnailSurvivesRemovalOfTheFullDraftAndCanBeEvicted() = runBlocking {
+        assertNotNull(inputs.cameraUri(id))
+        raw.writeBytes(picture)
+        val photo = inputs.cameraResult(id, true, emptyList())!!.single()
+        inputs.keepPreview(photo)
+        app.container.outbox.photos.prune(emptySet())
+        val reopened = PhotoInputs(app, app.container.outbox.photos) { 1600 }
+        assertNull(reopened.thumbnail(photo, 512))
+        assertEquals(32, reopened.homePreview(photo)?.width)
+        val cached = File(app.cacheDir, "post-previews/" + photo.sha256)
+        assertTrue(cached.delete())
+        assertNull(reopened.homePreview(photo))
+    }
+
     @Test fun cancelAndInvalidInputBothEraseTheOriginal() = runBlocking {
         assertNotNull(inputs.cameraUri(id))
         raw.writeBytes(picture)

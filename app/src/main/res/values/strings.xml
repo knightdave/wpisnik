@@ -223,4 +223,9 @@
     <string name="photo_placement">Move the cursor to a new paragraph and try again.</string>
     <string name="photo_folder">Choose where photos go first.</string>
     <string name="photo_limit">A post can have up to 10 photos.</string>
+    <string name="home_att_photo_missing">Photo missing on site</string>
+    <string name="home_att_photo_missing_help">The post is on your site, but a photo is missing. Restore the file on the site. Discarding here removes only the copy on this phone.</string>
+    <string name="photo_missing">Photo %1$d is no longer on this phone.</string>
+    <string name="photo_missing_line">Remove the image line containing %1$s from the text first.</string>
+    <string name="photo_remove_missing">Remove missing photo</string>
 </resources>

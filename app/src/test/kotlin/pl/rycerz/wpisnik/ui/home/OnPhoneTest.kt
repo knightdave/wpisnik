@@ -98,6 +98,19 @@ class OnPhoneTest {
     private fun serialName(reason: Attention) =
         Json.encodeToJsonElement(Attention.serializer(), reason).jsonObject.getValue("type").jsonPrimitive.content
 
+    @Test fun missingPhotoOfAPublishedPostCanOnlyBeDiscardedLocally() {
+        val path = "images/rain-1.webp"
+        val reason = Attention.Stale(path, null, photo = true, missingFromPost = true)
+        val row = rows(failed(reason)).single()
+        assertEquals(R.string.home_att_photo_missing, row.chipLabel)
+        assertEquals(text(R.string.home_att_photo_missing_help), row.sentence)
+        assertEquals(path, row.server)
+        assertEquals(RowTap.None, row.tap)
+        assertEquals(RowMenu.DiscardOnly, row.menu)
+        assertTrue(row.phoneOnlyDiscard)
+        assertNull(row.action)
+    }
+
     @Test fun everyAttentionHasItsRow() {
         val every = Attention.serializer().descriptor.getElementDescriptor(1).elementNames.toSet()
         assertEquals(18, every.size)

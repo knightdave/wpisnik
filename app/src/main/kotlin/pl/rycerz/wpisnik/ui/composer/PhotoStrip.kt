@@ -84,7 +84,24 @@ private val badge = Color(0xdb16262e)
 internal fun PhotoStrip(state: ComposerState, enabled: Boolean, actions: PhotoActions, preview: PhotoPreview) {
     var editing by rememberSaveable { mutableStateOf<Int?>(null) }
     val colors = MaterialTheme.colorScheme
-    val strip = state.photos.withIndex().filter { it.value.placement == null }
+    val strip = state.photos.withIndex().filter { it.value.placement == null && it.index != state.missingPhoto }
+    state.missingPhoto?.let { index ->
+        val photo = state.photos[index]
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).semantics { liveRegion = LiveRegionMode.Polite }) {
+            Text(stringResource(R.string.photo_missing, index + 1), color = colors.error,
+                style = MaterialTheme.typography.bodyMedium)
+            if (photo.description.isNotBlank()) Text(photo.description, style = MaterialTheme.typography.bodySmall)
+            if (state.missingInText) {
+                Text(stringResource(R.string.photo_missing_line, photo.placement?.name.orEmpty()),
+                    style = MaterialTheme.typography.bodySmall)
+            } else {
+                TextButton(onClick = { actions.remove(index) }, enabled = enabled,
+                    modifier = Modifier.testTag("photo-forget-$index")) {
+                    Text(stringResource(R.string.photo_remove_missing))
+                }
+            }
+        }
+    }
     if (strip.isNotEmpty()) {
         val scroll = rememberScrollState()
         var previousSize by remember { mutableIntStateOf(strip.size) }

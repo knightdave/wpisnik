@@ -119,6 +119,16 @@ internal fun HandlePhotoResult(model: ComposerViewModel, state: ComposerState, p
 }
 
 @Composable
+internal fun HomePhoto(inputs: PhotoInputs, photo: DraftPhoto, modifier: Modifier) {
+    key(inputs, photo.sha256) {
+        val bitmap by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null) {
+            value = inputs.homePreview(photo)
+        }
+        bitmap?.let { Image(it, null, modifier, contentScale = ContentScale.Crop) }
+    }
+}
+
+@Composable
 internal fun LocalPhoto(inputs: PhotoInputs, photo: DraftPhoto, modifier: Modifier) {
     val bitmap by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, inputs, photo.sha256) {
         value = inputs.thumbnail(photo, 512)

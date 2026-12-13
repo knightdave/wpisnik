@@ -86,6 +86,8 @@ data class ComposerState(
     val closed: Boolean,
     val messageId: Long = 0L,            // names the message's presentation; changes when another message, or one in an empty slot, comes
     val photos: List<DraftPhoto> = emptyList(),
+    val missingPhoto: Int? = null,
+    val missingInText: Boolean = false,
     val importing: Boolean = false,
     val photoIssue: PhotoIssue? = null,
     val picker: PickerRequest? = null,
@@ -161,6 +163,7 @@ class ComposerViewModel(
         val autoDescription: String,
         val bodyBlank: Boolean,
         val languageGone: Boolean,          // the folder shows a language and no longer offers the stored one
+        val missingInText: Boolean,
     )
 
     // Main thread only.
@@ -183,6 +186,8 @@ class ComposerViewModel(
     private var suggestions = emptyList<String>()
     private var suggestedEditable = false       // the editable state the suggestions were last computed for
     private var photos = emptyList<DraftPhoto>()
+    private var missing = emptySet<String>()
+    private val missingPhoto get() = photos.indexOfFirst { it.sha256 in missing }.takeIf { it >= 0 }
     private var importing = false
     private var photoIssue: PhotoIssue? = null
     private var picker: PickerRequest? = null
@@ -194,6 +199,7 @@ class ComposerViewModel(
         // After the accepted writes of every cleared session that drains now, so this one loads what they wrote.
         session.load {
             val (current, stored) = withContext(io) { site() to id?.let { outbox.draft(it) } }
+            if (stored != null && stored.photos.isNotEmpty()) missing = withContext(io) { outbox.missing(stored.photos) }
             open(current, stored)
         }
         // Only a wake-up: the session reads the fields itself.
@@ -208,7 +214,7 @@ class ComposerViewModel(
     private fun canChangePhotos() = editable() && !importing && picker == null
 
     fun preparePicker(camera: Boolean = false) {
-        if (!canChangePhotos()) return
+        if (!canChangePhotos() || missingPhoto != null) return
         when {
             photos.size >= PostPhotos.LIMIT -> photoIssue = PhotoIssue.Limit
             profile?.media?.let(PostPhotos::usable) != true -> photoIssue = PhotoIssue.Folder
@@ -234,7 +240,7 @@ class ComposerViewModel(
 
     /** One batch is installed together. While copying, only the text and posting choices can change. */
     internal fun importPhotos(read: suspend (List<DraftPhoto>) -> List<DraftPhoto>?) {
-        if (!canChangePhotos()) return
+        if (!canChangePhotos() || missingPhoto != null) return
         importing = true
         photoIssue = null
         removed = null
@@ -275,6 +281,17 @@ class ComposerViewModel(
     }
 
     fun removePhoto(index: Int) {
+        if (canChangePhotos() && index == missingPhoto) {
+            if (photos[index].placement != null) {
+                session.take()
+                if (check?.revision != session.revision || check?.missingInText != false) return
+            }
+            // Undo cannot restore a file that has already disappeared.
+            removed = null
+            updatePhotos(photos.toMutableList().apply { removeAt(index) })
+            missing = missing.intersect(photos.map { it.sha256 }.toSet())
+            return
+        }
         if (!canEditPhoto(index)) return
         removed = index to photos[index]
         removalId++
@@ -325,7 +342,7 @@ class ComposerViewModel(
     }
 
     private fun canEditPhoto(index: Int) =
-        canChangePhotos() && index in photos.indices && photos[index].placement == null
+        canChangePhotos() && index in photos.indices && photos[index].placement == null && photos[index].sha256 !in missing
 
     private fun updatePhotos(next: List<DraftPhoto>) {
         photos = next
@@ -577,7 +594,7 @@ class ComposerViewModel(
 
     private fun canSend(): Boolean {
         val checked = check ?: return false
-        return loaded && !frozen() && !authorWriting && !importing && picker == null &&
+        return loaded && !frozen() && !authorWriting && !importing && picker == null && missingPhoto == null &&
             checked.revision == session.revision && !checked.bodyBlank &&
             checked.errors.isEmpty()
     }
@@ -621,7 +638,7 @@ class ComposerViewModel(
     private fun mark(marks: Map<ComposerField, FieldError>) {
         val current = check
         check = Check(session.revision, marks, current?.autoTitle.orEmpty(), current?.autoDescription.orEmpty(),
-            bodyBlank = false, languageGone = current?.languageGone == true)
+            bodyBlank = false, languageGone = current?.languageGone == true, missingInText = current?.missingInText == true)
         if (blocksMarked()) fieldsOpen = true
     }
 
@@ -649,9 +666,10 @@ class ComposerViewModel(
         val revision = session.revision
         val draft = session.snapshot
         val profile = profile
+        val absent = missingPhoto?.let { photos[it] }?.takeIf { it.placement != null }
         checking = viewModelScope.launch {
             delay(wait)
-            val result = withContext(plain) { checkDraft(profile, draft, revision) }
+            val result = withContext(plain) { checkDraft(profile, draft, revision, absent) }
             if (result.revision != session.revision) return@launch
             check = result
             if (blocksMarked()) fieldsOpen = true
@@ -714,6 +732,9 @@ class ComposerViewModel(
             closed = closed,
             messageId = messageId,
             photos = photos,
+            missingPhoto = missingPhoto,
+            missingInText = missingPhoto?.let { photos[it].placement != null } == true &&
+                (check?.revision != session.revision || check?.missingInText != false),
             importing = importing,
             photoIssue = photoIssue,
             picker = picker,
@@ -726,7 +747,7 @@ class ComposerViewModel(
      * below 4, gives empty automatic values instead of an exception. A language the folder no longer offers is marked
      * like a missing one (Decision 5 keeps it; the composer does not send it).
      */
-    private fun checkDraft(profile: SiteProfile?, draft: PostDraft, revision: Long): Check {
+    private fun checkDraft(profile: SiteProfile?, draft: PostDraft, revision: Long, absent: DraftPhoto?): Check {
         val bodyBlank = PostRules.splitHashtags(draft.text).body.isBlank() && draft.photos.none { it.placement == null }
         val time = OffsetDateTime.now()
         val problems = profile?.let { PostFile.validate(it, draft, time) }.orEmpty()
@@ -741,7 +762,8 @@ class ComposerViewModel(
             languageGone -> fieldErrors(problems) + (ComposerField.Language to FieldError.Required)
             else -> fieldErrors(problems)
         }
-        return Check(revision, errors, auto?.title.orEmpty(), auto?.description.orEmpty(), bodyBlank, languageGone)
+        return Check(revision, errors, auto?.title.orEmpty(), auto?.description.orEmpty(), bodyBlank, languageGone,
+            absent != null && absent in PostPhotos.referenced(draft))
     }
 }
 

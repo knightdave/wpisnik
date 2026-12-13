@@ -42,6 +42,7 @@ import pl.rycerz.wpisnik.core.post.DraftPhoto
 import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.core.post.PostFile.Problem
 import pl.rycerz.wpisnik.core.site.DraftRule
+import pl.rycerz.wpisnik.core.site.MediaRule
 import pl.rycerz.wpisnik.core.site.SiteProfile
 import pl.rycerz.wpisnik.data.PostCache
 import pl.rycerz.wpisnik.data.SettingsStorageQueue
@@ -221,6 +222,59 @@ class ComposerViewModelTest {
 
     private val shore = DraftPhoto("a".repeat(64), "webp")
     private val bay = DraftPhoto("b".repeat(64), "gif")
+
+    @Test fun aMissingAttachmentCanBeRemovedWithoutLosingTextOrSavingAnotherMissingReference() = composerTest {
+        val fake = FakeOutbox()
+        val original = PostDraft("Our walk", post, language = "en", photos = listOf(shore, bay))
+        fake.drafts["saved"] = original
+        val store = object : ComposerOutbox by fake {
+            override fun missing(photos: List<DraftPhoto>) = setOf(bay.sha256)
+        }
+        val m = vm(store, "saved")
+        checked()
+        assertEquals(1, m.now.missingPhoto)
+        assertFalse(m.now.canSend)
+        m.preparePicker()
+        m.importPhotos { error("Adding photos must wait until the broken reference is removed") }
+        type(m.text, rain)
+        m.onBackground()
+        runCurrent()
+        assertEquals(rain, fake.drafts.getValue("saved").text)
+        assertNull(m.now.picker)
+        m.removePhoto(1)
+        m.undoRemoval()
+        checked()
+        assertNull(m.now.missingPhoto)
+        assertNull(m.now.removalId)
+        assertEquals(listOf(shore), fake.drafts.getValue("saved").photos)
+        assertTrue(m.now.canSend)
+    }
+
+    @Test fun aMissingInlinePhotoNeedsTheWriterToRemoveTheImageLineFirst() = composerTest {
+        val fake = FakeOutbox()
+        val original = PostDraft("Our walk", post, language = "en", photos = listOf(shore))
+        val placed = pl.rycerz.wpisnik.core.post.PostPhotos.place(
+            workedExample.copy(media = MediaRule("public/media", "/media", "sha256-sharded")),
+            original, 0, original.text.length,
+        ).draft
+        fake.drafts["saved"] = placed
+        val store = object : ComposerOutbox by fake {
+            override fun missing(photos: List<DraftPhoto>) = setOf(shore.sha256)
+        }
+        val m = vm(store, "saved")
+        checked()
+        assertTrue(m.now.missingInText)
+        m.removePhoto(0)
+        assertEquals(placed.photos, m.now.photos)
+        assertEquals(placed.text, m.text.text.toString())
+        type(m.text, original.text)
+        checked()
+        assertFalse(m.now.missingInText)
+        m.removePhoto(0)
+        checked()
+        assertEquals(original.copy(photos = emptyList()), fake.drafts.getValue("saved"))
+        assertTrue(m.now.canSend)
+    }
 
     @Test fun aPhotoOnlyDraftSurvivesClosingAndAnEditAndCanBeSent() = composerTest {
         val fake = FakeOutbox()

@@ -87,6 +87,8 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.core.post.DraftPhoto
+import pl.rycerz.wpisnik.core.post.PhotoTarget
+import pl.rycerz.wpisnik.core.site.MediaRule
 import pl.rycerz.wpisnik.core.post.PostFile
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.outbox.SendOutcome
@@ -268,6 +270,18 @@ class ComposerScreenTest {
         if (i == 0) "Green hills above the bay" else "") }
     private val pictured = writing.copy(suggestions = emptyList(), photos = photos)
 
+    @Test fun attachingToALongPostShowsTheResultWithoutMovingTheInsertionPoint() {
+        val body = TextFieldState("From the shore\n".repeat(90), TextRange(1))
+        var state by mutableStateOf(writing.copy(suggestions = emptyList()))
+        rule.setContent { WpisnikTheme { Screen(state, body) } }
+        rule.runOnIdle { state = pictured.copy(photos = photos.take(1)) }
+        node("photo-edit-0").assertIsDisplayed()
+        assertEquals(TextRange(1), body.selection)
+        rule.runOnIdle { state = state.copy(photoIssue = PhotoIssue.Read) }
+        rule.target("Choose photos").assertIsDisplayed()
+        assertEquals(TextRange(1), body.selection)
+    }
+
     @Test fun goldenPhotoSources() {
         setScreen(base, field())
         rule.target("Add photos").assertTarget48().performClick()
@@ -284,6 +298,26 @@ class ComposerScreenTest {
         rule.captureWindows("composer-photos")
         node("photo-remove-3").performScrollTo().assertTarget48().performClick()
         assertEquals(listOf("remove:3"), calls)
+    }
+
+    @Test fun goldenPhotoPlaced() {
+        val target = PhotoTarget(MediaRule("public/media", "/media", "slug-n"), "ferry-1.webp")
+        val placed = photos.first().copy(placement = target)
+        val state = pictured.copy(photos = listOf(placed, photos[1]), language = "en", autoTitle = "The ferry came in")
+        val words = "The ferry came in.\n\n![Green hills above the bay](/media/ferry-1.webp)"
+        val body = field(words)
+        rule.shot("composer-photo-placed") { Screen(state, body) }
+        node("photo-edit-0").assertDoesNotExist()
+        node("photo-edit-1").assertIsDisplayed()
+        assertEquals(words, body.text.toString())
+    }
+
+    @Test fun goldenPhotoLimit() {
+        val state = pictured.copy(photos = List(10) { photos[it % photos.size] }, photoIssue = PhotoIssue.Limit)
+        val body = field(FERRY)
+        rule.shot("composer-photo-limit") { Screen(state, body) }
+        rule.onNodeWithText("A post can have up to 10 photos.").assertIsDisplayed()
+        node("photo-remove-9").performScrollTo().assertTarget48().assertIsDisplayed()
     }
 
     @Test fun goldenPhotoDescriptionDark() {
@@ -316,6 +350,16 @@ class ComposerScreenTest {
         assertEquals(listOf("undo"), calls)
     }
 
+    @Test fun goldenPhotoMissing() {
+        setScreen(pictured.copy(missingPhoto = 1, canSend = false), field(FERRY))
+        rule.onNodeWithText("Photo 2 is no longer on this phone.").assertIsDisplayed()
+        rule.target("Add photos").assertIsNotEnabled()
+        node("composer-send").assertIsNotEnabled()
+        rule.captureWindows("composer-photo-missing")
+        node("photo-forget-1").assertTarget48().performClick()
+        assertEquals(listOf("remove:1"), calls)
+    }
+
     @Test fun goldenPhotoFailure() {
         setScreen(pictured.copy(photoIssue = PhotoIssue.Read), field(FERRY))
         rule.target("Choose photos").assertIsDisplayed()
@@ -325,7 +369,7 @@ class ComposerScreenTest {
     }
 
     @Test fun goldenPhotoImporting() {
-        rule.shot("composer-photo-importing") {
+        rule.shot("composer-photo-importing", atMillis = 3000L) {
             Screen(pictured.copy(importing = true, canSend = false), field(FERRY))
         }
         node("composer-send").assertIsNotEnabled()
@@ -620,11 +664,11 @@ class ComposerScreenTest {
             }
             return nodes.size
         }
-        // Close, folder, two chips, the title line, the text, three suggestions, Send.
-        assertEquals(10, checkAll())
+        // Close, folder, two chips, the title line, the text, three suggestions, Add photos and Send.
+        assertEquals(11, checkAll())
         rule.runOnIdle { state = writing.copy(suggestions = emptyList(), fieldsOpen = true, draft = true) }
-        // Close, folder, two chips, the chevron, title, description, the text, Send.
-        assertEquals(9, checkAll())
+        // Close, folder, two chips, the chevron, title, description, the text, Add photos and Send.
+        assertEquals(10, checkAll())
         for (menu in listOf("Folder: post", "Language: PL", "Visibility: Draft")) {
             rule.target(menu).performClick()
             val items = rule.onAllNodes(hasClickAction() and hasAnyAncestor(isPopup()))
@@ -635,7 +679,7 @@ class ComposerScreenTest {
         }
     }
 
-    @Test fun bottomRowHoldsOnlySend() {
+    @Test fun bottomRowHoldsAddPhotosAndSend() {
         var state by mutableStateOf(base.copy(autoTitle = FOG_TITLE, canSend = true))
         rule.setContent { WpisnikTheme(dark = false, dynamicColor = false) { Screen(state, field(FOG)) } }
         for ((s, label) in listOf(
@@ -644,11 +688,16 @@ class ComposerScreenTest {
         )) {
             rule.runOnIdle { state = s }
             val inRow = rule.onAllNodes(hasClickAction() and hasAnyAncestor(hasTestTag("composer-bottom"))).fetchSemanticsNodes()
-            assertEquals(1, inRow.size)
-            assertEquals(listOf(label), inRow.single().config[SemanticsProperties.Text].map { it.text })
+            assertEquals(2, inRow.size)
+            val photo = inRow.single { it.config.getOrNull(SemanticsProperties.TestTag) == "composer-add-photo" }
+            assertEquals(listOf("Add photos"), photo.config[SemanticsProperties.ContentDescription])
+            val button = inRow.single { it.config.getOrNull(SemanticsProperties.TestTag) == "composer-send" }
+            assertEquals(listOf(label), button.config[SemanticsProperties.Text].map { it.text })
             // The row's node is its content, inside the 4 dp padding above and below.
             val row = bounds(node("composer-bottom"))
-            val send = inRow.single().boundsInRoot
+            val send = button.boundsInRoot
+            assertEquals("Add photos has the first 48 dp target", row.left + dp(24f), photo.boundsInRoot.center.x, 1f)
+            assertTrue(photo.boundsInRoot.right <= send.left)
             assertEquals("Send stands 12 dp from the right edge", bounds(rule.onRoot()).right - dp(12f), send.right, 1f)
             assertEquals("Send is centred in the row", row.center.y, send.center.y, 1f)
             assertEquals("the row is 56 dp high with its padding", dp(56f), row.height + dp(8f), 1f)

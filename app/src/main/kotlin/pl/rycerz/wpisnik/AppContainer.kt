@@ -72,7 +72,7 @@ open class AppContainer(
     /** One shared instance per generation, kept until adoption or clear retires that generation. */
     fun postCache(site: Site): PostCache {
         val file = File(siteStore.generationDir(site), "post-cache.json")
-        return synchronized(postCaches) { postCaches.getOrPut(site.generation) { PostCache(file) } }
+        return synchronized(postCaches) { postCaches.getOrPut(site.generation) { PostCache(file, photoInputs::keepPreview) } }
     }
 
     // A null generation: clear retired every generation.

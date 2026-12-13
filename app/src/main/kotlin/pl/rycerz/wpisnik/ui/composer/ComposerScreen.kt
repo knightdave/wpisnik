@@ -51,6 +51,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
@@ -443,6 +444,18 @@ private fun Fields(
     val keyboard = LocalSoftwareKeyboardController.current
     // The screen opens with the cursor in the text.
     LaunchedEffect(state.loaded) { if (state.loaded) focus.requestFocus() }
+    val scroll = rememberScrollState()
+    val count = state.photos.count { it.placement == null }
+    var before by remember { mutableStateOf(count) }
+    // Reveal the result below a long post without moving the cursor used by Place in text here.
+    LaunchedEffect(count, state.photoIssue, state.importing, state.missingPhoto) {
+        val added = count > before
+        before = count
+        if (added || state.photoIssue != null || state.importing || state.missingPhoto != null) {
+            withFrameNanos { }
+            scroll.scrollTo(scroll.maxValue)
+        }
+    }
     Column(
         modifier.fillMaxSize()
             .pointerInput(text, focus) {
@@ -452,7 +465,7 @@ private fun Fields(
                     keyboard?.show()
                 }
             }
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scroll)
             .testTag("composer-fields"),
     ) {
         if (state.fieldsOpen) {
@@ -729,7 +742,8 @@ private fun BottomRow(state: ComposerState, hairline: Boolean, onSend: () -> Uni
             ) {
                 IconButton(
                     onClick = onPhotos,
-                    enabled = state.loaded && !state.closed && state.busy == null && !state.importing && state.author == null,
+                    enabled = state.loaded && !state.closed && state.busy == null && !state.importing &&
+                        state.author == null && state.missingPhoto == null,
                     modifier = Modifier.testTag("composer-add-photo"),
                 ) {
                     Icon(WpisnikIcons.Image, stringResource(R.string.photo_add), tint = colors.primary)

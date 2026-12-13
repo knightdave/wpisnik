@@ -261,12 +261,44 @@ class OutboxSenderGitTest {
         assertArrayEquals(other.bytes, serverBytes(other.renderedPath))
         assertArrayEquals(picture.bytes, GitProcess.run(repo.dir, "cat-file", "blob", "main~1:$path"))
         val again = App()
+        val posted = again.cache(site).posts().single { it.path == first.renderedPath }
+        assertEquals(picture.sha256, posted.thumbnail?.sha256)
+        assertEquals(path, posted.thumbnail?.path)
         val third = again.queuePicture("Another pier").second
         now += 5 * second
         assertEquals(SendRun.Finished, again.sender.run())
         assertArrayEquals(third.bytes, serverBytes(third.renderedPath))
         assertArrayEquals(picture.bytes, serverBytes(path))
         assertEquals(1, server.git("site", "log", "--format=%H", "--", path).lines().size)
+    }
+
+    @Test fun removingAPhotoAfterAnInterruptedPushCannotTurnItsPostIntoANewDraft() {
+        val first = App(dying)
+        val (id, prepared) = first.queuePicture("A glass sea")
+        now += 5 * second
+        assertThrows(Death::class.java) { first.sender.run() }
+        val old = main()
+        val path = prepared.photos.single().path
+        val env = mapOf("GIT_INDEX_FILE" to File(tmp.root, "removed-index").path,
+            "GIT_WORK_TREE" to tmp.newFolder("fixture").absolutePath)
+        fun git(vararg args: String) = GitProcess.text(repo.dir, *args, env = env)
+        git("read-tree", old)
+        git("update-index", "--force-remove", "--", path)
+        val tip = git("-c", "commit.gpgsign=false", "commit-tree", git("write-tree"), "-p", old, "-m", "Remove photo")
+        git("update-ref", "refs/heads/main", tip, old)
+        val again = App()
+        assertEquals(SendRun.Finished, again.sender.run())
+        assertEquals(NeedsAttention(Attention.Uncertain(prepared.renderedPath)), again.state(id))
+        assertTrue(again.outbox.sendAgain(id))
+        assertEquals(SendRun.Finished, again.sender.run())
+        val restarted = App()
+        val reason = (restarted.state(id) as NeedsAttention).reason as Attention.Stale
+        assertEquals(path, reason.path)
+        assertNull(reason.actualBlobId)
+        assertTrue(!restarted.outbox.retry(id, reason))
+        assertEquals(EditResult.Attempted, restarted.outbox.edit(id))
+        assertArrayEquals(prepared.bytes, serverBytes(prepared.renderedPath))
+        assertEquals(tip, main())
     }
 
     @Test fun photosAreReconciledAsASetAfterAnInterruptedPush() {

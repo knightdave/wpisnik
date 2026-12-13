@@ -2,11 +2,13 @@ package pl.rycerz.wpisnik.photos
 
 import android.content.ContentResolver
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.net.Uri
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.content.FileProvider
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -19,6 +21,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import pl.rycerz.wpisnik.core.post.DraftPhoto
 import pl.rycerz.wpisnik.core.post.PostPhotos
+import pl.rycerz.wpisnik.data.atomicWrite
 import pl.rycerz.wpisnik.outbox.DraftPhotos
 
 class CameraProvider : FileProvider()
@@ -104,20 +107,62 @@ internal class PhotoInputs(
             result
         }
 
+    private val previews = File(context.cacheDir, "post-previews")
+
+    /** After delivery only. The draft's full image may go away on the next cold start. */
+    @Synchronized
+    fun keepPreview(photo: DraftPhoto) {
+        try {
+            if (!DraftPhotos.valid(photo)) return
+            previews.mkdirs()
+            if (!Files.isDirectory(previews.toPath(), NOFOLLOW_LINKS)) return
+            val target = File(previews, photo.sha256)
+            if (Files.isRegularFile(target.toPath(), NOFOLLOW_LINKS)) return
+            val image = decode(files.read(photo) ?: return, 192) ?: return
+            try {
+                val output = ByteArrayOutputStream()
+                if (image.compress(Bitmap.CompressFormat.PNG, 100, output)) atomicWrite(target, output.toByteArray())
+            } finally {
+                image.recycle()
+            }
+        } catch (_: SecurityException) {
+            // A thumbnail is optional. Failure must not affect delivery.
+        }
+    }
+
+    suspend fun homePreview(photo: DraftPhoto): ImageBitmap? = withContext(Dispatchers.IO) {
+        if (!DraftPhotos.valid(photo)) return@withContext null
+        val target = File(previews, photo.sha256).toPath()
+        val cached = try {
+            if (Files.isDirectory(previews.toPath(), NOFOLLOW_LINKS) && Files.isRegularFile(target, NOFOLLOW_LINKS) &&
+                Files.size(target) in 1..262144L) {
+                Files.newInputStream(target, NOFOLLOW_LINKS).use { decode(it.readBytes(), 192) }
+            } else null
+        } catch (_: IOException) {
+            null
+        } catch (_: SecurityException) {
+            null
+        }
+        (cached ?: files.read(photo)?.let { decode(it, 192) })?.asImageBitmap()
+    }
+
     suspend fun thumbnail(photo: DraftPhoto, edge: Int): ImageBitmap? = withContext(Dispatchers.IO) {
-        val bytes = files.read(photo) ?: return@withContext null
+        files.read(photo)?.let { decode(it, edge)?.asImageBitmap() }
+    }
+
+    private fun decode(bytes: ByteArray, edge: Int): Bitmap? =
         try {
             ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
                 val largest = maxOf(info.size.width, info.size.height)
                 if (largest > edge) decoder.setTargetSize(
                     (info.size.width * edge / largest).coerceAtLeast(1),
                     (info.size.height * edge / largest).coerceAtLeast(1),
                 )
-            }.asImageBitmap()
+            }
         } catch (_: IOException) {
             null
         } catch (_: IllegalArgumentException) {
             null
         }
-    }
 }

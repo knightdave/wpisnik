@@ -14,6 +14,7 @@ import pl.rycerz.wpisnik.core.git.TreeEntry
 import pl.rycerz.wpisnik.core.post.PostFile
 import pl.rycerz.wpisnik.data.CredentialsUnreadable
 import pl.rycerz.wpisnik.data.HostKeyStore
+import pl.rycerz.wpisnik.data.LocalPhotoRef
 import pl.rycerz.wpisnik.data.PostCache
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteStore
@@ -440,7 +441,12 @@ class OutboxSender(
         /** The posts are on the server: refresh the cache Home shows (a failure there changes nothing), then end each item. */
         private fun deliver(site: Site, publisher: Publisher, claims: List<Claim>) {
             try {
-                postCache(site).update(publisher, site.profile)
+                val previews = claims.mapNotNull { claim ->
+                    val image = claim.files.getOrNull(1) ?: return@mapNotNull null
+                    val photo = image.photo ?: return@mapNotNull null
+                    (claim.path to claim.blob) to LocalPhotoRef(image.path, image.blob, photo.sha256)
+                }.toMap()
+                postCache(site).update(publisher, site.profile, previews)
             } catch (e: Exception) {
                 if (e.isCancellation()) throw e
             }
@@ -535,7 +541,8 @@ private class Snapshot(val tip: String, private val tree: Map<String, TreeEntry>
 
     fun photoConflict(claim: Claim): Attention.Stale {
         val conflict = claim.files.first { it.photo != null && !matches(it) }
-        return Attention.Stale(conflict.path, tree[conflict.path]?.blobId, photo = true)
+        val actual = tree[conflict.path]?.blobId
+        return Attention.Stale(conflict.path, actual, photo = true, missingFromPost = actual == null)
     }
 
     fun matches(file: FileRecord): Boolean =

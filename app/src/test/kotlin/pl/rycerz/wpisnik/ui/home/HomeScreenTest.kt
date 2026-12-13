@@ -87,7 +87,10 @@ import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import java.time.OffsetDateTime
+import pl.rycerz.wpisnik.core.post.DraftPhoto
 import pl.rycerz.wpisnik.core.post.PostDraft
+import pl.rycerz.wpisnik.data.LocalPhotoRef
+import pl.rycerz.wpisnik.ui.composer.TestPhoto
 import pl.rycerz.wpisnik.outbox.Attention
 import pl.rycerz.wpisnik.outbox.Destination
 import pl.rycerz.wpisnik.outbox.OutboxItem
@@ -858,6 +861,7 @@ class HomeScreenTest {
             onAuthorSave = { id, name, email -> calls.authors += "save $id $name $email" },
             onAuthorDismiss = { calls.authors += "dismiss $it" },
             onUndo = { calls.undos += it },
+            preview = { photo, modifier -> TestPhoto(photo, modifier) },
         )
     }
 
@@ -1633,6 +1637,52 @@ class HomeScreenTest {
     }
 
     @Test fun goldenSent() = rule.shot("home-sent") { Screen(sentListing()) }
+
+    @Test fun goldenPhotoPreviewsAreOnlyOnLocalRows() {
+        val pending = item(1, OutboxState.Waiting(null), "The ferry came in.", language = "en")
+        val pictures = listOf(DraftPhoto("1".repeat(64), "webp"), DraftPhoto("3".repeat(64), "gif"))
+        val rows = cardRows(pending.copy(draft = pending.draft.copy(photos = pictures)))
+        val image = LocalPhotoRef("photos/sand.webp", "a".repeat(40), "2".repeat(64))
+        val listing = listOf(posts[0].copy(thumbnail = image), posts[2], posts[3])
+        rule.shot("home-photos") { CardScreen(home.copy(posts = listing, outbox = rows)) }
+        rule.onAllNodesWithTag("home-thumbnail", useUnmergedTree = true).assertCountEquals(2)
+        rule.onNodeWithText("2 photos", useUnmergedTree = true).assertIsDisplayed()
+        rule.onNodeWithText("4 photos", useUnmergedTree = true).assertIsDisplayed()
+    }
+
+    @Test fun photoOnlyDraftHasOneSpokenCountAndOpensForEditing() {
+        val local = item(1, OutboxState.Unfinished, "")
+        val photo = DraftPhoto("1".repeat(64), "webp")
+        val rows = cardRows(local.copy(draft = local.draft.copy(photos = listOf(photo))))
+        val calls = CardCalls()
+        rule.setContent { WpisnikTheme { CardScreen(home.copy(posts = emptyList(), outbox = rows), calls) } }
+        rule.onAllNodesWithText("1 photo", useUnmergedTree = true).assertCountEquals(1)
+        rule.onNodeWithText("1 photo").assertIsDisplayed().performClick()
+        assertEquals(rows, calls.taps)
+    }
+
+    @Test fun goldenSentDark() = rule.shot("home-sent-dark", dark = true) { Screen(sentListing()) }
+
+    @Test fun goldenUnreadable() {
+        rule.shot("home-unreadable") { CardScreen(home.copy(unreadable = 2)) }
+        rule.onNodeWithTag("outbox-card").assertIsDisplayed()
+    }
+
+    @Test @Config(qualifiers = "pl-w320dp-h560dp-xhdpi")
+    fun goldenUncertainPolishLarge() {
+        RuntimeEnvironment.setFontScale(2f)
+        val rows = cardRows(failed(1, Attention.Uncertain("post.md"), "Mgła nad zatoką", language = "pl"))
+        rule.shot("home-uncertain-pl-large") { CardScreen(home.copy(outbox = rows)) }
+        rule.target("Wyślij ponownie").performScrollTo().assertTarget48().assertIsDisplayed()
+        rule.onNodeWithText("Nie wiadomo, czy wysłano", useUnmergedTree = true).assertExists()
+    }
+
+    @Test fun goldenMissingServerPhoto() {
+        val problem = Attention.Stale("photos/hills-1.webp", null, photo = true, missingFromPost = true)
+        val rows = cardRows(failed(1, problem, "Green hills above the bay"))
+        rule.shot("home-photo-missing") { CardScreen(home.copy(outbox = rows)) }
+        rule.onNodeWithText("Photo missing on site", useUnmergedTree = true).assertIsDisplayed()
+    }
 
     /**
      * The snackbar of the offer holds its [message] and [action] whole; the action is a 48 dp target; the snackbar stands

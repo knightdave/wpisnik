@@ -97,6 +97,8 @@ sealed interface Attention {                  // @SerialName values are the pers
     @Serializable @SerialName("push-refused") data class PushRefused(val message: String) : Attention
     @Serializable @SerialName("stale") data class Stale(
         val path: String, val actualBlobId: String?, val photo: Boolean = false,
+        // The post itself was found intact. A new copy cannot repair its broken image.
+        val missingFromPost: Boolean = false,
     ) : Attention
     @Serializable @SerialName("uncertain") data class Uncertain(val path: String) : Attention
     @Serializable @SerialName("other-destination") data object OtherDestination : Attention
@@ -317,6 +319,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         when {
             id in claims -> return EditResult.Claimed
             current.attention is Attention.Uncertain -> return EditResult.Uncertain
+            (current.attention as? Attention.Stale)?.missingFromPost == true -> return EditResult.Attempted
             queued.attempt != null -> return EditResult.Attempted
         }
         return if (backToUnfinished(current)) EditResult.Opened(current.draft) else EditResult.WriteFailed

@@ -61,6 +61,7 @@ import pl.rycerz.wpisnik.outbox.retryCured
 import pl.rycerz.wpisnik.ui.composer.ComposerScreen
 import pl.rycerz.wpisnik.ui.composer.ComposerViewModel
 import pl.rycerz.wpisnik.ui.composer.HandlePhotoResult
+import pl.rycerz.wpisnik.ui.composer.HomePhoto
 import pl.rycerz.wpisnik.ui.composer.LocalPhoto
 import pl.rycerz.wpisnik.ui.composer.PhotoActions
 import pl.rycerz.wpisnik.ui.composer.PhotoPicker
@@ -307,6 +308,7 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
             onAuthorSave = model::saveAuthor,
             onAuthorDismiss = model::dismissAuthor,
             onUndo = undo,
+            preview = { photo, modifier -> HomePhoto(container.photoInputs, photo, modifier) },
         )
     }
 }
