@@ -33,6 +33,7 @@ data class OnPhoneRow(
     val deleting: Boolean = false,
     val editing: Boolean = false,
     val canOverwrite: Boolean = false,
+    val mayHaveLanded: Boolean = false,
 )
 
 /**
@@ -73,6 +74,12 @@ private fun rowOf(item: OutboxItem, online: Boolean, hasMismatch: (String, Int) 
     val titled = title.isNotEmpty()
     val text = (if (titled) title else draft.text.trim().ifEmpty { draft.description?.trim().orEmpty() }).shortened()
     val attempted = item.queued?.attempted == true
+    val editing = item.editing && item.queued?.copying != true
+    val attemptHelp = says(when {
+        deleting -> R.string.home_att_attempt_delete
+        editing -> R.string.home_att_attempt_update
+        else -> R.string.home_att_attempt_help
+    })
     val sending = if (deleting) R.string.home_deleting else R.string.home_sending
     val waiting = if (deleting) R.string.home_waiting_delete else R.string.home_waiting
     val waitingChip = if (online) ChipKind.Sending to sending else ChipKind.Waiting to waiting
@@ -80,7 +87,8 @@ private fun rowOf(item: OutboxItem, online: Boolean, hasMismatch: (String, Int) 
         item.id, text, titled, ChipKind.Outline, R.string.home_unfinished, draft.draft,
         draft.language?.takeIf { it.isNotBlank() }, sentence = null, server = null, action = null, tap = RowTap.None,
         menu = RowMenu.None, phoneOnlyDiscard = attempted || deleting || item.editing,
-        deleting = deleting, editing = item.editing || deleting,
+        deleting = deleting, editing = editing || deleting,
+        mayHaveLanded = attempted || (item.state as? OutboxState.NeedsAttention)?.reason is Attention.Uncertain,
         photoCount = photos.size, thumbnail = photos.firstOrNull(),
     )
     return when (val state = item.state) {
@@ -90,8 +98,8 @@ private fun rowOf(item: OutboxItem, online: Boolean, hasMismatch: (String, Int) 
             val undoOffered = state.undoUntil?.let { it - elapsedNow > 0 } == true
             when {
                 undoOffered -> chip
+                attempted -> chip.copy(menu = RowMenu.DiscardOnly, sentence = attemptHelp)
                 deleting -> chip.copy(menu = RowMenu.DiscardOnly)
-                attempted -> chip.copy(menu = RowMenu.DiscardOnly, sentence = says(R.string.home_att_attempt_help))
                 else -> chip.copy(tap = RowTap.Edit, menu = RowMenu.EditDiscard)
             }
         }
@@ -107,12 +115,18 @@ private fun rowOf(item: OutboxItem, online: Boolean, hasMismatch: (String, Int) 
             val reason = reasonOf(state.reason, hasMismatch)
             val locked = attempted || state.reason is Attention.Uncertain ||
                 (state.reason as? Attention.Stale)?.missingFromPost == true
-            val row = base.copy(chip = ChipKind.Failed, chipLabel = reason.label, sentence = reason.sentence,
+            val advice = when {
+                state.reason !is Attention.Uncertain -> reason.sentence
+                deleting -> says(R.string.home_att_uncertain_delete)
+                editing -> says(R.string.home_att_uncertain_update)
+                else -> reason.sentence
+            }
+            val row = base.copy(chip = ChipKind.Failed, chipLabel = reason.label, sentence = advice,
                 server = reason.server, action = reason.action, phoneOnlyDiscard = base.phoneOnlyDiscard || locked, reason = state.reason)
             when {
-                // Edit would be refused: the post may be on the site it was queued for. Look there, then discard.
+                // After a possible push, check the operation's outcome on the original site before acting.
                 attempted && reason.action == RowAction.Edit ->
-                    row.copy(sentence = says(R.string.home_att_attempt_help), action = null, menu = RowMenu.DiscardOnly)
+                    row.copy(sentence = attemptHelp, action = null, menu = RowMenu.DiscardOnly)
                 locked || deleting -> row.copy(menu = RowMenu.DiscardOnly)
                 else -> row.copy(tap = RowTap.Edit, menu = RowMenu.EditDiscard)
             }

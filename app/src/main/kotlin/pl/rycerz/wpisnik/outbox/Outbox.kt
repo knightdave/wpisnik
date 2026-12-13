@@ -204,7 +204,8 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     val sent: StateFlow<List<SentEntry>> = history.asStateFlow()
 
     private val records = HashMap<String, OutboxRecord>()
-    private val deadlines = HashMap<String, Long>()          // grace periods, in memory only
+    private data class Grace(val until: Long, val directDelete: Boolean)
+    private val deadlines = HashMap<String, Grace>()          // grace periods, in memory only
     private val claims = HashMap<String, Held>()
     private var activeRun: Run? = null
     private var listed = false
@@ -431,18 +432,20 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
             if (madeDir) files.delete(payloadDir)
             return QueueResult.WriteFailed
         }
+        val directDelete = change?.delete == true && id !in records
         records[id] = record
-        deadlines[id] = clock() + UNDO_WINDOW.toNanos()
+        deadlines[id] = Grace(clock() + UNDO_WINDOW.toNanos(), directDelete)
         publish()
         return QueueResult.Queued(path)
     }
 
-    /** Before the deadline of a Waiting item: back to Unfinished with the same id. Null: not undone. */
+    /** Restore the previous draft, or remove a deletion started without a draft. Null means nothing was undone. */
     @Synchronized
     fun undo(id: String): PostDraft? {
         val current = records[id] ?: return null
         val deadline = deadlines[id]
-        if (!isWaiting(current) || deadline == null || deadline - clock() <= 0) return null
+        if (!isWaiting(current) || deadline == null || deadline.until - clock() <= 0) return null
+        if (deadline.directDelete) return current.draft.takeIf { discard(id) }
         return if (backToUnfinished(current)) current.draft else null
     }
 
@@ -715,7 +718,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     @Synchronized
     internal fun nanosUntilClaimable(): Long? {
         val now = clock()
-        return records.values.filter(::isWaiting).mapNotNull { r -> deadlines[r.id]?.let { it - now }?.takeIf { it > 0 } }.minOrNull()
+        return records.values.filter(::isWaiting).mapNotNull { r -> deadlines[r.id]?.let { it.until - now }?.takeIf { it > 0 } }.minOrNull()
     }
 
     /** Unfinished work has no final bytes to scan. Keep the photos if any such use is possible. */
@@ -918,19 +921,19 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
 
     private fun isWaiting(record: OutboxRecord) = record.queued != null && record.attention == null && record.id !in claims
 
-    private fun inGrace(id: String, now: Long) = deadlines[id]?.let { it - now > 0 } == true
+    private fun inGrace(id: String, now: Long) = deadlines[id]?.let { it.until - now > 0 } == true
 
     /** Shows the settled state; always the last step of a change. */
     private fun publish() {
         val now = clock()
-        deadlines.values.removeIf { it - now <= 0 }
+        deadlines.values.removeIf { it.until - now <= 0 }
         shown.value = ordered().map { record ->
             val queued = record.queued
             val state = when {
                 queued == null -> OutboxState.Unfinished
                 record.attention != null -> OutboxState.NeedsAttention(record.attention)
                 record.id in claims -> OutboxState.Sending
-                else -> OutboxState.Waiting(deadlines[record.id])
+                else -> OutboxState.Waiting(deadlines[record.id]?.until)
             }
             OutboxItem(record.id, record.seq, record.draft, queued?.let {
                 Queued(it.title, it.path, parseSentAt(it.sentAt), it.message, it.destination, attempted = it.attempt != null,

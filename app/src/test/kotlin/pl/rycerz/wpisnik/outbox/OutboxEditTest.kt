@@ -243,10 +243,14 @@ class OutboxEditTest {
         assertTrue(box.items.value.single().queued!!.deleting)
         assertEquals(SendOutcome.NotADraft, actions.deletePost(base))
         assertEquals(original.draft, actions.undo(sent.id))
-        assertEquals(original, box.loadEdit(sent.id))
-        assertEquals(sent.id, box.saveEdit(sent.id, base, edit))
+        assertTrue(box.items.value.isEmpty())
+        assertNull(box.loadEdit(sent.id))
+        assertNull(box.editId(target, post.path))
+        val another = actions.deletePost(base) as SendOutcome.Queued
+        assertEquals(original.draft, actions.undo(another.id))
+        val id = box.saved(edit)
         assertEquals(SendOutcome.NotADraft, actions.deletePost(base))
-        assertEquals(edit, store().loadEdit(sent.id))
+        assertEquals(edit, store().loadEdit(id))
     }
 
     @Test fun aDeleteForAnotherDestinationLeavesNothingOnThePhone() {

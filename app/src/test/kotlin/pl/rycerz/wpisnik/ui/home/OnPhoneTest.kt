@@ -96,6 +96,30 @@ class OnPhoneTest {
             attemptHelp, null),
     )
 
+    @Test fun editsAndDeletionsNeverSuggestDiscardJustBecauseTheOldPostExists() {
+        for (state in listOf(Waiting(null), NeedsAttention(Attention.OtherDestination),
+            NeedsAttention(Attention.Uncertain("posts/rain.md")))) {
+            val new = item(state, attempted = true)
+            val edit = new.copy(editing = true)
+            val delete = edit.copy(queued = edit.queued!!.copy(deleting = true))
+            val shown = rows(new, edit, delete)
+            val messages = shown.map { requireNotNull(it.sentence).id }
+            assertEquals(3, messages.distinct().size)
+            val uncertain = state is NeedsAttention && state.reason is Attention.Uncertain
+            assertEquals(if (uncertain) R.string.home_att_uncertain_update else R.string.home_att_attempt_update,
+                rows(edit).single().sentence!!.id)
+            assertEquals(if (uncertain) R.string.home_att_uncertain_delete else R.string.home_att_attempt_delete,
+                rows(delete).single().sentence!!.id)
+            assertTrue(shown.all { it.mayHaveLanded })
+            assertTrue(shown.all { it.menu == RowMenu.DiscardOnly && it.phoneOnlyDiscard })
+            if (state is NeedsAttention && state.reason is Attention.Uncertain) {
+                assertTrue(shown.all { it.action == RowAction.SendAgain })
+            }
+            val copy = edit.copy(queued = edit.queued!!.copy(copying = true))
+            assertEquals(rows(new).single().sentence, rows(copy).single().sentence)
+        }
+    }
+
     @Test fun queuedDeletionHasItsOwnStatusAndCanOnlyBeCancelledLocally() {
         val waiting = item(Waiting(now + 1))
         val delete = waiting.copy(queued = waiting.queued!!.copy(deleting = true))

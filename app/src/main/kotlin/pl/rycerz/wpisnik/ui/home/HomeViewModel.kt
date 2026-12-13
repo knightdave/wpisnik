@@ -392,6 +392,7 @@ class HomeViewModel(
                 val draft = withContext(io) { undoPost(offer.id) }
                 when {
                     draft == null -> if (offer.until - actions.elapsed() <= 0) withdraw(offer)
+                    offer.deleting && actions.items.value.none { it.id == offer.id } -> withdraw(offer)
                     !request.superseded && !newerOffered(request.seq, actions.items.value) -> open(offer.id)
                 }
             } finally {

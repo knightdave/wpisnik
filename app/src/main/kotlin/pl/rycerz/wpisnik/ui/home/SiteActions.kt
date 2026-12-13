@@ -1,5 +1,7 @@
 package pl.rycerz.wpisnik.ui.home
 
+import android.os.SystemClock
+import android.view.ViewConfiguration
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +25,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
@@ -60,9 +63,11 @@ internal fun PostMenu(
         action()
     }
     Box(Modifier.padding(top = 4.dp, end = 4.dp)) {
-        IconButton(onClick = { open = true }, enabled = !working, modifier = Modifier.size(48.dp).testTag("post-menu")) {
+        val label = stringResource(R.string.home_site_menu, post.name())
+        IconButton(onClick = { open = true }, enabled = !working,
+            modifier = Modifier.size(48.dp).testTag("post-menu").semantics { contentDescription = label }) {
             if (working) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-            else Icon(WpisnikIcons.More, stringResource(R.string.home_site_menu, post.name()), tint = colors.onSurfaceVariant)
+            else Icon(WpisnikIcons.More, null, tint = colors.onSurfaceVariant)
         }
         WpisnikMenu(expanded = open, onDismiss = { open = false }) {
             DropdownMenuItem(
@@ -86,7 +91,14 @@ internal fun PostMenu(
 
 @Composable
 internal fun SentLink(visit: () -> Unit) {
-    TextButton(onClick = visit) {
+    var lastVisit by remember { mutableStateOf<Long?>(null) }
+    TextButton(onClick = {
+        val now = SystemClock.uptimeMillis()
+        if (lastVisit?.let { now - it <= ViewConfiguration.getDoubleTapTimeout() } != true) {
+            lastVisit = now
+            visit()
+        }
+    }) {
         Icon(external, null, modifier = Modifier.size(18.dp))
         Text(stringResource(R.string.open_on_site), modifier = Modifier.padding(start = 6.dp))
     }

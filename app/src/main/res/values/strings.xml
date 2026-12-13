@@ -57,6 +57,14 @@
     <string name="home_no_browser">No browser could open this address.</string>
     <string name="home_site_menu">Options for %1$s</string>
     <string name="home_discard_edit_title">Discard local changes?</string>
+    <string name="home_att_uncertain_update">Check the post on the site. If it shows your changes, discard the local edit. If it still shows the old version, send the update again.</string>
+    <string name="home_att_uncertain_delete">Check the site. If the post is gone, discard the local request. If the original post is still there, send the deletion again.</string>
+    <string name="home_att_attempt_update">The update may have reached the site. Check for your changes before discarding the local edit.</string>
+    <string name="home_att_attempt_delete">The post may already be gone from the site. Check before discarding the local deletion request.</string>
+    <string name="home_discard_delete_title">Discard deletion request?</string>
+    <string name="home_discard_delete_text">This cancels the request on this phone. The post stays on the site.</string>
+    <string name="home_discard_sent_delete">This clears the request on this phone. The post may already be deleted from the site. This will not restore it.</string>
+    <string name="home_discard_sent_update">This removes the edit from this phone. The update may already be on the site. This will not undo it.</string>
     <string name="home_discard_edit_text">This removes the changes from this phone. It leaves the post on the site alone.</string>
     <string name="home_conflict_copy">Could not make a new post. Check the connection and the photos on the site.</string>
     <string name="home_on_phone">On this phone</string>
@@ -233,7 +241,7 @@
     <string name="folders_pattern">Post address in “%1$s”</string>
     <string name="folders_pattern_help">Use {slug} for the post name. You can add {year}, {month} and {day}. Clear a pattern to hide links for that folder.</string>
     <string name="folders_pattern_invalid">Use {slug} in a path starting with /. You can also use {year}, {month} and {day}.</string>
-    <string name="folders_pattern_no_sample">No example address is available for this post.</string>
+    <string name="folders_pattern_no_sample">No example address is available for this folder.</string>
     <string name="folders_pattern_off">Links are off for this folder.</string>
     <string name="folders_address_day">Example for %1$s</string>
     <string name="folders_done">Done</string>

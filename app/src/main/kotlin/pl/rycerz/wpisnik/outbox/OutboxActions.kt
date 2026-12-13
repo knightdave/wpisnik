@@ -119,7 +119,7 @@ class OutboxActions(
         return PostPhotos.place(site.profile, draft, index, cursor, used)
     }
 
-    /** Before the Undo deadline: back to a draft with the same id. Null: not undone. Call off the main thread. */
+    /** Restore a draft or cancel a direct deletion. Null means nothing was undone. Call off the main thread. */
     fun undo(id: String): PostDraft? = outbox.undo(id)
 
     /**

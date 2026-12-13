@@ -40,7 +40,7 @@
     <string name="home_retry">Ponów</string>
     <string name="home_deleting">Usuwanie</string>
     <string name="home_waiting_delete">Czeka na usunięcie</string>
-    <string name="home_will_delete">Usunie się po połączeniu z siecią</string>
+    <string name="home_will_delete">Wpis zostanie usunięty po połączeniu z siecią</string>
     <string name="home_changed_site">Zmieniono na stronie</string>
     <string name="home_resolve">Rozwiąż</string>
     <string name="home_delete">Usuń ze strony</string>
@@ -59,6 +59,14 @@
     <string name="home_no_browser">Nie można otworzyć tego adresu w przeglądarce.</string>
     <string name="home_site_menu">Opcje wpisu „%1$s”</string>
     <string name="home_discard_edit_title">Usunąć zmiany z telefonu?</string>
+    <string name="home_att_uncertain_update">Sprawdź wpis na stronie. Jeśli widać Twoje zmiany, usuń je z telefonu. Jeśli nadal widać starą wersję, wyślij zmiany ponownie.</string>
+    <string name="home_att_uncertain_delete">Sprawdź stronę. Jeśli wpisu już nie ma, usuń zlecenie z telefonu. Jeśli nadal widzisz pierwotny wpis, wyślij zlecenie usunięcia ponownie.</string>
+    <string name="home_att_attempt_update">Zmiany mogły już trafić na stronę. Sprawdź, czy je widać, zanim usuniesz je z telefonu.</string>
+    <string name="home_att_attempt_delete">Wpis mógł już zniknąć ze strony. Sprawdź to przed usunięciem zlecenia z telefonu.</string>
+    <string name="home_discard_delete_title">Usunąć zlecenie z telefonu?</string>
+    <string name="home_discard_delete_text">Anulujesz zlecenie na tym telefonie. Wpis pozostanie na stronie.</string>
+    <string name="home_discard_sent_delete">Zlecenie zniknie z telefonu. Jeśli wpis został już usunięty ze strony, ta czynność go nie przywróci.</string>
+    <string name="home_discard_sent_update">Zmiany znikną z telefonu. Jeśli już trafiły na stronę, ta czynność ich nie cofnie.</string>
     <string name="home_discard_edit_text">Zmiany znikną z tego telefonu. Wpis na stronie pozostanie bez zmian.</string>
     <string name="home_conflict_copy">Nie udało się utworzyć wpisu. Sprawdź połączenie i zdjęcia na stronie.</string>
     <string name="home_on_phone">Na tym telefonie</string>
@@ -241,7 +249,7 @@
     <string name="folders_pattern">Adres wpisu w folderze „%1$s”</string>
     <string name="folders_pattern_help">Użyj {slug} jako nazwy wpisu. Możesz dodać {year}, {month} i {day}. Wyczyść wzór, aby ukryć linki dla tego folderu.</string>
     <string name="folders_pattern_invalid">Wpisz ścieżkę od / i użyj {slug}. Możesz też użyć {year}, {month} i {day}.</string>
-    <string name="folders_pattern_no_sample">Brak przykładowego adresu dla tego wpisu.</string>
+    <string name="folders_pattern_no_sample">Brak przykładowego adresu dla tego folderu.</string>
     <string name="folders_pattern_off">Linki dla tego folderu są wyłączone.</string>
     <string name="folders_address_day">Przykład na dzień %1$s</string>
     <string name="folders_done">Gotowe</string>

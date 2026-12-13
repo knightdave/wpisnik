@@ -317,11 +317,13 @@ class HomeRouteTest {
             assertEquals("Post 12", queued.queued.title)
             assertSame(home, scenario.nav().topOwner)
             rule.onNode(undo).performClick()
-            waitFor(hasTestTag("composer-text"))
-            rule.target("Update").assertIsNotEnabled()
-            assertEquals(queued.id, box.items.value.single().id)
-            assertEquals(OutboxState.Unfinished, box.items.value.single().state)
-            assertNotNull(box.loadEdit(queued.id))
+            rule.waitUntil(10_000) { box.items.value.none { it.queued?.deleting == true } }
+            rule.waitForIdle()
+            assertTrue(box.items.value.isEmpty())
+            assertSame(home, scenario.nav().topOwner)
+            rule.onNode(hasTestTag("composer-text")).assertDoesNotExist()
+            ask()
+            pressBack()
         }
     }
 

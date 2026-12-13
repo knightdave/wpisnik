@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.isDialog
@@ -86,6 +87,35 @@ class SiteActionsTest {
         rule.waitForIdle()
     }
 
+    private fun uncertain(delete: Boolean): HomeState {
+        val item = OutboxItem("local", 1, PostDraft(post.text, "posts", title = title),
+            Queued(title, post.path, whenWritten, "edit", Destination("git@git.example.org:sample/blog.git", "main"),
+                attempted = true, deleting = delete),
+            OutboxState.NeedsAttention(Attention.Uncertain(post.path)), editing = true)
+        return home.copy(outbox = onPhoneRows(listOf(item), false, null, { _, _ -> false }, 0L))
+    }
+
+    @Test fun uncertainUpdateAsksAboutTheChanges() {
+        show(uncertain(delete = false))
+        rule.onNodeWithText("Check the post on the site. If it shows your changes, discard the local edit. If it still shows the old version, send the update again.").assertIsDisplayed()
+        rule.target("More options").performClick()
+        tap("Discard")
+        rule.assertNamedDialog("Discard local changes?")
+        rule.onNodeWithText("This removes the edit from this phone. The update may already be on the site. This will not undo it.").assertIsDisplayed()
+        capture("home-site-uncertain-update")
+    }
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun uncertainDeleteAsksAboutTheOriginalPost() {
+        show(uncertain(delete = true))
+        rule.onNodeWithText("Sprawdź stronę. Jeśli wpisu już nie ma, usuń zlecenie z telefonu. Jeśli nadal widzisz pierwotny wpis, wyślij zlecenie usunięcia ponownie.").assertIsDisplayed()
+        rule.target("Więcej opcji").performClick()
+        tap("Usuń z telefonu")
+        rule.assertNamedDialog("Usunąć zlecenie z telefonu?")
+        rule.onNodeWithText("Zlecenie zniknie z telefonu. Jeśli wpis został już usunięty ze strony, ta czynność go nie przywróci.").assertIsDisplayed()
+        capture("home-site-uncertain-delete-pl")
+    }
+
     @Test fun siteMenuAndLinkAreExplicit() {
         show(home)
         menu()
@@ -114,7 +144,9 @@ class SiteActionsTest {
     @Test fun sentLinkActsWithoutOpeningTheEditor() {
         rule.shot("home-site-sent") { Page(home.copy(sentPaths = setOf(post.path))) }
         assertTrue(calls.isEmpty())
-        rule.target("Open on site").assertTarget48().performClick()
+        val click = requireNotNull(rule.target("Open on site").assertTarget48().fetchSemanticsNode()
+            .config[SemanticsActions.OnClick].action)
+        rule.runOnUiThread { click(); click() }
         assertEquals(listOf(address), calls)
     }
 
@@ -170,7 +202,7 @@ class SiteActionsTest {
 
     @Test fun busyActionsIgnoreAnotherTap() {
         show(conflict().copy(working = setOf("local", post.deleteKey())))
-        rule.onNodeWithTag("post-menu").assertIsNotEnabled().performClick()
+        rule.onNodeWithTag("post-menu").assertContentDescriptionEquals("Options for $title").assertIsNotEnabled().performClick()
         rule.target("Resolve").assertIsNotEnabled().performClick()
         rule.onNode(isDialog()).assertDoesNotExist()
         assertTrue(calls.isEmpty())

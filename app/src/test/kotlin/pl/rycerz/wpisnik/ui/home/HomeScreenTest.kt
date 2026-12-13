@@ -1663,6 +1663,8 @@ class HomeScreenTest {
     @Test fun goldenPhotoPreviewsAreOnlyOnLocalRows() {
         rule.shot("home-photos") { CardScreen(photoListing()) }
         rule.onAllNodesWithTag("home-thumbnail", useUnmergedTree = true).assertCountEquals(2)
+        val thumb = rule.onAllNodesWithTag("home-thumbnail", useUnmergedTree = true)[0].fetchSemanticsNode().boundsInRoot
+        assertTrue(thumb.right <= rule.target("More options").fetchSemanticsNode().boundsInRoot.left)
         val count = rule.onNodeWithText("2 photos", useUnmergedTree = true).assertIsDisplayed()
         val chip = rule.onNodeWithText("Waiting for connection", useUnmergedTree = true).fetchSemanticsNode()
         assertTrue(count.fetchSemanticsNode().boundsInRoot.center.y in chip.boundsInRoot.top..chip.boundsInRoot.bottom)

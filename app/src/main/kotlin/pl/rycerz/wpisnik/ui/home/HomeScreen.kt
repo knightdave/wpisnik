@@ -335,6 +335,8 @@ fun HomeScreen(
             text = asked.text,
             phoneOnly = asked.phoneOnlyDiscard,
             editing = asked.editing,
+            deleting = asked.deleting,
+            mayHaveLanded = asked.mayHaveLanded,
             onCancel = { discarding = null },
             onDiscard = {
                 // Once: a second tap before the dialog is gone finds the question answered.
@@ -606,11 +608,14 @@ private fun PostRow(
     }
 }
 
+internal fun homeThumbnail(large: Boolean): Modifier =
+    Modifier.size(if (large) 60.dp else 48.dp).clip(RoundedCornerShape(8.dp)).testTag("home-thumbnail")
+
 /** Empty preview slots emit no layout node. Keep the text at full width when the image is unavailable. */
 @Composable
 internal fun WithThumbnail(modifier: Modifier, photo: DraftPhoto?, preview: PhotoPreview, content: @Composable () -> Unit) {
     val large = LocalDensity.current.fontScale > 1.3f
-    val thumb = Modifier.size(if (large) 60.dp else 48.dp).clip(RoundedCornerShape(8.dp)).testTag("home-thumbnail")
+    val thumb = homeThumbnail(large)
     if (photo == null) {
         Column(modifier) { content() }
     } else if (large) {
