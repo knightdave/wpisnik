@@ -18,6 +18,8 @@ import pl.rycerz.wpisnik.core.git.TreeEntry
 import pl.rycerz.wpisnik.core.post.DraftPhoto
 import pl.rycerz.wpisnik.core.post.FrontMatter
 import pl.rycerz.wpisnik.core.post.PostDate
+import pl.rycerz.wpisnik.core.post.PostLinkFacts
+import pl.rycerz.wpisnik.core.post.PostLinks
 import pl.rycerz.wpisnik.core.site.Folder
 import pl.rycerz.wpisnik.core.site.PostFiles
 import pl.rycerz.wpisnik.core.site.PostKeys
@@ -48,7 +50,11 @@ data class PostMeta(
     val draft: Boolean,
     val downloaded: Boolean = true,
     val thumbnail: LocalPhotoRef? = null,
-)
+    val link: PostLinkFacts? = null,
+) {
+    fun publicAddress(profile: SiteProfile): String? =
+        link?.takeIf { downloaded }?.let { PostLinks.address(profile, path, it, draft) }
+}
 
 /** A note shows its text on Home: it has no title, a cut title, or a title that is only its first sentence. */
 fun PostMeta.isNote(): Boolean = title == null || title.endsWith("...") || text.startsWith(title)
@@ -213,12 +219,23 @@ private data class BlobFacts(
             val field = values[rule.key]
             rule.hides(field?.scalar, field?.style)
         } ?: false
+        // Snapshots from before public links already store all front matter values. Reproject
+        // them with the current folder settings without downloading the post again.
+        val sourceDate = value("date", PostKeys.DATE)?.scalar
+        val overrides = listOfNotNull(values["url"], values["permalink"]).map { it.scalar }.distinct()
+        val link = if (!frontMatterRead) null else PostLinkFacts(
+            date = sourceDate,
+            slug = values["slug"]?.scalar,
+            overridePath = overrides.singleOrNull(),
+            unsupported = null in overrides || overrides.size > 1 || "slug" in values && values["slug"]?.scalar == null,
+        )
         return PostMeta(
+            link = link,
             path = entry.path,
             blobId = entry.blobId,
             title = value("title", PostKeys.TITLE)?.scalar,
             text = text,
-            date = value("date", PostKeys.DATE)?.scalar?.let(PostDate::parse)?.instant?.let {
+            date = sourceDate?.let(PostDate::parse)?.instant?.let {
                 try { it.toEpochMilli() } catch (_: ArithmeticException) { null }
             },
             language = value("language", PostKeys.LANGUAGE, folder.languageKey)?.scalar,
