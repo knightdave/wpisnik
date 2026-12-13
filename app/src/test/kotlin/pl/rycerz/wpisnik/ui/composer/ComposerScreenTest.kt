@@ -73,6 +73,11 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -290,6 +295,28 @@ class ComposerScreenTest {
     private val weather = "Weather at the pier"
     private val coast = "Low tide just before six.\n\nThe boats were resting on the sand.\n\n#coast #morning"
     private val withBoat = existing.copy(originals = listOf(StripPhoto(0, "Fishing boats at low tide")), originalCount = 1)
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun existingPhotoIsKeptWhenTheTileReturnsOffline() = kotlinx.coroutines.test.runTest {
+        val online = kotlinx.coroutines.flow.MutableStateFlow(true)
+        val picture = android.graphics.Bitmap.createBitmap(8, 8, android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap()
+        var attempts = 0
+        val images = originalImages(online) {
+            attempts++
+            picture.takeIf { online.value }
+        }.stateIn(backgroundScope, SharingStarted.WhileSubscribed(5_000), OriginalImage.Loading)
+        val first = backgroundScope.launch { images.collect {} }
+        runCurrent()
+        assertTrue(images.value is OriginalImage.Ready)
+        first.cancel()
+        advanceTimeBy(6_000)
+        online.value = false
+        val seen = mutableListOf<OriginalImage>()
+        backgroundScope.launch { images.collect { seen.add(it) } }
+        runCurrent()
+        assertEquals(1, attempts)
+        assertTrue(seen.single() is OriginalImage.Ready)
+    }
 
     @Test fun existingPhotoWaitsForBytesAndRecoversOnReconnect() {
         val online = kotlinx.coroutines.flow.MutableStateFlow(false)

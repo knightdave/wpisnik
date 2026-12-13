@@ -10,6 +10,7 @@ import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
@@ -152,30 +153,38 @@ internal class EditorEntry(
         val editor = requireNotNull(source)
         val base = requireNotNull(editor.base)
         val photo = base.post.photos[index]
-        flow {
-            originalImages(container.online) {
-                decoding.withLock {
-                    readOrNull {
-                        container.postReader.photo(editor.site, base, photo.path)?.let(container.photoInputs::originalPreview)
-                    }
+        originalImages(container.online) {
+            decoding.withLock {
+                readOrNull {
+                    container.postReader.photo(editor.site, base, photo.path)?.let(container.photoInputs::originalPreview)
                 }
-            }.collect { emit(it) }
+            }
         }.flowOn(Dispatchers.IO).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), OriginalImage.Loading)
     }
 }
 
-/** Try the pinned local object even offline. Only a reconnect restarts a failed read. */
-internal fun originalImages(online: StateFlow<Boolean>, read: suspend () -> ImageBitmap?) = flow<OriginalImage> {
-    while (true) {
-        val startedOnline = online.value
-        emit(OriginalImage.Loading)
-        val image = read()
-        if (image != null) {
-            emit(OriginalImage.Ready(image))
+/** One immutable photo per editor entry. A hidden tile stops waiting for a network,
+ * but keeps a successful decode even after its last subscriber has left. */
+internal fun originalImages(online: StateFlow<Boolean>, read: suspend () -> ImageBitmap?): Flow<OriginalImage> {
+    var ready: OriginalImage.Ready? = null
+    return flow {
+        ready?.let {
+            emit(it)
             return@flow
         }
-        emit(OriginalImage.Unavailable)
-        if (startedOnline) online.first { !it }
-        online.first { it }
+        while (true) {
+            val startedOnline = online.value
+            emit(OriginalImage.Loading)
+            val image = read()
+            if (image != null) {
+                val result = OriginalImage.Ready(image)
+                ready = result
+                emit(result)
+                return@flow
+            }
+            emit(OriginalImage.Unavailable)
+            if (startedOnline) online.first { !it }
+            online.first { it }
+        }
     }
 }
