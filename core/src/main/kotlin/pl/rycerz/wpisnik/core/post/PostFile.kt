@@ -43,7 +43,7 @@ object PostFile {
 
     /** Plain class: the bytes compare by identity. draftRule: the folder's rule when the post is a Draft, else null. */
     class Prepared(val layout: Layout, val renderedPath: String, val bytes: ByteArray, val message: String,
-        val title: String, val draftRule: DraftRule?)
+        val title: String, val draftRule: DraftRule?, val photos: List<PreparedPhoto> = emptyList())
 
     private const val MIN_TITLE_LIMIT = 4
     private const val MAX_SUFFIX = 999
@@ -69,27 +69,28 @@ object PostFile {
     }
 
     /** Throws IllegalArgumentException when [validate] reports a problem. */
-    fun prepare(profile: SiteProfile, draft: PostDraft, time: OffsetDateTime): Prepared {
-        val c = check(profile, draft, time)
+    fun prepare(profile: SiteProfile, draft: PostDraft, time: OffsetDateTime, used: Set<String> = emptySet()): Prepared {
+        val c = check(profile, draft, time, used)
         require(c is Checked.Valid) { "Post cannot be prepared: ${(c as Checked.Refused).problems}" }
         val layout = Layout(c.folder.path, c.folder.fileName, c.folder.bundle)
         return Prepared(layout, c.path, c.bytes, message("post", c.post.title, layout, c.path), c.post.title,
-            if (draft.draft) c.folder.draft else null)
+            if (draft.draft) c.folder.draft else null, c.photos)
     }
 
     private sealed interface Checked {
         class Refused(val problems: List<Problem>) : Checked
-        class Valid(val folder: Folder, val post: NewPost, val path: String, val bytes: ByteArray) : Checked
+        class Valid(val folder: Folder, val post: NewPost, val path: String, val bytes: ByteArray,
+            val photos: List<PreparedPhoto>) : Checked
     }
 
     /** The one gate of [validate] and [prepare]: a valid post is derived, rendered and encoded once. */
-    private fun check(profile: SiteProfile, draft: PostDraft, time: OffsetDateTime): Checked {
+    private fun check(profile: SiteProfile, draft: PostDraft, time: OffsetDateTime, used: Set<String> = emptySet()): Checked {
         val folder = profile.folders.firstOrNull { it.path == draft.folder } ?: return Checked.Refused(listOf(Problem.UnknownFolder))
         val limit = folder.titleLimit
         if (limit != null && limit < MIN_TITLE_LIMIT) return Checked.Refused(listOf(Problem.BadTitleLimit))
         val post = newPost(folder, draft, time)
         val problems = mutableListOf<Problem>()
-        if (post.body.isBlank()) problems += Problem.Empty
+        if (post.body.isBlank() && draft.photos.none { it.placement == null }) problems += Problem.Empty
         for (kind in folder.template.map { it.kind }.filter { it in requiredKinds }.distinct()) {
             val value = when (kind) {
                 "title" -> post.title
@@ -104,10 +105,12 @@ object PostFile {
         val unrenderable = Checked.Refused(listOf(Problem.Unrenderable))
         return try {
             val rendered = render(folder, post)
-            val bytes = rendered.text.encodeToByteArray(throwOnInvalidSequence = true)
+            val content = PostPhotos.render(profile, draft, post, rendered.path, used)
+            val bytes = (rendered.text + content.suffix).encodeToByteArray(throwOnInvalidSequence = true)
             // The publisher's own path rules, so a prepared post is never refused for its name when it is committed.
-            validateWritePaths(Change("", mapOf(rendered.path to bytes), emptySet(), mapOf(rendered.path to null), time))
-            Checked.Valid(folder, post, rendered.path, bytes)
+            val paths = content.files.associate { it.path to byteArrayOf() } + (rendered.path to bytes)
+            validateWritePaths(Change("", paths, emptySet(), paths.mapValues { null }, time))
+            Checked.Valid(folder, post, rendered.path, bytes, content.files)
         } catch (_: IllegalArgumentException) {
             unrenderable
         } catch (_: DateTimeException) {
