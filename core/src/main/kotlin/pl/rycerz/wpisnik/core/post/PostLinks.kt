@@ -22,7 +22,7 @@ data class PostLinkFacts(
 /** Only literal path segments and {slug}, {year}, {month}, {day}. No external lookup or URI resolution. */
 object PostLinks {
     private val dated = Regex("""(\d{4}-\d{2}-\d{2})-(.+)""")
-    private val token = Regex("""\{(slug|year|month|day|yyyy|mm|dd)}""")
+    private val token = Regex("""\{(slug|year|month|day|yyyy|mm|dd)\}""")
     private val simpleSlug = Regex("[a-z0-9]+(?:-[a-z0-9]+)*")
     private val encodedSeparator = Regex("%2[fF]|%5[cC]")
 

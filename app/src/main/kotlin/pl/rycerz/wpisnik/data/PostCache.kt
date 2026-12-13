@@ -196,6 +196,29 @@ private data class CacheSnapshot(
 @Serializable
 private data class FrontMatterValue(val scalar: String?, val list: List<String>?, val style: String?)
 
+private fun FrontMatter.values() = keys.associateWith { key ->
+    FrontMatterValue(scalar(key), list(key), style(key))
+}
+
+/** Compute previews from what the folder actually writes, including its date format and offset. */
+internal fun previewFacts(folder: Folder, text: String): PostLinkFacts? {
+    val header = FrontMatter.parse(text)?.frontMatter ?: return null
+    return header.values().linkFacts(folder)
+}
+
+private fun Map<String, FrontMatterValue>.linkFacts(folder: Folder): PostLinkFacts {
+    val dateKey = folder.template.firstOrNull { it.kind == "date" }?.key
+    val date = (dateKey?.let(::get) ?: PostKeys.DATE.firstNotNullOfOrNull(::get))?.scalar
+    val overrides = listOfNotNull(get("url"), get("permalink")).map { it.scalar }.distinct()
+    return PostLinkFacts(
+        date = date,
+        slug = get("slug")?.scalar,
+        overridePath = overrides.singleOrNull(),
+        categorized = "category" in this || "categories" in this,
+        unsupported = null in overrides || overrides.size > 1 || "slug" in this && get("slug")?.scalar == null,
+    )
+}
+
 @Serializable
 private data class BlobFacts(
     val values: Map<String, FrontMatterValue>,
@@ -221,22 +244,14 @@ private data class BlobFacts(
         } ?: false
         // Snapshots from before public links already store all front matter values. Reproject
         // them with the current folder settings without downloading the post again.
-        val sourceDate = value("date", PostKeys.DATE)?.scalar
-        val overrides = listOfNotNull(values["url"], values["permalink"]).map { it.scalar }.distinct()
-        val link = if (!frontMatterRead) null else PostLinkFacts(
-            date = sourceDate,
-            slug = values["slug"]?.scalar,
-            overridePath = overrides.singleOrNull(),
-            categorized = "category" in values || "categories" in values,
-            unsupported = null in overrides || overrides.size > 1 || "slug" in values && values["slug"]?.scalar == null,
-        )
+        val link = if (frontMatterRead) values.linkFacts(folder) else null
         return PostMeta(
             link = link,
             path = entry.path,
             blobId = entry.blobId,
             title = value("title", PostKeys.TITLE)?.scalar,
             text = text,
-            date = sourceDate?.let(PostDate::parse)?.instant?.let {
+            date = link?.date?.let(PostDate::parse)?.instant?.let {
                 try { it.toEpochMilli() } catch (_: ArithmeticException) { null }
             },
             language = value("language", PostKeys.LANGUAGE, folder.languageKey)?.scalar,
@@ -266,9 +281,7 @@ private fun readFacts(publisher: Publisher, entry: TreeEntry): BlobFacts? {
 
     val decoded = FrontMatter.decode(bytes)
     val parsed = decoded?.let(FrontMatter::parse)
-    val values = parsed?.frontMatter?.let { header ->
-        header.keys.associateWith { key -> FrontMatterValue(header.scalar(key), header.list(key), header.style(key)) }
-    }.orEmpty()
+    val values = parsed?.frontMatter?.values().orEmpty()
     val body = markdown.parse(parsed?.body ?: decoded ?: bytes.decodeToString())
     var photos = 0
     body.accept(object : AbstractVisitor() {

@@ -223,6 +223,45 @@ class OutboxEditTest {
         assertTrue(cold.payload(run, claim)!!.single().bytes.decodeToString().endsWith("$lines\n"))
     }
 
+    @Test fun deleteFromHomeRequiresPermissionToQueueAndNeverConsumesLocalWork() {
+        val sites = SiteStore(File(temp.root, "site"))
+        val scheduler = RecordingScheduler()
+        val actions = OutboxActions(box, sites, { PostCache(File(temp.root, "cache")) }, scheduler) { time }
+        assertTrue(sites.create(Site(target.address, target.branch, workedExample)))
+        assertEquals(SendOutcome.NoAuthor, actions.deletePost(base))
+        assertTrue(sites.update { it.copy(author = Identity("A", "a@example.org")) })
+        scheduler.confirms = false
+        assertEquals(SendOutcome.NotScheduled, actions.deletePost(base))
+        assertTrue(box.items.value.isEmpty())
+        assertNull(box.editId(target, post.path))
+
+        scheduler.confirms = true
+        scheduler.calls.clear()
+        val sent = actions.deletePost(base) as SendOutcome.Queued
+        assertEquals(post.path, sent.path)
+        assertEquals(listOf("afterSend PT5S", "afterSend PT0S"), scheduler.calls)
+        assertTrue(box.items.value.single().queued!!.deleting)
+        assertEquals(SendOutcome.NotADraft, actions.deletePost(base))
+        assertEquals(original.draft, actions.undo(sent.id))
+        assertTrue(box.items.value.isEmpty())
+        assertNull(box.loadEdit(sent.id))
+        assertNull(box.editId(target, post.path))
+        val another = actions.deletePost(base) as SendOutcome.Queued
+        assertEquals(original.draft, actions.undo(another.id))
+        val id = box.saved(edit)
+        assertEquals(SendOutcome.NotADraft, actions.deletePost(base))
+        assertEquals(edit, store().loadEdit(id))
+    }
+
+    @Test fun aDeleteForAnotherDestinationLeavesNothingOnThePhone() {
+        val sites = SiteStore(File(temp.root, "site"))
+        val actions = OutboxActions(box, sites, { PostCache(File(temp.root, "cache")) }, RecordingScheduler()) { time }
+        assertTrue(sites.create(Site(target.address, "another", workedExample, author = Identity("A", "a@example.org"))))
+        assertEquals(SendOutcome.WriteFailed, actions.deletePost(base))
+        assertTrue(box.items.value.isEmpty())
+        assertTrue(store().items.value.isEmpty())
+    }
+
     @Test fun actionsRequireAnAuthorAndAConfirmedRunBeforeSavingAnUpdateOrDelete() {
         val sites = SiteStore(File(temp.root, "site"))
         val scheduler = RecordingScheduler()

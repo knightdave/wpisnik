@@ -154,7 +154,10 @@ private fun CardRow(
     } else {
         Modifier.clickable(enabled = !working, onClickLabel = stringResource(R.string.home_edit)) { onTap(row) }.then(busy)
     }
-    WithThumbnail(Modifier.fillMaxWidth().then(reach).padding(horizontal = 16.dp, vertical = 10.dp), row.thumbnail, preview) {
+    // Keep the menu at the outside edge, in the same order as the posts below the card.
+    val inline = row.thumbnail?.takeIf { !large && row.menu != RowMenu.None }
+    val bounds = Modifier.fillMaxWidth().then(reach).padding(horizontal = 16.dp, vertical = 10.dp)
+    WithThumbnail(bounds, if (inline == null) row.thumbnail else null, preview) {
         Row(verticalAlignment = Alignment.Top) {
             Text(
                 if (row.text.isBlank() && row.photoCount > 0)
@@ -165,6 +168,9 @@ private fun CardRow(
                 maxLines = if (large) 3 else 2,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (inline != null) {
+                preview(inline, Modifier.padding(start = 8.dp).then(homeThumbnail(large = false)))
+            }
             if (row.menu != RowMenu.None) {
                 Spacer(Modifier.width(4.dp))
                 RowMenuButton(row, enabled = !working, onEdit, onDiscard)
@@ -354,6 +360,7 @@ private fun RowAction.label(): Int = when (this) {
     RowAction.SendAgain -> R.string.home_send_again
     RowAction.Edit -> R.string.home_edit
     RowAction.SavePhoto -> R.string.home_photo_save
+    RowAction.Resolve -> R.string.home_resolve
 }
 
 /**
@@ -363,16 +370,30 @@ private fun RowAction.label(): Int = when (this) {
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun DiscardDialog(text: String, phoneOnly: Boolean, onCancel: () -> Unit, onDiscard: () -> Unit) {
+internal fun DiscardDialog(
+    text: String, phoneOnly: Boolean, onCancel: () -> Unit, onDiscard: () -> Unit,
+    editing: Boolean = false, deleting: Boolean = false, mayHaveLanded: Boolean = false,
+) {
     val colors = MaterialTheme.colorScheme
-    val title = stringResource(R.string.home_discard_title)
+    val title = stringResource(when {
+        deleting -> R.string.home_discard_delete_title
+        editing -> R.string.home_discard_edit_title
+        else -> R.string.home_discard_title
+    })
     WpisnikDialog(onCancel) {
         // Named by its title for accessibility services, as a stock AlertDialog names itself; 12 dp as WpisnikDialog's column.
         Column(Modifier.semantics { paneTitle = title }, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(title, modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
             Text(text, color = colors.onSurface, style = PostType.note, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(
-                stringResource(if (phoneOnly) R.string.home_discard_text_phone else R.string.home_discard_text),
+                stringResource(when {
+                    deleting && mayHaveLanded -> R.string.home_discard_sent_delete
+                    deleting -> R.string.home_discard_delete_text
+                    editing && mayHaveLanded -> R.string.home_discard_sent_update
+                    editing -> R.string.home_discard_edit_text
+                    phoneOnly -> R.string.home_discard_text_phone
+                    else -> R.string.home_discard_text
+                }),
                 color = colors.onSurfaceVariant,
                 style = MaterialTheme.typography.bodyMedium,
             )

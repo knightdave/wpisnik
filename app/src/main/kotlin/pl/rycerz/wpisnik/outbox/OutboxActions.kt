@@ -84,6 +84,24 @@ class OutboxActions(
         return afterQueue(id, queued)
     }
 
+    internal fun deletePost(revision: String): SendOutcome {
+        val site = sites.load() ?: return SendOutcome.NoSite
+        val branch = site.branch ?: site.resolvedBranch ?: return SendOutcome.NoSite
+        if (site.author == null) return SendOutcome.NoAuthor
+        if (!scheduler.afterSend(Outbox.UNDO_WINDOW)) return SendOutcome.NotScheduled
+        val destination = Destination(site.address, branch)
+        val time = clock()
+        val sent = synchronized(outbox) {
+            when (val queued = outbox.queueDelete(revision, time, destination)) {
+                is QueueResult.Queued -> SendOutcome.Queued(checkNotNull(outbox.editId(destination, queued.path)), queued.path)
+                QueueResult.NotADraft -> return SendOutcome.NotADraft
+                else -> return SendOutcome.WriteFailed
+            }
+        }
+        runAfterTheWrite()
+        return sent
+    }
+
     private fun afterQueue(id: String, queued: QueueResult): SendOutcome {
         return when (queued) {
             is QueueResult.Queued -> {
@@ -101,7 +119,7 @@ class OutboxActions(
         return PostPhotos.place(site.profile, draft, index, cursor, used)
     }
 
-    /** Before the Undo deadline: back to a draft with the same id. Null: not undone. Call off the main thread. */
+    /** Restore a draft or cancel a direct deletion. Null means nothing was undone. Call off the main thread. */
     fun undo(id: String): PostDraft? = outbox.undo(id)
 
     /**
