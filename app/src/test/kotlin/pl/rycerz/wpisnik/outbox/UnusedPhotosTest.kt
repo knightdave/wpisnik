@@ -62,10 +62,51 @@ class UnusedPhotosTest {
         })
     }
 
-    @Test fun explicitPathsInAnIndependentBundleDoNotClaimAnotherCover() {
+    @Test fun implicitBundleArtworkSurvivesEditsButMayBeRemovedWithItsPage() {
+        val cover = photo.copy(path = "bridge/cover.jpg")
+        for (page in listOf("bridge/index.md", "bridge/index.pl.md", "bridge/_index.mdx")) {
+            val tree = listOf(cover, source.copy(path = page)).associateBy { it.path }
+            assertTrue(unreferencedPhotos(tree, setOf(cover), mapOf(page to "Bridge".encodeToByteArray()),
+                emptySet(), emptySet()) { _, _ -> null }.isEmpty())
+            assertEquals(setOf(cover.path), unreferencedPhotos(tree, setOf(cover), emptyMap(),
+                setOf(page), emptySet()) { _, _ -> null })
+        }
+    }
+
+    @Test fun referencesInSvgCssAndTemplatesDoNotDisambiguateBySourceFolder() {
         val first = photo.copy(path = "one/cover.jpg")
         val second = photo.copy(path = "two/cover.jpg")
-        val text = source.copy(path = "two/index.md")
+        for ((path, text) in listOf(
+            "two/icon.svg" to "<image href='../one/cover.jpg'/>",
+            "two/theme.css" to "body { background:url(./cover.jpg) }",
+            "two/layout.html" to "<img src='./cover.jpg'>",
+            "two/layout.html" to "{{ .Resources.GetMatch \"*.jpg\" }}",
+        )) {
+            val tree = listOf(first, second, source.copy(path = path)).associateBy { it.path }
+            assertTrue(path, unreferencedPhotos(tree, setOf(first), emptyMap(), emptySet(), emptySet()) { _, _ ->
+                text.encodeToByteArray()
+            }.isEmpty())
+        }
+    }
+
+    @Test fun deletingOneBundleLeavesTheOtherCoverAndChecksItsPageForCrossReferences() {
+        val first = photo.copy(path = "one/cover.jpg")
+        val second = photo.copy(path = "two/cover.jpg")
+        val one = source.copy(path = "one/index.md")
+        val two = source.copy(path = "two/index.md")
+        val tree = listOf(first, second, one, two).associateBy { it.path }
+        fun check(link: String) = unreferencedPhotos(tree, setOf(first, second), emptyMap(), setOf(one.path), emptySet()) { entry, _ ->
+            assertEquals(two, entry)
+            "![]($link)".encodeToByteArray()
+        }
+        assertEquals(setOf(first.path), check("./cover.jpg"))
+        assertTrue(check("../one/cover.jpg").isEmpty())
+    }
+
+    @Test fun explicitPathsInAnIndependentFolderDoNotClaimAnotherCover() {
+        val first = photo.copy(path = "one/cover.jpg")
+        val second = photo.copy(path = "two/cover.jpg")
+        val text = source.copy(path = "two/post.md")
         val tree = listOf(first, second, text).associateBy { it.path }
         fun check(link: String) = unreferencedPhotos(tree, setOf(first, second), emptyMap(), emptySet(), emptySet()) { _, _ ->
             "![]($link)".encodeToByteArray()

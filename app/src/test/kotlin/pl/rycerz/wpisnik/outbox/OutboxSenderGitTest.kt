@@ -432,6 +432,48 @@ class OutboxSenderGitTest {
         return id
     }
 
+    @Test fun existingUpdateLeavesAPhotoReferencedByAnUnfinishedPost() {
+        val app = App()
+        app.existingPost(delete = false, remove = true)
+        val draft = PostDraft("![Rain](/media/original.webp)", layout.folder)
+        val draftId = app.outbox.saveDraft(null, draft)!!
+        now += 5 * second
+        assertEquals(SendRun.Finished, app.sender.run())
+        assertArrayEquals(picture.bytes, serverBytes(savedImage))
+        assertEquals(draftId, app.outbox.items.value.single().id)
+        assertTrue("The pier was empty." in serverBytes(rain).decodeToString())
+    }
+
+    @Test fun existingDeleteLeavesAPhotoUsedInAQueuedPostWithinUndo() {
+        val app = App()
+        app.existingPost(delete = true)
+        now += 5 * second
+        val draft = PostDraft("![Rain](/media/original.webp)", layout.folder)
+        val id = app.outbox.saveDraft(null, draft)!!
+        val prepared = PostFile.Prepared(layout, fog, post("Fog") + draft.text.encodeToByteArray(), "post: Fog", "Fog", null)
+        assertEquals(QueueResult.Queued(fog), app.outbox.queue(id, draft, prepared, sentAt, Destination(site.address, "main"), emptyList()))
+        assertEquals(SendRun.Finished, app.sender.run())
+        assertArrayEquals(picture.bytes, serverBytes(savedImage))
+        assertTrue("![Rain]" in serverBytes(fog).decodeToString())
+        assertEquals("", server.git("site", "ls-tree", "main", rain))
+    }
+
+    @Test fun existingSendAgainRecognisesAnUpdateThatLandedBeforeAnInterruption() {
+        val app = App(dying)
+        val id = app.existingPost(delete = false)
+        now += 5 * second
+        assertThrows(Death::class.java) { app.sender.run() }
+        server.commitDirect("site", savedImage, byteArrayOf(9))
+        val next = App()
+        assertEquals(SendRun.Finished, next.sender.run())
+        assertEquals(NeedsAttention(Attention.Uncertain(rain)), next.state(id))
+        val restored = server.commitDirect("site", savedImage, picture.bytes)
+        assertTrue(next.outbox.sendAgain(id))
+        assertEquals(SendRun.Finished, next.sender.run())
+        assertTrue(next.outbox.items.value.isEmpty())
+        assertEquals(restored, main())
+    }
+
     @Test fun existingUpdateAndCreationUseOnePushAndRemoveOnlyTheUnusedPhoto() {
         val app = App()
         app.existingPost(delete = false, remove = true)
@@ -548,7 +590,12 @@ class OutboxSenderGitTest {
         val warned = (app.state(id) as NeedsAttention).reason as Attention.Stale
         val later = sentAt.plusDays(2)
         val destination = Destination(site.address, "main")
-        val result = app.outbox.keepAsNew(id, warned, later, destination, setOf(rain, savedImage)) {
+        fun shared() = app.sites.open(site, auth(), keys()).use { publisher ->
+            assertTrue(!Thread.holdsLock(app.outbox))
+            publisher.sync()
+            publisher.list().associateBy { it.path }
+        }
+        val result = app.outbox.keepAsNew(id, warned, later, destination, setOf(rain, savedImage), ::shared) {
             error("A shared photo should not need downloading")
         } as QueueResult.Queued
         assertTrue(result.path != rain)
@@ -566,9 +613,15 @@ class OutboxSenderGitTest {
         assertEquals(savedImage, blocked.path)
         assertTrue(!restarted.outbox.overwrite(id, blocked))
         assertEquals("", server.git("site", "ls-tree", "main", result.path))
+        // Resolving while the path is a link also refuses, without losing the conflict.
+        val refused = restarted.outbox.keepAsNew(id, blocked, later, destination, setOf(rain, savedImage), ::shared) {
+            error("A link must not be read")
+        }
+        assertEquals(QueueResult.WriteFailed, refused)
+        assertEquals(NeedsAttention(blocked), restarted.state(id))
         // Restore the exact regular file, then explicitly confirm another copy.
         server.commitDirect("site", savedImage, picture.bytes)
-        val path = (restarted.outbox.keepAsNew(id, blocked, later, destination, setOf(rain, savedImage)) {
+        val path = (restarted.outbox.keepAsNew(id, blocked, later, destination, setOf(rain, savedImage), ::shared) {
             error("A shared photo should stay where it is")
         } as QueueResult.Queued).path
         now += 5 * second
@@ -610,13 +663,13 @@ class OutboxSenderGitTest {
         val warned = (app.state(id) as NeedsAttention).reason as Attention.Stale
         val taken = setOf(path, image)
         for (bad in listOf(null, byteArrayOf(1, 2))) {
-            assertEquals(QueueResult.WriteFailed, app.outbox.keepAsNew(id, warned, sentAt, target, taken) { bad })
+            assertEquals(QueueResult.WriteFailed, app.outbox.keepAsNew(id, warned, sentAt, target, taken, { error("bundle") }) { bad })
             assertEquals(NeedsAttention(warned), app.state(id))
             assertEquals(edit, app.outbox.loadEdit(id))
             assertEquals(tip, main())
         }
         val copy = app.sites.open(site, auth(), keys()).use { publisher ->
-            app.outbox.keepAsNew(id, warned, sentAt, target, taken) { entry ->
+            app.outbox.keepAsNew(id, warned, sentAt, target, taken, { error("bundle") }) { entry ->
                 assertTrue(!Thread.holdsLock(app.outbox))
                 assertEquals(image, entry.path)
                 publisher.fetchBlob(entry, 1 shl 20)

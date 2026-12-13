@@ -118,13 +118,14 @@ class OutboxActions(
     internal fun overwrite(id: String, expected: Attention.Stale): Boolean =
         alone(id) { scheduled { outbox.overwrite(id, expected) } }
 
-    internal fun keepAsNew(id: String, expected: Attention.Stale, fetch: (Site, TreeEntry) -> ByteArray?): SendOutcome {
+    internal fun keepAsNew(id: String, expected: Attention.Stale, shared: (Site) -> Map<String, TreeEntry>,
+        fetch: (Site, TreeEntry) -> ByteArray?): SendOutcome {
         val site = sites.load() ?: return SendOutcome.NoSite
         val branch = site.branch ?: site.resolvedBranch ?: return SendOutcome.NoSite
         if (site.author == null) return SendOutcome.NoAuthor
         if (!scheduler.afterSend(Outbox.UNDO_WINDOW)) return SendOutcome.NotScheduled
         val paths = postCache(site).knownPaths().toSet()
-        val result = outbox.keepAsNew(id, expected, clock(), Destination(site.address, branch), paths) { fetch(site, it) }
+        val result = outbox.keepAsNew(id, expected, clock(), Destination(site.address, branch), paths, { shared(site) }) { fetch(site, it) }
         return afterQueue(id, result)
     }
 

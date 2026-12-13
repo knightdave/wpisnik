@@ -10,6 +10,7 @@ private val binaryMedia = setOf("jpg", "jpeg", "png", "gif", "webp", "heic", "he
 private const val MAX_FILE = 1 shl 20
 private const val MAX_SCAN = 8 shl 20
 private const val MAX_COMPARISONS = 64L shl 20
+private val bundleIndex = Regex("""_?index(?:\.[^.]+)?\.(?:md|mdx|markdown|html|rst|org|adoc)""", RegexOption.IGNORE_CASE)
 private fun String.isPhoto() = substringAfterLast('.', "").lowercase() in binaryMedia
 
 /**
@@ -31,6 +32,16 @@ internal fun unreferencedPhotos(
     }
     if (possible.isEmpty()) return emptySet()
     val paths = (tree.keys - deletes) + writes.keys
+    // A surviving page bundle can select its cover or gallery by convention, even with no
+    // literal image name in the repository. Look at the resulting pages, including new ones.
+    val bundles = paths.asSequence().filter { bundleIndex.matches(it.substringAfterLast('/')) }
+        .map { it.substringBeforeLast('/', "") }.toSet()
+    possible.removeAll { photo ->
+        var folder = photo.path.substringBeforeLast('/', "")
+        while (folder.isNotEmpty() && folder !in bundles) folder = folder.substringBeforeLast('/', "")
+        folder in bundles
+    }
+    if (possible.isEmpty()) return emptySet()
     var remaining = MAX_SCAN
     var comparisons = MAX_COMPARISONS
     for (path in paths) {
@@ -65,6 +76,7 @@ private fun scanText(bytes: ByteArray): String? {
     }
     // Avoid claiming absence in escaped HTML, CSS, templates and non-text data.
     if ("&#" in source || '\\' in source || "<base " in source.lowercase()) return null
+    if (".Resources" in source || "GetMatch" in source || "ByType" in source) return null
     val decoded = try {
         if (escape.containsMatchIn(source)) URLDecoder.decode(source.replace("+", "%2B"), "UTF-8") else source
     } catch (_: IllegalArgumentException) {
@@ -82,6 +94,8 @@ private fun mentions(text: String, source: String, candidate: String, paths: Set
     val name = Normalizer.normalize(candidate.substringAfterLast('/'), Normalizer.Form.NFC)
     var at = text.indexOf(name, ignoreCase = true)
     if (at < 0) return false
+    // Template, style and embedded image links may resolve relative to the generated page.
+    if (!source.endsWith(".md", ignoreCase = true)) return true
     for (match in relative.findAll(text)) {
         val link = match.groups[1]!!
         if (at < link.range.first) return true

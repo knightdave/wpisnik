@@ -375,7 +375,9 @@ class OutboxSender(
                     }
                 }
                 if (items.isEmpty()) return null
-                val removals = snapshot.removals(items, publisher)
+                val removals = if (items.any { !it.claim.change?.removals.isNullOrEmpty() } &&
+                    outbox.coversPendingWrites(items.first().claim.destination, items.mapTo(hashSetOf()) { it.claim.id })
+                ) snapshot.removals(items, publisher) else emptyMap()
                 // Never expand or shrink an earlier outcome to accommodate a different mixed batch.
                 val unsafe = items.filter { item ->
                     item.replay && item.claim.attempt != item.claim.attemptOn(snapshot.tip, removals[item.claim.id].orEmpty())
@@ -619,7 +621,10 @@ private class Snapshot(val tip: String, private val tree: Map<String, TreeEntry>
     /** A delete has no post payload. Only a marked attempt can use its complete set of absences as evidence. */
     fun holds(claim: Claim): Boolean {
         val change = claim.change ?: return claim.files.all(::matches)
-        if (claim.attempt == null || claim.absent.any { path ->
+        // Send again clears a mark, but an update or a copy can already be present in full.
+        // Unmarked deletes still need the opened identity. Never remove a replacement post.
+        if (change.delete && claim.attempt == null) return false
+        if (claim.absent.any { path ->
                 path in tree || paths.any { it.startsWith("$path/") }
             }) return false
         if (change.retained.any { tree[it.path] != it } || change.required.any { tree[it]?.mode != REGULAR_FILE }) return false

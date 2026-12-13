@@ -499,7 +499,8 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
 
     /** Download only original bundle bytes, without locking the queue. A concurrent decision wins. */
     internal fun keepAsNew(id: String, expected: Attention.Stale, sentAt: OffsetDateTime,
-        destination: Destination, taken: Set<String>, fetch: (TreeEntry) -> ByteArray?): QueueResult {
+        destination: Destination, taken: Set<String>, shared: () -> Map<String, TreeEntry>,
+        fetch: (TreeEntry) -> ByteArray?): QueueResult {
         val record = synchronized(this) { conflict(id, expected) } ?: return QueueResult.NotADraft
         val editing = record.editing ?: return QueueResult.NotADraft
         val change = record.queued?.change ?: return QueueResult.NotADraft
@@ -528,6 +529,10 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
                     remaining -= bytes.size
                     bundle[entry] = bytes
                 }
+            } else if (sources.isNotEmpty()) {
+                // Check the latest known tree during resolution and again at publication.
+                val current = shared()
+                if (sources.any { it.mode != 0x81a4 || current[it.path] != it }) return QueueResult.WriteFailed
             }
             result
         } catch (_: GitError) {
@@ -686,6 +691,13 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         val now = clock()
         return records.values.filter(::isWaiting).mapNotNull { r -> deadlines[r.id]?.let { it - now }?.takeIf { it > 0 } }.minOrNull()
     }
+
+    /** Unfinished work has no final bytes to scan. Keep the photos if any such use is possible. */
+    @Synchronized
+    internal fun coversPendingWrites(destination: Destination, batch: Set<String>): Boolean =
+        unreadableCount.value == 0 && records.values.none { record ->
+            record.id !in batch && (record.queued?.destination ?: record.editing?.destination ?: destination) == destination
+        }
 
     /** Every path the queued items other than [exceptId] will write. */
     @Synchronized
