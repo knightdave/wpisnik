@@ -1,6 +1,8 @@
 # Wpisnik
 
-Wpisnik is an Android app that connects to a static site over SSH and lets you read and search its posts. Writing posts and publishing them to the site comes next.
+Wpisnik is an Android app for reading, searching and publishing posts on a static site. It connects to the site's Git repository over SSH.
+
+Write a new post in Markdown and choose where it goes. Wpisnik saves unfinished posts on your phone. After you tap **Send**, you have five seconds to undo. If you're offline, the post waits on your phone until it can be sent.
 
 ## Requirements
 
@@ -17,7 +19,7 @@ obtainium://add/https://github.com/knightdave/wpisnik
 https://github.com/knightdave/wpisnik
 ```
 
-Once publishing begins, each push to `main` is eligible for a pre-release named `X.Y.Z-pre.N` with tag `pre-N`. A newer push can supersede an earlier one. Normal releases use signed `vX.Y.Z` tags.
+Each push to `main` is eligible for a pre-release named `X.Y.Z-pre.N` with tag `pre-N`. A newer push can supersede an earlier one. Normal releases use signed `vX.Y.Z` tags.
 
 Until the first `vX.Y.Z` release exists there are only pre-releases, so the badge adds the app with "Include prereleases" on and "Verify the latest tag" off. From the first normal release on it will add normal releases only, with the latest tag verified.
 
