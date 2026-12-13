@@ -118,6 +118,42 @@ import androidx.compose.ui.text.style.TextOverflow
 import org.robolectric.Shadows
 import pl.rycerz.wpisnik.ui.theme.PostType
 
+@Composable
+private fun Screen(state: HomeState, calls: MutableList<String> = mutableListOf(), onQuery: (String) -> Unit = {}) {
+    HomeScreen(
+        state = state,
+        onRefresh = { calls += "refresh" },
+        onSearch = {},
+        onCloseSearch = {},
+        onQuery = onQuery,
+        onSettings = { calls += "settings" },
+        onFix = { calls += "fix" },
+        onNewPost = { calls += "new" },
+        today = LocalDate.of(2026, 12, 2),
+        onOutboxTap = { calls += "tap" },
+        onOutboxAction = { calls += "action" },
+        onOutboxEdit = { calls += "edit" },
+        onOutboxDiscard = { calls += "discard" },
+        onAuthorSave = { _, _, _ -> calls += "author" },
+        onAuthorDismiss = { calls += "author dismissed" },
+        onUndo = { calls += "undo ${it.id}" },
+    )
+}
+
+// Use a fresh process with a landscape window from the start. In the portrait
+// suite we sometimes captured only the window background after rotating.
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [37], qualifiers = "w760dp-h360dp-land-xhdpi")
+class HomeLandscapeTest {
+    @get:Rule val rule = createComposeRule()
+
+    @Test fun goldenEmptyLandscape() {
+        rule.shot("home-empty-land") { Screen(HomeState("blog.example.org", emptyList())) }
+        rule.onNodeWithText("No posts yet").assertIsDisplayed()
+    }
+}
+
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [37], qualifiers = "w360dp-h760dp-xhdpi")
@@ -151,28 +187,6 @@ class HomeScreenTest {
         PostMeta("p/long-walk.md", "1".repeat(40), "A long walk to the lighthouse", "", null, null, emptyList(), 0, false, downloaded = false)
     private val pinned = HostKeyOffer("git.example.org", 22, "ssh-ed25519", "SHA256:" + "A".repeat(43))
     private val offered = pinned.copy(fingerprint = "SHA256:" + "B".repeat(43))
-
-    @Composable
-    private fun Screen(state: HomeState, calls: MutableList<String> = mutableListOf(), onQuery: (String) -> Unit = {}) {
-        HomeScreen(
-            state = state,
-            onRefresh = { calls += "refresh" },
-            onSearch = {},
-            onCloseSearch = {},
-            onQuery = onQuery,
-            onSettings = { calls += "settings" },
-            onFix = { calls += "fix" },
-            onNewPost = { calls += "new" },
-            today = LocalDate.of(2026, 12, 2),
-            onOutboxTap = { calls += "tap" },
-            onOutboxAction = { calls += "action" },
-            onOutboxEdit = { calls += "edit" },
-            onOutboxDiscard = { calls += "discard" },
-            onAuthorSave = { _, _, _ -> calls += "author" },
-            onAuthorDismiss = { calls += "author dismissed" },
-            onUndo = { calls += "undo ${it.id}" },
-        )
-    }
 
     @Test fun emptyHomeExposesRefreshWithoutADragGesture() {
         val calls = mutableListOf<String>()
@@ -698,9 +712,6 @@ class HomeScreenTest {
         rule.setContent { WpisnikTheme { Screen(home.copy(posts = emptyList())) } }
         assertEmptyStateScrollsWhole("Nie ma jeszcze wpisów", emptyHelpPl, button = true)
     }
-
-    @Test @Config(qualifiers = "w760dp-h360dp-xhdpi")
-    fun goldenEmptyLandscape() = rule.shot("home-empty-land") { Screen(home.copy(posts = emptyList())) }
 
     @Test @Config(qualifiers = "w760dp-h360dp-xhdpi")
     fun emptyHomeScrollsWholeInLandscape() {
