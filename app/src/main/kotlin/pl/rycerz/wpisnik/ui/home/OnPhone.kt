@@ -74,10 +74,12 @@ private fun rowOf(item: OutboxItem, online: Boolean, hasMismatch: (String, Int) 
     val titled = title.isNotEmpty()
     val text = (if (titled) title else draft.text.trim().ifEmpty { draft.description?.trim().orEmpty() }).shortened()
     val attempted = item.queued?.attempted == true
-    val editing = item.editing && item.queued?.copying != true
+    val copying = item.queued?.copying == true
+    val editing = item.editing && !copying
     val attemptHelp = says(when {
         deleting -> R.string.home_att_attempt_delete
         editing -> R.string.home_att_attempt_update
+        copying -> R.string.home_att_attempt_copy
         else -> R.string.home_att_attempt_help
     })
     val sending = if (deleting) R.string.home_deleting else R.string.home_sending
@@ -119,6 +121,7 @@ private fun rowOf(item: OutboxItem, online: Boolean, hasMismatch: (String, Int) 
                 state.reason !is Attention.Uncertain -> reason.sentence
                 deleting -> says(R.string.home_att_uncertain_delete)
                 editing -> says(R.string.home_att_uncertain_update)
+                copying -> says(R.string.home_att_uncertain_copy)
                 else -> reason.sentence
             }
             val row = base.copy(chip = ChipKind.Failed, chipLabel = reason.label, sentence = advice,

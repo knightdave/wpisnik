@@ -57,6 +57,8 @@
     <string name="home_no_browser">No browser could open this address.</string>
     <string name="home_site_menu">Options for %1$s</string>
     <string name="home_discard_edit_title">Discard local changes?</string>
+    <string name="home_att_uncertain_copy">Look for a second post with your changes. If you find it, discard the local copy. If only the original is there, send the copy again.</string>
+    <string name="home_att_attempt_copy">The copy may already be on the site. Look for a second post with your changes before discarding it here.</string>
     <string name="home_att_uncertain_update">Check the post on the site. If it shows your changes, discard the local edit. If it still shows the old version, send the update again.</string>
     <string name="home_att_uncertain_delete">Check the site. If the post is gone, discard the local request. If the original post is still there, send the deletion again.</string>
     <string name="home_att_attempt_update">The update may have reached the site. Check for your changes before discarding the local edit.</string>

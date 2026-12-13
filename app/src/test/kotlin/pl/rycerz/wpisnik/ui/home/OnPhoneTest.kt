@@ -116,7 +116,12 @@ class OnPhoneTest {
                 assertTrue(shown.all { it.action == RowAction.SendAgain })
             }
             val copy = edit.copy(queued = edit.queued!!.copy(copying = true))
-            assertEquals(rows(new).single().sentence, rows(copy).single().sentence)
+            val together = rows(new, edit, delete, copy)
+            assertEquals(4, together.map { requireNotNull(it.sentence).id }.distinct().size)
+            val copied = rows(copy).single()
+            assertFalse(copied.editing)
+            assertEquals(if (uncertain) R.string.home_att_uncertain_copy else R.string.home_att_attempt_copy,
+                copied.sentence!!.id)
         }
     }
 

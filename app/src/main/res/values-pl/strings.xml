@@ -59,6 +59,8 @@
     <string name="home_no_browser">Nie można otworzyć tego adresu w przeglądarce.</string>
     <string name="home_site_menu">Opcje wpisu „%1$s”</string>
     <string name="home_discard_edit_title">Usunąć zmiany z telefonu?</string>
+    <string name="home_att_uncertain_copy">Poszukaj drugiego wpisu z Twoimi zmianami. Jeśli go widzisz, usuń kopię z telefonu. Jeśli widzisz tylko oryginał, wyślij kopię ponownie.</string>
+    <string name="home_att_attempt_copy">Kopia mogła już trafić na stronę. Zanim usuniesz ją z telefonu, sprawdź, czy na stronie jest drugi wpis z Twoimi zmianami.</string>
     <string name="home_att_uncertain_update">Sprawdź wpis na stronie. Jeśli widać Twoje zmiany, usuń je z telefonu. Jeśli nadal widać starą wersję, wyślij zmiany ponownie.</string>
     <string name="home_att_uncertain_delete">Sprawdź stronę. Jeśli wpisu już nie ma, usuń zlecenie z telefonu. Jeśli nadal widzisz pierwotny wpis, wyślij zlecenie usunięcia ponownie.</string>
     <string name="home_att_attempt_update">Zmiany mogły już trafić na stronę. Sprawdź, czy je widać, zanim usuniesz je z telefonu.</string>
