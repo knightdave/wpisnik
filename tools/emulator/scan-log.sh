@@ -16,6 +16,11 @@ scan_scenario_names() {
         scenario-photos) printf '%s\n' 'cold-photo share-group photo-description queued-photos' ;;
         scenario-restart) printf '%s\n' 'offline-restart' ;;
         scenario-published) printf '%s\n' 'sent-photos other-draft' ;;
+        scenario-edit) printf '%s\n' 'opened-original saved-edit' ;;
+        scenario-reopen) printf '%s\n' 'restored-edit queued-update' ;;
+        scenario-conflict) printf '%s\n' 'conflict-held conflict-choices' ;;
+        scenario-overwrite) printf '%s\n' 'confirm-overwrite site-updated' ;;
+        scenario-delete) printf '%s\n' 'confirm-delete site-deleted' ;;
         *) return 2 ;;
     esac
 }
