@@ -2,6 +2,7 @@
 from pathlib import Path
 import runpy
 import subprocess
+import sys
 import tempfile
 
 tools = Path(__file__).resolve().parents[1]
@@ -34,13 +35,34 @@ def simulate(base, subject, write=None, remove=(), mode="100644"):
     return commit
 
 
+def push(phase):
+    parent = site.tip()
+    if phase == "send":
+        ferry = (b'---\ntitle: "Ferry at dawn"\ndescription: "Ferry at dawn. The harbour was quiet."\n'
+                 b'publishDate: 2026-01-02T03:04:05Z\ntags: []\n---\n\nFerry at dawn. The harbour was quiet.')
+        site.commit(parent, "post: Ferry at dawn", {"src/content/post/ferry-at-dawn.md": ferry})
+    elif phase == "overwrite":
+        original = site.blob(parent + "~~", post)
+        simulate(parent, "edit: Low tide", original.replace(b'"Post 12"', b'"Low tide"'))
+    elif phase == "delete":
+        simulate(parent, "delete: Low tide", remove=[post, local])
+    else:
+        raise ValueError(phase)
+
+
 with tempfile.TemporaryDirectory() as work:
     root = Path(work)
-    subprocess.run(["bash", str(tools / "mkrepo.sh"), str(root / "server")], check=True, timeout=30)
-    repo = root / "server/site.git"
+    if len(sys.argv) > 1:
+        repo = Path(sys.argv[2])
+    else:
+        subprocess.run(["bash", str(tools / "mkrepo.sh"), str(root / "server")], check=True, timeout=30)
+        repo = root / "server/site.git"
     site = fixture["Site"](repo, root)
     post = "src/content/post/post-12.md"
     local, shared = "public/media/tide-local.png", "public/media/tide-shared.png"
+    if len(sys.argv) > 1:
+        push(sys.argv[1])
+        sys.exit(0)
     start = site.tip()
     opened = expect("seed", start)
     expect("unchanged", opened)
