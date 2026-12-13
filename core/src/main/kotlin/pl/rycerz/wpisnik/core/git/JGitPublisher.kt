@@ -398,6 +398,25 @@ internal class JGitPublisher(
         repo.newObjectReader().use { reader -> blobs.mapValues { (path, id) -> readBlob(reader, path, id) } }
     }
 
+    override fun readLocal(entry: TreeEntry, maxBytes: Int): ByteArray? = exactBlob(entry, maxBytes, fetch = false)
+
+    override fun fetchBlob(entry: TreeEntry, maxBytes: Int): ByteArray? = exactBlob(entry, maxBytes, fetch = true)
+
+    private fun exactBlob(entry: TreeEntry, maxBytes: Int, fetch: Boolean): ByteArray? = gitIo {
+        if (maxBytes < 0 || !regularMode(entry.mode) || !ObjectId.isId(entry.blobId)) return@gitIo null
+        val id = ObjectId.fromString(entry.blobId)
+        if (id.name() != entry.blobId || id == ObjectId.zeroId()) return@gitIo null
+        if (!repo.objectDatabase.has(id)) {
+            if (!fetch) return@gitIo null
+            fetchMissingBlobs(setOf(id))
+        }
+        repo.newObjectReader().use { reader ->
+            if (reader.getObjectSize(id, Constants.OBJ_BLOB) !in 0L..maxBytes.toLong()) return@gitIo null
+            val bytes = readBlob(reader, entry.path, id)
+            bytes.takeIf { it.size <= maxBytes && Publishers.blobId(it) == entry.blobId }
+        }
+    }
+
     private fun fetchMissingBlobs(ids: Set<ObjectId>) = transportCall { call ->
         // A want by blob ID must not offer the main repo's refs as haves.
         withPrivateObjectView("side-") { view, metadata ->
@@ -418,10 +437,14 @@ internal class JGitPublisher(
     override fun publish(changes: List<Change>, author: Identity): PublishResult {
         val branch = checkNotNull(storedBranch()) { "publish requires a successful sync" }
         changes.forEach(::validateWritePaths)
+        val guards = changes.mapNotNull { it.expectedTip }.toSet()
+        require(guards.size <= 1 && guards.all { ObjectId.isId(it) && ObjectId.fromString(it).name() == it })
+        val expected = guards.singleOrNull()
         val allowFullTip = repo.config.getBoolean(WPISNIK, "allowFullTip", false)
         val destination = trackingRef(branch)
         for (round in 1..MAX_PUSH_ATTEMPTS) {
             val base = checkNotNull(tip()) { "publish requires a successful sync" }
+            if (expected != null && base.name() != expected) return PublishResult.Moved(base.name())
             when (val batch = gitIo { buildCommitBatch(repo, base, changes, author) }) {
                 is CommitBatch.Stale -> return batch.result
                 is CommitBatch.Built -> if (push(branch, base, batch.tip)) {

@@ -60,7 +60,11 @@ private fun parentPaths(path: String): Sequence<String> = sequence {
     }
 }
 
+internal fun regularMode(mode: Int) = mode == FileMode.REGULAR_FILE.bits || mode == FileMode.EXECUTABLE_FILE.bits
+
 internal fun validateWritePaths(change: Change) {
+    require(change.expectedModes.all { (path, mode) -> change.expect[path] != null && regularMode(mode) })
+    require(change.writeModes.all { (path, mode) -> path in change.writes && regularMode(mode) })
     val paths = change.touchedPaths()
     require(change.requireRegular.all { change.expect[it] != null }) { "missing expected blob for reused file" }
     val encoder = Charsets.UTF_8.newEncoder()
@@ -109,7 +113,9 @@ private fun staleChange(reader: ObjectReader, tree: ObjectId, index: Int, change
     for ((path, expected) in change.expect) {
         val entry = entryAt(reader, tree, path)
         val actual = entry?.id?.name()
-        if (actual != expected || (path in change.requireRegular && entry?.mode != FileMode.REGULAR_FILE)) {
+        val mode = change.expectedModes[path]
+        if (actual != expected || (mode != null && entry?.mode?.bits != mode) ||
+            (path in change.requireRegular && entry?.mode != FileMode.REGULAR_FILE)) {
             return PublishResult.Stale(index, path, actual)
         }
     }
@@ -162,7 +168,10 @@ private fun applyChange(index: DirCache, ins: ObjectInserter, change: Change) {
         val id = ins.insert(Constants.OBJ_BLOB, bytes)
         editor.add(object : DirCacheEditor.PathEdit(path) {
             override fun apply(entry: DirCacheEntry) {
-                if (entry.fileMode != FileMode.REGULAR_FILE && entry.fileMode != FileMode.EXECUTABLE_FILE) {
+                val mode = change.writeModes[path]
+                if (mode != null) {
+                    entry.fileMode = FileMode.fromBits(mode)
+                } else if (entry.fileMode != FileMode.REGULAR_FILE && entry.fileMode != FileMode.EXECUTABLE_FILE) {
                     entry.fileMode = FileMode.REGULAR_FILE
                 }
                 entry.setObjectId(id)

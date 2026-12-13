@@ -70,7 +70,14 @@ object PostFile {
 
     /** Throws IllegalArgumentException when [validate] reports a problem. */
     fun prepare(profile: SiteProfile, draft: PostDraft, time: OffsetDateTime, used: Set<String> = emptySet()): Prepared {
-        val c = check(profile, draft, time, used)
+        return prepared(draft, check(profile, draft, time, used))
+    }
+
+    /** The verified edit already separates literal Markdown from front matter tags. */
+    internal fun prepareCopy(profile: SiteProfile, draft: PostDraft, copy: NewPost): Prepared =
+        prepared(draft, check(profile, draft, copy.time, copy = copy))
+
+    private fun prepared(draft: PostDraft, c: Checked): Prepared {
         require(c is Checked.Valid) { "Post cannot be prepared: ${(c as Checked.Refused).problems}" }
         val layout = Layout(c.folder.path, c.folder.fileName, c.folder.bundle)
         return Prepared(layout, c.path, c.bytes, message("post", c.post.title, layout, c.path), c.post.title,
@@ -84,11 +91,12 @@ object PostFile {
     }
 
     /** The one gate of [validate] and [prepare]: a valid post is derived, rendered and encoded once. */
-    private fun check(profile: SiteProfile, draft: PostDraft, time: OffsetDateTime, used: Set<String> = emptySet()): Checked {
+    private fun check(profile: SiteProfile, draft: PostDraft, time: OffsetDateTime, used: Set<String> = emptySet(),
+        copy: NewPost? = null): Checked {
         val folder = profile.folders.firstOrNull { it.path == draft.folder } ?: return Checked.Refused(listOf(Problem.UnknownFolder))
         val limit = folder.titleLimit
         if (limit != null && limit < MIN_TITLE_LIMIT) return Checked.Refused(listOf(Problem.BadTitleLimit))
-        val post = newPost(folder, draft, time)
+        val post = copy ?: newPost(folder, draft, time)
         val problems = mutableListOf<Problem>()
         if (post.body.isBlank() && draft.photos.none { it.placement == null }) problems += Problem.Empty
         for (kind in folder.template.map { it.kind }.filter { it in requiredKinds }.distinct()) {

@@ -33,9 +33,14 @@ data class Change(
     val expect: Map<String, String?>,            // path to the blob id it must have at the tip; null means it must not exist
     val time: java.time.OffsetDateTime,          // author and commit time
     val requireRegular: Set<String> = emptySet(), // existing files reused by this commit, including after a rebuild
+    val expectedTip: String? = null,             // the entire batch is valid only on this commit
+    val expectedModes: Map<String, Int> = emptyMap(),
+    val writeModes: Map<String, Int> = emptyMap(),
 )
 
 sealed interface PublishResult {
+    /** The guarded batch was not pushed. Inspect the new tip before choosing any removals again. */
+    data class Moved(val actualTip: String) : PublishResult
     /** pushes: the push attempts this call made, 1 to 3; 2 exactly when the first was rejected because the branch moved. */
     data class Done(val commits: List<String>, val tip: String, val pushes: Int) : PublishResult
     /** changes[index] does not apply because [path] is not what its expect says, or is a path conflict (then actualBlobId may be a tree or gitlink id). Nothing was pushed. */
@@ -59,6 +64,11 @@ interface Publisher : AutoCloseable {
     fun read(path: String): ByteArray?
     /** Downloads blobs the filter left out. */
     fun fetch(paths: List<String>): Map<String, ByteArray>
+    /** Read a bounded regular blob without downloading it. Used to prove absence of media references. */
+    fun readLocal(entry: TreeEntry, maxBytes: Int): ByteArray? =
+        read(entry.path)?.takeIf { it.size <= maxBytes && Publishers.blobId(it) == entry.blobId }
+    /** Read this exact regular blob even if the path has changed. Return null for invalid or oversized entries. */
+    fun fetchBlob(entry: TreeEntry, maxBytes: Int): ByteArray? = null
     /** One commit per change on top of the synced tip, one push. On a rejected push: sync, check every expect again, rebuild, at most three rounds. */
     fun publish(changes: List<Change>, author: Identity): PublishResult
 }

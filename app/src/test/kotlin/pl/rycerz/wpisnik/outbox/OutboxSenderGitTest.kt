@@ -410,6 +410,315 @@ class OutboxSenderGitTest {
         assertTrue(server.git("site", "ls-tree", "main", "--", prepared.renderedPath).isEmpty())
     }
 
+    private val savedImage = "public/media/original.webp"
+    private val originalBytes = post("Rain over the old bridge") + "\n![Dock](/media/original.webp)\n".encodeToByteArray()
+
+    private fun App.existingPost(delete: Boolean, remove: Boolean = false, source: ByteArray = originalBytes): String {
+        server.commitDirect("site", "docs/at-limit.md", "Index\n".encodeToByteArray())
+        server.commitDirect("site", savedImage, picture.bytes)
+        server.commitDirect("site", rain, source)
+        val profile = site.profile.copy(media = sharded)
+        val target = Destination(site.address, "main")
+        val key = sites.open(site, auth(), keys()).use { publisher ->
+            publisher.sync()
+            val tree = publisher.list()
+            outbox.revisions.capture(target, profile, tree.single { it.path == rain }, source, tree)!!
+        }
+        val original = outbox.revisions.open(key)!!.post.initial
+        val draft = original.draft.copy(text = original.draft.text.replace("square", "pier"))
+        val edit = original.copy(draft = draft, strip = if (remove) emptyList() else original.strip)
+        val id = outbox.saveEdit(null, key, edit)!!
+        assertEquals(QueueResult.Queued(rain), outbox.queueEdit(id, sentAt, target, delete))
+        return id
+    }
+
+    @Test fun existingUpdateLeavesAPhotoReferencedByAnUnfinishedPost() {
+        val app = App()
+        app.existingPost(delete = false, remove = true)
+        val draft = PostDraft("![Rain](/media/original.webp)", layout.folder)
+        val draftId = app.outbox.saveDraft(null, draft)!!
+        now += 5 * second
+        assertEquals(SendRun.Finished, app.sender.run())
+        assertArrayEquals(picture.bytes, serverBytes(savedImage))
+        assertEquals(draftId, app.outbox.items.value.single().id)
+        assertTrue("The pier was empty." in serverBytes(rain).decodeToString())
+    }
+
+    @Test fun existingDeleteLeavesAPhotoUsedInAQueuedPostWithinUndo() {
+        val app = App()
+        app.existingPost(delete = true)
+        now += 5 * second
+        val draft = PostDraft("![Rain](/media/original.webp)", layout.folder)
+        val id = app.outbox.saveDraft(null, draft)!!
+        val prepared = PostFile.Prepared(layout, fog, post("Fog") + draft.text.encodeToByteArray(), "post: Fog", "Fog", null)
+        assertEquals(QueueResult.Queued(fog), app.outbox.queue(id, draft, prepared, sentAt, Destination(site.address, "main"), emptyList()))
+        assertEquals(SendRun.Finished, app.sender.run())
+        assertArrayEquals(picture.bytes, serverBytes(savedImage))
+        assertTrue("![Rain]" in serverBytes(fog).decodeToString())
+        assertEquals("", server.git("site", "ls-tree", "main", rain))
+    }
+
+    @Test fun existingSendAgainRecognisesAnUpdateThatLandedBeforeAnInterruption() {
+        val app = App(dying)
+        val id = app.existingPost(delete = false)
+        now += 5 * second
+        assertThrows(Death::class.java) { app.sender.run() }
+        server.commitDirect("site", savedImage, byteArrayOf(9))
+        val next = App()
+        assertEquals(SendRun.Finished, next.sender.run())
+        assertEquals(NeedsAttention(Attention.Uncertain(rain)), next.state(id))
+        val restored = server.commitDirect("site", savedImage, picture.bytes)
+        assertTrue(next.outbox.sendAgain(id))
+        assertEquals(SendRun.Finished, next.sender.run())
+        assertTrue(next.outbox.items.value.isEmpty())
+        assertEquals(restored, main())
+    }
+
+    @Test fun existingUpdateAndCreationUseOnePushAndRemoveOnlyTheUnusedPhoto() {
+        val app = App()
+        app.existingPost(delete = false, remove = true)
+        app.queue("Fog over the harbour", fog)
+        val before = main()
+        val sessions = server.pushSessions
+        now += 5 * second
+        assertEquals(SendRun.Finished, app.sender.run())
+        assertEquals(before, server.git("site", "rev-parse", "main~2"))
+        assertEquals(sessions + 1, server.pushSessions)
+        assertEquals("edit: Rain over the old bridge", server.git("site", "log", "-1", "--format=%s", "main~1"))
+        assertEquals("", server.git("site", "ls-tree", "main~1", savedImage))
+        assertTrue("The pier was empty." in serverBytes(rain).decodeToString())
+        assertArrayEquals(post("Fog over the harbour"), serverBytes(fog))
+        assertTrue(app.outbox.items.value.isEmpty())
+    }
+
+    @Test fun existingDeleteRechecksReferencesAfterAnotherWriterChangesOnlyAnSvg() {
+        val app = App()
+        app.existingPost(delete = true)
+        now += 5 * second
+        val moved = server.moveMainDuringNextPush("site", "elsewhere.svg",
+            "<image href='/media/original.webp'/>".encodeToByteArray())
+        assertEquals(SendRun.Finished, app.sender.run())
+        assertEquals(moved, server.git("site", "rev-parse", "main^"))
+        assertEquals("delete: Rain over the old bridge", server.git("site", "log", "-1", "--format=%s"))
+        assertEquals("", server.git("site", "ls-tree", "main", rain))
+        assertArrayEquals(picture.bytes, serverBytes(savedImage))
+        assertTrue(app.outbox.items.value.isEmpty())
+        assertTrue(app.outbox.sent.value.isEmpty())
+    }
+
+    @Test fun existingDeleteCannotTouchAReplacementAtItsPath() {
+        val app = App()
+        val id = app.existingPost(delete = true)
+        val replacement = post("Different post")
+        val moved = server.moveMainDuringNextPush("site", rain, replacement)
+        now += 5 * second
+        assertEquals(SendRun.Finished, app.sender.run())
+        assertEquals(moved, main())
+        assertArrayEquals(replacement, serverBytes(rain))
+        assertArrayEquals(picture.bytes, serverBytes(savedImage))
+        val stale = (app.state(id) as NeedsAttention).reason as Attention.Stale
+        assertEquals(Publishers.blobId(replacement), stale.actualBlobId)
+        assertTrue(!app.outbox.retry(id, stale))
+    }
+
+    @Test fun existingOverwriteNeedsANewDecisionForEveryNewPostAtThePath() {
+        val app = App()
+        val id = app.existingPost(delete = false, remove = true)
+        val first = post("Upstream")
+        server.commitDirect("site", rain, first)
+        now += 5 * second
+        assertEquals(SendRun.Finished, app.sender.run())
+        val warned = (app.state(id) as NeedsAttention).reason as Attention.Stale
+        assertTrue(!app.outbox.overwrite(id, warned.copy(actualBlobId = null)))
+        assertTrue(app.outbox.overwrite(id, warned))
+        val next = post("A second change")
+        val moved = server.moveMainDuringNextPush("site", rain, next)
+        val again = App()
+        assertEquals(SendRun.Finished, again.sender.run())
+        assertEquals(moved, main())
+        assertArrayEquals(next, serverBytes(rain))
+        val latest = (again.state(id) as NeedsAttention).reason as Attention.Stale
+        assertEquals(Publishers.blobId(next), latest.actualBlobId)
+        assertTrue(!again.outbox.overwrite(id, warned))
+        assertTrue(!again.outbox.dropMine(id, warned))
+        assertTrue(again.outbox.overwrite(id, latest))
+        val restart = App()
+        assertEquals(SendRun.Finished, restart.sender.run())
+        assertTrue(restart.outbox.items.value.isEmpty())
+        assertEquals(moved, server.git("site", "rev-parse", "main~1"))
+        assertTrue("The pier" in serverBytes(rain).decodeToString())
+        // The confirmation concerned the post only, never the older revision's media.
+        assertArrayEquals(picture.bytes, serverBytes(savedImage))
+    }
+
+    @Test fun existingDeleteConflictCanOnlyBeDroppedLocally() {
+        val app = App()
+        val id = app.existingPost(delete = true)
+        val tip = server.commitDirect("site", rain, post("Someone else's post"))
+        now += 5 * second
+        assertEquals(SendRun.Finished, app.sender.run())
+        val warned = (app.state(id) as NeedsAttention).reason as Attention.Stale
+        assertTrue(!app.outbox.overwrite(id, warned))
+        assertTrue(app.outbox.dropMine(id, warned))
+        assertTrue(App().outbox.items.value.isEmpty())
+        assertEquals(tip, main())
+        assertArrayEquals(picture.bytes, serverBytes(savedImage))
+    }
+
+    @Test fun existingCoverAndOldBrokenLinkSurviveAnUnrelatedEdit() {
+        val app = App()
+        val source = originalBytes.decodeToString().replace("tags: ", "cover: /media/original.webp\ntags: ")
+            .replace("The square", "![Old](/media/gone.webp) The square").encodeToByteArray()
+        app.existingPost(delete = false, remove = true, source = source)
+        now += 5 * second
+        assertEquals(SendRun.Finished, app.sender.run())
+        assertTrue(app.outbox.items.value.isEmpty())
+        val changed = serverBytes(rain).decodeToString()
+        assertTrue("The pier" in changed && "![Old](/media/gone.webp)" in changed)
+        assertTrue("cover: /media/original.webp" in changed && "![Dock]" !in changed)
+        assertArrayEquals(picture.bytes, serverBytes(savedImage))
+    }
+
+    @Test fun existingKeepAsNewUsesFreshMetadataAndChecksSharedSourcesAtThePush() {
+        val app = App()
+        val source = originalBytes.decodeToString().replace("tags: ", "id: site-id\nslug: unique\ntags: ").encodeToByteArray()
+        val id = app.existingPost(delete = false, source = source)
+        val foreign = post("Upstream")
+        val old = server.commitDirect("site", rain, foreign)
+        now += 5 * second
+        assertEquals(SendRun.Finished, app.sender.run())
+        val warned = (app.state(id) as NeedsAttention).reason as Attention.Stale
+        val later = sentAt.plusDays(2)
+        val destination = Destination(site.address, "main")
+        fun shared() = app.sites.open(site, auth(), keys()).use { publisher ->
+            assertTrue(!Thread.holdsLock(app.outbox))
+            publisher.sync()
+            publisher.list().associateBy { it.path }
+        }
+        val result = app.outbox.keepAsNew(id, warned, later, destination, setOf(rain, savedImage), ::shared) {
+            error("A shared photo should not need downloading")
+        } as QueueResult.Queued
+        assertTrue(result.path != rain)
+        val env = mapOf("GIT_INDEX_FILE" to File(tmp.root, "link-index").path)
+        fun git(vararg args: String) = GitProcess.text(repo.dir, *args, env = env)
+        git("read-tree", old)
+        git("update-index", "--cacheinfo", "120000,${Publishers.blobId(picture.bytes)},$savedImage")
+        val tip = git("-c", "commit.gpgsign=false", "commit-tree", git("write-tree"), "-p", old, "-m", "Replace with a link")
+        git("update-ref", "refs/heads/main", tip, old)
+        val restarted = App()
+        now += 5 * second
+        assertEquals(SendRun.Finished, restarted.sender.run())
+        assertEquals(tip, main())
+        val blocked = (restarted.state(id) as NeedsAttention).reason as Attention.Stale
+        assertEquals(savedImage, blocked.path)
+        assertTrue(!restarted.outbox.overwrite(id, blocked))
+        assertEquals("", server.git("site", "ls-tree", "main", result.path))
+        // Resolving while the path is a link also refuses, without losing the conflict.
+        val refused = restarted.outbox.keepAsNew(id, blocked, later, destination, setOf(rain, savedImage), ::shared) {
+            error("A link must not be read")
+        }
+        assertEquals(QueueResult.WriteFailed, refused)
+        assertEquals(NeedsAttention(blocked), restarted.state(id))
+        // Restore the exact regular file, then explicitly confirm another copy.
+        server.commitDirect("site", savedImage, picture.bytes)
+        val path = (restarted.outbox.keepAsNew(id, blocked, later, destination, setOf(rain, savedImage), ::shared) {
+            error("A shared photo should stay where it is")
+        } as QueueResult.Queued).path
+        now += 5 * second
+        assertEquals(SendRun.Finished, restarted.sender.run())
+        assertTrue(restarted.outbox.items.value.isEmpty())
+        assertArrayEquals(foreign, serverBytes(rain))
+        val copy = serverBytes(path).decodeToString()
+        assertTrue(copy, "2026-12-04" in copy && "2026-12-02" !in copy)
+        assertTrue(copy, "site-id" !in copy && "unique" !in copy && "The pier" in copy)
+        assertTrue(copy, "![Dock](/media/original.webp)" in copy)
+        assertEquals(path, server.git("site", "diff", "--name-only", "main~1", "main"))
+    }
+
+    @Test fun existingKeepAsNewCopiesAnOpenedBundleBeforeReleasingItsConflict() {
+        val app = App()
+        val path = layout.folder + "/bridge/index.md"
+        val image = layout.folder + "/bridge/photo.jpg"
+        val bytes = post("Bridge") + "\n![Dock](./photo.jpg)\n".encodeToByteArray()
+        val original = ByteArray(140000) { (it % 239).toByte() }
+        server.commitDirect("site", image, original)
+        server.commitDirect("site", path, bytes)
+        val profile = site.profile.copy(media = MediaRule("", "", "beside-post"), folders = site.profile.folders.map {
+            if (it.path == layout.folder) it.copy(bundle = true, fileName = "{slug}/index.md") else it
+        })
+        val target = Destination(site.address, "main")
+        val key = app.sites.open(site, auth(), keys()).use { publisher ->
+            publisher.sync()
+            val tree = publisher.list()
+            app.outbox.revisions.capture(target, profile, tree.single { it.path == path }, bytes, tree)!!
+        }
+        val opened = app.outbox.revisions.open(key)!!.post.initial
+        val edit = opened.copy(strip = listOf(opened.strip.single().copy(description = "New description")))
+        val id = app.outbox.saveEdit(null, key, edit)!!
+        assertEquals(QueueResult.Queued(path), app.outbox.queueEdit(id, sentAt, target))
+        val replacement = post("Another post")
+        val tip = server.commitDirect("site", path, replacement)
+        now += 5 * second
+        assertEquals(SendRun.Finished, app.sender.run())
+        val warned = (app.state(id) as NeedsAttention).reason as Attention.Stale
+        val taken = setOf(path, image)
+        for (bad in listOf(null, byteArrayOf(1, 2))) {
+            assertEquals(QueueResult.WriteFailed, app.outbox.keepAsNew(id, warned, sentAt, target, taken, { error("bundle") }) { bad })
+            assertEquals(NeedsAttention(warned), app.state(id))
+            assertEquals(edit, app.outbox.loadEdit(id))
+            assertEquals(tip, main())
+        }
+        val copy = app.sites.open(site, auth(), keys()).use { publisher ->
+            app.outbox.keepAsNew(id, warned, sentAt, target, taken, { error("bundle") }) { entry ->
+                assertTrue(!Thread.holdsLock(app.outbox))
+                assertEquals(image, entry.path)
+                publisher.fetchBlob(entry, 1 shl 20)
+            }
+        } as QueueResult.Queued
+        assertTrue(copy.path != path && copy.path.endsWith("/index.md"))
+        val restarted = App()
+        now += 5 * second
+        assertEquals(SendRun.Finished, restarted.sender.run())
+        assertTrue(restarted.outbox.items.value.isEmpty())
+        val targetImage = copy.path.substringBeforeLast('/') + "/photo.jpg"
+        assertArrayEquals(original, serverBytes(targetImage))
+        assertArrayEquals(original, serverBytes(image))
+        assertArrayEquals(replacement, serverBytes(path))
+        assertTrue("![New description](./photo.jpg)" in serverBytes(copy.path).decodeToString())
+        assertEquals(setOf(copy.path, targetImage), server.git("site", "diff", "--name-only", tip, "main").lines().toSet())
+    }
+
+    @Test fun existingInterruptedDeleteNeedsEveryMarkedAbsence() {
+        val app = App(dying)
+        val id = app.existingPost(delete = true)
+        now += 5 * second
+        assertThrows(Death::class.java) { app.sender.run() }
+        assertEquals("", server.git("site", "ls-tree", "main", rain, savedImage))
+        val tip = server.commitDirect("site", savedImage, byteArrayOf(9))
+        val again = App()
+        assertEquals(SendRun.Finished, again.sender.run())
+        assertEquals(NeedsAttention(Attention.Uncertain(rain)), again.state(id))
+        assertEquals(tip, main())
+        assertArrayEquals(byteArrayOf(9), serverBytes(savedImage))
+    }
+
+    @Test fun existingUpdateSurvivesProcessDeathBeforeAndAfterPush() {
+        val app = App(dyingBeforeThePush)
+        app.existingPost(delete = false)
+        val before = main()
+        now += 5 * second
+        assertThrows(Death::class.java) { app.sender.run() }
+        assertEquals(before, main())
+        assertThrows(Death::class.java) { App(dying).sender.run() }
+        val landed = main()
+        assertEquals(before, server.git("site", "rev-parse", "main^"))
+        val again = App()
+        assertEquals(SendRun.Finished, again.sender.run())
+        assertEquals(landed, main())
+        assertTrue(again.outbox.items.value.isEmpty())
+        assertArrayEquals(picture.bytes, serverBytes(savedImage))
+    }
+
     @Test fun queuedPostsGoOutAsOneCommitEachInOnePush() {
         val app = App()
         app.queue("Rain over the old bridge", rain)
@@ -511,6 +820,22 @@ class OutboxSenderGitTest {
         assertEquals(emptyList<String>(), server.git("site", "ls-tree", "-r", "--name-only", "main", rain).lines().filter { it.isNotEmpty() })
         assertEquals(landed, server.git("site", "log", "--format=%H", "--", renamed))
         assertTrue(again.outbox.items.value.none { it.id == id })
+    }
+
+    @Test fun replayCannotRecreateAPostMovedToAnotherPathBeforeThePush() {
+        val first = App(dyingBeforeThePush)
+        val id = first.queue("Rain over the old bridge", rain)
+        now += 5 * second
+        assertThrows(Death::class.java) { first.sender.run() }
+        val destination = "src/content/post/moved.md"
+        val bytes = post("Rain over the old bridge")
+        val moved = server.moveMainDuringNextPush("site", destination, bytes)
+        val again = App()
+        assertEquals(SendRun.Finished, again.sender.run())
+        assertEquals(moved, main())
+        assertEquals(NeedsAttention(Attention.Uncertain(rain)), again.state(id))
+        assertEquals("", server.git("site", "ls-tree", "main", rain))
+        assertArrayEquals(bytes, serverBytes(destination))
     }
 
     @Test fun movedBranchIsRebuiltOnTheNewTip() {
