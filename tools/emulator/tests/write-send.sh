@@ -393,7 +393,7 @@ edit_scenario_case() (
                 printf 'CHECK_FAILED crash\n'; return 1 ;;
             bad-tip:reopen)
                 _gate_server_git update-ref refs/heads/main "$scenario_start" || return 2 ;;
-            bad-fixture:read)
+            bad-fixture:read|broken-site:edit)
                 mv "$SRV/site.git" "$SRV/broken" || return 2 ;;
             *:send|*:overwrite|*:delete)
                 python3 -IB "$here/tests/edit-fixture.py" "$1" "$SRV/site.git" || return 2 ;;
@@ -410,17 +410,20 @@ edit_trace=$'read\nsend\ncmd connectivity airplane-mode enable\nnone\nedit\nnone
 [[ $(<"$t/edit-case-good.trace") == "$edit_trace" ]] || fail_case 'edit network and stage order'
 sed -i '1s/ [a-f0-9]\{40\} / 0000000000000000000000000000000000000000 /' "$edit_prefix-reopen-server.txt"
 if _gate_edit_history "$edit_prefix"; then fail_case 'accepted broken parent'; fi
-for variant in bad-edit bad-send bad-tip bad-fixture; do
+for variant in bad-edit bad-send bad-tip bad-fixture broken-site; do
     case $variant in
         bad-edit) reason='edit CHECK_FAILED crash' status=1 ;;
         bad-send) reason='send CHECK_FAILED crash' status=1 ;;
         bad-tip) reason='reopen CHECK_FAILED edit-premature' status=1 ;;
         bad-fixture) reason='send HARNESS_ERROR server-read' status=2 ;;
+        broken-site) reason='edit HARNESS_ERROR edit-fixture' status=2 ;;
     esac
     expect_result "edit-$variant" "$status" '' edit_scenario_case "$variant" 2>"$t/$variant.err"
     [[ $(tail -n1 "$t/edit-case-$variant/out/summary.txt") == "min-scenario-$reason" ]] || fail_case "edit-$variant outcome"
 done
-[[ $(tail -n1 "$t/edit-case-bad-edit.trace") == 'cmd connectivity airplane-mode disable' ]] || fail_case 'failed edit cleanup'
+for variant in bad-edit broken-site; do
+    [[ $(tail -n1 "$t/edit-case-$variant.trace") == 'cmd connectivity airplane-mode disable' ]] || fail_case "$variant cleanup"
+done
 
 # The scanner checks each scenario phase and refuses unexpected key records.
 for phase in send queued delivered photos restart published edit reopen conflict overwrite delete; do
