@@ -36,8 +36,19 @@ class PostLinksTest {
         assertEquals("https://example.org/journal/news/ferry", link("posts/news/ferry/index.mdx", site = posts))
         assertEquals("https://example.org/journal/blog/ferry/", link("posts/ferry/index.md"))
         assertEquals("https://example.org/journal/blog/2026-03-19-ferry/", link("posts/2026-03-19-ferry.md"))
-        assertEquals("https://example.org/journal/blog/%C5%81%C3%B3d%C5%BA%20Bay/", link("posts/Łódź Bay.md"))
-        assertEquals("https://example.org/journal/blog/red%20fox/", link(detail = facts.copy(slug = "red fox")))
+        assertEquals("https://example.org/journal/blog/%C5%82%C3%B3d%C5%BA-bay/", link("posts/łódź-bay.md"))
+        assertEquals("https://example.org/journal/blog/red_fox/", link(detail = facts.copy(slug = "red_fox")))
+    }
+
+    @Test fun ambiguousGeneratorFormattingDoesNotProduceGuessedLinks() {
+        for (name in listOf("Łódź Bay", "red fox", "Bay", "bay!", "blue+sky", "a&b")) {
+            assertNull(name, link("posts/$name.md"))
+            assertNull(name, link(detail = facts.copy(slug = name)))
+        }
+        assertEquals("https://example.org/journal/blog/red-fox/",
+            link("posts/Red Fox.md", detail = facts.copy(slug = "red-fox")))
+        assertEquals("https://example.org/journal/Red%20Fox/",
+            link("posts/Red Fox.md", detail = facts.copy(overridePath = "/Red%20Fox/")))
     }
 
     @Test fun unlistedFolderDoesNotOverrideTheOwnerOfAListedBundle() {
@@ -58,11 +69,16 @@ class PostLinksTest {
         assertNull(link(site = site, detail = facts.copy(date = "2026-01-01T14:12:00")))
     }
 
-    @Test fun datedNameWinsOnlyForTheDatedRuleAndLegacyDateTokensWork() {
+    @Test fun datedNamesNeedAnUnambiguousDayWhenThePatternUsesTheDate() {
         val site = profile.copy(folders = listOf(folder.copy(fileName = "{yyyy}-{mm}-{dd}-{slug}.md")),
             permalink = "/{yyyy}/{mm}/{dd}/{slug}.html")
         val where = "https://example.org/journal/2024/02/29/"
-        val detail = facts.copy(date = "2026-02-22")
+        val detail = facts.copy(date = "2024-02-29T23:59:59-11:00")
+        assertEquals(where + "lake.html", link("posts/2024-02-29-lake.md", facts, site))
+        assertNull(link("posts/2024-02-29-lake.md", facts.copy(date = "2026-02-22"), site))
+        assertNull(link("posts/2024-02-29-lake.md", facts.copy(date = "invalid"), site))
+        assertEquals("https://example.org/journal/lake/", link("posts/2024-02-29-lake.md",
+            facts.copy(date = "2026-02-22"), site.copy(permalink = "/{slug}/")))
         assertEquals(where + "lake.html", link("posts/2024-02-29-lake.md", detail, site))
         assertEquals(where + "bay.html", link("posts/2024-02-29-lake.md", detail.copy(slug = "bay"), site))
         assertNull(link("posts/2025-02-29-lake.md", detail, site))

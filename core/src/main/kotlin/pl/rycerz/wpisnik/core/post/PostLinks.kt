@@ -46,14 +46,19 @@ object PostLinks {
         val parts = if (datedRule) dated.matchEntire(stem) else null
         if (datedRule && parts == null && facts.slug == null) return null
         val slug = facts.slug ?: parts?.groupValues?.get(2) ?: stem
-        if (!segment(slug)) return null
-        val day = if (parts == null) facts.date?.let(PostDate::localDate) else try {
+        // Generator-specific slug conversion is outside the pattern. Accept literal
+        // lower-case names only. A complete explicit URL above needs no slug at all.
+        if (!segment(slug) || slug.any { !it.isLowerCase() && !it.isDigit() && it !in "-_." }) return null
+        val sourceDay = facts.date?.let(PostDate::localDate)
+        val day = if (parts == null) sourceDay else try {
             LocalDate.parse(parts.groupValues[1])
         } catch (_: DateTimeParseException) {
             return null
         }
-        if (token.findAll(pattern).any { it.groupValues[1] != "slug" } && (day == null || day.year !in 1..9999))
-            return null
+        if (token.findAll(pattern).any { it.groupValues[1] != "slug" }) {
+            if (day == null || day.year !in 1..9999) return null
+            if (facts.date != null && day != sourceDay) return null
+        }
         val expanded = token.replace(pattern) {
             when (it.groupValues[1]) {
                 "slug" -> encode(slug)
