@@ -193,6 +193,36 @@ class OutboxSenderGitTest {
         assertEquals(2, again.outbox.items.value.size)
         assertArrayEquals(changed, serverBytes(path))
         assertEquals(tip, main())
+
+        // Explicitly clearing the ambiguous attempt must allow correction, not ask the same question forever.
+        assertTrue(again.outbox.sendAgain(id))
+        assertEquals(SendRun.Finished, again.sender.run())
+        assertEquals(NeedsAttention(Attention.Stale(path, Publishers.blobId(changed))), again.state(id))
+        assertEquals(tip, main())
+        val edit = again.outbox.edit(id) as EditResult.Opened
+        assertArrayEquals(picture.bytes, again.outbox.photos.read(edit.draft.photos.single()))
+    }
+
+    @Test fun photosSurviveRefusalRestartAndRetryWithoutChangingTheServer() {
+        val app = App()
+        val (id, prepared) = app.queuePicture("A silver wave")
+        val before = main()
+        server.rejectPushesWithHook("site", "Posts are closed today")
+        now += 5 * second
+        assertEquals(SendRun.Finished, app.sender.run())
+        val reason = (app.state(id) as NeedsAttention).reason as Attention.PushRefused
+        val restarted = App()
+        assertTrue(restarted.outbox.retry(id, reason))
+        val run = restarted.outbox.beginRun()!!
+        val queued = restarted.outbox.claim(run, 10, Long.MAX_VALUE).single()
+        val payload = restarted.outbox.payload(run, queued)!!
+        assertArrayEquals(prepared.bytes, payload.first().bytes)
+        assertArrayEquals(picture.bytes, payload.last().bytes)
+        assertEquals(prepared.photos.single().path, payload.last().path)
+        restarted.outbox.endRun(run)
+        assertEquals(SendRun.Finished, restarted.sender.run())
+        assertTrue((restarted.state(id) as NeedsAttention).reason is Attention.PushRefused)
+        assertEquals(before, main())
     }
 
     @Test fun photosAreNeverOverwrittenOnAChangedTip() {

@@ -100,6 +100,36 @@ class QueuedPhotosTest {
         assertEquals(moved.map { it.path }.toSet(), again.reservedPaths("other"))
     }
 
+    @Test fun aMarkedQueueCannotSilentlyChangeAPhotoDestinationAtRestart() {
+        val box = open()
+        val draft = box.draft(1)
+        val id = box.saveDraft(null, draft)!!
+        val prepared = PostFile.prepare(numbered, draft, at)
+        assertTrue(box.queue(id, draft, prepared, at, dest, emptyList()) is QueueResult.Queued)
+        val restarted = open()
+        val run = restarted.beginRun()!!
+        val claim = restarted.claim(run, 1, Long.MAX_VALUE).single()
+        val attempt = claim.attemptOn("a".repeat(40))
+        assertNotNull(attempt.manifest)
+        assertThrows(IllegalArgumentException::class.java) {
+            restarted.markAttempt(run, id, attempt.copy(manifest = null))
+        }
+        assertNotNull(restarted.markAttempt(run, id, attempt))
+        val original = record(id).readText()
+        val stored = prepared.photos.single()
+        val changed = original.replace(stored.path, "images/different-1.webp")
+        assertNotEquals(original, changed)
+        record(id).writeText(changed)
+        val broken = open()
+        assertEquals(1, broken.unreadable.value)
+        assertTrue(broken.items.value.isEmpty())
+        assertArrayEquals(photo(1).bytes, broken.photos.read(draft.photos.single()))
+        assertEquals(changed, record(id).readText())
+        record(id).writeText(original)
+        val repaired = open()
+        assertEquals(attempt, repaired.claim(repaired.beginRun()!!, 1, Long.MAX_VALUE).single().attempt)
+    }
+
     @Test fun aFailedPhotoWriteDoesNotReplaceTheDraftOrLeaveAPartialQueue() {
         val data = photo(1)
         val blob = Publishers.blobId(data.bytes)

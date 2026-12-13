@@ -228,7 +228,7 @@ class OutboxSender(
                 val attempt = claim.attempt
                 when {
                     snapshot.holds(claim) -> delivered += claim
-                    snapshot.matches(claim.files.first()) -> hold(claim, Attention.Uncertain(claim.path), clearMark = false)
+                    snapshot.matches(claim.files.first()) -> partial(claim, snapshot, replay = attempt != null)
                     attempt == null -> sendable += claim
                     attempt.base == openingTip && snapshot.isFree(claim) -> sendable += claim
                     else -> hold(claim, Attention.Uncertain(claim.path), clearMark = false)
@@ -398,7 +398,7 @@ class OutboxSender(
                 val claim = item.claim
                 when {
                     snapshot.matches(claim.files.first()) -> {
-                        hold(claim, Attention.Uncertain(claim.path), clearMark = false)
+                        partial(claim, snapshot, item.replay)
                         null
                     }
                     item.replay -> if (claim.id != hit.id && snapshot.isFree(claim)) item else {
@@ -427,6 +427,12 @@ class OutboxSender(
                 }
             }
             return again to snapshot
+        }
+
+        /** An earlier push might have landed. Once its mark is cleared, let the user edit the conflicting photo. */
+        private fun partial(claim: Claim, snapshot: Snapshot, replay: Boolean) {
+            if (replay) hold(claim, Attention.Uncertain(claim.path), clearMark = false)
+            else hold(claim, snapshot.photoConflict(claim), clearMark = true)
         }
 
         /** The posts are on the server: refresh the cache Home shows (a failure there changes nothing), then end each item. */
@@ -522,12 +528,13 @@ private sealed interface Connected {
 private class Snapshot(val tip: String, private val tree: Map<String, TreeEntry>) {
     val paths: Collection<String> get() = tree.keys
 
-    /**
-     * The exact bytes at the exact path are the post. When the tree holds the item's own path with the item's blob as a
-     * regular file, the post is on the site and the item is settled as delivered without a commit, whoever put the file
-     * there: the app never publishes an exact copy of a post under another name.
-     */
+    /** A post alone cannot prove delivery when any of its photos is missing or different. */
     fun holds(claim: Claim): Boolean = claim.files.all(::matches)
+
+    fun photoConflict(claim: Claim): Attention.Stale {
+        val conflict = claim.files.first { it.photo != null && !matches(it) }
+        return Attention.Stale(conflict.path, tree[conflict.path]?.blobId)
+    }
 
     fun matches(file: FileRecord): Boolean =
         tree[file.path]?.let { it.blobId == file.blob && it.mode == REGULAR_FILE } == true
