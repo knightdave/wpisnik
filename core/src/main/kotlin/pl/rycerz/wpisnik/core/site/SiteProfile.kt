@@ -27,6 +27,7 @@ data class Folder(
     val languageAsTag: Boolean,
     val detected: Boolean = false,
     val draftSwitch: Boolean = false,
+    val permalink: String? = null,  // null inherits the site pattern, an empty string disables public links
 )
 
 @Serializable
