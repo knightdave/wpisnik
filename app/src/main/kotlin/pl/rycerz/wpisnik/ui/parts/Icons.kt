@@ -14,6 +14,13 @@ import androidx.compose.ui.unit.dp
  * 108 unit canvas, so the sun is a whole half disc.
  */
 object WpisnikIcons {
+    val Image = outline(
+        "Image",
+        "M5.5 5h13A2.5 2.5 0 0 1 21 7.5v9a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 16.5v-9A2.5 2.5 0 0 1 5.5 5Z" +
+            "M10.1 10a1.6 1.6 0 1 1-3.2 0a1.6 1.6 0 1 1 3.2 0M21 15.5l-5-5L7.5 19",
+    )
+    val Camera = outline("Camera", "M3 7h4l2-3h6l2 3h4v13H3ZM16 13a4 4 0 1 1-8 0a4 4 0 1 1 8 0")
+    val Plus = outline("Plus", "M12 5v14M5 12h14")
     val Send: ImageVector = outline("Send", "M21 3L10.5 13.5M21 3l-6.5 18-4-7.5L3 9.5z")
     val Folder: ImageVector = outline("Folder", "M3 7.5a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z")
     val ChevronDown: ImageVector = outline("Chevron down", "M6 9l6 6 6-6")

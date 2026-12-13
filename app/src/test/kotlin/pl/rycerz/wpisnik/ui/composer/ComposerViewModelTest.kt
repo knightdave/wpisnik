@@ -38,9 +38,11 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import pl.rycerz.wpisnik.RecordingScheduler
 import pl.rycerz.wpisnik.core.git.Identity
+import pl.rycerz.wpisnik.core.post.DraftPhoto
 import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.core.post.PostFile.Problem
 import pl.rycerz.wpisnik.core.site.DraftRule
+import pl.rycerz.wpisnik.core.site.MediaRule
 import pl.rycerz.wpisnik.core.site.SiteProfile
 import pl.rycerz.wpisnik.data.PostCache
 import pl.rycerz.wpisnik.data.SettingsStorageQueue
@@ -217,6 +219,210 @@ class ComposerViewModelTest {
     }
 
     private val ComposerViewModel.now get() = state.value
+
+    private val shore = DraftPhoto("a".repeat(64), "webp")
+    private val bay = DraftPhoto("b".repeat(64), "gif")
+
+    @Test fun aMissingAttachmentCanBeRemovedWithoutLosingTextOrSavingAnotherMissingReference() = composerTest {
+        val fake = FakeOutbox()
+        val original = PostDraft("Our walk", post, language = "en", photos = listOf(shore, bay))
+        fake.drafts["saved"] = original
+        val store = object : ComposerOutbox by fake {
+            override fun missing(photos: List<DraftPhoto>) = setOf(bay.sha256)
+        }
+        val m = vm(store, "saved")
+        checked()
+        assertEquals(1, m.now.missingPhoto)
+        assertFalse(m.now.canSend)
+        m.preparePicker()
+        m.importPhotos { error("Adding photos must wait until the broken reference is removed") }
+        type(m.text, rain)
+        m.onBackground()
+        runCurrent()
+        assertEquals(rain, fake.drafts.getValue("saved").text)
+        assertNull(m.now.picker)
+        m.removePhoto(1)
+        m.undoRemoval()
+        checked()
+        assertNull(m.now.missingPhoto)
+        assertNull(m.now.removalId)
+        assertEquals(listOf(shore), fake.drafts.getValue("saved").photos)
+        assertTrue(m.now.canSend)
+    }
+
+    @Test fun aMissingInlinePhotoNeedsTheWriterToRemoveTheImageLineFirst() = composerTest {
+        val fake = FakeOutbox()
+        val original = PostDraft("Our walk", post, language = "en", photos = listOf(shore))
+        val placed = pl.rycerz.wpisnik.core.post.PostPhotos.place(
+            workedExample.copy(media = MediaRule("public/media", "/media", "sha256-sharded")),
+            original, 0, original.text.length,
+        ).draft
+        fake.drafts["saved"] = placed
+        val store = object : ComposerOutbox by fake {
+            override fun missing(photos: List<DraftPhoto>) = setOf(shore.sha256)
+        }
+        val m = vm(store, "saved")
+        checked()
+        assertTrue(m.now.missingInText)
+        m.removePhoto(0)
+        assertEquals(placed.photos, m.now.photos)
+        assertEquals(placed.text, m.text.text.toString())
+        type(m.text, original.text)
+        checked()
+        assertFalse(m.now.missingInText)
+        m.removePhoto(0)
+        checked()
+        assertEquals(original.copy(photos = emptyList()), fake.drafts.getValue("saved"))
+        assertTrue(m.now.canSend)
+    }
+
+    @Test fun aPhotoOnlyDraftSurvivesClosingAndAnEditAndCanBeSent() = composerTest {
+        val fake = FakeOutbox()
+        val noFields = site(folderChanged { it.copy(template = emptyList()) })
+        val first = vm(fake, site = noFields)
+        first.importPhotos { listOf(shore, bay) }
+        checked()
+        assertTrue(first.now.canSend)
+        first.describePhoto(1, "The bay")
+        first.removePhoto(0)
+        assertEquals(listOf(bay.copy(description = "The bay")), first.now.photos)
+        first.undoRemoval()
+        first.close()
+        runCurrent()
+        val id = fake.drafts.keys.single()
+        val expected = listOf(shore, bay.copy(description = "The bay"))
+        assertEquals(expected, fake.drafts.getValue(id).photos)
+        val second = vm(fake, id, site = noFields)
+        assertEquals(expected, second.now.photos)
+        assertTrue(second.now.canSend)
+        second.send()
+        runCurrent()
+        assertEquals(expected, fake.sends.single().draft?.photos)
+    }
+
+    @Test fun aPhotoAloneStillShowsTheSitesRequiredFields() = composerTest {
+        val fake = FakeOutbox()
+        val m = vm(fake)
+        m.importPhotos { listOf(shore) }
+        checked()
+        assertTrue(m.now.fieldsOpen)
+        assertEquals(FieldError.Required, m.now.errors[ComposerField.Title])
+        assertEquals(FieldError.Required, m.now.errors[ComposerField.Description])
+        assertFalse(m.now.canSend)
+        type(m.title, "Evening")
+        type(m.description, "Over the water")
+        checked()
+        assertTrue(m.now.canSend)
+    }
+
+    @Test fun aBatchKeepsTypingAndBlocksSendUntilTheImportFinishes() = composerTest {
+        val fake = FakeOutbox()
+        val m = written(fake)
+        val wait = kotlinx.coroutines.CompletableDeferred<Unit>()
+        m.importPhotos { wait.await(); listOf(shore) }
+        runCurrent()
+        assertTrue(m.now.importing)
+        type(m.text, "Still writing")
+        checked()
+        assertFalse(m.now.canSend)
+        m.send()
+        assertTrue(fake.sends.isEmpty())
+        wait.complete(Unit)
+        checked()
+        assertTrue(m.now.canSend)
+        assertEquals("Still writing", m.text.text.toString())
+        assertEquals(listOf(shore), fake.drafts.values.single().photos)
+        m.importPhotos { null }
+        checked()
+        assertEquals(PhotoIssue.Read, m.now.photoIssue)
+        assertEquals(listOf(shore), m.now.photos)
+        assertTrue(m.now.canSend)
+    }
+
+    @Test fun anOversizedPickerResultShowsTheLimitBeforeOpeningAnyStream() = composerTest {
+        val m = vm(FakeOutbox())
+        checked()
+        m.importPhotos { listOf(shore, bay) }
+        checked()
+        m.importPhotos(selected = 9) { error("The selection is already too large") }
+        checked()
+        assertEquals(PhotoIssue.Limit, m.now.photoIssue)
+        assertEquals(listOf(shore, bay), m.now.photos)
+        assertFalse(m.now.importing)
+    }
+
+    @Test fun deletingAnImageLineAllowsFreeingItsSlotAndUndoRestoresTheReservation() = composerTest {
+        val fake = FakeOutbox()
+        val m = vm(fake)
+        type(m.text, "Hills")
+        m.importPhotos { List(10) { shore } }
+        runCurrent()
+        m.placePhoto(0, "Green hills")
+        checked()
+        val placed = m.text.text.toString()
+        assertTrue("A real Markdown line was placed", placed.contains("![Green hills]"))
+        Snapshot.sendApplyNotifications()
+        runCurrent()
+        type(m.text, "Hills")
+        checked()
+        assertEquals(setOf(0), m.now.unusedPhotos)
+        m.removePhoto(0)
+        checked()
+        assertEquals(9, m.now.photos.size)
+        assertEquals(9, fake.drafts.values.single().photos.size)
+        m.undoRemoval()
+        checked()
+        assertEquals(10, m.now.photos.size)
+        type(m.text, placed)
+        // A late tap must not remove the photo after its Markdown was restored.
+        m.removePhoto(0)
+        checked()
+        assertEquals(10, m.now.photos.size)
+    }
+
+    @Test fun placeUsesTheCurrentDescriptionAndTheCursorAndKeepsTheFileAfterReload() = composerTest {
+        val fake = FakeOutbox()
+        val m = vm(fake)
+        type(m.text, "SkySea")
+        m.text.edit { selection = TextRange(3) }
+        m.importPhotos { listOf(shore, bay) }
+        runCurrent()
+        m.placePhoto(0, "Green hills")
+        checked()
+        val line = "![Green hills](/media/aa/aa/aa/${shore.sha256}.webp)"
+        assertEquals("Sky\n\n$line\n\nSea", m.text.text.toString())
+        assertEquals(TextRange(5 + line.length), m.text.selection)
+        assertTrue(m.now.photos.first().placement != null)
+        assertEquals(bay, m.now.photos.last())
+        m.removePhoto(0)
+        assertEquals(2, m.now.photos.size)
+        m.importPhotos { List(9) { bay } }
+        checked()
+        assertEquals(PhotoIssue.Limit, m.now.photoIssue)
+        m.close()
+        runCurrent()
+        val restored = vm(fake, fake.drafts.keys.single())
+        assertEquals(m.now.photos, restored.now.photos)
+        assertEquals(m.text.text, restored.text.text)
+    }
+
+    @Test fun thePickerWaitsForAnAcknowledgedDraftAndDoesNotLaunchAfterAFailedSave() = composerTest {
+        val fake = FakeOutbox()
+        fake.failSave = { true }
+        val m = vm(fake)
+        input(m.text, rain)
+        m.preparePicker()
+        runCurrent()
+        assertNull(m.now.picker)
+        assertEquals(ComposerMessage.SaveFailed, m.now.message)
+        fake.failSave = { false }
+        m.retrySave()
+        runCurrent()
+        m.preparePicker()
+        runCurrent()
+        assertEquals(fake.drafts.keys.single(), requireNotNull(m.now.picker).draftId)
+        assertEquals(rain, fake.drafts.values.single().text)
+    }
 
     /** A composer with a valid post typed and checked, ready to send. */
     private fun TestScope.written(fake: FakeOutbox, site: Site? = site()): ComposerViewModel {

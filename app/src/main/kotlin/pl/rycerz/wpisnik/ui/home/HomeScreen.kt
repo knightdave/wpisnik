@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
@@ -55,6 +56,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -92,6 +94,8 @@ import java.time.LocalDate
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import pl.rycerz.wpisnik.R
+import pl.rycerz.wpisnik.core.post.DraftPhoto
+import pl.rycerz.wpisnik.ui.composer.PhotoPreview
 import pl.rycerz.wpisnik.data.PostMeta
 import pl.rycerz.wpisnik.data.excerpt
 import pl.rycerz.wpisnik.data.isNote
@@ -125,6 +129,7 @@ fun HomeScreen(
     onAuthorSave: (editId: Long, name: String, email: String) -> Unit, // the author dialog's Save
     onAuthorDismiss: (editId: Long) -> Unit, // the author dialog's Cancel, Back or a tap outside
     onUndo: (UndoOffer) -> Unit, // the snackbar's Undo, with the offer it was shown for
+    preview: PhotoPreview = { _, _ -> },
 ) {
     val colors = MaterialTheme.colorScheme
     val keyboard = LocalSoftwareKeyboardController.current
@@ -232,6 +237,7 @@ fun HomeScreen(
                         item(key = "home-outbox-card") {
                             OnPhoneCard(
                                 rows = state.outbox,
+                                preview = preview,
                                 unreadable = state.unreadable,
                                 working = state.working,
                                 underBanner = state.problem != null,
@@ -261,7 +267,7 @@ fun HomeScreen(
                         }
                         val date = post.date?.let { Instant.ofEpochMilli(it).atOffset(ZoneOffset.UTC).toLocalDate() }
                         val shown = date?.format(if (date.year == today.year) shortDate else longDate)
-                        PostRow(post, shown, sent = post.path in state.sentPaths, refreshSemantics)
+                        PostRow(post, shown, sent = post.path in state.sentPaths, refreshSemantics, preview)
                     }
                 }
             }
@@ -468,10 +474,12 @@ private fun EmptyHome(state: HomeState, modifier: Modifier, refreshSemantics: Mo
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PostRow(post: PostMeta, date: String?, sent: Boolean, refreshSemantics: Modifier) {
+private fun PostRow(post: PostMeta, date: String?, sent: Boolean, refreshSemantics: Modifier, preview: PhotoPreview) {
     val colors = MaterialTheme.colorScheme
     val note = post.downloaded && post.isNote()
-    val text = if (post.downloaded) post.rowText() else post.path.substringAfterLast('/')
+    val count = if (post.photos > 0) pluralStringResource(R.plurals.home_photos, post.photos, post.photos) else null
+    val line = if (post.downloaded) post.rowText() else post.path.substringAfterLast('/')
+    val text = line.ifBlank { count.orEmpty() }
     // Large text has no room for the excerpt; its line goes to the title, so an ordinary title stays whole.
     val large = LocalDensity.current.fontScale > 1.3f
     val excerpt = post.excerpt().takeIf { post.downloaded && !note && post.text.isNotBlank() && !large }
@@ -483,12 +491,13 @@ private fun PostRow(post: PostMeta, date: String?, sent: Boolean, refreshSemanti
     val meta = if (!post.downloaded) emptyList() else listOfNotNull(
         date,
         post.language?.uppercase(),
-        if (post.photos > 0) pluralStringResource(R.plurals.home_photos, post.photos, post.photos) else null,
+        count?.takeIf { line.isNotBlank() },
     )
     val sentLabel = if (sent) stringResource(R.string.home_sent) else null
     val spoken = (listOf(text) + listOfNotNull(chip?.second, sentLabel) + meta).joinToString(", ")
-    Column(
+    WithThumbnail(
         Modifier.fillMaxWidth().heightIn(min = 72.dp).testTag("site-row").padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 12.dp),
+        post.thumbnail?.photo(), preview,
     ) {
         Text(
             text,
@@ -533,6 +542,19 @@ private fun PostRow(post: PostMeta, date: String?, sent: Boolean, refreshSemanti
                 sentLabel?.let { SentMark(it) }
                 meta.forEach { RowMeta(it) }
             }
+        }
+    }
+}
+
+/** Empty preview slots emit no layout node. Keep the text at full width when the image is unavailable. */
+@Composable
+internal fun WithThumbnail(modifier: Modifier, photo: DraftPhoto?, preview: PhotoPreview, content: @Composable () -> Unit) {
+    if (photo == null) {
+        Column(modifier) { content() }
+    } else {
+        Row(modifier, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.weight(1f)) { content() }
+            preview(photo, Modifier.size(60.dp).clip(RoundedCornerShape(8.dp)).testTag("home-thumbnail"))
         }
     }
 }

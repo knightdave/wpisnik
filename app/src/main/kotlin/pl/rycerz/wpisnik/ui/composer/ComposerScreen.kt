@@ -35,6 +35,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -51,6 +52,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
@@ -122,8 +124,11 @@ fun ComposerScreen(
     onAuthorDismiss: () -> Unit,
     onMessageShown: (Long) -> Unit,
     onRetrySave: () -> Unit,
+    photoActions: PhotoActions = PhotoActions(),
+    preview: PhotoPreview = { _, _ -> },
 ) {
     val colors = MaterialTheme.colorScheme
+    var sources by remember { mutableStateOf(false) }
     // The view model's gate refuses the same states; read-only also stops the keyboard's Undo and Redo.
     val readOnly = !state.loaded || state.busy != null || state.author != null || state.closed
     val lock = FieldLock(gate, readOnly, frozen)
@@ -134,13 +139,19 @@ fun ComposerScreen(
         bottomBar = {
             Column {
                 if (state.suggestions.isNotEmpty()) Suggestions(state.suggestions, onSuggestion)
-                BottomRow(state, hairline = state.suggestions.isEmpty(), onSend)
+                BottomRow(state, hairline = state.suggestions.isEmpty(), onSend, onPhotos = { sources = true })
             }
         },
-        snackbarHost = { MessageBar(state.message, state.messageId, retryEnabled = state.busy == null, onRetrySave, onMessageShown) },
+        snackbarHost = {
+            if (state.message == null && state.removalId != null) RemovalBar(state.removalId, photoActions)
+            else MessageBar(state.message, state.messageId, retryEnabled = state.busy == null, onRetrySave, onMessageShown)
+        },
     ) { padding ->
-        Fields(state, text, title, description, lock, onToggleFields, Modifier.padding(padding))
+        Fields(state, text, title, description, lock, onToggleFields, Modifier.padding(padding)) {
+            PhotoStrip(state, !readOnly && !state.importing, photoActions, preview)
+        }
     }
+    if (sources) PhotoSources(photoActions) { sources = false }
     state.author?.let { ask ->
         AuthorDialog(
             editKey = ask.editId,
@@ -427,12 +438,25 @@ private fun Fields(
     lock: FieldLock,
     onToggleFields: () -> Unit,
     modifier: Modifier,
+    attachments: @Composable () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     // The screen opens with the cursor in the text.
     LaunchedEffect(state.loaded) { if (state.loaded) focus.requestFocus() }
+    val scroll = rememberScrollState()
+    val count = state.photos.count { it.placement == null }
+    var before by remember { mutableStateOf(count) }
+    // Reveal the result below a long post without moving the cursor used by Place in text here.
+    LaunchedEffect(count, state.photoIssue, state.importing, state.missingPhoto) {
+        val added = count > before
+        before = count
+        if (added || state.photoIssue != null || state.importing || state.missingPhoto != null) {
+            withFrameNanos { }
+            scroll.scrollTo(scroll.maxValue)
+        }
+    }
     Column(
         modifier.fillMaxSize()
             .pointerInput(text, focus) {
@@ -442,7 +466,7 @@ private fun Fields(
                     keyboard?.show()
                 }
             }
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scroll)
             .testTag("composer-fields"),
     ) {
         if (state.fieldsOpen) {
@@ -476,6 +500,7 @@ private fun Fields(
                 }
             },
         )
+        attachments()
     }
 }
 
@@ -701,10 +726,10 @@ private fun Suggestions(tags: List<String>, onSuggestion: (String) -> Unit) {
     }
 }
 
-/** D.13: in milestone 2 the row holds one thing, Send, at the right. */
+/** Keep Send at the right even when it needs a line of its own. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun BottomRow(state: ComposerState, hairline: Boolean, onSend: () -> Unit) {
+private fun BottomRow(state: ComposerState, hairline: Boolean, onSend: () -> Unit, onPhotos: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Surface(color = colors.surfaceContainer) {
         Column {
@@ -716,6 +741,16 @@ private fun BottomRow(state: ComposerState, hairline: Boolean, onSend: () -> Uni
                 verticalArrangement = Arrangement.Center,
                 itemVerticalAlignment = Alignment.CenterVertically,
             ) {
+                IconButton(
+                    onClick = onPhotos,
+                    colors = IconButtonDefaults.iconButtonColors(contentColor = colors.primary),
+                    enabled = state.loaded && !state.closed && state.busy == null && !state.importing &&
+                        state.author == null && state.missingPhoto == null,
+                    modifier = Modifier.testTag("composer-add-photo"),
+                ) {
+                    Icon(WpisnikIcons.Image, stringResource(R.string.photo_add))
+                }
+                Spacer(Modifier.weight(1f))
                 SendButton(state, onSend)
             }
         }

@@ -55,6 +55,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.offset
 import pl.rycerz.wpisnik.R
+import pl.rycerz.wpisnik.ui.composer.PhotoPreview
 import pl.rycerz.wpisnik.ui.parts.ActionLine
 import pl.rycerz.wpisnik.ui.parts.ChipKind
 import pl.rycerz.wpisnik.ui.parts.DialogButton
@@ -74,6 +75,7 @@ import pl.rycerz.wpisnik.ui.theme.PostType
 @Composable
 internal fun OnPhoneCard(
     rows: List<OnPhoneRow>,
+    preview: PhotoPreview,
     unreadable: Int,
     working: Set<String>,
     underBanner: Boolean,
@@ -102,7 +104,7 @@ internal fun OnPhoneCard(
             )
             rows.forEachIndexed { index, row ->
                 if (index > 0) CardRule()
-                key(row.id) { CardRow(row, row.id in working, onTap, onAction, onEdit, onDiscard) }
+                key(row.id) { CardRow(row, row.id in working, onTap, onAction, onEdit, onDiscard, preview) }
             }
             if (unreadable > 0) {
                 if (rows.isNotEmpty()) CardRule()
@@ -141,6 +143,7 @@ private fun CardRow(
     onAction: (OnPhoneRow) -> Unit,
     onEdit: (String) -> Unit,
     onDiscard: (String) -> Unit,
+    preview: PhotoPreview,
 ) {
     val colors = MaterialTheme.colorScheme
     // Large text takes more lines, as a site row's text does above the same scale (D.2), so ordinary words stay whole.
@@ -151,10 +154,11 @@ private fun CardRow(
     } else {
         Modifier.clickable(enabled = !working, onClickLabel = stringResource(R.string.home_edit)) { onTap(row) }.then(busy)
     }
-    Column(Modifier.fillMaxWidth().then(reach).padding(horizontal = 16.dp, vertical = 10.dp)) {
+    WithThumbnail(Modifier.fillMaxWidth().then(reach).padding(horizontal = 16.dp, vertical = 10.dp), row.thumbnail, preview) {
         Row(verticalAlignment = Alignment.Top) {
             Text(
-                row.text,
+                if (row.text.isBlank() && row.photoCount > 0)
+                    pluralStringResource(R.plurals.home_photos, row.photoCount, row.photoCount) else row.text,
                 modifier = Modifier.weight(1f).testTag(OUTBOX_ROW_TAG),
                 color = colors.onSurface,
                 style = if (row.titled) PostType.title else PostType.note,
@@ -315,6 +319,10 @@ private fun StateItems(row: OnPhoneRow) {
         if (row.draft) StateChip(ChipKind.Outline, stringResource(R.string.home_draft), WpisnikIcons.Draft)
         row.language?.let {
             Text(it.uppercase(), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        }
+        if (row.photoCount > 0 && row.text.isNotBlank()) {
+            Text(pluralStringResource(R.plurals.home_photos, row.photoCount, row.photoCount),
+                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         }
     }
 }

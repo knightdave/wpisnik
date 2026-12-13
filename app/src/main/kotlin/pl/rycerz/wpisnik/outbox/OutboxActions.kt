@@ -1,6 +1,7 @@
 package pl.rycerz.wpisnik.outbox
 
 import kotlinx.coroutines.flow.StateFlow
+import pl.rycerz.wpisnik.core.post.DraftPhoto
 import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.core.post.PostFile
 import pl.rycerz.wpisnik.core.post.PostPhotos
@@ -38,6 +39,10 @@ class OutboxActions(
 
     /** A null [id] creates a draft; null result: not saved. Call off the main thread. */
     fun saveDraft(id: String?, draft: PostDraft): String? = outbox.saveDraft(id, draft)
+
+    /** Check once when opening a draft. Send verifies the bytes again before queueing. */
+    internal fun missingPhotos(photos: List<DraftPhoto>): Set<String> =
+        photos.distinctBy { it.sha256 }.filter { outbox.photos.read(it) == null }.mapTo(HashSet()) { it.sha256 }
 
     /**
      * Queues the draft [id] as [draft], sent now. The run is enqueued and confirmed first; when WorkManager does not
