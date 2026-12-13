@@ -102,7 +102,10 @@ class PostPhotosTest {
         val original = PostPhotos.place(numbered, base, 0, 5).draft
         val used = PostPhotos.reservations(original)
         assertEquals(setOf("images/snow-1.webp", "/images/snow-1.webp"), used)
-        assertTrue(PostPhotos.reservations(original.copy(text = "Removed")).isEmpty())
+        val removed = original.copy(text = "Removed")
+        assertEquals(used, PostPhotos.reservations(removed))
+        assertTrue(prepared(removed, numbered).photos.isEmpty())
+        assertTrue(PostPhotos.reservations(removed.copy(photos = emptyList())).isEmpty())
         val queued = prepared(base, numbered).photos.single()
         assertEquals(used, setOf(queued.path, queued.url))
         val different = base.copy(photos = listOf(a.copy(sha256 = "e".repeat(64))))

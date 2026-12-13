@@ -55,7 +55,18 @@ open class AppContainer(
 
     // Both made on first use, so creating the container never touches WorkManager.
     val outboxScheduler: OutboxScheduler by lazy { createOutboxScheduler() }
-    val outboxActions: OutboxActions by lazy { OutboxActions(outbox, siteStore, ::postCache, outboxScheduler, clock) }
+    val outboxActions: OutboxActions by lazy {
+        OutboxActions(outbox, siteStore, ::postCache, outboxScheduler, ::mediaPaths, clock)
+    }
+
+    // Local listing only. If the cache is unavailable the sender still checks the remote tree before publishing.
+    private fun mediaPaths(site: Site): Set<String> = try {
+        siteStore.open(site, storedKeyAuth(), hostKeys).use { it.list().mapTo(HashSet()) { entry -> entry.path } }
+    } catch (e: java.util.concurrent.CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        emptySet()
+    }
 
     /** Whether the phone has a default network. Made on first use, which registers a callback: read it first off the main thread. */
     val online: StateFlow<Boolean> by lazy { createOnline() }
