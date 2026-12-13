@@ -292,7 +292,42 @@ class OutboxSenderTest {
         }
     }
 
-    @Test fun theCreationPathCannotPublishAnUpdateOrDelete() {
+    @Test fun existingUpdateAndFreshPostStopAfterThreeMovesThenResumeOnceInOrder() {
+        val e = Env("advancing")
+        val destination = Destination(e.address, "main")
+        val entry = TreeEntry(path(1), blob(1), REGULAR)
+        e.publisher.put(path(1), bytes(1))
+        val revision = e.outbox.revisions.capture(destination, workedExample, entry, bytes(1), listOf(entry))!!
+        val before = e.outbox.revisions.open(revision)!!.post.initial
+        val edit = before.copy(draft = before.draft.copy(text = text(2)))
+        val id = e.outbox.saveEdit(null, revision, edit)!!
+        assertEquals(QueueResult.Queued(path(1)), e.outbox.queueEdit(id, sentAt, destination))
+        val fresh = e.queuedPastGrace(3).single()
+        repeat(3) {
+            e.publisher.script += { changes ->
+                assertEquals(listOf(path(1), path(3)), changes.map { it.path() })
+                assertTrue(changes.all { it.expectedTip == e.publisher.tip })
+                e.publisher.advance()
+                PublishResult.Moved(e.publisher.tip)
+            }
+        }
+        assertEquals(SendRun.Retry, e.run())
+        assertEquals(3, e.publisher.published.size)
+        assertEquals(listOf(id, fresh), e.outbox.items.value.map { it.id })
+        for (item in e.outbox.items.value) {
+            assertTrue(item.state is Waiting)
+            assertFalse(item.queued!!.attempted)
+        }
+        assertArrayEquals(bytes(1), e.publisher.bytesAt(path(1)))
+        assertNull(e.publisher.bytesAt(path(3)))
+        assertEquals(SendRun.Finished, e.run())
+        assertEquals(4, e.publisher.published.size)
+        assertTrue(e.gone(id) && e.gone(fresh))
+        assertTrue(text(2).trim() in e.publisher.bytesAt(path(1))!!.decodeToString())
+        assertArrayEquals(bytes(3), e.publisher.bytesAt(path(3)))
+    }
+
+    @Test fun existingChangesCannotUseTheCreationPathWhenTheSourceHasGone() {
         for (delete in listOf(false, true)) {
             val e = Env("change-$delete")
             val destination = Destination(e.address, "main")
@@ -304,8 +339,8 @@ class OutboxSenderTest {
             assertEquals(QueueResult.Queued(path(1)), e.outbox.queueEdit(id, sentAt, destination, delete))
             e.now += 5 * second
             assertEquals(SendRun.Finished, e.run())
-            assertEquals(0, e.opened)
-            assertEquals(NeedsAttention(Attention.Damaged), e.state(id))
+            assertTrue(e.publisher.published.isEmpty())
+            assertEquals(NeedsAttention(Attention.Stale(path(1), null, existing = true)), e.state(id))
             assertEquals(edit, e.outbox.loadEdit(id))
         }
     }
@@ -1260,6 +1295,24 @@ class OutboxSenderTest {
         assertEquals(Attempt(e.tip, path(1, "-2"), blob(1)), e.attempt(id))
         assertTrue(e.outbox.discard(parked))         // the reservation of p is gone before the replay
         return e to id
+    }
+
+    @Test fun replayGuardsTheWholeBatchButDoesNotStrandAFreshPost() {
+        val (e, id) = replayStart("mixed-replay")
+        val fresh = e.queuedPastGrace(2).single()
+        val mark = e.attempt(id)
+        e.publisher.script += { changes ->
+            assertEquals(listOf(e.tip, e.tip), changes.map { it.expectedTip })
+            e.publisher.advance { e.publisher.put("elsewhere.md", bytes(1)) }
+            PublishResult.Moved(e.publisher.tip)
+        }
+        assertEquals(SendRun.Finished, e.run())
+        assertEquals(NeedsAttention(Attention.Uncertain(path(1, "-2"))), e.state(id))
+        assertEquals(mark, e.attempt(id))
+        assertNull(e.publisher.bytesAt(path(1, "-2")))
+        assertTrue(e.gone(fresh))
+        assertArrayEquals(bytes(2), e.publisher.bytesAt(path(2)))
+        assertEquals(3, e.publisher.published.size)
     }
 
     @Test fun replayKeepsItsPath() {

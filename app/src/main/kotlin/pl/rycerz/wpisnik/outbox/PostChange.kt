@@ -1,5 +1,7 @@
 package pl.rycerz.wpisnik.outbox
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import pl.rycerz.wpisnik.core.git.TreeEntry
 import pl.rycerz.wpisnik.core.post.PostEdit
@@ -27,6 +29,7 @@ internal data class Editing(
  * The removals are candidates only. A send must prove each absence safe against its exact tip
  * and record the selected subset before pushing. Identity includes the regular file's mode.
  */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 internal data class PostChange(
     val original: TreeEntry,
@@ -34,11 +37,22 @@ internal data class PostChange(
     val retained: List<TreeEntry>,
     val removals: List<TreeEntry>,
     val required: List<String>,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val overwrite: TreeEntry? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val asNew: Boolean = false,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val copied: List<TreeEntry> = emptyList(),
 ) {
+    val expected: TreeEntry get() = overwrite ?: original
+
     fun valid(files: List<FileRecord>): Boolean {
+        if (overwrite != null && (delete || removals.isNotEmpty() ||
+                overwrite.path != original.path || !overwrite.isRegularSource())) return false
         if (delete && (retained.isNotEmpty() || required.isNotEmpty() || files.isNotEmpty())) return false
-        if (!delete && files.firstOrNull()?.path != original.path) return false
         val paths = hashSetOf(original.path)
+        if (asNew) {
+            if (delete || overwrite != null || removals.isNotEmpty() || required.isNotEmpty()) return false
+            if (files.isEmpty() || !paths.add(files.first().path)) return false
+            if (copied.any { !it.isRegularSource() || !paths.add(it.path) }) return false
+        } else if (copied.isNotEmpty() || !delete && files.firstOrNull()?.path != original.path) return false
         for (file in files.drop(1)) if (!paths.add(file.path)) return false
         for (entry in retained + removals) {
             if (!entry.isRegularSource() || !paths.add(entry.path)) return false

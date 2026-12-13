@@ -27,6 +27,76 @@ class JGitPublisherWriteTest(transport: String) : JGitPublisherTestBase(transpor
     private fun looseObjects(dir: File) = File(dir, "objects").listFiles { f -> f.name.matches(Regex("[0-9a-f]{2}")) }!!
         .flatMap { d -> d.list()!!.map { d.name + it } }.toSet()
 
+    @Test fun guardedBatchNeverRebuildsADeletionOnAnotherRevision() {
+        synced().use { publisher ->
+            val base = publisher.syncedTip()!!
+            val file = site.images.first()
+            val photo = file.path
+            val creation = change("write", mapOf("note.md" to post(2)), expect = mapOf("note.md" to null))
+            val removal = change("delete", emptyMap(), deletes = setOf(photo), expect = mapOf(photo to file.blobId))
+                .copy(expectedTip = base, expectedModes = mapOf(photo to 0x81a4))
+            val moved = server.commitDirect("site", "README.md", "See $photo\n".encodeToByteArray())
+            assertEquals(PublishResult.Moved(moved), publisher.publish(listOf(creation, removal), author))
+            assertEquals(1, server.pushSessions)
+            assertEquals(moved, publisher.syncedTip())
+            assertEquals(moved, server.git("site", "rev-parse", "main"))
+            assertArrayEquals(file.content, serverBlob(photo))
+            assertNull(publisher.read("note.md"))
+            assertEquals(PublishResult.Moved(moved), publisher.publish(listOf(removal), author))
+            assertEquals(1, server.pushSessions)
+            assertThrows(IllegalArgumentException::class.java) {
+                publisher.publish(listOf(creation.copy(expectedTip = moved), removal), author)
+            }
+            assertEquals(1, server.pushSessions)
+        }
+    }
+
+    @Test fun guardedChangesCheckTheModeAndCanPreserveAnExecutableWhenWriting() {
+        synced().use { publisher ->
+            val path = "README.md"
+            val before = publisher.list().single { it.path == path }
+            val change = change("update", mapOf(path to post(3)), expect = mapOf(path to before.blobId))
+                .copy(expectedTip = publisher.syncedTip(), expectedModes = mapOf(path to 0x81ed))
+            assertEquals(PublishResult.Stale(0, path, before.blobId), publisher.publish(listOf(change), author))
+            for (bad in listOf(
+                change.copy(expectedTip = "invalid"),
+                change.copy(expectedModes = mapOf(path to 0xa000)),
+                change.copy(expectedModes = mapOf("unset.md" to 0x81a4)),
+                change.copy(writeModes = mapOf(path to 0xa000)),
+                change.copy(writeModes = mapOf("unset.md" to 0x81a4)),
+            )) assertThrows(IllegalArgumentException::class.java) { publisher.publish(listOf(bad), author) }
+            assertEquals(0, server.pushSessions)
+            val write = change.copy(expectedModes = mapOf(path to before.mode), writeModes = mapOf(path to 0x81ed))
+            val result = publisher.publish(listOf(write), author) as PublishResult.Done
+            assertEquals("100755 blob ${Publishers.blobId(post(3))}\t$path", server.git("site", "ls-tree", result.tip, path))
+            val delete = change("delete", emptyMap(), setOf(path), mapOf(path to Publishers.blobId(post(3))))
+                .copy(expectedTip = result.tip, expectedModes = mapOf(path to 0x81ed))
+            assertTrue(publisher.publish(listOf(delete), author) is PublishResult.Done)
+            assertNull(publisher.read(path))
+        }
+    }
+
+    @Test fun exactBlobAccessKeepsTheOpenedBytesAfterThePathChanges() {
+        val dir = tmp.newFolder()
+        synced(dir).use { publisher ->
+            val image = site.images.first()
+            val opened = publisher.list().single { it.path == image.path }
+            repo(dir).use { assertFalse(it.objectDatabase.has(ObjectId.fromString(opened.blobId))) }
+            val moved = server.commitDirect("site", image.path, post(9))
+            publisher.sync()
+            assertArrayEquals(post(9), publisher.read(image.path))
+            assertNull(publisher.fetchBlob(opened.copy(mode = 0xa000), image.content.size))
+            assertNull(publisher.fetchBlob(opened.copy(blobId = "bad"), image.content.size))
+            assertNull(publisher.readLocal(opened, image.content.size))
+            assertArrayEquals(image.content, publisher.fetchBlob(opened, image.content.size))
+            assertArrayEquals(image.content, publisher.readLocal(opened, image.content.size))
+            assertNull(publisher.fetchBlob(opened, image.content.size - 1))
+            assertEquals(moved, publisher.syncedTip())
+            assertArrayEquals(post(9), publisher.read(image.path))
+            assertTrue(dir.listFiles()!!.none { it.name.startsWith("side") })
+        }
+    }
+
     @Test fun fetchGetsAFilteredBlobThroughASideRepository() {
         val dir = tmp.newFolder()
         synced(dir).use { p ->
