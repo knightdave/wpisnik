@@ -38,6 +38,9 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import pl.rycerz.wpisnik.RecordingScheduler
 import pl.rycerz.wpisnik.core.git.Identity
+import pl.rycerz.wpisnik.core.git.Publishers
+import pl.rycerz.wpisnik.core.git.TreeEntry
+import pl.rycerz.wpisnik.outbox.Destination
 import pl.rycerz.wpisnik.core.post.DraftPhoto
 import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.core.post.PostFile.Problem
@@ -551,7 +554,7 @@ class ComposerViewModelTest {
         return m
     }
 
-    private class Real(val actions: OutboxActions, val dir: File, val scheduler: RecordingScheduler, val site: Site)
+    private class Real(val actions: OutboxActions, val dir: File, val scheduler: RecordingScheduler, val site: Site, val box: Outbox)
 
     private fun real(): Real {
         val site = site()
@@ -560,10 +563,150 @@ class ComposerViewModelTest {
         val cache = PostCache(File(tmp.root, "post-cache.json"))
         val scheduler = RecordingScheduler()
         val dir = File(tmp.root, "outbox")
-        val actions = OutboxActions(Outbox(dir) { 7L * 24 * 3600 * 1_000_000_000L }, sites, { cache }, scheduler) {
+        val box = Outbox(dir) { 7L * 24 * 3600 * 1_000_000_000L }
+        val actions = OutboxActions(box, sites, { cache }, scheduler) {
             OffsetDateTime.parse("2026-12-02T14:05:12+01:00")
         }
-        return Real(actions, dir, scheduler, site)
+        return Real(actions, dir, scheduler, site, box)
+    }
+
+    private val savedPath = "$post/coast.md"
+
+    private fun Real.existing(source: String = "---\ntitle: \"Pier\"\ntags: [\"bay\"]\n---\n\nFog\n\n![Pier](/media/pier.jpg)\n"): ComposerOutbox {
+        val bytes = source.encodeToByteArray()
+        val entry = TreeEntry(savedPath, Publishers.blobId(bytes), 0x81a4)
+        val image = TreeEntry("public/media/pier.jpg", "1".repeat(40), 0x81a4)
+        val key = box.revisions.capture(Destination(address, "main"), site.profile, entry, bytes, listOf(entry, image))!!
+        return actions.editComposer(box, key, box.revisions.open(key)!!)
+    }
+
+    @Test fun existingOpeningAndClosingLeavesNoDraft() = composerTest {
+        val env = real()
+        val m = vm(env.existing())
+        assertEquals("Pier", m.title.text.toString())
+        assertTrue(m.text.text.toString().endsWith("#bay"))
+        assertFalse(m.now.canSend)
+        m.chooseFolder(pleroma)
+        assertEquals(post, m.now.folder)
+        m.close()
+        runCurrent()
+        assertTrue(m.now.closed)
+        assertTrue(env.actions.items.value.isEmpty())
+    }
+
+    @Test fun existingUpdateUsesTheOriginalPathAndRetainsAnExplicitEmptyTitle() = composerTest {
+        val env = real()
+        val binding = env.existing("---\ntitle: \"\"\n---\n\nOld\n")
+        val m = vm(binding)
+        type(m.text, "New")
+        checked()
+        val id = env.actions.items.value.single().id
+        assertEquals("", env.box.loadEdit(id)!!.draft.title)
+        assertTrue(m.now.canSend)
+        type(m.title, "New heading")
+        checked()
+        m.send()
+        runCurrent()
+        assertTrue(m.now.closed)
+        val restarted = Outbox(env.dir) { 0L }
+        val run = restarted.beginRun()!!
+        try {
+            val claim = restarted.claim(run, 10, Long.MAX_VALUE).single()
+            assertEquals(savedPath, claim.path)
+            assertEquals(savedPath, claim.change!!.original.path)
+        } finally {
+            restarted.endRun(run)
+        }
+    }
+
+    @Test fun existingDescriptionRemovalUndoAndPlacePersistTheSamePhoto() = composerTest {
+        val env = real()
+        val binding = env.existing()
+        val m = vm(binding)
+        m.describeOriginal(0, "Sea")
+        runCurrent()
+        val id = env.actions.items.value.single().id
+        assertEquals("Sea", env.box.loadEdit(id)!!.strip.single().description)
+        m.removeOriginal(0)
+        runCurrent()
+        assertTrue(env.box.loadEdit(id)!!.strip.isEmpty())
+        m.undoRemoval()
+        runCurrent()
+        assertEquals("Sea", m.now.originals.single().description)
+        m.close()
+        runCurrent()
+        val again = vm(binding, id)
+        assertEquals("Sea", again.now.originals.single().description)
+        again.placeOriginal(0, "Sunset")
+        checked()
+        assertTrue(again.now.originals.isEmpty())
+        assertTrue(again.now.canSend)
+        assertEquals(1, again.now.originalCount)
+        val saved = env.box.loadEdit(id)!!
+        assertTrue(saved.strip.isEmpty())
+        assertTrue(saved.draft.text, "![Sunset](/media/pier.jpg)" in saved.draft.text)
+        assertTrue(saved.draft.text.endsWith("#bay"))
+    }
+
+    @Test fun existingUndoUsesTheOriginalOrderAfterPlacingAnEarlierPhoto() = composerTest {
+        val env = real()
+        val m = vm(env.existing("---\ntitle: Fog\n---\n\nFog\n\n![One](/media/pier.jpg)\n![Two](/media/pier.jpg)\n![Three](/media/pier.jpg)\n"))
+        assertEquals(3, m.now.originals.size)
+        m.removeOriginal(1)
+        runCurrent()
+        m.placeOriginal(0, "One")
+        runCurrent()
+        m.undoRemoval()
+        checked()
+        assertEquals(listOf("Two", "Three"), m.now.originals.map { it.description })
+        assertEquals(m.now.originals, env.box.loadEdit(env.actions.items.value.single().id)!!.strip)
+    }
+
+    @Test fun existingFailedSaveCanRetryAnEditWithOnlyAnAltTextChange() = composerTest {
+        val env = real()
+        val actual = env.existing()
+        var fail = true
+        val binding = object : ComposerOutbox by actual {
+            override fun saveEdit(id: String?, edit: pl.rycerz.wpisnik.core.post.PostEdit) =
+                if (fail) null else actual.saveEdit(id, edit)
+        }
+        val m = vm(binding)
+        m.describeOriginal(0, "Sea")
+        runCurrent()
+        assertEquals(ComposerMessage.SaveFailed, m.now.message)
+        assertTrue(env.actions.items.value.isEmpty())
+        fail = false
+        m.retrySave()
+        runCurrent()
+        val id = env.actions.items.value.single().id
+        assertEquals("Sea", env.box.loadEdit(id)!!.strip.single().description)
+    }
+
+    @Test fun existingPickerSavesAnIdAndLeavesOnlyTheUnoccupiedSlots() = composerTest {
+        val env = real()
+        val m = vm(env.existing())
+        m.preparePicker(camera = true)
+        runCurrent()
+        val picker = requireNotNull(m.now.picker)
+        assertEquals(9, picker.room)
+        assertEquals(env.actions.items.value.single().id, picker.draftId)
+        assertEquals("Pier", env.box.loadEdit(picker.draftId!!)!!.strip.single().description)
+    }
+
+    @Test fun existingUnfinishedBlockDoesNotConsumeAnEditedTag() = composerTest {
+        val env = real()
+        val m = vm(env.existing())
+        type(m.text, "A new body\n\n```\ncode\n#lake")
+        checked()
+        assertFalse(m.now.canSend)
+        assertEquals(UpdateIssue.AmbiguousTags, m.now.updateIssue)
+        m.placeOriginal(0, "Pier")
+        checked()
+        assertEquals(UpdateIssue.AmbiguousTags, m.now.updateIssue)
+        assertEquals(1, m.now.originals.size)
+        m.close()
+        runCurrent()
+        assertEquals(m.text.text.toString(), env.box.loadEdit(env.actions.items.value.single().id)!!.draft.text)
     }
 
     private fun records(dir: File) = dir.list()!!.filter { it.endsWith(".json") }

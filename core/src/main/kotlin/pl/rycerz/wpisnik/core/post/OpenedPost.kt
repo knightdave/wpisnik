@@ -74,6 +74,13 @@ class OpenedPost private constructor(
         return Placed(PostEdit(edit.draft.copy(text = moved), strip), prefix.length)
     }
 
+    /** Existing strip items that were moved into the prose still occupy a slot. */
+    fun photoCount(edit: PostEdit): Int {
+        val inStrip = edit.strip.mapTo(hashSetOf()) { it.original }
+        val inline = PostPhotos.images(edit.draft.text)
+        return photos.indices.count { it in inStrip || photos[it].url in inline } + edit.draft.photos.size
+    }
+
     /** Return null for no change. Never regenerate a path or a date from edited content. */
     fun render(edit: PostEdit, used: Set<String> = emptySet()): PostUpdate? {
         val draft = edit.draft

@@ -21,7 +21,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import pl.rycerz.wpisnik.core.git.Identity
+import pl.rycerz.wpisnik.core.post.AmbiguousEditTags
 import pl.rycerz.wpisnik.core.post.DraftPhoto
+import pl.rycerz.wpisnik.core.post.PostEdit
+import pl.rycerz.wpisnik.core.post.StripPhoto
 import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.core.post.PostFile
 import pl.rycerz.wpisnik.core.post.PostFile.Problem
@@ -70,6 +73,8 @@ sealed interface PhotoIssue {
 
 data class PickerRequest(val draftId: String?, val camera: Boolean, val room: Int)
 
+enum class UpdateIssue { AmbiguousTags, Unsupported }
+
 data class ComposerState(
     val loaded: Boolean,
     val folders: List<String>,
@@ -103,6 +108,11 @@ data class ComposerState(
     val photoIssue: PhotoIssue? = null,
     val picker: PickerRequest? = null,
     val removalId: Long? = null,
+    val updating: Boolean = false,
+    val updateIssue: UpdateIssue? = null,
+    val hasTitle: Boolean = true,
+    val originals: List<StripPhoto> = emptyList(),
+    val originalCount: Int = 0,
 )
 
 /**
@@ -160,7 +170,9 @@ class ComposerViewModel(
     private val writer = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     // Blocking work that is not a draft write: the live check. The author write goes through the settings queue.
     private val plain = (io as? DraftLane)?.plain ?: io
-    private val session = DraftSession(outbox, writer, io, ::read, ::revised, ::automaticSaveFailed, ::saveRecovered)
+    private val opened = outbox.opened
+    private var originals = emptyList<StripPhoto>()
+    private val session = DraftSession(outbox, writer, io, ::read, ::revised, ::automaticSaveFailed, ::saveRecovered) { originals }
 
     private enum class Failed { Save, Send, Close }
 
@@ -178,6 +190,8 @@ class ComposerViewModel(
         val missingInText: Boolean,
         val unusedPhotos: Set<Int> = emptySet(),
         val photos: List<DraftPhoto> = emptyList(),
+        val issue: UpdateIssue? = null,
+        val originalCount: Int = 0,
     )
 
     // Main thread only.
@@ -193,6 +207,7 @@ class ComposerViewModel(
     private var message: ComposerMessage? = null
     private var closed = false
     private var failed: Failed? = null          // what retrySave repeats; SaveFailed stays while it is set
+    private var sendStrip = emptyList<StripPhoto>()
     private var sendFor: PostDraft? = null      // the snapshot the last Send was for: its author dialog and its retry
     private var nextEditId = 0L
     private var shownMessage: ComposerMessage? = null   // the message last published
@@ -206,13 +221,18 @@ class ComposerViewModel(
     private var photoIssue: PhotoIssue? = null
     private var picker: PickerRequest? = null
     private var removed: Pair<Int, DraftPhoto>? = null
+    private var removedOriginal: StripPhoto? = null
     private var removalId = 0L
 
     init {
         // Loaded once, first in the writer's order (Decision 5: a stored draft is shown as stored).
         // After the accepted writes of every cleared session that drains now, so this one loads what they wrote.
         session.load {
-            val (current, stored) = withContext(io) { site() to id?.let { outbox.draft(it) } }
+            val edit = if (opened == null) null else if (id == null) opened.initial else withContext(io) { outbox.savedEdit(id) }
+            originals = edit?.strip.orEmpty()
+            val (current, stored) = withContext(io) {
+                site() to if (opened == null) id?.let { outbox.draft(it) } else edit?.draft
+            }
             if (stored != null && stored.photos.isNotEmpty()) missing = withContext(io) { outbox.missing(stored.photos) }
             open(current, stored)
         }
@@ -227,17 +247,25 @@ class ComposerViewModel(
 
     private fun canChangePhotos() = editable() && !importing && picker == null
 
+    private fun room(): Int {
+        if (opened == null) return PostPhotos.LIMIT - photos.size
+        session.take()
+        val checked = check?.takeIf { it.revision == session.revision }
+        // While a new check is pending, count every original as still in use.
+        return (PostPhotos.LIMIT - photos.size - (checked?.originalCount ?: opened.photos.size)).coerceAtLeast(0)
+    }
+
     fun preparePicker(camera: Boolean = false) {
         if (!canChangePhotos() || missingPhoto != null) return
         when {
-            photos.size >= PostPhotos.LIMIT -> photoIssue = PhotoIssue.Limit
+            room() == 0 -> photoIssue = PhotoIssue.Limit
             profile?.media?.let(PostPhotos::usable) != true -> photoIssue = PhotoIssue.Folder
             else -> {
                 photoIssue = null
                 busy = Busy.Saving
                 session.beforePicker { saved ->
                     busy = null
-                    if (saved) picker = PickerRequest(session.id, camera, PostPhotos.LIMIT - photos.size) else saveFailed(Failed.Save)
+                    if (saved) picker = PickerRequest(session.id, camera, room()) else saveFailed(Failed.Save)
                     publish()
                 }
             }
@@ -255,7 +283,7 @@ class ComposerViewModel(
     /** One batch is installed together. While copying, only the text and posting choices can change. */
     internal fun importPhotos(selected: Int = 0, read: suspend (List<DraftPhoto>) -> PhotoBatch?) {
         if (!canChangePhotos() || missingPhoto != null) return
-        if (selected > PostPhotos.LIMIT - photos.size) {
+        if (selected > room()) {
             photoIssue = PhotoIssue.Limit
             publish()
             return
@@ -263,6 +291,7 @@ class ComposerViewModel(
         importing = true
         photoIssue = null
         removed = null
+        removedOriginal = null
         publish()
         viewModelScope.launch {
             val added = read(photos)
@@ -270,7 +299,7 @@ class ComposerViewModel(
             if (closed || busy == Busy.Closing) return@launch
             when {
                 added == null || (selected <= 1 && added.skipped[1] == PhotoFailure.Read) -> photoIssue = PhotoIssue.Read
-                added.photos.size + photos.size > PostPhotos.LIMIT -> photoIssue = PhotoIssue.Limit
+                added.photos.size > room() -> photoIssue = PhotoIssue.Limit
                 else -> {
                     if (added.photos.isNotEmpty()) updatePhotos(photos + added.photos)
                     if (added.skipped.isNotEmpty()) photoIssue = PhotoIssue.Skipped(added.skipped, selected)
@@ -318,6 +347,7 @@ class ComposerViewModel(
             }
             // Undo cannot restore a file that has already disappeared.
             removed = null
+            removedOriginal = null
             updatePhotos(photos.toMutableList().apply { removeAt(index) })
             missing = missing.intersect(photos.map { it.sha256 }.toSet())
             return
@@ -328,12 +358,67 @@ class ComposerViewModel(
             session.take()
             if (index !in unusedPhotos()) return
         }
+        removedOriginal = null
         removed = index to photos[index]
         removalId++
         updatePhotos(photos.toMutableList().apply { removeAt(index) })
     }
 
+    private fun updateOriginals(strip: List<StripPhoto>) {
+        originals = strip
+        photoIssue = null
+        session.wake()
+        session.flush()
+        publish()
+    }
+
+    fun describeOriginal(index: Int, description: String) {
+        if (!canChangePhotos() || index !in originals.indices) return
+        updateOriginals(originals.mapIndexed { i, photo -> if (index == i) photo.copy(description = description) else photo })
+    }
+
+    fun removeOriginal(index: Int) {
+        if (!canChangePhotos() || index !in originals.indices) return
+        removed = null
+        removedOriginal = originals[index]
+        removalId++
+        updateOriginals(originals.filterIndexed { i, _ -> i != index })
+    }
+
+    fun placeOriginal(index: Int, description: String) {
+        val post = opened ?: return
+        if (!canChangePhotos() || index !in originals.indices) return
+        describeOriginal(index, description)
+        val edit = PostEdit(read(), originals)
+        val cursor = text.selection.end
+        busy = Busy.Saving
+        publish()
+        session.run {
+            val placed = try {
+                withContext(plain) { post.place(edit, index, cursor) }
+            } catch (_: IllegalArgumentException) {
+                photoIssue = PhotoIssue.Placement
+                null
+            }
+            busy = null
+            if (placed != null && edit == PostEdit(read(), originals)) {
+                text.edit {
+                    replace(0, length, placed.edit.draft.text)
+                    selection = TextRange(placed.cursor)
+                }
+                updateOriginals(placed.edit.strip)
+            } else publish()
+        }
+    }
+
     fun undoRemoval() {
+        removedOriginal?.let { photo ->
+            if (!canChangePhotos()) return
+            removedOriginal = null
+            // Another picture may have moved into the prose since removal.
+            updateOriginals((originals + photo).sortedBy { it.original })
+            return
+        }
         val (index, photo) = removed ?: return
         if (!canChangePhotos()) return
         removed = null
@@ -342,6 +427,7 @@ class ComposerViewModel(
 
     fun forgetRemoval(id: Long) {
         if (id != removalId) return
+        removedOriginal = null
         removed = null
         publish()
     }
@@ -390,7 +476,7 @@ class ComposerViewModel(
     }
 
     fun chooseFolder(path: String) {
-        if (!editable()) return
+        if (!editable() || opened != null) return
         val target = folderOf(path) ?: return
         if (choice.folder == path) return
         val language = choice.language?.takeIf { target.languageKey != null && it in target.languages }
@@ -400,11 +486,13 @@ class ComposerViewModel(
     }
 
     fun chooseLanguage(code: String) {
+        if (opened != null && opened.initial.draft.language == null) return
         if (!editable() || choice.language == code || code !in folderOf(choice.folder)?.languages.orEmpty()) return
         choose(choice.copy(language = code))
     }
 
     fun chooseDraft(draft: Boolean) {
+        if (opened != null && !opened.hasHeader) return
         if (!editable() || choice.draft == draft || (draft && folderOf(choice.folder)?.draft == null)) return
         choose(choice.copy(draft = draft))
     }
@@ -487,7 +575,7 @@ class ComposerViewModel(
                 else -> {
                     author = null
                     session.take()
-                    if (busy == null && !closed && session.snapshot == snapshot) {
+                    if (busy == null && !closed && session.snapshot == snapshot && session.stripSnapshot == sendStrip) {
                         busy = Busy.Sending             // frozen until the answer
                         session.run { withContext(io) { cure() } }
                         beginSend(snapshot)             // queued behind the cure
@@ -526,7 +614,7 @@ class ComposerViewModel(
         val then = when (op) {
             Failed.Save -> DraftSession.Then.Stay
             Failed.Close -> DraftSession.Then.Close
-            Failed.Send -> if (expected != null) DraftSession.Then.Send(expected) else DraftSession.Then.Stay
+            Failed.Send -> if (expected != null) DraftSession.Then.Send(expected, sendStrip) else DraftSession.Then.Stay
         }
         busy = Busy.Saving
         publish()
@@ -578,6 +666,7 @@ class ComposerViewModel(
         // An empty title or description is automatic, as an empty field is.
         val base = when {
             stored == null -> newDraft()
+            opened != null -> stored
             stored.awaitingSetup -> newDraft().copy(text = stored.text, photos = stored.photos)
             else -> stored.copy(title = stored.title?.ifEmpty { null }, description = stored.description?.ifEmpty { null })
         }
@@ -611,8 +700,12 @@ class ComposerViewModel(
     private fun folderOf(path: String): Folder? = profile?.folders?.firstOrNull { it.path == path }
 
     /** The editor's draft now: the three fields and the choices. The session calls this whenever it decides. */
-    private fun read() = PostDraft(text.text.toString(), choice.folder, title.text.toString().ifEmpty { null },
-        description.text.toString().ifEmpty { null }, choice.language, choice.draft, photos)
+    private fun read(): PostDraft {
+        val initial = opened?.initial?.draft
+        fun value(field: TextFieldState, original: String?) = field.text.toString().ifEmpty { original?.takeIf { it.isEmpty() } }
+        return PostDraft(text.text.toString(), choice.folder, value(title, initial?.title),
+            value(description, initial?.description), choice.language, choice.draft, photos)
+    }
 
     private fun choose(next: Choice) {
         choice = next
@@ -651,12 +744,13 @@ class ComposerViewModel(
         val checked = check ?: return false
         return loaded && !frozen() && !authorWriting && !importing && picker == null && missingPhoto == null &&
             checked.revision == session.revision && !checked.bodyBlank && !needsMediaFolder() && takenPhoto() == null &&
-            checked.errors.isEmpty()
+            checked.errors.isEmpty() && checked.issue == null
     }
 
     private fun beginSend(expected: PostDraft) {
         busy = Busy.Sending
         sendFor = expected
+        sendStrip = session.stripSnapshot
         message = null
         publish()
         session.send(expected) { result ->
@@ -721,11 +815,12 @@ class ComposerViewModel(
         checking?.cancel()
         val revision = session.revision
         val draft = session.snapshot
+        val strip = session.stripSnapshot
         val profile = profile
         val absent = missingPhoto?.let { photos[it] }?.takeIf { it.placement != null }
         checking = viewModelScope.launch {
             delay(wait)
-            val result = withContext(plain) { checkDraft(profile, draft, revision, absent) }
+            val result = withContext(plain) { checkDraft(profile, draft, revision, absent, strip) }
             if (result.revision != session.revision) return@launch
             check = result
             if (blocksMarked()) fieldsOpen = true
@@ -765,17 +860,24 @@ class ComposerViewModel(
         shownMessage = showing
         _state.value = ComposerState(
             loaded = loaded,
-            folders = listed.map { it.path },
+            updating = opened != null,
+            updateIssue = checked?.issue,
+            originals = originals,
+            originalCount = checked?.originalCount ?: originals.size,
+            hasTitle = opened == null || opened.initial.draft.title != null,
+            folders = if (opened == null) listed.map { it.path } else listOf(choice.folder),
             folder = choice.folder,
             folderKnown = folder != null,
-            languageShown = folder?.languageKey != null,
+            languageShown = folder?.languageKey != null && (opened == null || opened.initial.draft.language != null),
             languages = folder?.languages.orEmpty(),
             language = choice.language,
-            visibilityShown = choice.draft || folder?.draft != null || listed.any { it.draft != null },
+            visibilityShown = if (opened != null) opened.hasHeader && folder?.draft != null
+                else choice.draft || folder?.draft != null || listed.any { it.draft != null },
             draftAllowed = folder?.draft != null,
             draft = choice.draft,
             titleLimit = folder?.titleLimit?.takeIf { it >= MIN_TITLE_LIMIT },
-            hasDescription = folder?.template?.any { it.kind == "description" } ?: description.text.isNotBlank(),
+            hasDescription = if (opened != null) opened.initial.draft.description != null
+                else folder?.template?.any { it.kind == "description" } ?: description.text.isNotBlank(),
             autoTitle = checked?.autoTitle.orEmpty(),
             autoDescription = checked?.autoDescription.orEmpty(),
             fieldsOpen = fieldsOpen,
@@ -797,7 +899,7 @@ class ComposerViewModel(
             importing = importing,
             photoIssue = photoIssue ?: PhotoIssue.Folder.takeIf { missingPhoto == null && needsMediaFolder() },
             picker = picker,
-            removalId = removalId.takeIf { removed != null },
+            removalId = removalId.takeIf { removed != null || removedOriginal != null },
         )
     }
 
@@ -806,7 +908,29 @@ class ComposerViewModel(
      * below 4, gives empty automatic values instead of an exception. A language the folder no longer offers is marked
      * like a missing one (Decision 5 keeps it; the composer does not send it).
      */
-    private fun checkDraft(profile: SiteProfile?, draft: PostDraft, revision: Long, absent: DraftPhoto?): Check {
+    private fun checkDraft(profile: SiteProfile?, draft: PostDraft, revision: Long, absent: DraftPhoto?,
+        strip: List<StripPhoto>): Check {
+        if (opened != null) {
+            val edit = PostEdit(draft, strip)
+            val used = PostPhotos.referenced(draft)
+            val unused = draft.photos.indices.filterTo(mutableSetOf()) { draft.photos[it] !in used }
+            val limit = profile?.folders?.firstOrNull { it.path == draft.folder }?.titleLimit
+            val errors = if (limit != null && draft.title != opened.initial.draft.title &&
+                (draft.title?.length ?: 0) > limit) mapOf(ComposerField.Title to FieldError.TitleTooLong(limit, draft.title!!.length))
+                else emptyMap()
+            var issue: UpdateIssue? = null
+            val unchanged = try {
+                opened.render(edit) == null
+            } catch (_: AmbiguousEditTags) {
+                issue = UpdateIssue.AmbiguousTags
+                true
+            } catch (_: IllegalArgumentException) {
+                if (errors.isEmpty()) issue = UpdateIssue.Unsupported
+                true
+            }
+            return Check(revision, errors, "", "", unchanged, false, absent != null && absent in used, unused,
+                draft.photos, issue, opened.photoCount(edit) - draft.photos.size)
+        }
         val bodyBlank = PostRules.splitHashtags(draft.text).body.isBlank() && draft.photos.none { it.placement == null }
         val time = OffsetDateTime.now()
         val problems = profile?.let { PostFile.validate(it, draft, time) }.orEmpty()
