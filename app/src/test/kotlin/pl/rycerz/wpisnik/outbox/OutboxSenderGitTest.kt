@@ -432,6 +432,34 @@ class OutboxSenderGitTest {
         return id
     }
 
+    @Test fun existingUpdateCanRecoverItsWordsWhenTheSiteReplacedAPhoto() {
+        val app = App()
+        val id = app.existingPost(delete = false)
+        val replacement = byteArrayOf(7, 6, 5)
+        server.commitDirect("site", savedImage, replacement)
+        now += 5 * second
+        assertEquals(SendRun.Finished, app.sender.run())
+        val conflict = (app.state(id) as NeedsAttention).reason as Attention.Stale
+        assertTrue(conflict.existing)
+        assertEquals(savedImage, conflict.path)
+        assertArrayEquals(originalBytes, serverBytes(rain))
+
+        val resumed = App()
+        val box = resumed.outbox
+        assertTrue(box.edit(id, conflict) is EditResult.Opened)
+        val edit = box.loadEdit(id)!!
+        assertTrue("The pier was empty." in edit.draft.text)
+        assertEquals(id, box.saveEdit(id, box.editRevision(id)!!, edit.copy(strip = emptyList())))
+        assertEquals(QueueResult.Queued(rain), box.queueEdit(id, sentAt, Destination(site.address, "main")))
+        now += 5 * second
+        assertEquals(SendRun.Finished, resumed.sender.run())
+        assertTrue(box.items.value.isEmpty())
+        val updated = serverBytes(rain).decodeToString()
+        assertTrue("The pier was empty." in updated)
+        assertTrue("original.webp" !in updated)
+        assertArrayEquals(replacement, serverBytes(savedImage))
+    }
+
     @Test fun existingUpdateLeavesAPhotoReferencedByAnUnfinishedPost() {
         val app = App()
         app.existingPost(delete = false, remove = true)
@@ -541,6 +569,8 @@ class OutboxSenderGitTest {
         assertEquals(Publishers.blobId(next), latest.actualBlobId)
         assertTrue(!again.outbox.overwrite(id, warned))
         assertTrue(!again.outbox.dropMine(id, warned))
+        assertEquals(EditResult.Gone, again.outbox.edit(id, warned))
+        assertEquals(NeedsAttention(latest), again.state(id))
         assertTrue(again.outbox.overwrite(id, latest))
         val restart = App()
         assertEquals(SendRun.Finished, restart.sender.run())

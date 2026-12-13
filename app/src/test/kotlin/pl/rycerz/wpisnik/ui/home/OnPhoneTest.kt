@@ -162,6 +162,28 @@ class OnPhoneTest {
         assertEquals(RowAction.Resolve, changedDelete.action)
     }
 
+    @Test fun photoConflictKeepsEachEditReachableWithoutOfferingOverwrite() {
+        for (blob in listOf(null, "a".repeat(40))) {
+            val cause = Attention.Stale("public/media/sail.webp", blob, existing = true, actualMode = blob?.let { 0x81a4 })
+            val first = failed(cause).copy(editing = true)
+            val second = failed(cause).copy(editing = true)
+            val copy = failed(cause).let { it.copy(queued = it.queued!!.copy(copying = true), editing = true) }
+            for (row in rows(first, second, copy)) {
+                assertEquals(RowAction.Edit, row.action)
+                assertEquals(RowMenu.EditDiscard, row.menu)
+                assertEquals(RowTap.Edit, row.tap)
+                assertEquals(cause.path, row.server)
+                assertTrue(row.sentence != null)
+                assertTrue(row.phoneOnlyDiscard)
+                assertFalse(row.canOverwrite)
+            }
+            val marked = rows(failed(cause, attempted = true).copy(editing = true)).single()
+            assertEquals(RowTap.None, marked.tap)
+            assertEquals(RowMenu.DiscardOnly, marked.menu)
+            assertFalse(marked.action == RowAction.Edit)
+        }
+    }
+
     private fun serialName(reason: Attention) =
         Json.encodeToJsonElement(Attention.serializer(), reason).jsonObject.getValue("type").jsonPrimitive.content
 

@@ -46,6 +46,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowSystemClock
 import pl.rycerz.wpisnik.MainActivity
+import pl.rycerz.wpisnik.R
 import pl.rycerz.wpisnik.TestWpisnikApp
 import pl.rycerz.wpisnik.core.git.Change
 import pl.rycerz.wpisnik.core.git.CheckResult
@@ -327,6 +328,37 @@ class HomeRouteTest {
         }
     }
 
+    @Test @Config(qualifiers = PHONE) fun siteActionDeleteAsksForAnAuthorAndNeedsAFreshConfirmation() {
+        savedSite()
+        assertTrue(c.siteStore.update { it.copy(author = null) })
+        ActivityScenario.launch(MainActivity::class.java).use {
+            waitFor(hasText("Post 12"))
+            fun requestDelete() {
+                rule.onNode(hasContentDescription("Options for Post 12")).performClick()
+                rule.target("Delete").performClick()
+                rule.assertNamedDialog("Delete this post?")
+                rule.target("Delete").performClick()
+            }
+            requestDelete()
+            waitFor(hasText("Author"))
+            pressBack()
+            assertTrue(items().isEmpty())
+            assertNull(c.siteStore.load()!!.author)
+            requestDelete()
+            waitFor(hasText("Author"))
+            rule.onNodeWithTag("author-name").performTextInput("Ola")
+            rule.onNodeWithTag("author-email").performTextInput("ola@example.org")
+            rule.target("Save").performClick()
+            waitFor(hasText("Author saved. Choose Delete again to confirm."))
+            assertTrue(items().isEmpty())
+            assertEquals(Identity("Ola", "ola@example.org"), c.siteStore.load()!!.author)
+            rule.target("Close").performClick()
+            requestDelete()
+            waitFor(undo)
+            assertTrue(items().single().queued!!.deleting)
+        }
+    }
+
     @Test @Config(qualifiers = PHONE) fun siteActionRefusesToDeleteAChangedPost() {
         savedSite(replaceFirst = true)
         ActivityScenario.launch(MainActivity::class.java).use {
@@ -340,11 +372,14 @@ class HomeRouteTest {
         }
     }
 
-    private fun stoppedEdit(delete: Boolean = false): Pair<String, Attention.Stale> {
+    private fun stoppedEdit(
+        delete: Boolean = false, photo: String? = null, postAlsoMissing: Boolean = false,
+    ): Pair<String, Attention.Stale> {
         val path = "src/content/post/weather.md"
         val source = "---\ntitle: Harbour notes\nlanguage: en\n---\n\nRain.\n"
         val other = source.replace("Rain.", "Different weather.")
-        app.publisherFactory = { FakeSite(mapOf(path to other), { true }, offer) }
+        val siteFiles = if (postAlsoMissing) emptyMap() else mapOf(path to if (photo == null) other else source)
+        app.publisherFactory = { FakeSite(siteFiles, { true }, offer) }
         assertTrue(c.siteStore.save(Site(address, "main", workedExample, Identity("Ola", "ola@example.org"))))
         val bytes = source.encodeToByteArray()
         val entry = TreeEntry(path, Publishers.blobId(bytes), 0x81a4)
@@ -352,15 +387,75 @@ class HomeRouteTest {
         val dest = Destination(address, "main")
         val key = box.revisions.capture(dest, workedExample, entry, bytes, listOf(entry))!!
         val original = box.revisions.open(key)!!.post.initial
-        val id = box.saveEdit(null, key, original.copy(draft = original.draft.copy(text = "Fresh words.")))!!
-        assertEquals(QueueResult.Queued(path), box.queueEdit(id, queuedAt, dest, delete))
+        val words = "Fresh words." + if (photo == null) "" else "\n\n![Sail](/media/$photo)"
+        val id = box.saveEdit(null, key, original.copy(draft = original.draft.copy(text = words)))!!
+        val target = photo?.let { "public/media/$it" }
+        assertEquals(QueueResult.Queued(path), box.queueEdit(id, queuedAt, dest, delete, setOfNotNull(target)))
         ShadowSystemClock.advanceBy(Outbox.UNDO_WINDOW)
         val run = box.beginRun()!!
         assertEquals(id, box.claim(run, 1, Long.MAX_VALUE).single().id)
-        val changed = Attention.Stale(path, Publishers.blobId(other.encodeToByteArray()), existing = true, actualMode = entry.mode)
+        val changed = if (postAlsoMissing) Attention.Stale(path, null, existing = true)
+        else Attention.Stale(target ?: path, Publishers.blobId(other.encodeToByteArray()), existing = true, actualMode = entry.mode)
         assertTrue(box.attention(run, id, changed, clearMark = true))
         box.endRun(run)
         return id to changed
+    }
+
+    @Test @Config(qualifiers = PHONE) fun siteActionDroppingChangesSurvivesRotationAndBackKeepsTheEdit() {
+        val (id, changed) = stoppedEdit()
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitFor(hasText("Resolve"))
+            rule.target("Resolve").performClick()
+            rule.target("Drop my changes").performClick()
+            waitFor(hasText("Discard local changes?"))
+            scenario.recreate()
+            waitFor(hasText("Discard local changes?"))
+            pressBack()
+            waitFor(hasText("Drop my changes"))
+            assertEquals(OutboxState.NeedsAttention(changed), state(id))
+            assertEquals("Fresh words.", items().single().draft.text)
+            rule.target("Drop my changes").performClick()
+            rule.target("Discard").performClick()
+            rule.waitUntil(10_000) { items().isEmpty() }
+        }
+    }
+
+    @Test @Config(qualifiers = PHONE) fun siteActionPhotoConflictReopensTheSavedWords() {
+        val (id, changed) = stoppedEdit(photo = "sail.webp")
+        ActivityScenario.launch(MainActivity::class.java).use {
+            waitFor(hasText(changed.path))
+            rule.onNodeWithText("Resolve").assertDoesNotExist()
+            rule.target("Edit").performScrollTo().performClick()
+            waitFor(hasText("Update"))
+            val words = "Fresh words.\n\n![Sail](/media/sail.webp)"
+            waitFor(hasText(words))
+            assertEquals(OutboxState.Unfinished, state(id))
+            assertEquals(words, c.outbox.loadEdit(id)!!.draft.text)
+        }
+    }
+
+    @Test @Config(qualifiers = PHONE) fun siteActionFailedCopyCanRecoverTextEvenIfTheOriginalIsGone() {
+        val (id, changed) = stoppedEdit(photo = "sail.webp", postAlsoMissing = true)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            fun tryCopy() {
+                waitFor(hasText("Resolve"))
+                rule.target("Resolve").performClick()
+                rule.onNodeWithText("Overwrite the site version").assertDoesNotExist()
+                rule.target("Keep as a new post").performClick()
+                waitFor(hasText("Edit"))
+                assertEquals(OutboxState.NeedsAttention(changed), state(id))
+            }
+            tryCopy()
+            rule.target("Close").performClick()
+            rule.onNodeWithText("Edit").assertDoesNotExist()
+            tryCopy()
+            scenario.recreate()
+            waitFor(hasText("Edit"))
+            rule.target("Edit").performClick()
+            waitFor(hasText("Fresh words.\n\n![Sail](/media/sail.webp)"))
+            waitFor(hasText("Update"))
+            assertEquals(OutboxState.Unfinished, state(id))
+        }
     }
 
     @Test @Config(qualifiers = PHONE) fun siteActionOverwriteKeepsTheVersionShownBeforeRotation() {
@@ -676,7 +771,17 @@ class HomeRouteTest {
             waitFor(hasText("Could not open this post."))
             rule.target("Retry").performClick()
             waitFor(hasText("Could not open this post."))
+            // Another action finishing in the background must not stack two notices or lose its error.
+            scenario.homeModel().message(R.string.home_action_failed)
+            rule.waitForIdle()
+            val failure = "Could not save your choice. Check the post and try again."
+            rule.onNodeWithText(failure).assertDoesNotExist()
+            rule.onNodeWithText("Could not open this post.").assertIsDisplayed()
             scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+            waitFor(hasText(failure))
+            rule.onNodeWithText("Could not open this post.").assertDoesNotExist()
+            rule.target("Close").performClick()
+            rule.onNodeWithText(failure).assertDoesNotExist()
             waitFor(hasText("Harbour notes"))
             assertSame(home, scenario.nav().topOwner)
             assertTrue(c.outbox.items.value.isEmpty())

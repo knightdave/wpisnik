@@ -61,6 +61,7 @@ import pl.rycerz.wpisnik.core.site.SiteProfile
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.ui.assertTarget48
 import pl.rycerz.wpisnik.ui.assertTextsWhole
+import pl.rycerz.wpisnik.ui.textFacts
 import pl.rycerz.wpisnik.ui.captureWindows
 import pl.rycerz.wpisnik.ui.shot
 import pl.rycerz.wpisnik.ui.target
@@ -125,6 +126,9 @@ class FoldersScreenTest {
     @Test @Config(qualifiers = "pl-w320dp-h640dp-xhdpi") fun goldenAddressPolishLarge() {
         RuntimeEnvironment.setFontScale(2f)
         linkShot("folders-address-pl-large")
+        val pattern = rule.textFacts().single { it.text == "/notes/{year}/{slug}/" }.layout
+        assertTrue("the example pattern wraps", pattern.lineCount > 1)
+        assertFalse(pattern.hasVisualOverflow)
         rule.target("Gotowe").assertTarget48().assertIsDisplayed()
         rule.onNodeWithTag("public-site").performScrollTo().assertTarget48()
     }

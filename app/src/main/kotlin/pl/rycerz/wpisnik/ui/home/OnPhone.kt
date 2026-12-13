@@ -56,6 +56,8 @@ fun onPhoneRows(items: List<OutboxItem>, online: Boolean, problem: HomeProblem?,
         val first = spoken.add(Cause(reason, row.sentence, row.server, row.action))
         when {
             row.action == RowAction.SavePhoto || row.action == RowAction.Resolve -> row
+            // The same photo may need a separate edit in each of several posts.
+            row.action == RowAction.Edit && reason is Attention.Stale && reason.existing -> row
             !first -> row.copy(sentence = null, server = null, action = null)
             bannerCures(problem, reason, row.action) -> row.copy(action = null)
             else -> row
@@ -109,6 +111,16 @@ private fun rowOf(item: OutboxItem, online: Boolean, hasMismatch: (String, Int) 
         is OutboxState.NeedsAttention -> {
             val stale = state.reason as? Attention.Stale
             if (stale?.existing == true && !attempted) {
+                // The post still matches, but one of its images does not. Reopen the saved
+                // edit so the writer can change that reference without overwriting the image.
+                if (!deleting && item.queued != null && stale.path != item.queued.path) {
+                    return base.copy(
+                        chip = ChipKind.Failed, chipLabel = R.string.home_check_photo,
+                        sentence = says(if (copying) R.string.home_check_copy_photo else R.string.home_check_photo_help),
+                        server = stale.path, reason = stale, phoneOnlyDiscard = true,
+                        action = RowAction.Edit, tap = RowTap.Edit, menu = RowMenu.EditDiscard,
+                    )
+                }
                 val overwrite = !deleting && item.queued?.copying == false && stale.path == item.queued.path &&
                     stale.actualBlobId != null && (stale.actualMode == 0x81a4 || stale.actualMode == 0x81ed)
                 return base.copy(chip = ChipKind.Failed, chipLabel = R.string.home_changed_site, reason = stale,

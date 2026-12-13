@@ -378,6 +378,25 @@ class ComposerScreenTest {
         rule.assertTextsWhole()
     }
 
+    @Test @Config(qualifiers = "pl-w320dp-h640dp-xhdpi", fontScale = 2f)
+    fun goldenExistingOfflineGroup() {
+        val state = existing.copy(
+            originals = listOf(StripPhoto(0, "Łodzie na brzegu"), StripPhoto(1, "Stare molo"), StripPhoto(2, "")),
+            originalCount = 3,
+        )
+        rule.setContent {
+            WpisnikTheme(dark = true, dynamicColor = false) { Screen(state, field(coast), field(weather)) }
+        }
+        // Reveal the strip in the vertical form before moving along its horizontal scroll.
+        node("composer-fields").performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 1600f) }
+        rule.captureWindows("composer-existing-offline-pl-large-dark")
+        for (i in 0..2) {
+            node("original-edit-$i").performScrollTo().assertIsDisplayed().assertTarget48()
+            node("original-remove-$i").performScrollTo().assertIsDisplayed().assertTarget48()
+        }
+        rule.captureWindows("composer-existing-offline-pl-large-dark-end")
+    }
+
     @Test fun goldenExistingFieldsDark() = rule.shot("composer-existing-fields-dark", dark = true) {
         Screen(existing.copy(fieldsOpen = true), field(coast), field(weather), field("A walk by the sea."))
     }

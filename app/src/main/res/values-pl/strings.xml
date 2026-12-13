@@ -41,6 +41,9 @@
     <string name="home_deleting">Usuwanie</string>
     <string name="home_waiting_delete">Czeka na usunięcie</string>
     <string name="home_will_delete">Wpis zostanie usunięty po połączeniu z siecią</string>
+    <string name="home_check_photo">Sprawdź zdjęcie</string>
+    <string name="home_check_photo_help">Zdjęcie na stronie zmieniło się lub zniknęło. Edytuj wpis, aby usunąć lub zastąpić zdjęcie.</string>
+    <string name="home_check_copy_photo">Zdjęcie na stronie zmieniło się lub zniknęło. Wybierz „Edytuj”, aby wrócić do swoich zmian w pierwotnym wpisie i usunąć lub zastąpić zdjęcie.</string>
     <string name="home_changed_site">Zmieniono na stronie</string>
     <string name="home_resolve">Rozwiąż</string>
     <string name="home_delete">Usuń ze strony</string>
@@ -54,6 +57,7 @@
     <string name="home_drop_mine">Odrzuć moje zmiany</string>
     <string name="home_overwrite">Nadpisz wersję na stronie</string>
     <string name="home_action_failed">Nie udało się zapisać wyboru. Sprawdź wpis i spróbuj ponownie.</string>
+    <string name="home_author_saved">Zapisano autora. Aby potwierdzić, wybierz ponownie „Usuń ze strony”.</string>
     <string name="home_need_author">Przed usunięciem wpisu podaj autora w ustawieniach.</string>
     <string name="home_local_edit">Na telefonie są zmiany tego wpisu. Najpierw je dokończ lub usuń.</string>
     <string name="home_no_browser">Nie można otworzyć tego adresu w przeglądarce.</string>
@@ -70,7 +74,8 @@
     <string name="home_discard_sent_delete">Zlecenie zniknie z telefonu. Jeśli wpis został już usunięty ze strony, ta czynność go nie przywróci.</string>
     <string name="home_discard_sent_update">Zmiany znikną z telefonu. Jeśli już trafiły na stronę, ta czynność ich nie cofnie.</string>
     <string name="home_discard_edit_text">Zmiany znikną z tego telefonu. Wpis na stronie pozostanie bez zmian.</string>
-    <string name="home_conflict_copy">Nie udało się utworzyć wpisu. Sprawdź połączenie i zdjęcia na stronie.</string>
+    <string name="home_conflict_copy">Nie udało się utworzyć wpisu</string>
+    <string name="home_copy_help">Edytuj swoją wersję, aby sprawdzić zdjęcia lub skopiować tekst.</string>
     <string name="home_on_phone">Na tym telefonie</string>
     <string name="home_unfinished">Niedokończony</string>
     <string name="home_waiting">Czeka na połączenie</string>
@@ -246,7 +251,7 @@
     <string name="folders_ok">OK</string>
     <string name="open_on_site">Otwórz na stronie</string>
     <string name="folders_public_help">Opcjonalnie. Podaj publiczny adres strony dla czytelników. Sprawdź przykład dla każdego folderu.</string>
-    <string name="folders_public_site">Adres witryny</string>
+    <string name="folders_public_site">Adres dla czytelników</string>
     <string name="folders_site_invalid">Podaj publiczny adres zaczynający się od https:// lub http://</string>
     <string name="folders_pattern">Adres wpisu w folderze „%1$s”</string>
     <string name="folders_pattern_help">Użyj {slug} jako nazwy wpisu. Możesz dodać {year}, {month} i {day}. Wyczyść wzór, aby ukryć linki dla tego folderu.</string>
