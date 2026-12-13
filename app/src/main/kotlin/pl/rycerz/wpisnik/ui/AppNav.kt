@@ -399,16 +399,7 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
             preview = { photo, modifier -> HomePhoto(container.photoInputs, photo, modifier) },
             postNotice = {
                 state.actionMessage?.takeIf { opener.notice == null }?.let { message ->
-                    Snackbar(
-                        modifier = Modifier.padding(12.dp).semantics { liveRegion = LiveRegionMode.Polite },
-                        actionOnNewLine = LocalDensity.current.fontScale > 1.3f,
-                        action = {
-                            TextButton(
-                                onClick = { model.message(null) },
-                                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.inversePrimary),
-                            ) { Text(stringResource(R.string.new_post_close)) }
-                        },
-                    ) { Text(stringResource(message)) }
+                    ActionMessage(message) { model.message(null) }
                 }
                 opener.notice?.let { notice ->
                     OpenMessage(notice, opener::clear) {
@@ -639,6 +630,20 @@ private fun FoldersRoute(container: AppContainer, nav: NavState, owner: ViewMode
         onSiteUrl = model::setSiteUrl,
         onPermalink = model::setPermalink,
     )
+}
+
+@Composable
+internal fun ActionMessage(message: Int, close: () -> Unit) {
+    Snackbar(
+        modifier = Modifier.padding(12.dp).semantics { liveRegion = LiveRegionMode.Polite },
+        actionOnNewLine = LocalDensity.current.fontScale > 1.3f,
+        action = {
+            TextButton(
+                onClick = close,
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.inversePrimary),
+            ) { Text(stringResource(R.string.new_post_close)) }
+        },
+    ) { Text(stringResource(message)) }
 }
 
 @Composable

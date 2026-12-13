@@ -39,6 +39,9 @@
     <string name="home_deleting">Deleting</string>
     <string name="home_waiting_delete">Waiting to delete</string>
     <string name="home_will_delete">Will delete when online</string>
+    <string name="home_check_photo">Check photo</string>
+    <string name="home_check_photo_help">This photo changed or is missing on the site. Edit the post to remove or replace it.</string>
+    <string name="home_check_copy_photo">This photo changed or is missing on the site. Edit opens your changes to the original post so you can remove or replace the photo.</string>
     <string name="home_changed_site">Changed on site</string>
     <string name="home_resolve">Resolve</string>
     <string name="home_delete">Delete</string>
@@ -52,6 +55,7 @@
     <string name="home_drop_mine">Drop my changes</string>
     <string name="home_overwrite">Overwrite the site version</string>
     <string name="home_action_failed">Could not save your choice. Check the post and try again.</string>
+    <string name="home_author_saved">Author saved. Choose Delete again to confirm.</string>
     <string name="home_need_author">Set an author in Settings before deleting a post.</string>
     <string name="home_local_edit">This post already has changes on this phone. Finish or discard them first.</string>
     <string name="home_no_browser">No browser could open this address.</string>
@@ -238,7 +242,7 @@
     <string name="folders_ok">OK</string>
     <string name="open_on_site">Open on site</string>
     <string name="folders_public_help">Optional. Enter the public address readers use. Check the example for each folder.</string>
-    <string name="folders_public_site">Site address</string>
+    <string name="folders_public_site">Public site address</string>
     <string name="folders_site_invalid">Enter a public address starting with https:// or http://</string>
     <string name="folders_pattern">Post address in “%1$s”</string>
     <string name="folders_pattern_help">Use {slug} for the post name. You can add {year}, {month} and {day}. Clear a pattern to hide links for that folder.</string>

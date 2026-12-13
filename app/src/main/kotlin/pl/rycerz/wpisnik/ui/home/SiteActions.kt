@@ -20,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -133,6 +134,20 @@ internal fun DeleteQuestion(post: PostMeta, cancel: () -> Unit, confirm: () -> U
 
 @Composable
 internal fun ResolveQuestion(row: OnPhoneRow, cancel: () -> Unit, decide: (Resolution) -> Unit) {
+    var confirmingDrop by rememberSaveable(row.question()) { mutableStateOf(false) }
+    if (confirmingDrop && !row.deleting) {
+        DiscardDialog(
+            text = row.text, phoneOnly = true, editing = true,
+            onCancel = { confirmingDrop = false },
+            onDiscard = {
+                if (confirmingDrop) {
+                    confirmingDrop = false
+                    decide(Resolution.DropMine)
+                }
+            },
+        )
+        return
+    }
     val message = if (row.deleting) R.string.home_changes_delete else R.string.home_changes_text
     SiteQuestion(stringResource(R.string.home_changes_title), stringResource(message, row.text), cancel) {
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
@@ -140,7 +155,7 @@ internal fun ResolveQuestion(row: OnPhoneRow, cancel: () -> Unit, decide: (Resol
                 DialogButton(R.string.home_no_delete, { decide(Resolution.DropMine) })
             } else {
                 DialogButton(R.string.home_keep_as_new, { decide(Resolution.KeepAsNew) })
-                DialogButton(R.string.home_drop_mine, { decide(Resolution.DropMine) })
+                DestructiveButton(R.string.home_drop_mine) { confirmingDrop = true }
                 if (row.canOverwrite) DestructiveButton(R.string.home_overwrite) { decide(Resolution.Overwrite) }
             }
         }

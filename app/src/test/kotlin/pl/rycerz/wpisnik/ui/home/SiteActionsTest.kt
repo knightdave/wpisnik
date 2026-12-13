@@ -4,10 +4,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -15,6 +18,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTouchInput
 import java.time.OffsetDateTime
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -25,6 +29,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import pl.rycerz.wpisnik.R
 import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.data.PostMeta
 import pl.rycerz.wpisnik.outbox.Attention
@@ -32,6 +37,7 @@ import pl.rycerz.wpisnik.outbox.Destination
 import pl.rycerz.wpisnik.outbox.OutboxItem
 import pl.rycerz.wpisnik.outbox.OutboxState
 import pl.rycerz.wpisnik.outbox.Queued
+import pl.rycerz.wpisnik.ui.ActionMessage
 import pl.rycerz.wpisnik.ui.OpenMessage
 import pl.rycerz.wpisnik.ui.assertNamedDialog
 import pl.rycerz.wpisnik.ui.assertTarget48
@@ -56,8 +62,10 @@ class SiteActionsTest {
     private val calls = mutableListOf<String>()
     private var visible by mutableStateOf(true)
 
-    private fun conflict(delete: Boolean = false, blob: String = "2".repeat(40), waiting: Boolean = false): HomeState {
-        val stale = Attention.Stale(post.path, blob, existing = true, actualMode = 0x81a4)
+    private fun conflict(
+        delete: Boolean = false, blob: String = "2".repeat(40), waiting: Boolean = false, path: String = post.path,
+    ): HomeState {
+        val stale = Attention.Stale(path, blob, existing = true, actualMode = 0x81a4)
         val state = if (waiting) OutboxState.Waiting(10_000) else OutboxState.NeedsAttention(stale)
         val queued = Queued(title, post.path, whenWritten, "edit", Destination("git@git.example.org:sample/blog.git", "main"),
             attempted = false, deleting = delete)
@@ -76,6 +84,7 @@ class SiteActionsTest {
             onPost = { calls += "Edit" }, address = { address }, onVisit = { calls += it },
             onDelete = { calls += "Delete" }, onResolve = { _, result -> calls += result.name },
             postNotice = {
+                state.actionMessage?.let { ActionMessage(it) { calls += "Close" } }
                 if (notice != null) OpenMessage(notice, { calls += "Close" }, { calls += "Retry" })
             },
         )
@@ -181,6 +190,19 @@ class SiteActionsTest {
         capture("home-site-uncertain-delete-pl")
     }
 
+    @Test fun pressingThePaddingShowsFeedbackAcrossTheSiteRow() {
+        show(home)
+        val row = rule.onNodeWithTag("site-row", useUnmergedTree = true)
+        val before = row.captureToImage().toPixelMap()
+        row.performTouchInput { down(Offset(10f, height - 12f)) }
+        rule.mainClock.advanceTimeBy(300)
+        val pressed = row.captureToImage().toPixelMap()
+        row.performTouchInput { up() }
+        rule.waitForIdle()
+        assertEquals(listOf("Edit"), calls)
+        assertTrue("the row shows a press outside its title", before[10, before.height - 12] != pressed[10, pressed.height - 12])
+    }
+
     @Test fun siteMenuAndLinkAreExplicit() {
         show(home)
         menu()
@@ -265,6 +287,106 @@ class SiteActionsTest {
         assertEquals(listOf("Overwrite"), calls)
     }
 
+    @Test fun droppingChangesRequiresConfirmationForThatVersionOnly() {
+        var current by mutableStateOf(conflict())
+        rule.setContent { WpisnikTheme(dark = false, dynamicColor = false) { Page(current) } }
+        tap("Resolve")
+        tap("Drop my changes")
+        assertTrue(calls.isEmpty())
+        rule.assertNamedDialog("Discard local changes?")
+        rule.captureWindows("home-site-discard-changes")
+        tap("Cancel")
+        rule.assertNamedDialog("Post changed on the site")
+        tap("Drop my changes")
+        current = conflict(blob = "3".repeat(40))
+        rule.onNode(isDialog()).assertDoesNotExist()
+        assertTrue(calls.isEmpty())
+        tap("Resolve")
+        tap("Drop my changes")
+        val click = requireNotNull(rule.target("Discard").assertTarget48().fetchSemanticsNode()
+            .config[SemanticsActions.OnClick].action)
+        rule.runOnUiThread { click(); click() }
+        assertEquals(listOf("DropMine"), calls)
+    }
+
+    @Test fun changedPhotoNamesTheFileAndOffersEdit() {
+        val path = "public/media/pier.webp"
+        rule.shot("home-site-photo-changed") { Page(conflict(path = path)) }
+        rule.onNodeWithText(path).assertIsDisplayed()
+        rule.target("Edit").assertIsDisplayed().assertTarget48()
+        rule.onNodeWithText("Resolve").assertDoesNotExist()
+        rule.assertTextsWhole()
+    }
+
+    @Test @Config(qualifiers = "pl-w320dp-h560dp-xhdpi")
+    fun photoConflictAtLargeText() {
+        RuntimeEnvironment.setFontScale(2f)
+        val path = "public/media/pier.webp"
+        rule.shot("home-site-photo-changed-pl-large", dark = true) { Page(conflict(path = path)) }
+        rule.target("Edytuj").performScrollTo().assertIsDisplayed().assertTarget48()
+        rule.onNodeWithText(path).performScrollTo().assertIsDisplayed()
+        rule.captureWindows("home-site-photo-changed-pl-large-end")
+    }
+
+    @Test @Config(qualifiers = "pl-w320dp-h560dp-xhdpi")
+    fun failedActionAtLargeText() {
+        RuntimeEnvironment.setFontScale(2f)
+        rule.shot("home-site-action-pl-large") { Page(home.copy(actionMessage = R.string.home_action_failed)) }
+        rule.onNodeWithText("Nie udało się zapisać wyboru. Sprawdź wpis i spróbuj ponownie.").assertIsDisplayed()
+        rule.assertTextsWhole()
+        rule.target("Zamknij").assertTarget48().performClick()
+        assertEquals(listOf("Close"), calls)
+    }
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun siteMenuAndDeleteAtLargeText() {
+        RuntimeEnvironment.setFontScale(2f)
+        show(home)
+        menu()
+        for (text in listOf("Edytuj", "Otwórz na stronie", "Usuń ze strony")) {
+            rule.target(text).assertIsDisplayed().assertTarget48()
+        }
+        rule.captureWindows("home-site-menu-pl-large")
+        tap("Usuń ze strony")
+        rule.assertNamedDialog("Usunąć ten wpis ze strony?")
+        rule.captureWindows("home-site-delete-pl-large")
+        for (text in listOf("Anuluj", "Usuń ze strony")) {
+            rule.target(text).performScrollTo().assertIsDisplayed().assertTarget48()
+        }
+        tap("Anuluj")
+        assertTrue(calls.isEmpty())
+    }
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun sentLinkAtLargeText() {
+        RuntimeEnvironment.setFontScale(2f)
+        rule.shot("home-site-sent-pl-large") { Page(home.copy(sentPaths = setOf(post.path))) }
+        rule.target("Otwórz na stronie").assertIsDisplayed().assertTarget48()
+        tap("Otwórz na stronie")
+        assertEquals(listOf(address), calls)
+    }
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun offlineDeletionAtLargeText() {
+        RuntimeEnvironment.setFontScale(2f)
+        rule.shot("home-site-delete-undo-pl-large") { Page(conflict(delete = true, waiting = true)) }
+        rule.onNodeWithText("Wpis zostanie usunięty po połączeniu z siecią").assertIsDisplayed()
+        rule.target("Cofnij").assertIsDisplayed().assertTarget48().performClick()
+        assertEquals(listOf("Undo"), calls)
+    }
+
+    @Test @Config(qualifiers = "pl-w320dp-h560dp-xhdpi")
+    fun changedDeletionAtLargeText() {
+        RuntimeEnvironment.setFontScale(2f)
+        show(conflict(delete = true))
+        rule.target("Rozwiąż").performScrollTo().performClick()
+        rule.assertNamedDialog("Wpis zmienił się na stronie")
+        rule.captureWindows("home-site-changed-delete-pl-large")
+        rule.target("Anuluj usuwanie").performScrollTo().assertIsDisplayed().assertTarget48()
+        tap("Anuluj usuwanie")
+        assertEquals(listOf("DropMine"), calls)
+    }
+
     @Test fun busyActionsIgnoreAnotherTap() {
         show(conflict().copy(working = setOf("local", post.deleteKey())))
         rule.onNodeWithTag("post-menu").assertContentDescriptionEquals("Options for $title").assertIsNotEnabled().performClick()
@@ -277,12 +399,21 @@ class SiteActionsTest {
     fun conflictChoicesRemainReachableAtLargeText() {
         RuntimeEnvironment.setFontScale(2f)
         show(conflict(), dark = true)
+        rule.captureWindows("home-site-conflict-pl-large-dark")
         rule.target("Rozwiąż").performScrollTo().performClick()
         rule.assertNamedDialog("Wpis zmienił się na stronie")
         rule.captureWindows("home-site-resolve-pl-large-dark")
         for (text in listOf("Zachowaj jako nowy wpis", "Odrzuć moje zmiany", "Nadpisz wersję na stronie")) {
             rule.target(text).performScrollTo().assertIsDisplayed().assertTarget48()
         }
-        capture("home-site-resolve-pl-large-dark-end")
+        rule.captureWindows("home-site-resolve-pl-large-dark-end")
+        rule.target("Odrzuć moje zmiany").performScrollTo().performClick()
+        rule.assertNamedDialog("Usunąć zmiany z telefonu?")
+        rule.captureWindows("home-site-discard-changes-pl-large-dark")
+        for (text in listOf("Anuluj", "Usuń z telefonu")) {
+            rule.target(text).performScrollTo().assertIsDisplayed().assertTarget48()
+        }
+        capture("home-site-discard-changes-pl-large-dark-end")
+        assertTrue(calls.isEmpty())
     }
 }

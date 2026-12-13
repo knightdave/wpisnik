@@ -87,6 +87,9 @@ data class UndoOffer(val id: String, val until: Long, val deleting: Boolean = fa
 
 enum class Resolution { KeepAsNew, DropMine, Overwrite }
 
+// Saving the author must not resume a destructive action. Ask the writer to choose Delete again.
+private const val DELETE_AUTHOR = "author:delete"
+
 internal fun PostMeta.deleteKey() = "delete:$path"
 
 class HomeViewModel(
@@ -447,7 +450,10 @@ class HomeViewModel(
                 }
                 return@launch
             }
-            mutableState.update { if (it.author?.editId == editId) it.copy(author = null) else it }
+            mutableState.update {
+                if (it.author?.editId != editId) it
+                else it.copy(author = null, actionMessage = if (row == DELETE_AUTHOR) R.string.home_author_saved else it.actionMessage)
+            }
             withContext(io) {
                 actions.eachCured { id, reason ->
                     ensureActive()
@@ -569,7 +575,8 @@ class HomeViewModel(
         } catch (_: SecurityException) {
             R.string.home_action_failed
         }
-        if (problem != null) message(problem)
+        if (problem == R.string.home_need_author && state.value.author == null) openAuthor(DELETE_AUTHOR)
+        else if (problem != null) message(problem)
     }
 
     fun openSearch() {
