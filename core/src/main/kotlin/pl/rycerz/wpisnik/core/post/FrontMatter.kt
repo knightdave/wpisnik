@@ -57,6 +57,14 @@ class FrontMatter private constructor(
         }
     }
 
+    /** A missing flag must be inserted as a boolean, including in a TOML table. */
+    internal fun withBoolean(key: String, value: String): FrontMatter {
+        require(value == "true" || value == "false")
+        return write(key) { name, _ ->
+            if (format == Format.YAML) "$name: $value$eol" else "$name = $value$eol"
+        }
+    }
+
     fun without(key: String): FrontMatter {
         val field = editableField(key) ?: return this
         return splice(field.start, field.end, retainedTomlTrivia(field))
