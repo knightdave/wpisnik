@@ -45,6 +45,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -59,6 +60,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
@@ -79,6 +82,71 @@ import pl.rycerz.wpisnik.ui.parts.WpisnikDialog
 import pl.rycerz.wpisnik.ui.theme.AppBarHeight
 import pl.rycerz.wpisnik.ui.theme.PostType
 
+@Composable
+private fun PublicLinks(
+    state: FoldersState,
+    enabled: Boolean,
+    onSiteUrl: (String) -> Unit,
+    onPermalink: (String, String) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val help = MaterialTheme.typography.bodyMedium
+    val keyboard = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = ImeAction.Done)
+    GroupRule()
+    GroupLabel(R.string.open_on_site)
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(stringResource(R.string.folders_public_help), color = colors.onSurfaceVariant, style = help)
+        OutlinedTextField(
+            value = state.profile.siteUrl.orEmpty(),
+            onValueChange = onSiteUrl,
+            enabled = enabled,
+            label = { Text(stringResource(R.string.folders_public_site)) },
+            modifier = Modifier.fillMaxWidth().testTag("public-site"),
+            keyboardOptions = keyboard,
+            isError = !state.siteUrlValid,
+            singleLine = true,
+        )
+        if (!state.siteUrlValid) {
+            Text(stringResource(R.string.folders_site_invalid), color = colors.error, style = help)
+            return@Column
+        }
+        if (state.links.isNotEmpty()) {
+            Text(stringResource(R.string.folders_pattern_help), color = colors.onSurfaceVariant, style = help)
+        }
+        state.links.forEach { link ->
+            key(link.path) {
+                val label = stringResource(R.string.folders_pattern, link.path)
+                // The folder path can wrap. Keep it outside the one-line field and name the field itself.
+                Text(label, Modifier.padding(top = 8.dp).clearAndSetSemantics {}, style = MaterialTheme.typography.labelLarge)
+                OutlinedTextField(
+                    value = link.pattern,
+                    onValueChange = { onPermalink(link.path, it) },
+                    modifier = Modifier.fillMaxWidth().testTag("post-address:" + link.path).semantics { contentDescription = label },
+                    enabled = enabled,
+                    isError = !link.valid,
+                    singleLine = true,
+                    keyboardOptions = keyboard,
+                )
+                if (link.day != null && link.address != null) {
+                    Text(stringResource(R.string.folders_address_day, link.day),
+                        color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+                }
+                val result = when {
+                    !link.valid -> stringResource(R.string.folders_pattern_invalid)
+                    link.pattern.isEmpty() -> stringResource(R.string.folders_pattern_off)
+                    else -> link.address ?: stringResource(R.string.folders_pattern_no_sample)
+                }
+                Text(
+                    result,
+                    modifier = Modifier.testTag("address-result:" + link.path),
+                    color = if (link.valid) colors.onSurfaceVariant else colors.error,
+                    style = help,
+                )
+            }
+        }
+    }
+}
+
 private enum class FoldersDialog { DEFAULT, MEDIA, ADDRESS }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -94,6 +162,8 @@ fun FoldersScreen(
     onDone: () -> Unit,
     onDraftSwitch: (String, Boolean) -> Unit,
     editingEnabled: Boolean = true,
+    onSiteUrl: (String) -> Unit = {},
+    onPermalink: (String, String) -> Unit = { _, _ -> },
 ) {
     val colors = MaterialTheme.colorScheme
     val profile = state.profile
@@ -173,6 +243,7 @@ fun FoldersScreen(
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
+            PublicLinks(state, editingEnabled, onSiteUrl, onPermalink)
         }
     }
     when (dialog) {

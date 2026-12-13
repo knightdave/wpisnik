@@ -38,7 +38,10 @@ private fun GoldenTheme(dark: Boolean, content: @Composable () -> Unit) = Wpisni
  * With [atMillis] above zero the clock is manual from the start and is advanced by that time before the capture, so an
  * endless animation (a progress indicator) is recorded at that moment and not at its first frame.
  */
-fun ComposeContentTestRule.shot(name: String, dark: Boolean = false, atMillis: Long = 0, content: @Composable () -> Unit) {
+fun ComposeContentTestRule.shot(
+    name: String, dark: Boolean = false, atMillis: Long = 0,
+    changeThreshold: Float = DEFAULT_CHANGE_THRESHOLD, content: @Composable () -> Unit,
+) {
     val autoAdvance = mainClock.autoAdvance
     if (atMillis > 0) mainClock.autoAdvance = false
     try {
@@ -49,7 +52,7 @@ fun ComposeContentTestRule.shot(name: String, dark: Boolean = false, atMillis: L
         // Compose's capture waits for a drawn frame, so the golden is that bitmap.
         val image = onNodeWithTag(GOLDEN).captureToImage().asAndroidBitmap()
         checkDrawn(image, name)
-        image.captureRoboImage("src/test/screenshots/$name.png", options())
+        image.captureRoboImage("src/test/screenshots/$name.png", options(changeThreshold))
     } finally {
         mainClock.autoAdvance = autoAdvance // later assertions of the same test wait for frames as usual
     }

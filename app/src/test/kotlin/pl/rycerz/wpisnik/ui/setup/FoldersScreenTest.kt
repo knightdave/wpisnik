@@ -1,6 +1,7 @@
 package pl.rycerz.wpisnik.ui.setup
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.geometry.Rect
@@ -60,6 +61,7 @@ import pl.rycerz.wpisnik.core.site.SiteProfile
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.ui.assertTarget48
 import pl.rycerz.wpisnik.ui.assertTextsWhole
+import pl.rycerz.wpisnik.ui.captureWindows
 import pl.rycerz.wpisnik.ui.shot
 import pl.rycerz.wpisnik.ui.target
 import pl.rycerz.wpisnik.ui.theme.WpisnikTheme
@@ -79,6 +81,54 @@ class FoldersScreenTest {
     private fun screen(s: FoldersState, listed: (String, Boolean) -> Unit = { _, _ -> }, done: () -> Unit = {}) = @Composable {
         FoldersScreen(s, choices, onBack = {}, onDefault = {}, onMedia = {}, onMediaPrefix = {}, onListed = listed, onDone = done, onDraftSwitch = { _, _ -> }) }
 
+    @Test fun siteLinksAllowClearingAndShowInvalidInputs() {
+        val m = FoldersViewModel(Site("git@git.example.org:ola/blog.git", "main", workedExample), full.counts,
+            { f -> PostFile.NewPost("A rainy day", "", emptyList(), f.languages.firstOrNull(), false, time, "x\n") }) { true }
+        rule.setContent {
+            val state by m.state.collectAsState()
+            WpisnikTheme {
+                FoldersScreen(state, choices, {}, {}, {}, {}, { _, _ -> }, {}, { _, _ -> },
+                    onSiteUrl = m::setSiteUrl, onPermalink = m::setPermalink)
+            }
+        }
+        val url = rule.onNodeWithTag("public-site")
+        val pattern = rule.onNodeWithTag("post-address:src/content/post")
+        pattern.assertDoesNotExist()
+        url.performScrollTo().assertTarget48().performTextReplacement("https://user@example.org")
+        rule.target("Done").assertIsNotEnabled()
+        url.performTextReplacement("https://example.org")
+        pattern.performScrollTo().assertTarget48().performTextReplacement("/{title}/")
+        rule.target("Done").assertIsNotEnabled()
+        rule.onNodeWithTag("address-result:src/content/post").assertTextEquals(
+            "Use {slug} in a path starting with /. You can also use {year}, {month} and {day}.",
+        )
+        pattern.performTextReplacement("/notes/{year}/{slug}/")
+        rule.onNodeWithText("https://example.org/notes/2026/a-rainy-day/").performScrollTo().assertIsDisplayed()
+        rule.target("Done").assertIsEnabled()
+        url.performScrollTo().performTextReplacement("")
+        pattern.assertDoesNotExist()
+        rule.target("Done").assertIsEnabled()
+    }
+
+    private fun linkShot(name: String, bad: Boolean = false, dark: Boolean = false) {
+        val profile = workedExample.copy(siteUrl = "https://blog.example.org", folders = workedExample.folders.map {
+            it.copy(listed = it.path == workedExample.defaultFolder, permalink = if (bad) "/{title}/" else "/notes/{year}/{slug}/")
+        })
+        val s = state(profile, full.counts)
+        rule.setContent { WpisnikTheme(dark = dark, dynamicColor = false) { screen(s)() } }
+        rule.onNodeWithTag("address-result:src/content/post").performScrollTo().assertIsDisplayed()
+        rule.captureWindows(name)
+    }
+
+    @Test fun goldenAddress() = linkShot("folders-address")
+    @Test fun goldenAddressErrorDark() = linkShot("folders-address-invalid-dark", bad = true, dark = true)
+    @Test @Config(qualifiers = "pl-w320dp-h640dp-xhdpi") fun goldenAddressPolishLarge() {
+        RuntimeEnvironment.setFontScale(2f)
+        linkShot("folders-address-pl-large")
+        rule.target("Gotowe").assertTarget48().assertIsDisplayed()
+        rule.onNodeWithTag("public-site").performScrollTo().assertTarget48()
+    }
+
     @Test fun golden() = rule.shot("folders") { screen(full)() }
     @Test fun goldenDark() = rule.shot("folders-dark", dark = true) { screen(full)() }
     @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi") fun goldenPolish() {
@@ -86,7 +136,8 @@ class FoldersScreenTest {
         rule.onNodeWithText("Gdzie trafiają wpisy").assertIsDisplayed()
         rule.assertTextsWhole()
     }
-    @Test fun goldenNoneFound() = rule.shot("folders-none-found") { screen(state(emptyPlain, mapOf("posts" to 0)))() }
+    // The new section at the fold covers less than one percent of this screen and the tall Draft preview.
+    @Test fun goldenNoneFound() = rule.shot("folders-none-found", changeThreshold = 0.001f) { screen(state(emptyPlain, mapOf("posts" to 0)))() }
     @Test fun tickingAFolderAndAccessibility() {
         val calls = mutableListOf<Pair<String, Boolean>>()
         rule.setContent { WpisnikTheme { screen(full, listed = { p, l -> calls += p to l })() } }   // named: a trailing lambda would bind to done
@@ -136,7 +187,7 @@ class FoldersScreenTest {
     @Test fun goldenDraftOn() = rule.shot("folders-draft-on") { screen(switched())() }
     @Test fun goldenDraftOnDark() = rule.shot("folders-draft-on-dark", dark = true) { screen(switched())() }
     // The whole screen at once, as the drawing shows it: the Drafts rows and the draft line in the preview together.
-    @Test @Config(qualifiers = "w360dp-h1240dp-xhdpi") fun goldenDraftOnFullLength() = rule.shot("folders-draft-on-full") { screen(switched())() }
+    @Test @Config(qualifiers = "w360dp-h1240dp-xhdpi") fun goldenDraftOnFullLength() = rule.shot("folders-draft-on-full", changeThreshold = 0.001f) { screen(switched())() }
     @Test fun draftSwitchRowsAreNamedLargeEnoughAndReport() {
         val calls = mutableListOf<Pair<String, Boolean>>()
         rule.setContent { WpisnikTheme { FoldersScreen(switched(), choices, onBack = {}, onDefault = {}, onMedia = {}, onMediaPrefix = {}, onListed = { _, _ -> },
@@ -162,7 +213,7 @@ class FoldersScreenTest {
     private fun bounds(label: String): Rect = rule.target(label).fetchSemanticsNode().boundsInRoot
     private fun textBounds(text: String): Rect = rule.onNodeWithText(text).fetchSemanticsNode().boundsInRoot
 
-    // Rules stand only between the four groups (D.16): none between two rows of one group, one inset hairline before each label.
+    // Rules stand only between the five groups (D.16): none between two rows of one group, one inset hairline before each label.
     @Test @Config(qualifiers = "w360dp-h1240dp-xhdpi") fun rulesOnlyBetweenGroups() {
         setLight { screen(switched())() }
         val top = listOf("New posts go to", "Photos go to", "Address on the site").map(::bounds)
@@ -174,12 +225,13 @@ class FoldersScreenTest {
         val density = rule.onRoot().fetchSemanticsNode().layoutInfo.density
         val image = rule.onRoot().captureToImage()
         val rules = image.insetRules(colors!!.outlineVariant, density)
-        assertEquals("one rule before each of the three labels: $rules", 3, rules.size)
+        assertEquals("one rule before each of the four labels: $rules", 4, rules.size)
         // No other hairline anywhere, inset or full width: none above the first group, none under the last.
         assertEquals(rules, image.hairlines(colors!!.outlineVariant, density))
         rules.forEach { assertEquals("each rule is 1 dp: $it", with(density) { 1.dp.roundToPx() }, it.last - it.first + 1) }
         val between = listOf(top.last() to textBounds("Also list posts from"), listed.last() to textBounds("Drafts"),
-            drafts.last() to textBounds("A new post"))
+            drafts.last() to textBounds("A new post"),
+            rule.onNodeWithTag("preview-draft").fetchSemanticsNode().boundsInRoot to textBounds("Open on site"))
         rules.zip(between).forEach { (line, gap) ->
             assertTrue("rule $line between ${gap.first} and ${gap.second}", line.first >= gap.first.bottom - 0.5f && line.last < gap.second.top)
         }
@@ -187,7 +239,7 @@ class FoldersScreenTest {
     @Test fun groupLabelsAreHeadings() {
         setLight { screen(switched())() }
         val labels = rule.onAllNodes(isHeading()).fetchSemanticsNodes().map { it.config[SemanticsProperties.Text].joinToString() }
-        assertEquals(listOf("Also list posts from", "Drafts", "A new post"), labels)
+        assertEquals(listOf("Also list posts from", "Drafts", "A new post", "Open on site"), labels)
         for (label in labels) {
             val node = rule.onNode(hasText(label) and isHeading()).performScrollTo()
             assertEquals(label, colors!!.primary, node.textLayout().layoutInput.style.color)

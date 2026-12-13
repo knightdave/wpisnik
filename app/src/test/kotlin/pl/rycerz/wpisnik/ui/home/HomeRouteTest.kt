@@ -264,6 +264,44 @@ class HomeRouteTest {
         }
     }
 
+    @Test fun siteLinksRecomputeTheHomeTitleAfterSavingAndClearingTheAddress() {
+        val c = app.container
+        val files = mapOf("src/content/post/a.md" to "---\ntitle: Harbour notes\n---\n\nRain.\n")
+        app.publisherFactory = { FakeSite(files, { true }, offer) }
+        assertTrue(c.siteStore.save(Site(address, "main", workedExample)))
+        val fallback = c.siteName(requireNotNull(c.siteStore.load()))
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitFor(hasText("Harbour notes"))
+            val home = scenario.nav().topOwner
+            fun change(from: String, address: String, expected: String) {
+                rule.target("Settings").performClick()
+                waitFor(hasTestTag("route-Settings"))
+                waitFor(hasText(from))
+                rule.target(from).performClick()
+                rule.onNodeWithText("Where posts go").performClick()
+                waitFor(hasTestTag("public-site"))
+                rule.onNodeWithTag("public-site").performScrollTo().performTextReplacement(address)
+                if (address.isNotEmpty()) {
+                    rule.onNodeWithTag("post-address:src/content/post").performScrollTo().performTextReplacement("/notes/{slug}/")
+                    scenario.recreate()
+                    waitFor(hasTestTag("post-address:src/content/post") and hasText("/notes/{slug}/"))
+                }
+                rule.target("Done").performClick()
+                waitFor(hasText("Start with formatting on"))
+                waitFor(hasText(expected))
+                pressBack()
+                waitFor(hasTestTag("route-Home"))
+                waitFor(hasText(expected))
+                assertSame(home, scenario.nav().topOwner)
+                val profile = requireNotNull(c.siteStore.load()).profile
+                assertEquals(address.ifEmpty { null }, profile.siteUrl)
+                assertEquals("/notes/{slug}/", profile.folders.single { it.path == profile.defaultFolder }.permalink)
+            }
+            change(fallback, "https://blog.example.org/news", "blog.example.org")
+            change("blog.example.org", "", fallback)
+        }
+    }
+
     @Test fun returningFromSettingsReloadsAndNewPostClosesAcrossRecreation() {
         val c = app.container
         val files = mapOf(

@@ -203,6 +203,16 @@
     <string name="folders_preview_note">No posts in this folder yet. The preview uses the %1$s defaults.</string>
     <string name="folders_plain_markdown">Plain Markdown</string>
     <string name="folders_ok">OK</string>
+    <string name="open_on_site">Open on site</string>
+    <string name="folders_public_help">Optional. Enter the public address readers use. Check the example for each folder.</string>
+    <string name="folders_public_site">Site address</string>
+    <string name="folders_site_invalid">Enter a public address starting with https:// or http://</string>
+    <string name="folders_pattern">Post address in “%1$s”</string>
+    <string name="folders_pattern_help">Use {slug} for the post name. You can add {year}, {month} and {day}. Clear a pattern to hide links for that folder.</string>
+    <string name="folders_pattern_invalid">Use {slug} in a path starting with /. You can also use {year}, {month} and {day}.</string>
+    <string name="folders_pattern_no_sample">No example address is available for this post.</string>
+    <string name="folders_pattern_off">Links are off for this folder.</string>
+    <string name="folders_address_day">Example for %1$s</string>
     <string name="folders_done">Done</string>
     <plurals name="folders_posts">
         <item quantity="one">%d post</item>

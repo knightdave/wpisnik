@@ -211,6 +211,16 @@
     <string name="folders_preview_note">W tym folderze nie ma jeszcze wpisów. Podgląd używa ustawień domyślnych: %1$s.</string>
     <string name="folders_plain_markdown">zwykły Markdown</string>
     <string name="folders_ok">OK</string>
+    <string name="open_on_site">Otwórz na stronie</string>
+    <string name="folders_public_help">Opcjonalnie. Podaj publiczny adres strony dla czytelników. Sprawdź przykład dla każdego folderu.</string>
+    <string name="folders_public_site">Adres witryny</string>
+    <string name="folders_site_invalid">Podaj publiczny adres zaczynający się od https:// lub http://</string>
+    <string name="folders_pattern">Adres wpisu w folderze „%1$s”</string>
+    <string name="folders_pattern_help">Użyj {slug} jako nazwy wpisu. Możesz dodać {year}, {month} i {day}. Wyczyść wzór, aby ukryć linki dla tego folderu.</string>
+    <string name="folders_pattern_invalid">Wpisz ścieżkę od / i użyj {slug}. Możesz też użyć {year}, {month} i {day}.</string>
+    <string name="folders_pattern_no_sample">Brak przykładowego adresu dla tego wpisu.</string>
+    <string name="folders_pattern_off">Linki dla tego folderu są wyłączone.</string>
+    <string name="folders_address_day">Przykład na dzień %1$s</string>
     <string name="folders_done">Gotowe</string>
     <plurals name="folders_posts">
         <item quantity="one">%d wpis</item>

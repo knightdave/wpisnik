@@ -173,7 +173,10 @@ class HomeViewModel(
         refreshRequests.trySend(Unit)
     }
 
-    fun reload() = refresh()
+    fun reload(siteName: String = state.value.siteName) {
+        mutableState.update { it.copy(siteName = siteName) }
+        refresh()
+    }
 
     /**
      * Projects the outbox at once: the clock may have run while no timer could fire (Decision 18). An offer whose deadline

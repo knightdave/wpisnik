@@ -297,7 +297,7 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
         // The pin the user just approved must reach disk before another SSH observation.
         // Consume the return after waiting so recreation cannot lose the reload.
         container.settingsStorage.awaitPending()
-        if (nav.isTop(owner) && nav.consumeReturn(owner)) model.reload()
+        if (nav.isTop(owner) && nav.consumeReturn(owner)) model.reload(container.siteName(site))
     }
     val state by model.state.collectAsState()
     // Edit asks the store; its answer Opened opens the composer, once, and only while the navigation is still the one the
@@ -590,6 +590,8 @@ private fun FoldersRoute(container: AppContainer, nav: NavState, owner: ViewMode
             }
         },
         onDraftSwitch = model::setDraftSwitch,
+        onSiteUrl = model::setSiteUrl,
+        onPermalink = model::setPermalink,
     )
 }
 
