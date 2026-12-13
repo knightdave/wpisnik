@@ -32,6 +32,8 @@ internal class EditFields(private val folder: Folder, private val header: FrontM
     private val visibleTags = tags.orEmpty().mapNotNull(::visible).distinct()
     private val hashtagLine = visibleTags.joinToString(" ") { "#$it" }
 
+    fun acceptsTags(body: String) = tags != null && (visibleTags.isEmpty() || suffix(body).isNotEmpty())
+
     val fields = PostDraft("", folder.path, titleKey?.let { header?.scalar(it) },
         descriptionKey?.let { header?.scalar(it) }, language, hidden)
 

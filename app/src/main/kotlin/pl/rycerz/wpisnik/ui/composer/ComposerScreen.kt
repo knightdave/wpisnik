@@ -126,6 +126,7 @@ fun ComposerScreen(
     onRetrySave: () -> Unit,
     photoActions: PhotoActions = PhotoActions(),
     preview: PhotoPreview = { _, _ -> },
+    originalPreview: OriginalPreview = { null },
 ) {
     val colors = MaterialTheme.colorScheme
     var sources by remember { mutableStateOf(false) }
@@ -148,7 +149,16 @@ fun ComposerScreen(
         },
     ) { padding ->
         Fields(state, text, title, description, lock, onToggleFields, Modifier.padding(padding)) {
-            PhotoStrip(state, !readOnly && !state.importing, photoActions, preview)
+            PhotoStrip(state, !readOnly && !state.importing, photoActions, preview, originalPreview)
+            val warning = state.updateIssue?.sentence()
+            if (warning != null || state.literalTags) {
+                Text(
+                    warning ?: stringResource(R.string.composer_literal_tags),
+                    Modifier.padding(horizontal = 16.dp, vertical = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                    color = if (warning == null) colors.onSurfaceVariant else colors.error,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
         }
     }
     if (sources) PhotoSources(photoActions) { sources = false }
@@ -269,7 +279,16 @@ private fun Header(
             IconButton(onClick = onClose, modifier = Modifier.size(48.dp)) {
                 Icon(WpisnikIcons.Close, contentDescription = stringResource(R.string.new_post_close))
             }
-            if (state.folderShown()) FolderButton(state, onFolder)
+            if (state.updating) {
+                val segment = lastSegment(state.folder)
+                val label = stringResource(R.string.composer_folder, segment)
+                Row(Modifier.padding(horizontal = 8.dp).clearAndSetSemantics { contentDescription = label },
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Icon(WpisnikIcons.Folder, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.width(8.dp))
+                    Text(segment, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            } else if (state.folderShown()) FolderButton(state, onFolder)
         }
         if (state.languageShown || state.visibilityShown) {
             Row(
@@ -443,10 +462,10 @@ private fun Fields(
     val colors = MaterialTheme.colorScheme
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
-    // The screen opens with the cursor in the text.
-    LaunchedEffect(state.loaded) { if (state.loaded) focus.requestFocus() }
+    // A site post opens for reading. Let the writer choose where to begin editing.
+    LaunchedEffect(state.loaded) { if (state.loaded && !state.updating) focus.requestFocus() }
     val scroll = rememberScrollState()
-    val count = state.photos.count { it.placement == null }
+    val count = state.photos.count { it.placement == null } + state.originals.size
     var before by remember { mutableStateOf(count) }
     // Reveal the result below a long post without moving the cursor used by Place in text here.
     LaunchedEffect(count, state.photoIssue, state.importing, state.missingPhoto, state.takenPhoto, state.unusedPhotos) {
@@ -470,8 +489,8 @@ private fun Fields(
             .verticalScroll(scroll)
             .testTag("composer-fields"),
     ) {
-        if (state.fieldsOpen) {
-            TitleBlock(state, title, lock, onToggleFields)
+        if (state.fieldsOpen || !state.hasTitle) {
+            if (state.hasTitle) TitleBlock(state, title, lock, onToggleFields)
             if (state.hasDescription) DescriptionBlock(state, description, lock)
         } else {
             TitleLine(state, title, onToggleFields)
@@ -513,6 +532,7 @@ private fun TitleLine(state: ComposerState, title: TextFieldState, onToggleField
     // Before there is a first sentence the line speaks in the app's voice; the automatic title is the owner's words.
     val hint = automatic && state.autoTitle.isBlank()
     val preview = when {
+        hint && state.updating -> stringResource(R.string.composer_empty_title)
         hint -> stringResource(R.string.composer_title_auto)
         automatic -> state.autoTitle
         else -> title.text.toString()
@@ -728,8 +748,14 @@ private fun Suggestions(tags: List<String>, onSuggestion: (String) -> Unit) {
 }
 
 @Composable
+private fun UpdateIssue.sentence() = stringResource(when (this) {
+    UpdateIssue.AmbiguousTags -> R.string.composer_unfinished_block
+    UpdateIssue.Unsupported -> R.string.composer_unsupported_update
+})
+
+@Composable
 private fun ComposerState.photoBlock(): String? = when {
-    missingPhoto != null -> stringResource(R.string.photo_missing, missingPhoto + 1)
+    missingPhoto != null -> stringResource(R.string.photo_missing, originals.size + missingPhoto + 1)
     importing -> stringResource(R.string.photo_adding)
     else -> null
 }
@@ -778,7 +804,11 @@ private fun BottomRow(state: ComposerState, hairline: Boolean, onSend: () -> Uni
 private fun SendButton(state: ComposerState, onSend: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val sending = state.busy == Busy.Sending
-    val label = stringResource(if (state.draft) R.string.composer_send_draft else R.string.composer_send)
+    val label = stringResource(when {
+        state.updating -> R.string.composer_update
+        state.draft -> R.string.composer_send_draft
+        else -> R.string.composer_send
+    })
     val marks = ComposerField.entries.mapNotNull { field ->
         state.errors[field]?.let { "${field.label()}: ${it.sentence()}" }
     }
@@ -786,6 +816,7 @@ private fun SendButton(state: ComposerState, onSend: () -> Unit) {
     val sendingWord = stringResource(R.string.home_sending)
     val described = when {
         sending -> sendingWord
+        state.updateIssue != null -> state.updateIssue.sentence()
         photoBlock != null -> photoBlock
         state.takenPhoto != null -> stringResource(R.string.photo_taken, state.takenPhoto)
         !state.canSend && state.photoIssue == PhotoIssue.Folder -> stringResource(R.string.photo_folder)

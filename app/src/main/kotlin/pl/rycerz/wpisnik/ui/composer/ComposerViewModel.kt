@@ -111,6 +111,7 @@ data class ComposerState(
     val updating: Boolean = false,
     val updateIssue: UpdateIssue? = null,
     val hasTitle: Boolean = true,
+    val literalTags: Boolean = false,
     val originals: List<StripPhoto> = emptyList(),
     val originalCount: Int = 0,
 )
@@ -844,7 +845,7 @@ class ComposerViewModel(
         suggestedEditable = editable()
         val typed = text.selection
         val now = text.text.toString()
-        if (!suggestedEditable || !typed.collapsed || !endsTypedHashtag(now, typed.end)) return emptyList()
+        if (opened?.acceptsTags == false || !suggestedEditable || !typed.collapsed || !endsTypedHashtag(now, typed.end)) return emptyList()
         return suggestTags(now, typed.end, usedTags())
     }
 
@@ -864,6 +865,7 @@ class ComposerViewModel(
             updateIssue = checked?.issue,
             originals = originals,
             originalCount = checked?.originalCount ?: originals.size,
+            literalTags = opened?.acceptsTags == false,
             hasTitle = opened == null || opened.initial.draft.title != null,
             folders = if (opened == null) listed.map { it.path } else listOf(choice.folder),
             folder = choice.folder,

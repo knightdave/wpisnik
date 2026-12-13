@@ -43,6 +43,7 @@ class OpenedPost private constructor(
     private val body = if (block != null) before.trimEnd('\n') else before
     private val originalGap = before.substring(body.length)
     private val tail = block?.let { source.substring(it.end) }.orEmpty()
+    val acceptsTags = fields.acceptsTags(body)
     val initial = PostEdit(fields.fields.copy(text = body + fields.suffix(body)),
         photos.mapIndexed { i, photo -> StripPhoto(i, photo.description) })
 

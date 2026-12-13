@@ -84,6 +84,12 @@
     <string name="composer_hide_fields">Hide title and description</string>
     <string name="composer_placeholder">Write your post</string>
     <string name="composer_tags_used">Tags used before</string>
+    <string name="composer_update">Update</string>
+    <string name="composer_unfinished_block">Close the code or HTML block before editing the tags.</string>
+    <string name="composer_unsupported_update">Check the post format and image links before updating.</string>
+    <string name="composer_unavailable_photo">Photo unavailable</string>
+    <string name="composer_empty_title">Empty title</string>
+    <string name="composer_literal_tags">This post keeps hashtags in the text.</string>
     <string name="composer_send">Send</string>
     <string name="composer_send_draft">Send as draft</string>
     <string name="composer_counter">%1$d / %2$d</string>

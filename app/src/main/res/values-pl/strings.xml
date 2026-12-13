@@ -88,6 +88,12 @@
     <string name="composer_hide_fields">Ukryj tytuł i opis</string>
     <string name="composer_placeholder">Napisz wpis</string>
     <string name="composer_tags_used">Wcześniej używane tagi</string>
+    <string name="composer_update">Aktualizuj</string>
+    <string name="composer_unfinished_block">Zamknij blok kodu lub HTML przed zmianą tagów.</string>
+    <string name="composer_unsupported_update">Sprawdź format wpisu i odnośniki do zdjęć przed aktualizacją.</string>
+    <string name="composer_unavailable_photo">Zdjęcie niedostępne</string>
+    <string name="composer_empty_title">Pusty tytuł</string>
+    <string name="composer_literal_tags">W tym wpisie hasztagi pozostają w tekście.</string>
     <string name="composer_send">Wyślij</string>
     <string name="composer_send_draft">Wyślij jako szkic</string>
     <string name="composer_counter">%1$d / %2$d</string>
