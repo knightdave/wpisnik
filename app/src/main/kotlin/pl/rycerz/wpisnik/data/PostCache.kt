@@ -74,6 +74,20 @@ class PostCache(private val file: File) {
 
     fun posts(): List<PostMeta> = snapshot().posts
 
+    // Choosing a photo name must not need the repository lease held by a network operation.
+    // A cold cache without a listing still has its known post paths. The sender checks every
+    // destination against the current tree, even when the cached listing is incomplete.
+    internal fun knownPaths(): Set<String> = snapshot().let { saved ->
+        saved.paths.ifEmpty { saved.posts.mapTo(HashSet()) { it.path } }
+    }
+
+    /** A conflict can reveal a new file without delivering a post. Keep that name for the next edit. */
+    @Synchronized
+    internal fun rememberPaths(paths: Set<String>) {
+        val previous = snapshot()
+        if (previous.paths != paths) save(previous.copy(paths = paths))
+    }
+
     @Synchronized
     fun update(publisher: Publisher, profile: SiteProfile): List<PostMeta> {
         // Keep facts even when a path disappears: the same blob can return under a new path.
@@ -83,8 +97,9 @@ class PostCache(private val file: File) {
         val folders = profile.folders.filter { it.listed }
         val folderPaths = folders.map { it.path }
         val foldersByPath = folders.associateBy { it.path }
+        val tree = publisher.list()
         val entries = folders.asSequence()
-            .flatMap { PostFiles.of(publisher.list(PostFiles.prefix(it.path)), it.path).asSequence() }
+            .flatMap { PostFiles.of(tree, it.path).asSequence() }
             .distinctBy { it.path }
         val rows = mutableListOf<PostMeta>()
         for (entry in entries) {
@@ -98,7 +113,12 @@ class PostCache(private val file: File) {
         // A missing tracking ref makes list() return empty, even when the last readable revision had posts.
         if (rows.isEmpty() && !publisher.hasLocalTip()) return previous.posts
         val posts = rows.sortedWith(compareByDescending<PostMeta> { it.date }.thenBy { it.path })
-        val next = CacheSnapshot(facts, posts)
+        save(CacheSnapshot(facts, posts, tree.mapTo(HashSet()) { it.path }))
+        snapshots.update { it + 1 }
+        return posts
+    }
+
+    private fun save(next: CacheSnapshot) {
         // On write failure the previous file is still usable, but this instance serves fresh rows.
         try {
             atomicWrite(file, Json.encodeToString(next).encodeToByteArray())
@@ -106,8 +126,6 @@ class PostCache(private val file: File) {
             // File access denied before the rename.
         }
         current = next
-        snapshots.update { it + 1 }
-        return posts
     }
 
     fun search(query: String): List<PostMeta> {
@@ -139,7 +157,11 @@ class PostCache(private val file: File) {
 }
 
 @Serializable
-private data class CacheSnapshot(val facts: Map<String, BlobFacts>, val posts: List<PostMeta>)
+private data class CacheSnapshot(
+    val facts: Map<String, BlobFacts>,
+    val posts: List<PostMeta>,
+    val paths: Set<String> = emptySet(),
+)
 
 @Serializable
 private data class FrontMatterValue(val scalar: String?, val list: List<String>?, val style: String?)

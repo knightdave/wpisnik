@@ -3,6 +3,7 @@ package pl.rycerz.wpisnik.outbox
 import kotlinx.coroutines.flow.StateFlow
 import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.core.post.PostFile
+import pl.rycerz.wpisnik.core.post.PostPhotos
 import pl.rycerz.wpisnik.data.PostCache
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteStore
@@ -51,10 +52,19 @@ class OutboxActions(
         if (site.author == null) return SendOutcome.NoAuthor
         val problems = PostFile.validate(site.profile, draft, time)
         if (problems.isNotEmpty()) return SendOutcome.Refused(problems)
-        val prepared = PostFile.prepare(site.profile, draft, time)
         if (!scheduler.afterSend(Outbox.UNDO_WINDOW)) return SendOutcome.NotScheduled
-        val taken = postCache(site).posts().map { it.path }
-        return when (val queued = outbox.queue(id, draft, prepared, time, Destination(site.address, branch), taken)) {
+        val cache = postCache(site)
+        val taken = if (draft.photos.isEmpty()) cache.posts().map { it.path } else cache.knownPaths()
+        val queued = synchronized(outbox) {
+            val used = if (draft.photos.isEmpty()) emptySet() else taken.toSet() + outbox.photoReservations(id)
+            val prepared = try {
+                PostFile.prepare(site.profile, draft, time, used)
+            } catch (_: IllegalArgumentException) {
+                return SendOutcome.NoFreeName
+            }
+            outbox.queue(id, draft, prepared, time, Destination(site.address, branch), taken)
+        }
+        return when (queued) {
             is QueueResult.Queued -> {
                 runAfterTheWrite()
                 SendOutcome.Queued(id, queued.path)
@@ -63,6 +73,11 @@ class OutboxActions(
             QueueResult.NoFreeName -> SendOutcome.NoFreeName
             QueueResult.WriteFailed -> SendOutcome.WriteFailed
         }
+    }
+
+    internal fun place(site: Site, id: String?, draft: PostDraft, index: Int, cursor: Int): PostPhotos.Placed {
+        val used = postCache(site).knownPaths() + outbox.photoReservations(id)
+        return PostPhotos.place(site.profile, draft, index, cursor, used)
     }
 
     /** Before the Undo deadline: back to a draft with the same id. Null: not undone. Call off the main thread. */

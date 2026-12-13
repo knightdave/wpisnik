@@ -62,6 +62,7 @@ private fun parentPaths(path: String): Sequence<String> = sequence {
 
 internal fun validateWritePaths(change: Change) {
     val paths = change.touchedPaths()
+    require(change.requireRegular.all { change.expect[it] != null }) { "missing expected blob for reused file" }
     val encoder = Charsets.UTF_8.newEncoder()
     for (path in paths + change.expect.keys) {
         require(encoder.canEncode(path)) { "invalid Unicode in Git path" }
@@ -106,8 +107,11 @@ internal fun buildCommitBatch(repo: Repository, base: ObjectId, changes: List<Ch
 
 private fun staleChange(reader: ObjectReader, tree: ObjectId, index: Int, change: Change): PublishResult.Stale? {
     for ((path, expected) in change.expect) {
-        val actual = entryAt(reader, tree, path)?.id?.name()
-        if (actual != expected) return PublishResult.Stale(index, path, actual)
+        val entry = entryAt(reader, tree, path)
+        val actual = entry?.id?.name()
+        if (actual != expected || (path in change.requireRegular && entry?.mode != FileMode.REGULAR_FILE)) {
+            return PublishResult.Stale(index, path, actual)
+        }
     }
     for (path in change.touchedPaths()) {
         for (parent in parentPaths(path)) {
