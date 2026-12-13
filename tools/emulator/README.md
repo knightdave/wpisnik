@@ -221,7 +221,9 @@ The scenario builds, signs, installs and speed-compiles the same three APKs as
 the setup and reading scenario. It then captures the first frame: day mode, a
 cold start of the app and six screen captures in one device shell call. The
 driver reads each capture back, writes it into the evidence as
-`<image>-scenario-frame-<n>.png` and removes it from the emulator. Judge the six
+`<image>-scenario-frame-<n>.png` and removes it from the emulator. The start's
+own output and the statuses of the start and the captures are kept as
+`<image>-scenario-launch.txt`. Judge the six
 pictures by eye for the brief's first frame: paper background, the app's own
 icon, no dark frame. A capture that cannot be taken, read back or decoded ends
 the run with `frame HARNESS_ERROR`.
