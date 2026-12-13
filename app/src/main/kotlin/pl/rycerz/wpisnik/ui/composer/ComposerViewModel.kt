@@ -28,9 +28,12 @@ import pl.rycerz.wpisnik.core.post.PostFile.Problem
 import pl.rycerz.wpisnik.core.post.PostPhotos
 import pl.rycerz.wpisnik.core.post.PostRules
 import pl.rycerz.wpisnik.core.site.Folder
+import pl.rycerz.wpisnik.core.site.PostFiles
 import pl.rycerz.wpisnik.core.site.SiteProfile
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.outbox.SendOutcome
+import pl.rycerz.wpisnik.photos.PhotoBatch
+import pl.rycerz.wpisnik.photos.PhotoFailure
 import java.time.OffsetDateTime
 
 /** The live check runs this long after the last edit and belongs to the revision it checked (Decision 3). */
@@ -57,9 +60,15 @@ enum class Busy { Saving, Sending, Closing }
 
 data class AuthorAsk(val editId: Long, val saving: Boolean, val failed: Boolean)
 
-enum class PhotoIssue { Read, Limit, Folder, Placement }
+sealed interface PhotoIssue {
+    data object Read : PhotoIssue
+    data object Limit : PhotoIssue
+    data object Folder : PhotoIssue
+    data object Placement : PhotoIssue
+    data class Skipped(val reasons: Map<Int, PhotoFailure>, val selected: Int) : PhotoIssue
+}
 
-data class PickerRequest(val draftId: String?, val camera: Boolean)
+data class PickerRequest(val draftId: String?, val camera: Boolean, val room: Int)
 
 data class ComposerState(
     val loaded: Boolean,
@@ -87,6 +96,7 @@ data class ComposerState(
     val messageId: Long = 0L,            // names the message's presentation; changes when another message, or one in an empty slot, comes
     val photos: List<DraftPhoto> = emptyList(),
     val missingPhoto: Int? = null,
+    val takenPhoto: String? = null,
     val missingInText: Boolean = false,
     val unusedPhotos: Set<Int> = emptySet(),
     val importing: Boolean = false,
@@ -113,6 +123,7 @@ class ComposerViewModel(
     private val defaultLanguage: String?,
     private val id: String?,
     private val io: CoroutineDispatcher = draftLane,
+    private val photoConflict: String? = null,
 ) : ViewModel() {
     val text = TextFieldState()
     val title = TextFieldState()
@@ -226,7 +237,7 @@ class ComposerViewModel(
                 busy = Busy.Saving
                 session.beforePicker { saved ->
                     busy = null
-                    if (saved) picker = PickerRequest(session.id, camera) else saveFailed(Failed.Save)
+                    if (saved) picker = PickerRequest(session.id, camera, PostPhotos.LIMIT - photos.size) else saveFailed(Failed.Save)
                     publish()
                 }
             }
@@ -242,7 +253,7 @@ class ComposerViewModel(
     internal fun ownsPicker(draftId: String?) = session.id == draftId && canChangePhotos()
 
     /** One batch is installed together. While copying, only the text and posting choices can change. */
-    internal fun importPhotos(selected: Int = 0, read: suspend (List<DraftPhoto>) -> List<DraftPhoto>?) {
+    internal fun importPhotos(selected: Int = 0, read: suspend (List<DraftPhoto>) -> PhotoBatch?) {
         if (!canChangePhotos() || missingPhoto != null) return
         if (selected > PostPhotos.LIMIT - photos.size) {
             photoIssue = PhotoIssue.Limit
@@ -258,9 +269,12 @@ class ComposerViewModel(
             importing = false
             if (closed || busy == Busy.Closing) return@launch
             when {
-                added == null -> photoIssue = PhotoIssue.Read
-                added.size + photos.size > PostPhotos.LIMIT -> photoIssue = PhotoIssue.Limit
-                added.isNotEmpty() -> updatePhotos(photos + added)
+                added == null || (selected <= 1 && added.skipped[1] == PhotoFailure.Read) -> photoIssue = PhotoIssue.Read
+                added.photos.size + photos.size > PostPhotos.LIMIT -> photoIssue = PhotoIssue.Limit
+                else -> {
+                    if (added.photos.isNotEmpty()) updatePhotos(photos + added.photos)
+                    if (added.skipped.isNotEmpty()) photoIssue = PhotoIssue.Skipped(added.skipped, selected)
+                }
             }
             publish()
         }
@@ -286,6 +300,14 @@ class ComposerViewModel(
     fun describePhoto(index: Int, description: String) {
         if (!canEditPhoto(index)) return
         updatePhotos(photos.toMutableList().apply { set(index, get(index).copy(description = description)) })
+    }
+
+    /** Clear only an unused assignment. A newly restored image line still owns its name. */
+    fun returnPhoto(index: Int) {
+        if (!canChangePhotos() || missingPhoto != null || index !in photos.indices) return
+        session.take()
+        if (index !in unusedPhotos()) return
+        updatePhotos(photos.toMutableList().apply { set(index, get(index).copy(placement = null)) })
     }
 
     fun removePhoto(index: Int) {
@@ -613,10 +635,22 @@ class ComposerViewModel(
     private fun needsMediaFolder() =
         photos.any { it.placement == null } && profile?.media?.let(PostPhotos::usable) != true
 
+    // Only the path actually refused by the site is a conflict. An existing file may contain the same bytes.
+    private fun takenPhoto(): String? {
+        val conflict = photoConflict ?: return null
+        val unused = check?.takeIf { it.photos == photos }?.unusedPhotos.orEmpty()
+        for ((index, photo) in photos.withIndex()) {
+            val target = photo.placement ?: continue
+            if (index !in unused && target.rule.naming == "slug-n" &&
+                PostFiles.join(target.rule.folder, target.name) == conflict) return target.name
+        }
+        return null
+    }
+
     private fun canSend(): Boolean {
         val checked = check ?: return false
         return loaded && !frozen() && !authorWriting && !importing && picker == null && missingPhoto == null &&
-            checked.revision == session.revision && !checked.bodyBlank && !needsMediaFolder() &&
+            checked.revision == session.revision && !checked.bodyBlank && !needsMediaFolder() && takenPhoto() == null &&
             checked.errors.isEmpty()
     }
 
@@ -755,6 +789,7 @@ class ComposerViewModel(
             messageId = messageId,
             photos = photos,
             missingPhoto = missingPhoto,
+            takenPhoto = takenPhoto(),
             // Keep the row during typing. Removal still checks the current text revision.
             unusedPhotos = checked?.takeIf { it.photos == photos }?.unusedPhotos.orEmpty(),
             missingInText = missingPhoto?.let { photos[it].placement != null } == true &&

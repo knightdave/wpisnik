@@ -19,7 +19,7 @@ enum class RowTap { OpenDraft, Edit, None }
 enum class RowMenu { EditDiscard, DiscardOnly, None }
 
 /** The one action on the state line of a failed item (E.3). */
-enum class RowAction { Fix, Settings, Author, Retry, SendAgain, Edit }
+enum class RowAction { Fix, Settings, Author, Retry, SendAgain, Edit, SavePhoto }
 
 /** One row of the card "On this phone" (D.4), ready to draw: every text is still a resource. */
 data class OnPhoneRow(
@@ -51,6 +51,7 @@ fun onPhoneRows(items: List<OutboxItem>, online: Boolean, problem: HomeProblem?,
         val reason = (item.state as? OutboxState.NeedsAttention)?.reason ?: return@map row
         val first = spoken.add(Cause(reason, row.sentence, row.server, row.action))
         when {
+            row.action == RowAction.SavePhoto -> row
             !first -> row.copy(sentence = null, server = null, action = null)
             bannerCures(problem, reason, row.action) -> row.copy(action = null)
             else -> row
@@ -133,8 +134,8 @@ private fun reasonOf(attention: Attention, hasMismatch: (String, Int) -> Boolean
     Attention.NoFilter -> Reason(R.string.home_att_no_filter, says(R.string.setup_no_filter), RowAction.Retry)
     Attention.Failed -> Reason(R.string.home_att_failed, null, RowAction.Retry)
     is Attention.Stale -> if (attention.missingFromPost) Reason(
-        R.string.home_att_photo_missing, says(R.string.home_att_photo_missing_help), null, server = attention.path,
-    ) else Reason(R.string.home_att_name_taken, null,
+        R.string.home_att_photo_missing, says(R.string.home_att_photo_missing_help), RowAction.SavePhoto, server = attention.path,
+    ) else Reason(R.string.home_att_name_taken, if (attention.photo) says(R.string.home_att_photo_taken_help) else null,
         if (attention.photo) RowAction.Edit else RowAction.Retry, server = attention.path)
     is Attention.Uncertain -> Reason(R.string.home_att_uncertain, says(R.string.home_att_uncertain_help), RowAction.SendAgain)
     Attention.OtherDestination -> Reason(R.string.home_att_other_site, says(R.string.home_att_other_site_help), RowAction.Edit)

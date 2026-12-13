@@ -14,6 +14,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalAccessibilityManager
@@ -25,6 +27,8 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import pl.rycerz.wpisnik.R
 import pl.rycerz.wpisnik.core.post.DraftPhoto
+import pl.rycerz.wpisnik.core.post.PostPhotos
+import pl.rycerz.wpisnik.photos.PhotoFailure
 import pl.rycerz.wpisnik.ui.parts.WpisnikIcons
 
 typealias PhotoPreview = @Composable (DraftPhoto, Modifier) -> Unit
@@ -34,6 +38,7 @@ class PhotoActions(
     val describe: (Int, String) -> Unit = { _, _ -> },
     val place: (Int, String) -> Unit = { _, _ -> },
     val remove: (Int) -> Unit = {},
+    val returnPhoto: (Int) -> Unit = {},
     val undo: () -> Unit = {},
     val forget: (Long) -> Unit = {},
     val folders: () -> Unit = {},
@@ -102,22 +107,36 @@ internal fun PhotoStrip(state: ComposerState, enabled: Boolean, actions: PhotoAc
             }
         }
     }
+    if (state.missingPhoto == null && state.takenPhoto != null) {
+        Text(stringResource(R.string.photo_taken, state.takenPhoto),
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp).semantics { liveRegion = LiveRegionMode.Polite },
+            color = colors.error, style = MaterialTheme.typography.bodyMedium)
+    }
     if (state.missingPhoto == null) for (index in state.unusedPhotos) {
         val photo = state.photos[index]
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).semantics { liveRegion = LiveRegionMode.Polite }) {
             Text(stringResource(R.string.photo_unused, index + 1), style = MaterialTheme.typography.bodyMedium)
             if (photo.description.isNotBlank()) Text(photo.description, style = MaterialTheme.typography.bodySmall)
-            TextButton(onClick = { actions.remove(index) }, enabled = enabled,
-                modifier = Modifier.testTag("photo-unused-$index")) {
-                Text(stringResource(R.string.photo_remove, index + 1))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = { actions.returnPhoto(index) }, enabled = enabled,
+                    modifier = Modifier.testTag("photo-return-$index")) {
+                    Text(stringResource(R.string.photo_return))
+                }
+                TextButton(onClick = { actions.remove(index) }, enabled = enabled,
+                    modifier = Modifier.testTag("photo-unused-$index")) {
+                    Text(stringResource(R.string.photo_remove, index + 1))
+                }
             }
         }
     }
     if (strip.isNotEmpty()) {
         val scroll = rememberScrollState()
         var previousSize by remember { mutableIntStateOf(strip.size) }
-        LaunchedEffect(strip.size) {
-            if (strip.size > previousSize) scroll.scrollTo(scroll.maxValue)
+        var undoOffset by rememberSaveable { mutableStateOf<Int?>(null) }
+        LaunchedEffect(strip.size, state.removalId, state.importing) {
+            // An import appends to the strip. Undo puts a photo back where it was removed.
+            if (strip.size > previousSize) scroll.scrollTo(undoOffset ?: scroll.maxValue)
+            if (state.removalId == null || state.importing) undoOffset = null
             previousSize = strip.size
         }
         Row(
@@ -134,6 +153,11 @@ internal fun PhotoStrip(state: ComposerState, enabled: Boolean, actions: PhotoAc
                             .semantics { contentDescription = label },
                     ) {
                         preview(photo, Modifier.fillMaxSize())
+                        if (state.missingPhoto != null || state.unusedPhotos.isNotEmpty()) {
+                            Text((index + 1).toString(), Modifier.align(Alignment.TopStart).padding(5.dp)
+                                .background(badge, RoundedCornerShape(5.dp)).padding(horizontal = 5.dp)
+                                .clearAndSetSemantics {}, color = Color.White, style = MaterialTheme.typography.labelSmall)
+                        }
                         Row(
                             Modifier.align(Alignment.BottomStart).padding(5.dp)
                                 .background(badge, RoundedCornerShape(5.dp)).padding(horizontal = 5.dp, vertical = 2.dp)
@@ -148,7 +172,10 @@ internal fun PhotoStrip(state: ComposerState, enabled: Boolean, actions: PhotoAc
                         }
                     }
                     IconButton(
-                        onClick = { actions.remove(index) },
+                        onClick = {
+                            undoOffset = scroll.value
+                            actions.remove(index)
+                        },
                         enabled = enabled,
                         modifier = Modifier.align(Alignment.TopEnd).testTag("photo-remove-$index"),
                     ) {
@@ -160,7 +187,7 @@ internal fun PhotoStrip(state: ComposerState, enabled: Boolean, actions: PhotoAc
         }
     }
     if (state.importing || state.photoIssue != null) {
-        PhotoNotice(state.photoIssue, actions)
+        PhotoNotice(state.photoIssue, PostPhotos.LIMIT - state.photos.size, actions)
     }
     editing?.let { index ->
         val photo = state.photos.getOrNull(index) ?: return@let
@@ -169,20 +196,36 @@ internal fun PhotoStrip(state: ComposerState, enabled: Boolean, actions: PhotoAc
 }
 
 @Composable
-private fun PhotoNotice(issue: PhotoIssue?, actions: PhotoActions) {
+private fun PhotoNotice(issue: PhotoIssue?, room: Int, actions: PhotoActions) {
     val label = when (issue) {
         PhotoIssue.Folder -> R.string.photo_folder
-        PhotoIssue.Limit -> R.string.photo_limit
+        PhotoIssue.Limit -> if (room > 0) R.string.photo_room else R.string.photo_limit
+        is PhotoIssue.Skipped -> null
         PhotoIssue.Read -> R.string.photo_failed
         PhotoIssue.Placement -> R.string.photo_placement
         null -> R.string.photo_adding
     }
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).semantics { liveRegion = LiveRegionMode.Polite }) {
-        Text(stringResource(label), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        val style = MaterialTheme.typography.bodyMedium
+        val ink = MaterialTheme.colorScheme.onSurfaceVariant
+        if (label != null) Text(stringResource(label, room), style = style, color = ink)
+        if (issue is PhotoIssue.Skipped) for ((position, reason) in issue.reasons) {
+            val message = if (issue.selected == 0) when (reason) {
+                PhotoFailure.Read -> R.string.photo_failed
+                PhotoFailure.Save -> R.string.photo_camera_save
+                PhotoFailure.Total -> R.string.photo_camera_total
+            } else when (reason) {
+                PhotoFailure.Read -> R.string.photo_skip_read
+                PhotoFailure.Save -> R.string.photo_skip_save
+                PhotoFailure.Total -> R.string.photo_skip_total
+            }
+            Text(stringResource(message, position, issue.selected), style = style, color = ink)
+        }
         when (issue) {
             PhotoIssue.Folder -> TextButton(onClick = actions.folders) { Text(stringResource(R.string.settings_folders)) }
             PhotoIssue.Read -> TextButton(onClick = { actions.choose(false) }) { Text(stringResource(R.string.photo_choose)) }
-            PhotoIssue.Placement, PhotoIssue.Limit -> TextButton(onClick = actions.dismiss) { Text(stringResource(R.string.settings_close)) }
+            PhotoIssue.Placement, PhotoIssue.Limit, is PhotoIssue.Skipped ->
+                TextButton(onClick = actions.dismiss) { Text(stringResource(R.string.photo_dismiss)) }
             null -> LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 12.dp))
         }
     }
@@ -194,13 +237,16 @@ private fun DescriptionSheet(
     index: Int, photo: DraftPhoto, actions: PhotoActions, preview: PhotoPreview, close: () -> Unit,
 ) {
     var description by rememberSaveable(index, photo.sha256) { mutableStateOf(photo.description) }
-    PhotoSheet(close) {
+    val focus = remember { FocusRequester() }
+    val finish = { actions.describe(index, description); close() }
+    PhotoSheet(finish) {
+        LaunchedEffect(focus) { focus.requestFocus() }
         preview(photo, Modifier.fillMaxWidth().height(144.dp).clip(RoundedCornerShape(12.dp)))
         OutlinedTextField(
             value = description,
             onValueChange = { description = it },
             label = { Text(stringResource(R.string.photo_describe)) },
-            modifier = Modifier.padding(vertical = 12.dp).fillMaxWidth().testTag("photo-description"),
+            modifier = Modifier.padding(vertical = 12.dp).fillMaxWidth().focusRequester(focus).testTag("photo-description"),
             minLines = 2,
             maxLines = 5,
         )
@@ -213,7 +259,7 @@ private fun DescriptionSheet(
             TextButton(onClick = { close(); actions.place(index, description) }) {
                 Text(stringResource(R.string.photo_place))
             }
-            Button(onClick = { close(); actions.describe(index, description) }) {
+            Button(onClick = finish) {
                 Text(stringResource(R.string.folders_done))
             }
         }

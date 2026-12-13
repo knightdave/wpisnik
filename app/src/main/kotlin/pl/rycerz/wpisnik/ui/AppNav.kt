@@ -56,6 +56,7 @@ import pl.rycerz.wpisnik.data.ConnectOutcome
 import pl.rycerz.wpisnik.data.PostCache
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteStore
+import pl.rycerz.wpisnik.outbox.Attention
 import pl.rycerz.wpisnik.outbox.Destination
 import pl.rycerz.wpisnik.outbox.retryCured
 import pl.rycerz.wpisnik.photos.ShareInbox
@@ -90,7 +91,7 @@ sealed interface Route {
     data object Repair : Route
     data object Home : Route
     data class Folders(val ready: ConnectOutcome.Ready? = null) : Route
-    data class Composer(val id: String? = null) : Route
+    data class Composer(val id: String? = null, val photoConflict: String? = null) : Route
     data object Settings : Route
 }
 
@@ -203,6 +204,7 @@ fun AppNav(container: AppContainer) {
     val allowed = guard(route, hasSite)
     val inbox = (LocalContext.current.applicationContext as WpisnikApp).shares
     val shares by inbox.results.collectAsState()
+    val copying by inbox.inProgress.collectAsState()
     val incoming = shares.firstOrNull { it.draftId != null }
     val failure = shares.firstOrNull { it.draftId == null }
     // Setup can take longer than the read grant. The processed draft is already on disk.
@@ -224,7 +226,10 @@ fun AppNav(container: AppContainer) {
     Scaffold(
         modifier = Modifier.fillMaxSize().semantics { testTagsAsResourceId = true },
         contentWindowInsets = WindowInsets.safeDrawing,
-        snackbarHost = { if (failure != null) ShareFailure(failure) { inbox.consume(failure) } },
+        snackbarHost = {
+            if (failure != null) ShareFailure(failure, failure.problem) { inbox.consume(failure) }
+            else if (copying > 0) ShareProgress()
+        },
     ) { padding ->
         if (allowed == route) {
             key(owner) {
@@ -236,7 +241,7 @@ fun AppNav(container: AppContainer) {
                         when (route) {
                             Route.AddSite, Route.Repair -> SetupRoute(container, nav, owner, repair = route == Route.Repair)
                             Route.Home -> HomeRoute(container, nav, owner)
-                            is Route.Composer -> ComposerRoute(container, nav, owner, route.id, picker, inbox, incoming)
+                            is Route.Composer -> ComposerRoute(container, nav, owner, route, picker, inbox, incoming)
                             Route.Settings -> SettingsRoute(container, nav, owner)
                             is Route.Folders -> FoldersRoute(container, nav, owner, route.ready)
                         }
@@ -284,9 +289,14 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
     // the opener when its edit answers, from its own scope: the navigation state, its revision and this entry outlive a
     // recreation, so an answer that arrives after a rotation still opens one composer. One that arrives after the user
     // left, came back, or opened a composer meanwhile (another answer, or a new post) opens nothing.
+    val savePhoto = rememberSavePhoto(container.outbox)
     val edit: (String) -> Unit = { id ->
         val asked = nav.revision
-        model.edit(id) { opened -> if (nav.revision == asked && nav.isTop(owner)) nav.go(Route.Composer(opened)) }
+        val refusal = state.outbox.firstOrNull { it.id == id }?.reason as? Attention.Stale
+        val conflict = refusal?.takeIf { it.photo && !it.missingFromPost }?.path
+        model.edit(id) { opened ->
+            if (nav.revision == asked && nav.isTop(owner)) nav.go(Route.Composer(opened, conflict))
+        }
     }
     // Undo (E.4) opens the same way: a returned draft opens the composer under the same id, once, and only while the
     // navigation is still the one the tap was made in and this Home is the top entry.
@@ -316,6 +326,7 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
                     RowAction.Retry -> model.retry(row.id, row.reason)
                     RowAction.SendAgain -> model.sendAgain(row.id)
                     RowAction.Edit -> edit(row.id)
+                    RowAction.SavePhoto -> if (nav.isTop(owner)) savePhoto(row)
                     null -> Unit
                 }
             },
@@ -570,9 +581,10 @@ private class UsedTags(container: AppContainer) : ViewModel() {
  */
 @Composable
 private fun ComposerRoute(
-    container: AppContainer, nav: NavState, owner: ViewModelStoreOwner, id: String?, picker: PhotoPicker,
+    container: AppContainer, nav: NavState, owner: ViewModelStoreOwner, route: Route.Composer, picker: PhotoPicker,
     inbox: ShareInbox, incoming: ShareInbox.Result?,
 ) {
+    val id = route.id
     val entry = viewModel { UsedTags(container) }
     val used = entry.tags.collectAsState().value
     if (used == null) {
@@ -589,6 +601,7 @@ private fun ComposerRoute(
             usedTags = { used },
             defaultLanguage = container.prefs.defaultLanguage.value,
             id = id,
+            photoConflict = route.photoConflict,
         )
     }
     BackHandler(onBack = model::close)
@@ -647,6 +660,7 @@ private fun ComposerRoute(
             describe = model::describePhoto,
             place = model::placePhoto,
             remove = model::removePhoto,
+            returnPhoto = model::returnPhoto,
             undo = model::undoRemoval,
             forget = model::forgetRemoval,
             dismiss = model::dismissPhotoIssue,

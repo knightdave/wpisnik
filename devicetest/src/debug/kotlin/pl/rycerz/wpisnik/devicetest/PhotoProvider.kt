@@ -7,7 +7,7 @@ import android.os.ParcelFileDescriptor
 import java.io.File
 import java.io.FileNotFoundException
 
-/** A sender in a different UID from the installed app. Only the four synthetic files can be granted. */
+/** A sender in a different UID from the installed app. Only the synthetic fixtures can be granted. */
 class PhotoProvider : ContentProvider() {
     override fun onCreate() = true
     override fun getType(uri: Uri): String? = when (uri.encodedPath) {
@@ -15,6 +15,7 @@ class PhotoProvider : ContentProvider() {
         "/small.heic" -> "image/heic"
         "/small.avif" -> "image/avif"
         "/large.png" -> "image/png"
+        "/loop.gif" -> "image/gif"
         else -> null
     }
 

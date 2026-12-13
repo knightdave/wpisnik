@@ -266,6 +266,9 @@ that draft still open. It deletes the original files, adds a description and
 queues the group. The first draft must remain unfinished and the second must
 remain queued after an offline restart. The server tip must stay unchanged.
 After reconnection the test checks the Sent row and opens the retained draft.
+A final share fills a new draft with ten copies of an animated GIF. The test
+removes a photo, taps Undo, places the image in the text with its description
+and checks that it still counts toward the limit. This draft stays on the phone.
 
 The server must receive exactly one new commit with the expected Markdown and
 four regular WebP files. The check verifies frame dimensions in order and
