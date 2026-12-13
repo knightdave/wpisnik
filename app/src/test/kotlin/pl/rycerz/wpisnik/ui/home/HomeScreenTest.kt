@@ -93,11 +93,14 @@ import pl.rycerz.wpisnik.outbox.Destination
 import pl.rycerz.wpisnik.outbox.OutboxItem
 import pl.rycerz.wpisnik.outbox.OutboxState
 import pl.rycerz.wpisnik.outbox.Queued
+import pl.rycerz.wpisnik.ui.Preview
+import pl.rycerz.wpisnik.ui.TextOverlay
 import pl.rycerz.wpisnik.ui.actionsInLayoutOrder
 import pl.rycerz.wpisnik.ui.assertDialogTitleWhole
 import pl.rycerz.wpisnik.ui.assertInsidePanel
 import pl.rycerz.wpisnik.ui.assertNamedDialog
 import pl.rycerz.wpisnik.ui.assertSharedDialog
+import pl.rycerz.wpisnik.ui.assertTextsWhole
 import pl.rycerz.wpisnik.ui.captureWindows
 import pl.rycerz.wpisnik.ui.composer.AuthorAsk
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -202,9 +205,9 @@ class HomeScreenTest {
         )
         MaterialTheme(colorScheme = wpisnikColors(false, wallpaper)) { Screen(home) }
     }
-    @Test fun goldenEmpty() = rule.shot("home-empty") { Screen(home.copy(posts = emptyList())) }
+    @Test fun goldenEmpty() = rule.shot("home-empty") { Screen(emptyListing()) }
     @Test fun goldenSearch() = rule.shot("home-search") { Screen(home.copy(searching = true, query = "bread", posts = posts.take(1))) }
-    @Test fun goldenSearchNone() = rule.shot("home-search-none") { Screen(home.copy(searching = true, query = "zebra", posts = emptyList())) }
+    @Test fun goldenSearchNone() = rule.shot("home-search-none") { Screen(noMatches()) }
     @Test fun goldenKeyChanged() = rule.shot("home-key-changed") {
         Screen(home.copy(problem = HomeProblem.KeyChanged(pinned, offered)))
     }
@@ -899,7 +902,7 @@ class HomeScreenTest {
     @Test fun goldenOutboxBatch() = rule.shot("home-outbox-batch") { CardScreen(home.copy(outbox = batch())) }
 
     @Test fun goldenOutboxBanner() = rule.shot("home-outbox-banner") {
-        CardScreen(home.copy(problem = HomeProblem.SignInRefused, outbox = batch(HomeProblem.SignInRefused)))
+        CardScreen(batchWithBanner())
     }
 
     @Test fun goldenOutboxDynamic() = rule.shot("home-outbox-dynamic", atMillis = ringAt) {
@@ -917,26 +920,35 @@ class HomeScreenTest {
      * The menu and the dialog are opened through the click action, not a press, so no pressed button shows under them.
      * The static palette, as in every golden.
      */
-    private fun menuShot(name: String, dark: Boolean) {
-        rule.setContent { WpisnikTheme(dark = dark, dynamicColor = false) { CardScreen(home.copy(outbox = refused())) } }
-        rule.target("More options").performSemanticsAction(SemanticsActions.OnClick)
-        rule.target("Discard").assertIsDisplayed()
+    private fun menuShot(name: String, dark: Boolean, polish: Boolean = false) {
+        showRefusal(dark)
+        rule.target(if (polish) "Więcej opcji" else "More options").performSemanticsAction(SemanticsActions.OnClick)
+        rule.target(if (polish) "Odrzuć" else "Discard").assertIsDisplayed()
         rule.captureWindows(name)
+        if (polish) assertHomeTextsWhole()
         closeCard()
     }
 
-    private fun discardShot(name: String, dark: Boolean) {
-        rule.setContent { WpisnikTheme(dark = dark, dynamicColor = false) { CardScreen(home.copy(outbox = refused())) } }
-        askDiscard()
-        rule.onNode(hasText(discardTitle) and hasAnyAncestor(isDialog())).assertIsDisplayed()
+    private fun discardShot(name: String, dark: Boolean, polish: Boolean = false) {
+        val colors = showRefusal(dark)
+        if (polish) askDiscard("Więcej opcji", "Odrzuć") else askDiscard()
+        val title = if (polish) "Odrzucić ten wpis?" else discardTitle
+        rule.onNode(hasText(title) and hasAnyAncestor(isDialog())).assertIsDisplayed()
         rule.captureWindows(name)
+        if (polish) {
+            rule.assertNamedDialog(title)
+            rule.assertDialogTitleWhole(title)
+            assertEquals(320f, rule.assertSharedDialog(colors.surfaceContainerLowest), 0.5f)
+            for (button in listOf("Anuluj", "Odrzuć")) rule.assertInsidePanel(button)
+            assertHomeTextsWhole()
+        }
         closeCard()
     }
 
     /** The only row's menu, then its Discard: the dialog asks. */
-    private fun askDiscard() {
-        rule.target("More options").performSemanticsAction(SemanticsActions.OnClick)
-        rule.target("Discard").performSemanticsAction(SemanticsActions.OnClick)
+    private fun askDiscard(more: String = "More options", discard: String = "Discard") {
+        rule.target(more).performSemanticsAction(SemanticsActions.OnClick)
+        rule.target(discard).performSemanticsAction(SemanticsActions.OnClick)
         rule.onNode(isDialog()).assertExists()
     }
 
@@ -1088,7 +1100,12 @@ class HomeScreenTest {
      * One stop per row: its text, chip, Draft chip, language and sentence in this order. A screen reader then takes More
      * options and then the action: the order read from the accessibility traversal relations the platform is given.
      */
-    @Test fun rowTextOrder() {
+    @Test fun rowTextOrder() = checkRowTextOrder(
+        listOf(ferry, "Key cannot publish", "Draft", "EN", "This key can read the site but not publish to it."),
+        "More options", "Fix",
+    )
+
+    private fun checkRowTextOrder(expected: List<String>, moreLabel: String, fixLabel: String) {
         // A screen reader is on, so the traversal relations are written into the accessibility nodes.
         Shadows.shadowOf(RuntimeEnvironment.getApplication().getSystemService(AccessibilityManager::class.java)).apply {
             setEnabledAccessibilityServiceList(listOf(AccessibilityServiceInfo()))
@@ -1102,12 +1119,9 @@ class HomeScreenTest {
             WpisnikTheme { CardScreen(home.copy(outbox = shown)) }
         }
         val row = rule.onNode(hasText(ferry) and hasClickAction()).fetchSemanticsNode()
-        assertEquals(
-            listOf(ferry, "Key cannot publish", "Draft", "EN", "This key can read the site but not publish to it."),
-            row.config[SemanticsProperties.Text].map { it.text },
-        )
-        val more = rule.target("More options").fetchSemanticsNode().id
-        val fix = rule.target("Fix").fetchSemanticsNode().id
+        assertEquals(expected, row.config[SemanticsProperties.Text].map { it.text })
+        val more = rule.target(moreLabel).fetchSemanticsNode().id
+        val fix = rule.target(fixLabel).fetchSemanticsNode().id
         val afterRow = rule.runOnIdle { traversalAfter(host, row.id) }
         assertTrue("More options $more and then Fix $fix follow the row ${row.id}: $afterRow", more in afterRow && fix in afterRow && afterRow.indexOf(more) < afterRow.indexOf(fix))
         val afterFix = rule.runOnIdle { traversalAfter(host, fix) }
@@ -1196,15 +1210,8 @@ class HomeScreenTest {
 
     /** The shared dialog (ui/Groups.kt), with Discard in the error colour and Cancel in the primary one. */
     @Test fun discardDialogIsTheSharedOne() {
-        var colors: ColorScheme? = null
-        rule.setContent {
-            WpisnikTheme(dark = false, dynamicColor = false) {
-                colors = MaterialTheme.colorScheme
-                CardScreen(home.copy(outbox = refused()))
-            }
-        }
+        val scheme = showRefusal(dark = false)
         askDiscard()
-        val scheme = checkNotNull(colors)
         rule.assertNamedDialog(discardTitle)
         rule.assertDialogTitleWhole(discardTitle)
         assertEquals(320f, rule.assertSharedDialog(scheme.surfaceContainerLowest), 0.5f)
@@ -1625,7 +1632,7 @@ class HomeScreenTest {
         assertUndoClear("Wyśle się po połączeniu z siecią", "Cofnij")
     }
 
-    @Test fun goldenSent() = rule.shot("home-sent") { Screen(home.copy(sentPaths = setOf(posts[0].path))) }
+    @Test fun goldenSent() = rule.shot("home-sent") { Screen(sentListing()) }
 
     /**
      * The snackbar of the offer holds its [message] and [action] whole; the action is a 48 dp target; the snackbar stands
@@ -1771,4 +1778,112 @@ class HomeScreenTest {
             assertTrue(SemanticsProperties.HideFromAccessibility in word.config)
         }
     }
+
+    private fun emptyListing() = home.copy(posts = emptyList())
+    private fun noMatches() = emptyListing().copy(searching = true, query = "zebra")
+    private fun sentListing() = home.copy(sentPaths = setOf(posts[0].path))
+    private fun batchWithBanner() = home.copy(problem = HomeProblem.SignInRefused, outbox = batch(HomeProblem.SignInRefused))
+
+    private fun showRefusal(dark: Boolean): ColorScheme {
+        lateinit var colors: ColorScheme
+        rule.setContent {
+            WpisnikTheme(dark = dark, dynamicColor = false) {
+                colors = MaterialTheme.colorScheme
+                CardScreen(home.copy(outbox = refused()))
+            }
+        }
+        return colors
+    }
+
+    /** Only the previews in the rows currently laid out by the list can be cut. Always check the controls in full. */
+    private fun assertHomeTextsWhole(undo: Boolean = false) {
+        val previews = mutableListOf<Preview>()
+        fun preview(text: String, lines: Int, tag: String? = null) {
+            val node = if (tag == null) hasText(text) else hasText(text) and hasTestTag(tag)
+            if (rule.onAllNodes(node, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()) {
+                previews += Preview(node, text, lines)
+            }
+        }
+        for (text in listOf(titledText, draftText)) preview(text, 1, "post-excerpt")
+        preview(fogText, 3, "post-row")
+        for (text in listOf(tent, ferry, valley, bay, ferryNote)) preview(text, 2, "outbox-row")
+        preview(hook, 3)
+        // assertUndoClear verifies the actions. Only the scrolling post text can pass behind the snackbar.
+        val overlay = if (undo) TextOverlay(hasAnyAncestor(snackbar), hasTestTag("post-row")) else null
+        rule.assertTextsWhole(*previews.toTypedArray(), overlay = overlay)
+    }
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun goldenPlHome() {
+        rule.shot("home-pl") { Screen(home) }
+        assertHomeTextsWhole()
+    }
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun goldenPlEmpty() {
+        rule.shot("home-empty-pl") { Screen(emptyListing()) }
+        assertHomeTextsWhole()
+    }
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun goldenPlSearchNone() {
+        rule.shot("home-search-none-pl") { Screen(noMatches()) }
+        assertHomeTextsWhole()
+    }
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun goldenPlOutbox() {
+        rule.shot("home-outbox-pl", atMillis = ringAt) { CardScreen(home.copy(outbox = fourStates())) }
+        assertHomeTextsWhole()
+    }
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun goldenPlOutboxBatch() {
+        rule.shot("home-outbox-batch-pl") { CardScreen(home.copy(outbox = batch())) }
+        assertHomeTextsWhole()
+    }
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun goldenPlOutboxBanner() {
+        rule.shot("home-outbox-banner-pl") { CardScreen(batchWithBanner()) }
+        assertHomeTextsWhole()
+    }
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun goldenPlRefused() {
+        rule.shot("home-refused-pl") { CardScreen(home.copy(outbox = refused())) }
+        assertHomeTextsWhole()
+    }
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun goldenPlUndoOnline() {
+        rule.shot("home-undo-online-pl", atMillis = ringAt) { CardScreen(justSent(online = true)) }
+        assertUndoClear("Wysyłanie", "Cofnij")
+        assertHomeTextsWhole(undo = true)
+    }
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun goldenPlUndoOffline() {
+        rule.shot("home-undo-offline-pl") { CardScreen(justSent(online = false)) }
+        assertUndoClear("Wyśle się po połączeniu z siecią", "Cofnij")
+        assertHomeTextsWhole(undo = true)
+    }
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun goldenPlSent() {
+        rule.shot("home-sent-pl") { Screen(sentListing()) }
+        assertHomeTextsWhole()
+    }
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun goldenPlOutboxMenu() = menuShot("home-outbox-menu-pl", dark = false, polish = true)
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun goldenPlDiscard() = discardShot("home-discard-pl", dark = false, polish = true)
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun rowTextOrderPolish() = checkRowTextOrder(
+        listOf(ferry, "Klucz bez prawa zapisu", "Szkic", "EN", "Ten klucz pozwala odczytywać stronę, ale nie pozwala na niej publikować."),
+        "Więcej opcji", "Napraw",
+    )
 }
