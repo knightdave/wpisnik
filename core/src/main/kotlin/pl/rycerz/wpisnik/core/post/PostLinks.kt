@@ -16,12 +16,14 @@ data class PostLinkFacts(
     val slug: String? = null,
     val overridePath: String? = null,
     val unsupported: Boolean = false,
+    val categorized: Boolean = false,
 )
 
 /** Only literal path segments and {slug}, {year}, {month}, {day}. No external lookup or URI resolution. */
 object PostLinks {
     private val dated = Regex("""(\d{4}-\d{2}-\d{2})-(.+)""")
     private val token = Regex("""\{(slug|year|month|day|yyyy|mm|dd)}""")
+    private val simpleSlug = Regex("[a-z0-9]+(?:-[a-z0-9]+)*")
     private val encodedSeparator = Regex("%2[fF]|%5[cC]")
 
     fun validSite(address: String) = base(address) != null
@@ -49,6 +51,13 @@ object PostLinks {
         // Generator-specific slug conversion is outside the pattern. Accept literal
         // lower-case names only. A complete explicit URL above needs no slug at all.
         if (!segment(slug) || slug.any { !it.isLowerCase() && !it.isDigit() && it !in "-_." }) return null
+        // A preset cannot predict transliteration, category directories or a custom
+        // collection id. An explicit site-relative override above has its own path.
+        when (profile.generator) {
+            "zola" -> if (!simpleSlug.matches(slug) || facts.slug == null && dated.matches(slug)) return null
+            "astro" -> if (stem.startsWith('_') || facts.slug == null && '.' in stem) return null
+            "jekyll" -> if (datedRule && parts == null || facts.categorized && folder.permalink == null) return null
+        }
         val sourceDay = facts.date?.let(PostDate::localDate)
         val day = if (parts == null) sourceDay else try {
             LocalDate.parse(parts.groupValues[1])

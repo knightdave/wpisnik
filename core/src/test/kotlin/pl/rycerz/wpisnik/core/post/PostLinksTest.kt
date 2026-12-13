@@ -40,6 +40,22 @@ class PostLinksTest {
         assertEquals("https://example.org/journal/blog/red_fox/", link(detail = facts.copy(slug = "red_fox")))
     }
 
+    @Test fun inferredAddressesSkipGeneratorSpecificConversions() {
+        val zola = profile.copy(generator = "zola")
+        for (name in listOf("2026-03-19-ferry", "red_fox", "łódź", "v1.2", "pier--walk")) {
+            assertNull(name, link("posts/$name.md", site = zola))
+        }
+        assertEquals("https://example.org/journal/blog/old-pier/", link("posts/old-pier.md", site = zola))
+        val astro = profile.copy(generator = "astro")
+        assertNull(link("posts/v1.2.md", site = astro))
+        assertNull(link("posts/_private.md", site = astro))
+        assertEquals("https://example.org/journal/blog/stable/", link("posts/v1.2.md", facts.copy(slug = "stable"), astro))
+        val jekyll = profile.copy(generator = "jekyll",
+            folders = listOf(folder.copy(fileName = "{yyyy}-{mm}-{dd}-{slug}.md")))
+        assertNull(link("posts/bay.md", facts.copy(slug = "bay"), jekyll))
+        assertEquals("https://example.org/journal/blog/bay/", link("posts/2026-03-19-bay.md", site = jekyll))
+    }
+
     @Test fun ambiguousGeneratorFormattingDoesNotProduceGuessedLinks() {
         for (name in listOf("Łódź Bay", "red fox", "Bay", "bay!", "blue+sky", "a&b")) {
             assertNull(name, link("posts/$name.md"))

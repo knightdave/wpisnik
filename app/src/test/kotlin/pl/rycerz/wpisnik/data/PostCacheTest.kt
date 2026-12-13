@@ -73,6 +73,20 @@ class PostCacheTest {
         check("url: https://other.example/test\n", null)
     }
 
+    @Test fun categorizedPostsDoNotGuessTheDefaultJekyllAddress() {
+        val file = File(tmp.root, "categories.json")
+        val setup = profile.copy(generator = "jekyll", siteUrl = "https://example.org/", permalink = "/{year}/{month}/{slug}/")
+        val path = "src/content/post/2026-02-01-bay.md"
+        for (field in listOf("category: coast", "categories: [sea, coast]")) {
+            files[path] = post("Ferry", "2026-02-01", field + "\n")
+            PostCache(file).update(pub, setup)
+            assertNull(PostCache(file).posts().single { it.path == path }.publicAddress(setup))
+            files[path] = post("Ferry", "2026-02-01", field + "\npermalink: /pier/\n")
+            assertEquals("https://example.org/pier/", PostCache(file).update(pub, setup)
+                .single { it.path == path }.publicAddress(setup))
+        }
+    }
+
     @Test fun aCacheFromBeforePublicLinksRecoversTheSourceDateWithoutFetching() {
         val path = "src/content/post/link.md"
         val file = File(tmp.root, "old-cache.json")

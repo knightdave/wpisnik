@@ -227,6 +227,7 @@ private data class BlobFacts(
             date = sourceDate,
             slug = values["slug"]?.scalar,
             overridePath = overrides.singleOrNull(),
+            categorized = "category" in values || "categories" in values,
             unsupported = null in overrides || overrides.size > 1 || "slug" in values && values["slug"]?.scalar == null,
         )
         return PostMeta(
