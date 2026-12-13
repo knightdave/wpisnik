@@ -1,0 +1,118 @@
+package pl.rycerz.wpisnik.photos
+
+import android.graphics.Bitmap
+import android.net.Uri
+import androidx.lifecycle.SavedStateHandle
+import androidx.test.core.app.ApplicationProvider
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.UUID
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import pl.rycerz.wpisnik.TestWpisnikApp
+import pl.rycerz.wpisnik.ui.composer.PhotoRequestState
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [37], application = TestWpisnikApp::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class PhotoInputsTest {
+    private val app = ApplicationProvider.getApplicationContext<TestWpisnikApp>()
+    private val id = UUID.randomUUID().toString()
+    private val picture = ByteArrayOutputStream().also {
+        Bitmap.createBitmap(32, 18, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(0xff438268.toInt())
+            compress(Bitmap.CompressFormat.JPEG, 92, it)
+            recycle()
+        }
+    }.toByteArray()
+    private val inputs by lazy { app.container.photoInputs }
+    private val raw get() = File(app.cacheDir, "captures/$id.jpg")
+
+    @Before fun init() {
+        assertFalse(raw.exists())
+        // Android attaches this provider at process startup. Each test has a different cache root.
+        val info = app.packageManager.resolveContentProvider(app.packageName + ".camera", 0)!!
+        assertFalse(info.exported)
+        assertTrue(info.grantUriPermissions)
+        CameraProvider().attachInfo(app, info)
+    }
+
+    @Test fun aFailedLaunchIsNotReportedAsACancelledCapture() {
+        val saved = SavedStateHandle()
+        val state = PhotoRequestState(saved)
+        state.start("post", id)
+        state.launchFailed()
+        val error = requireNotNull(state.result)
+        assertEquals("post", error.draftId)
+        assertNull(error.cameraId)
+        assertNull(error.images)
+        state.consume()
+        assertFalse(state.waiting)
+
+        state.start("post", id)
+        val restored = PhotoRequestState(SavedStateHandle(saved.keys().associateWith { saved.get<String>(it) }))
+        restored.receive(ok = false)
+        val cancellation = requireNotNull(restored.result)
+        assertEquals("post", cancellation.draftId)
+        assertEquals(id, cancellation.cameraId)
+        assertFalse(cancellation.ok)
+    }
+
+    @Test fun onlyAnOpaqueIdAndAnIsolatedDestinationReachTheCamera() = runBlocking {
+        assertNull(inputs.cameraUri("../example"))
+        val uri = requireNotNull(inputs.cameraUri(id))
+        assertEquals("content", uri.scheme)
+        assertEquals(app.packageName + ".camera", uri.authority)
+        assertTrue(raw.isFile)
+        assertNull(inputs.cameraUri(id))
+        assertFalse(inputs.accepts(uri))
+        assertFalse(inputs.accepts(Uri.parse("content://0@" + uri.authority + "/photo")))
+        assertFalse(inputs.accepts(Uri.fromFile(raw)))
+        assertFalse(inputs.accepts(Uri.parse("https://example.org/a.jpg")))
+        assertTrue(inputs.accepts(Uri.parse("content://media/1")))
+    }
+
+    @Test fun anExternalActivityMayOutliveTheOwnerButTheRawPhotoDoesNotSurviveImport() = runBlocking {
+        assertNotNull(inputs.cameraUri(id))
+        raw.writeBytes(picture)
+        val restored = PhotoInputs(app, app.container.outbox.photos) { 1600 }
+        val photo = restored.cameraResult(id, true, emptyList())!!.single()
+        assertFalse(raw.exists())
+        assertEquals("webp", photo.extension)
+        assertNotNull(app.container.outbox.photos.read(photo))
+        assertNull(restored.cameraResult(id, true, emptyList()))
+    }
+
+    @Test fun cancelAndInvalidInputBothEraseTheOriginal() = runBlocking {
+        assertNotNull(inputs.cameraUri(id))
+        raw.writeBytes(picture)
+        assertEquals(emptyList<Any>(), inputs.cameraResult(id, false, emptyList()))
+        assertFalse(raw.exists())
+        assertNotNull(inputs.cameraUri(id))
+        raw.writeText("not a photo")
+        assertNull(inputs.cameraResult(id, true, emptyList()))
+        assertFalse(raw.exists())
+    }
+
+    @Test fun cleanupNeverFollowsLinksAndLeavesRecentCapturesAlone() = runBlocking {
+        assertNotNull(inputs.cameraUri(id))
+        val old = File(raw.parentFile, UUID.randomUUID().toString() + ".jpg").apply {
+            writeBytes(picture)
+            assertTrue(setLastModified(1L))
+        }
+        val other = File(raw.parentFile, "note").apply { writeText("keep") }
+        val link = File(raw.parentFile, UUID.randomUUID().toString() + ".jpg").toPath()
+        java.nio.file.Files.createSymbolicLink(link, other.toPath())
+        inputs.sweep()
+        assertTrue(java.nio.file.Files.isSymbolicLink(link))
+        assertTrue(raw.exists())
+        assertTrue(other.exists())
+        assertFalse(old.exists())
+    }
+}

@@ -30,6 +30,7 @@ import pl.rycerz.wpisnik.outbox.OutboxScheduler
 import pl.rycerz.wpisnik.outbox.OutboxSender
 import pl.rycerz.wpisnik.outbox.SendRun
 import pl.rycerz.wpisnik.outbox.WorkOutboxScheduler
+import pl.rycerz.wpisnik.photos.PhotoInputs
 import java.io.File
 import java.net.URI
 import java.net.URISyntaxException
@@ -52,6 +53,7 @@ open class AppContainer(
     val siteStore = SiteStore(siteDir, retired = ::forgetPostCaches)
     val hostKeys = HostKeyStore(File(siteDir, "host-keys.json"))
     val outbox = Outbox(File(siteDir, "outbox"), SystemClock::elapsedRealtimeNanos)
+    internal val photoInputs = PhotoInputs(context, outbox.photos) { prefs.photoSize.value }
 
     // Both made on first use, so creating the container never touches WorkManager.
     val outboxScheduler: OutboxScheduler by lazy { createOutboxScheduler() }
@@ -64,6 +66,7 @@ open class AppContainer(
 
     init {
         siteStore.sweep()
+        photoInputs.sweep()
     }
 
     /** One shared instance per generation, kept until adoption or clear retires that generation. */

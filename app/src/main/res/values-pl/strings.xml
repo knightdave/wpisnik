@@ -224,4 +224,19 @@
     <string name="preview_sample_title">Deszczowy dzień przy starym moście</string>
     <string name="preview_sample_text">Deszczowy dzień przy starym moście. Plac był pusty, a kawa kosztowała dwie monety.</string>
     <string name="preview_sample_tag">podróże</string>
+
+    <string name="photo_add">Dodaj zdjęcia</string>
+    <string name="photo_choose">Wybierz zdjęcia</string>
+    <string name="photo_take">Zrób zdjęcie</string>
+    <string name="photo_describe">Opisz zdjęcie</string>
+    <string name="photo_description">Zdjęcie %1$d. Edytuj opis</string>
+    <string name="photo_remove">Usuń zdjęcie %1$d</string>
+    <string name="photo_removed">Usunięto zdjęcie</string>
+    <string name="photo_alt">ALT</string>
+    <string name="photo_place">Wstaw tutaj w tekście</string>
+    <string name="photo_adding">Dodawanie zdjęć...</string>
+    <string name="photo_failed">Nie udało się dodać zdjęć. Wybierz inne.</string>
+    <string name="photo_placement">Przenieś kursor do nowego akapitu i spróbuj ponownie.</string>
+    <string name="photo_folder">Najpierw wybierz miejsce na zdjęcia.</string>
+    <string name="photo_limit">Do wpisu możesz dodać do 10 zdjęć.</string>
 </resources>

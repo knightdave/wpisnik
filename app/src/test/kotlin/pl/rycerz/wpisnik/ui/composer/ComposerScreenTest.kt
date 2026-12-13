@@ -47,6 +47,8 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
@@ -84,6 +86,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import pl.rycerz.wpisnik.core.post.PostDraft
+import pl.rycerz.wpisnik.core.post.DraftPhoto
 import pl.rycerz.wpisnik.core.post.PostFile
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.outbox.SendOutcome
@@ -206,6 +209,15 @@ class ComposerScreenTest {
             onAuthorDismiss = { calls += "dismiss" },
             onMessageShown = { calls += "shown" },
             onRetrySave = { calls += "retry" },
+            photoActions = PhotoActions(
+                choose = { calls += if (it) "camera" else "choose" },
+                describe = { i, caption -> calls += "describe:$i:$caption" },
+                place = { i, caption -> calls += "place:$i:$caption" },
+                remove = { calls += "remove:$it" },
+                undo = { calls += "undo" },
+                folders = { calls += "folders" },
+            ),
+            preview = { photo, modifier -> TestPhoto(photo, modifier) },
         )
     }
 
@@ -252,7 +264,102 @@ class ComposerScreenTest {
     private fun bounds(interaction: SemanticsNodeInteraction): Rect = interaction.fetchSemanticsNode().boundsInRoot
     private fun dp(value: Float) = value * rule.onRoot().fetchSemanticsNode().layoutInfo.density.density
 
-    // ---- The 14 goldens (look-composer.html) ----
+    private val photos = List(4) { i -> DraftPhoto((i + 1).toString().repeat(64), "webp",
+        if (i == 0) "Green hills above the bay" else "") }
+    private val pictured = writing.copy(suggestions = emptyList(), photos = photos)
+
+    @Test fun goldenPhotoSources() {
+        setScreen(base, field())
+        rule.target("Add photos").assertTarget48().performClick()
+        rule.target("Choose photos").assertTarget48().assertIsDisplayed()
+        rule.target("Take photo").assertTarget48().assertIsDisplayed()
+        rule.captureWindows("composer-photo-sources")
+        rule.target("Take photo").performClick()
+        assertEquals(listOf("camera"), calls)
+    }
+
+    @Test fun goldenPhotoStrip() {
+        setScreen(pictured, field(FERRY))
+        node("photo-edit-0").assertTarget48().assertIsDisplayed()
+        rule.captureWindows("composer-photos")
+        node("photo-remove-3").performScrollTo().assertTarget48().performClick()
+        assertEquals(listOf("remove:3"), calls)
+    }
+
+    @Test fun goldenPhotoDescriptionDark() {
+        rule.setContent { WpisnikTheme(dark = true, dynamicColor = false) { Screen(pictured, field(FERRY)) } }
+        node("photo-edit-0").performClick()
+        node("photo-description").assertIsDisplayed()
+        rule.captureWindows("composer-photo-description-dark")
+        node("photo-description").performTextReplacement("Green hills")
+        rule.target("Place in text here").performScrollTo().performClick()
+        assertEquals(listOf("place:0:Green hills"), calls)
+    }
+
+    @Test @Config(qualifiers = "pl-w320dp-h560dp-xhdpi", fontScale = 2f)
+    fun goldenPhotoDescriptionPolishLarge() {
+        val caption = "Zielone wzgórza nad zatoką"
+        setScreen(polish.copy(photos = listOf(photos.first().copy(description = caption))), field("Prom."))
+        node("photo-edit-0").performScrollTo().performClick()
+        node("photo-description").assertIsDisplayed()
+        rule.captureWindows("composer-photo-description-pl-large")
+        rule.target("Wstaw tutaj w tekście").performScrollTo().assertTarget48().assertIsDisplayed()
+        rule.target("Gotowe").performScrollTo().assertTarget48().performClick()
+        assertEquals(listOf("describe:0:$caption"), calls)
+    }
+
+    @Test fun goldenPhotoRemoved() {
+        setScreen(pictured.copy(removalId = 1), field(FERRY))
+        rule.target("Undo").assertIsDisplayed()
+        rule.captureWindows("composer-photo-removed")
+        rule.target("Undo").performClick()
+        assertEquals(listOf("undo"), calls)
+    }
+
+    @Test fun goldenPhotoFailure() {
+        setScreen(pictured.copy(photoIssue = PhotoIssue.Read), field(FERRY))
+        rule.target("Choose photos").assertIsDisplayed()
+        rule.captureWindows("composer-photo-failed")
+        rule.target("Choose photos").performClick()
+        assertEquals(listOf("choose"), calls)
+    }
+
+    @Test fun goldenPhotoImporting() {
+        rule.shot("composer-photo-importing") {
+            Screen(pictured.copy(importing = true, canSend = false), field(FERRY))
+        }
+        node("composer-send").assertIsNotEnabled()
+        rule.target("Add photos").assertIsNotEnabled()
+    }
+
+    @Test fun goldenPhotoFolder() {
+        setScreen(base.copy(photoIssue = PhotoIssue.Folder), field())
+        rule.target("Where posts go").assertIsDisplayed()
+        rule.captureWindows("composer-photo-folder")
+        rule.target("Where posts go").performClick()
+        assertEquals(listOf("folders"), calls)
+    }
+
+    @Test fun goldenLanguageError() {
+        rule.shot("composer-language-required") {
+            Screen(base.copy(errors = mapOf(ComposerField.Language to FieldError.Required)), field("Ferry."))
+        }
+    }
+
+    @Test fun goldenRequiredField() {
+        rule.shot("composer-title-required") {
+            Screen(base.copy(fieldsOpen = true, errors = mapOf(ComposerField.Title to FieldError.Required)), field("Ferry."))
+        }
+    }
+
+    @Test fun goldenLanguageMenu() {
+        setScreen(base, field())
+        rule.target("Language: EN").performClick()
+        rule.onNode(isPopup()).assertIsDisplayed()
+        rule.captureWindows("composer-language-menu")
+    }
+
+    // ---- Writing and fields (look-composer.html) ----
 
     @Test fun goldenEmpty() = rule.shot("composer-empty") { Screen(base, field()) }
 

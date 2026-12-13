@@ -21,9 +21,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import pl.rycerz.wpisnik.core.git.Identity
+import pl.rycerz.wpisnik.core.post.DraftPhoto
 import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.core.post.PostFile
 import pl.rycerz.wpisnik.core.post.PostFile.Problem
+import pl.rycerz.wpisnik.core.post.PostPhotos
 import pl.rycerz.wpisnik.core.post.PostRules
 import pl.rycerz.wpisnik.core.site.Folder
 import pl.rycerz.wpisnik.core.site.SiteProfile
@@ -55,6 +57,10 @@ enum class Busy { Saving, Sending, Closing }
 
 data class AuthorAsk(val editId: Long, val saving: Boolean, val failed: Boolean)
 
+enum class PhotoIssue { Read, Limit, Folder, Placement }
+
+data class PickerRequest(val draftId: String?, val camera: Boolean)
+
 data class ComposerState(
     val loaded: Boolean,
     val folders: List<String>,
@@ -79,6 +85,11 @@ data class ComposerState(
     val message: ComposerMessage?,
     val closed: Boolean,
     val messageId: Long = 0L,            // names the message's presentation; changes when another message, or one in an empty slot, comes
+    val photos: List<DraftPhoto> = emptyList(),
+    val importing: Boolean = false,
+    val photoIssue: PhotoIssue? = null,
+    val picker: PickerRequest? = null,
+    val removalId: Long? = null,
 )
 
 /**
@@ -171,6 +182,12 @@ class ComposerViewModel(
     private var messageId = 0L                          // its presentation; see ComposerState.messageId
     private var suggestions = emptyList<String>()
     private var suggestedEditable = false       // the editable state the suggestions were last computed for
+    private var photos = emptyList<DraftPhoto>()
+    private var importing = false
+    private var photoIssue: PhotoIssue? = null
+    private var picker: PickerRequest? = null
+    private var removed: Pair<Int, DraftPhoto>? = null
+    private var removalId = 0L
 
     init {
         // Loaded once, first in the writer's order (Decision 5: a stored draft is shown as stored).
@@ -186,6 +203,136 @@ class ComposerViewModel(
         }
         // Suggestions follow every edit of the text and every move of its cursor.
         viewModelScope.launch { snapshotFlow { text.text to text.selection }.collect { suggest() } }
+    }
+
+    private fun canChangePhotos() = editable() && !importing && picker == null
+
+    fun preparePicker(camera: Boolean = false) {
+        if (!canChangePhotos()) return
+        when {
+            photos.size >= PostPhotos.LIMIT -> photoIssue = PhotoIssue.Limit
+            profile?.media?.let(PostPhotos::usable) != true -> photoIssue = PhotoIssue.Folder
+            else -> {
+                photoIssue = null
+                busy = Busy.Saving
+                session.beforePicker { saved ->
+                    busy = null
+                    if (saved) picker = PickerRequest(session.id, camera) else saveFailed(Failed.Save)
+                    publish()
+                }
+            }
+        }
+        publish()
+    }
+
+    fun pickerLaunched() {
+        picker = null
+        publish()
+    }
+
+    internal fun ownsPicker(draftId: String?) = session.id == draftId && canChangePhotos()
+
+    /** One batch is installed together. While copying, only the text and posting choices can change. */
+    internal fun importPhotos(read: suspend (List<DraftPhoto>) -> List<DraftPhoto>?) {
+        if (!canChangePhotos()) return
+        importing = true
+        photoIssue = null
+        removed = null
+        publish()
+        viewModelScope.launch {
+            val added = read(photos)
+            importing = false
+            if (closed || busy == Busy.Closing) return@launch
+            when {
+                added == null -> photoIssue = PhotoIssue.Read
+                added.size + photos.size > PostPhotos.LIMIT -> photoIssue = PhotoIssue.Limit
+                added.isNotEmpty() -> updatePhotos(photos + added)
+            }
+            publish()
+        }
+    }
+
+    fun dismissPhotoIssue() {
+        photoIssue = null
+        publish()
+    }
+
+    fun reloadFolders() {
+        if (!loaded || closed) return
+        viewModelScope.launch {
+            val current = withContext(plain) { site() } ?: return@launch
+            profile = current.profile
+            if (PostPhotos.usable(current.profile.media)) photoIssue = null
+            check = null
+            scheduleCheck(0)
+            publish()
+        }
+    }
+
+    fun describePhoto(index: Int, description: String) {
+        if (!canEditPhoto(index)) return
+        updatePhotos(photos.toMutableList().apply { set(index, get(index).copy(description = description)) })
+    }
+
+    fun removePhoto(index: Int) {
+        if (!canEditPhoto(index)) return
+        removed = index to photos[index]
+        removalId++
+        updatePhotos(photos.toMutableList().apply { removeAt(index) })
+    }
+
+    fun undoRemoval() {
+        val (index, photo) = removed ?: return
+        if (!canChangePhotos()) return
+        removed = null
+        updatePhotos(photos.toMutableList().apply { add(index, photo) })
+    }
+
+    fun forgetRemoval(id: Long) {
+        if (id != removalId) return
+        removed = null
+        publish()
+    }
+
+    fun placePhoto(index: Int, description: String) {
+        if (!canEditPhoto(index)) return
+        describePhoto(index, description)
+        val draft = read()
+        val cursor = text.selection.end
+        busy = Busy.Saving
+        publish()
+        session.run {
+            val target = session.id
+            val current = withContext(plain) { site() }
+            val placed = if (current == null || !PostPhotos.usable(current.profile.media)) {
+                photoIssue = PhotoIssue.Folder
+                null
+            } else try {
+                withContext(plain) { outbox.place(current, target, draft, index, cursor) }
+            } catch (_: IllegalArgumentException) {
+                photoIssue = PhotoIssue.Placement
+                null
+            }
+            busy = null
+            if (placed != null && read() == draft) {
+                text.edit {
+                    replace(0, length, placed.draft.text)
+                    selection = TextRange(placed.cursor)
+                }
+                updatePhotos(placed.draft.photos)
+            } else publish()
+        }
+    }
+
+    private fun canEditPhoto(index: Int) =
+        canChangePhotos() && index in photos.indices && photos[index].placement == null
+
+    private fun updatePhotos(next: List<DraftPhoto>) {
+        photos = next
+        photoIssue = null
+        session.wake()
+        session.flush()
+        publish()
     }
 
     fun chooseFolder(path: String) {
@@ -248,7 +395,7 @@ class ComposerViewModel(
      * CannotSendHere without asking the outbox.
      */
     fun send() {
-        if (!loaded || frozen() || authorWriting) return
+        if (!loaded || frozen() || authorWriting || importing || picker != null) return
         session.take()
         val checked = check?.takeIf { it.revision == session.revision }
         if (checked != null && checked.languageGone && !checked.bodyBlank) {
@@ -320,7 +467,7 @@ class ComposerViewModel(
      */
     fun retrySave() {
         val op = failed ?: return
-        if (!loaded || busy != null || closed) return
+        if (!loaded || busy != null || closed || importing || picker != null) return
         val expected = sendFor
         val then = when (op) {
             Failed.Save -> DraftSession.Then.Stay
@@ -379,6 +526,7 @@ class ComposerViewModel(
             it.copy(title = it.title?.ifEmpty { null }, description = it.description?.ifEmpty { null })
         } ?: newDraft()
         choice = Choice(base.folder, base.language, base.draft)
+        photos = base.photos
         if (stored != null) {
             text.setTextAndPlaceCursorAtEnd(base.text)
             title.setTextAndPlaceCursorAtEnd(base.title.orEmpty())
@@ -407,7 +555,7 @@ class ComposerViewModel(
 
     /** The editor's draft now: the three fields and the choices. The session calls this whenever it decides. */
     private fun read() = PostDraft(text.text.toString(), choice.folder, title.text.toString().ifEmpty { null },
-        description.text.toString().ifEmpty { null }, choice.language, choice.draft)
+        description.text.toString().ifEmpty { null }, choice.language, choice.draft, photos)
 
     private fun choose(next: Choice) {
         choice = next
@@ -421,7 +569,7 @@ class ComposerViewModel(
         publish()
     }
 
-    private fun frozen() = closed || busy != null || author != null || !loaded
+    private fun frozen() = closed || busy != null || author != null || picker != null || !loaded
 
     private fun editable() = loaded && !frozen()
 
@@ -429,7 +577,8 @@ class ComposerViewModel(
 
     private fun canSend(): Boolean {
         val checked = check ?: return false
-        return loaded && !frozen() && !authorWriting && checked.revision == session.revision && !checked.bodyBlank &&
+        return loaded && !frozen() && !authorWriting && !importing && picker == null &&
+            checked.revision == session.revision && !checked.bodyBlank &&
             checked.errors.isEmpty()
     }
 
@@ -564,6 +713,11 @@ class ComposerViewModel(
             message = showing,
             closed = closed,
             messageId = messageId,
+            photos = photos,
+            importing = importing,
+            photoIssue = photoIssue,
+            picker = picker,
+            removalId = removalId.takeIf { removed != null },
         )
     }
 
@@ -573,7 +727,7 @@ class ComposerViewModel(
      * like a missing one (Decision 5 keeps it; the composer does not send it).
      */
     private fun checkDraft(profile: SiteProfile?, draft: PostDraft, revision: Long): Check {
-        val bodyBlank = PostRules.splitHashtags(draft.text).body.isBlank()
+        val bodyBlank = PostRules.splitHashtags(draft.text).body.isBlank() && draft.photos.none { it.placement == null }
         val time = OffsetDateTime.now()
         val problems = profile?.let { PostFile.validate(it, draft, time) }.orEmpty()
         val folder = profile?.folders?.firstOrNull { it.path == draft.folder }

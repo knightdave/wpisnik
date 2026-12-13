@@ -237,7 +237,16 @@ internal class DraftSession(
         }
     }
 
-    /** Discards a draft with text, title and description all blank (Decision 8), else saves the newest fields. */
+    /** A camera app can outlive this process. Hand it off only after the current draft is on disk. */
+    fun beforePicker(done: (Boolean) -> Unit) {
+        val asked = failures
+        run {
+            take()
+            done(automatic && asked == failures && save())
+        }
+    }
+
+    /** Discards an empty draft (Decision 8), else saves the newest fields and attachments. */
     fun close(done: (CloseResult) -> Unit) {
         val asked = failures
         run {
@@ -346,6 +355,6 @@ internal class DraftSession(
     }
 }
 
-/** Something authored: a draft whose text, title and description are all blank is not kept (Decision 8). */
+/** Inline photos are already represented in the text. A strip photo is also authored content. */
 internal fun PostDraft.meaningful(): Boolean =
-    text.isNotBlank() || !title.isNullOrBlank() || !description.isNullOrBlank()
+    text.isNotBlank() || !title.isNullOrBlank() || !description.isNullOrBlank() || photos.any { it.placement == null }
