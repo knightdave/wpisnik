@@ -4,10 +4,11 @@ import android.graphics.ImageDecoder
 import java.io.ByteArrayOutputStream
 
 /** A null result allows still decoding. Throw on invalid or unsupported sequences to prevent flattening. */
-internal fun animation(data: ByteArray): ImportedPhoto? {
+internal fun animation(data: ByteArray, checkActive: () -> Unit): ImportedPhoto? {
+    val budget = FrameBudget(checkActive)
     when {
-        data.at(0, "GIF89a") || data.at(0, "GIF87a") -> return data.gif()
-        data.at(0, "RIFF") && data.at(8, "WEBP") -> return data.webP()
+        data.at(0, "GIF89a") || data.at(0, "GIF87a") -> return data.gif(budget)
+        data.at(0, "RIFF") && data.at(8, "WEBP") -> return data.webP(budget)
         data.at(1, "PNG") -> {
             // Some platform versions decode just the fallback image of an animated PNG.
             var p = 8
@@ -41,8 +42,22 @@ private fun ByteArray.triple(p: Int) = short(p) or (u(p + 2) shl 16)
 private fun ByteArray.little(p: Int) = triple(p) or (u(p + 3) shl 24)
 private fun ByteArray.bigEndian(p: Int) = Integer.reverseBytes(little(p))
 
-private const val MAX_FRAMES = 1000
 private const val MAX_CANVAS = 16_000_000L
+
+// Small compressed files can still require billions of pixels of decoding. Count the
+// actual rectangles so that small updates on a large canvas do not pay for the canvas.
+private class FrameBudget(val checkActive: () -> Unit) {
+    var count = 0
+        private set
+    private var remaining = 512_000_000L
+
+    fun take(width: Int, height: Int) {
+        checkActive()
+        count++
+        remaining -= width.toLong() * height
+        require(count <= 1000 && remaining >= 0)
+    }
+}
 
 // Decoding an animation as a single bitmap validates only its first frame. Ask the platform
 // to decode each standalone frame, without retaining its pixels or changing the encoded image.
@@ -55,7 +70,7 @@ private fun ByteArrayOutputStream.validateFrame(width: Int, height: Int) {
     }.recycle()
 }
 
-private fun ByteArray.gif(): ImportedPhoto? {
+private fun ByteArray.gif(budget: FrameBudget): ImportedPhoto? {
     val width = short(6)
     val height = short(8)
     fun table(flags: Int) = if (flags and 128 == 0) 0 else 6 shl (flags and 7)
@@ -72,13 +87,12 @@ private fun ByteArray.gif(): ImportedPhoto? {
         }
     }
 
-    var frames = 0
     while (true) {
         val start = p
         when (u(p++)) {
             0x3b -> {
-                require(frames > 0)
-                if (frames == 1) return null
+                require(budget.count > 0)
+                if (budget.count == 1) return null
                 requireNotNull(out)
                 out.write(0x3b)
                 return ImportedPhoto(out.toByteArray(), "gif")
@@ -102,13 +116,10 @@ private fun ByteArray.gif(): ImportedPhoto? {
                 else -> error("Unsupported GIF extension")
             }
             0x2c -> {
-                frames++
-                if (frames > 1) {
-                    require(out != null && frames <= MAX_FRAMES)
-                    require(width.toLong() * height <= MAX_CANVAS)
-                }
                 val w = short(p + 4)
                 val h = short(p + 6)
+                budget.take(w, h)
+                if (budget.count > 1) require(out != null && width.toLong() * height <= MAX_CANVAS)
                 require(w in 1..width - short(p) && h in 1..height - short(p + 2))
                 val localTable = table(u(p + 8))
                 require(globalTable != 0 || localTable != 0)
@@ -196,7 +207,7 @@ private fun ByteArrayOutputStream.length(value: Int) {
     for (shift in 0..24 step 8) write(value ushr shift)
 }
 
-private fun ByteArray.webP(): ImportedPhoto? {
+private fun ByteArray.webP(budget: FrameBudget): ImportedPhoto? {
     val length = little(4)
     require(length in 4..size - 8)
     val end = length + 8
@@ -209,12 +220,22 @@ private fun ByteArray.webP(): ImportedPhoto? {
     val width = triple(24) + 1
     val height = triple(27) + 1
     require(width <= 65535 && height <= 65535 && width.toLong() * height <= MAX_CANVAS)
+    // Preflight every rectangle before starting expensive platform decodes.
+    chunks(30, end) { p, n ->
+        if (at(p, "ANMF")) {
+            require(n >= 16)
+            val w = triple(p + 14) + 1
+            val h = triple(p + 17) + 1
+            require(2 * triple(p + 8) + w <= width && 2 * triple(p + 11) + h <= height)
+            budget.take(w, h)
+        }
+    }
+    require(budget.count > 0)
     val out = ByteArrayOutputStream(length)
     out.write(this, 8, 12)
     out.write(u(20) and 0x12) // Keep only animation and alpha.
     out.write(ByteArray(3))
     out.write(this, 24, 6)
-    var frames = 0
     var started = false
     chunks(30, end) { p, n ->
         when {
@@ -224,10 +245,8 @@ private fun ByteArray.webP(): ImportedPhoto? {
                 out.chunk(this, p, n)
             }
             at(p, "ANMF") -> {
-                frames++
-                require(started && frames <= MAX_FRAMES && n >= 16)
-                require(2 * triple(p + 8) + triple(p + 14) + 1 <= width)
-                require(2 * triple(p + 11) + triple(p + 17) + 1 <= height)
+                require(started)
+                budget.checkActive()
                 val frame = ByteArrayOutputStream()
                 var image = false
                 var alpha = false
@@ -262,7 +281,6 @@ private fun ByteArray.webP(): ImportedPhoto? {
             // Drop other chunks, including EXIF, XMP and colour profiles.
         }
     }
-    require(frames > 0)
     val result = ByteArrayOutputStream(out.size() + 8)
     result.write(this, 0, 4)
     result.length(out.size())

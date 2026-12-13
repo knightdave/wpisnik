@@ -32,9 +32,10 @@ internal object PhotoImport {
             decoder.withLock {
                 try {
                     val source = open()?.use { it.readBounded() } ?: return@withLock null
-                    currentCoroutineContext().ensureActive()
-                    val photo = animation(source) ?: still(source, longEdge)
-                    currentCoroutineContext().ensureActive()
+                    val context = currentCoroutineContext()
+                    context.ensureActive()
+                    val photo = animation(source) { context.ensureActive() } ?: still(source, longEdge)
+                    context.ensureActive()
                     photo.takeIf { it.bytes.size in 1..MAX_PHOTO }
                 } catch (e: CancellationException) {
                     throw e

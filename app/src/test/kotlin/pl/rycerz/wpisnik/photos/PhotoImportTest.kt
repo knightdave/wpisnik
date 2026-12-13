@@ -74,6 +74,20 @@ class PhotoImportTest {
         assertStill(requireNotNull(photo), 120, 80)
     }
 
+    @Test fun wideGamutPixelsAreConvertedToSrgb() {
+        val p3 = ColorSpace.get(ColorSpace.Named.DISPLAY_P3)
+        val bitmap = Bitmap.createBitmap(64, 32, Bitmap.Config.ARGB_8888, false, p3)
+        bitmap.eraseColor(0xff438268.toInt())
+        val encoded = ByteArrayOutputStream()
+        assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, encoded))
+        bitmap.recycle()
+        val source = encoded.toByteArray()
+        val control = BitmapFactory.decodeByteArray(source, 0, source.size)
+        assertEquals(p3, control.colorSpace)
+        control.recycle()
+        assertStill(requireNotNull(import(source)), 64, 32)
+    }
+
     @Test fun exifOrientationAppliesBeforeMetadataIsDropped() {
         val original = encode(3000, 1500, Bitmap.CompressFormat.JPEG)
         val tiff = "45786966000049492a0008000000010012010300010000000600000000000000".hexToByteArray()
@@ -124,6 +138,7 @@ class PhotoImportTest {
         assertStill(requireNotNull(import(png(10000, 5000))), 2048, 1024)
         assertStill(requireNotNull(import(png(30000, 2))), 2048, 1)
         assertNull(import(png(12000, 12000)))
+        assertNull(import(png(65536, 1)))
     }
 
     @Test fun noPartialDecodeOrSilentAnimationFlattening() {
@@ -212,12 +227,12 @@ class PhotoImportTest {
         assertArrayEquals(source, requireNotNull(import(source)).bytes)
     }
 
-    @Test fun animatedWebPStripsOuterAndNestedMetadataAndRecomputesChunkSizes() {
+    private fun webP(dirty: Boolean, edge: Int = 8, frames: Int = 2): ByteArray {
         fun little(value: Int) = ByteArray(4) { (value ushr (8 * it)).toByte() }
         fun chunk(name: String, bytes: ByteArray) = name.toByteArray() + little(bytes.size) +
             bytes + ByteArray(bytes.size % 2)
         // ANMF embeds an image chunk, not another WebP file or the encoder's colour profile.
-        val encoded = encode(8, 8, Bitmap.CompressFormat.WEBP_LOSSY)
+        val encoded = encode(edge, edge, Bitmap.CompressFormat.WEBP_LOSSY)
         val buffer = ByteBuffer.wrap(encoded).order(ByteOrder.LITTLE_ENDIAN)
         var start = 12
         while (encoded.decodeToString(start, start + 4) != "VP8 ") {
@@ -226,16 +241,53 @@ class PhotoImportTest {
         }
         val count = buffer.getInt(start + 4)
         val frame = encoded.copyOfRange(start, start + 8 + count + count % 2)
-        fun animation(dirty: Boolean): ByteArray {
-            val extra = if (dirty) chunk("EXIF", "GPS".toByteArray()) else byteArrayOf()
-            val header = chunk("VP8X", byteArrayOf(if (dirty) 10 else 2) + "000000070000070000".hexToByteArray())
-            val control = chunk("ANIM", ByteArray(6))
-            fun image(delay: Int) = chunk("ANMF", "000000000000070000070000".hexToByteArray() +
-                little(delay) + frame + extra)
-            return chunk("RIFF", "WEBP".toByteArray() + header + control + image(35) + image(70) + extra)
+        val extra = if (dirty) chunk("EXIF", "GPS".toByteArray()) else byteArrayOf()
+        val axis = little(edge - 1).copyOf(3)
+        val header = chunk("VP8X", little(if (dirty) 10 else 2) + axis + axis)
+        val control = chunk("ANIM", ByteArray(6))
+        val data = ByteArrayOutputStream().apply {
+            write("WEBP".toByteArray())
+            write(header)
+            write(control)
+            repeat(frames) { i ->
+                write(chunk("ANMF", ByteArray(6) + axis + axis + little(35 + i) + frame + extra))
+            }
+            write(extra)
         }
-        val clean = animation(false)
-        for (source in listOf(clean, animation(true) + "tail".toByteArray())) {
+        return chunk("RIFF", data.toByteArray())
+    }
+
+    @Test fun cancellationStopsAnAnimationBetweenFrames() {
+        // WebP first checks both frame sizes, then checks again before decoding each frame.
+        for ((source, stop) in listOf(webP(false) to 4, (palette + first + second + end) to 2)) {
+            var count = 0
+            assertThrows(CancellationException::class.java) {
+                animation(source) {
+                    count++
+                    if (count == stop) throw CancellationException()
+                }
+            }
+            assertEquals(stop, count)
+        }
+    }
+
+    @Test fun webPLimitsAreIndependentOfTheCompressedLength() {
+        val small = webP(false)
+        val large = small.copyOf().apply { "ff0f00ff0f00".hexToByteArray().copyInto(this, 24) }
+        assertNull(import(large))
+        assertNull(import(small.copyOf(PhotoImport.MAX_PHOTO + 1)))
+        assertNull(import(webP(false, frames = 1001)))
+    }
+
+    @Test fun manyValidFramesCanExceedTheDecodeBudget() {
+        val source = webP(false, edge = 1024, frames = 500)
+        assertTrue(source.size < PhotoImport.MAX_PHOTO)
+        assertNull(import(source))
+    }
+
+    @Test fun animatedWebPStripsOuterAndNestedMetadataAndRecomputesChunkSizes() {
+        val clean = webP(false)
+        for (source in listOf(clean, webP(true) + "tail".toByteArray())) {
             val photo = requireNotNull(import(source))
             assertEquals("webp", photo.extension)
             assertArrayEquals(clean, photo.bytes)
@@ -244,7 +296,7 @@ class PhotoImportTest {
         val wide = clean.copyOf().apply { "ffff00".hexToByteArray().copyInto(this, 24) }
         assertNull(import(wide))
         val damaged = clean.copyOf()
-        damaged.fill(0, damaged.size - frame.size + 8)
+        damaged.fill(0, damaged.toString(Charsets.ISO_8859_1).lastIndexOf("VP8 ") + 8)
         assertNull(import(damaged))
     }
 }
