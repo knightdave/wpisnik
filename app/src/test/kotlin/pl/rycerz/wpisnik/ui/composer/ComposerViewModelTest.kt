@@ -371,6 +371,14 @@ class ComposerViewModelTest {
         assertTrue(m.now.photos.isEmpty())
     }
 
+    @Test fun unreadableSinglePickOffersAnotherPick() = composerTest {
+        val m = written(FakeOutbox())
+        m.importPhotos(selected = 1) { PhotoBatch(emptyList(), mapOf(1 to PhotoFailure.Read)) }
+        checked()
+        assertEquals(PhotoIssue.Read, m.now.photoIssue)
+        assertTrue(m.now.photos.isEmpty())
+    }
+
     @Test fun aPartialPickSavesBothGoodPhotosAndReportsTheSkippedPosition() = composerTest {
         val fake = FakeOutbox()
         val m = written(fake)

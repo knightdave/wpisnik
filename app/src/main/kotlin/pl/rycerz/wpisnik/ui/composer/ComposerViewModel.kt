@@ -269,7 +269,7 @@ class ComposerViewModel(
             importing = false
             if (closed || busy == Busy.Closing) return@launch
             when {
-                added == null || (selected == 0 && added.skipped[1] == PhotoFailure.Read) -> photoIssue = PhotoIssue.Read
+                added == null || (selected <= 1 && added.skipped[1] == PhotoFailure.Read) -> photoIssue = PhotoIssue.Read
                 added.photos.size + photos.size > PostPhotos.LIMIT -> photoIssue = PhotoIssue.Limit
                 else -> {
                     if (added.photos.isNotEmpty()) updatePhotos(photos + added.photos)
