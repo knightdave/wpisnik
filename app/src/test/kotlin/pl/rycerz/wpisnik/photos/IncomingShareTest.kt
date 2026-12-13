@@ -59,6 +59,18 @@ class IncomingShareTest {
         assertFalse(box.hasWaiting())
     }
 
+    @Test fun aTextShareDoesNotImportOrOpenTheLinkPreview() = runBlocking {
+        val url = "https://example.org/harbour"
+        val share = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION).apply {
+                clipData = ClipData.newRawUri("preview", one)
+            }
+        assertNotNull(save(share) { fail("Unexpected grant lookup for a preview"); false })
+        val draft = box.items.value.single().draft
+        assertEquals(url, draft.text)
+        assertTrue(draft.photos.isEmpty())
+    }
+
     @Test fun theClipAndStreamCanNameTheSamePictureWithoutDuplicatingIt() = runBlocking {
         assertTrue(app.container.siteStore.save(Site("git@git.example.org:ola/blog.git", "main", workedExample)))
         picture(one, 0xff438268.toInt())

@@ -81,8 +81,11 @@ private fun parse(intent: Intent): Share? {
             item.uri?.let { add(it) }
         }
     }
+    // Text senders may grant a URI solely for the system share sheet's link preview.
+    // Leave it unopened. An explicit stream must still agree with an image MIME type.
+    val image = intent.type?.startsWith("image/") == true
     val streams = when (val value = extras?.get(Intent.EXTRA_STREAM)) {
-        null -> clipped
+        null -> if (image) clipped else emptyList()
         is Uri -> if (multiple) return null else listOf(value)
         is ArrayList<*> -> {
             if (!multiple || value.size !in 1..PostPhotos.LIMIT) return null
@@ -91,7 +94,7 @@ private fun parse(intent: Intent): Share? {
         else -> return null
     }
     // Many senders repeat the same URIs in ClipData to convey the grants. Do not merge two different lists.
-    if (clipped.isNotEmpty() && streams != clipped) return null
+    if (image && clipped.isNotEmpty() && streams != clipped) return null
     // A group can have one caption or a parallel list. Keep the sender's order and take the text only once.
     val caption = when (val value = extras?.get(Intent.EXTRA_TEXT)) {
         null -> if (clip == null) "" else (0 until clip.itemCount)
@@ -112,7 +115,7 @@ private fun parse(intent: Intent): Share? {
     if (streams.isEmpty()) {
         if (multiple || intent.type != "text/plain" || caption.isBlank()) return null
     } else {
-        if (intent.type?.startsWith("image/") != true || (!multiple && streams.size != 1)) return null
+        if (!image || (!multiple && streams.size != 1)) return null
         if (intent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION == 0) return null
     }
     return Share(caption, streams)
