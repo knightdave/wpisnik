@@ -1,5 +1,6 @@
 package pl.rycerz.wpisnik.ui.composer
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -17,6 +18,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.testTag
@@ -31,6 +37,13 @@ import pl.rycerz.wpisnik.core.post.PostPhotos
 import pl.rycerz.wpisnik.photos.PhotoFailure
 import pl.rycerz.wpisnik.ui.parts.WpisnikIcons
 
+sealed interface OriginalImage {
+    data object Loading : OriginalImage
+    data object Unavailable : OriginalImage
+    class Ready(val bitmap: ImageBitmap) : OriginalImage
+}
+
+typealias OriginalPreview = @Composable (Int) -> OriginalImage
 typealias PhotoPreview = @Composable (DraftPhoto, Modifier) -> Unit
 
 class PhotoActions(
@@ -38,6 +51,9 @@ class PhotoActions(
     val describe: (Int, String) -> Unit = { _, _ -> },
     val place: (Int, String) -> Unit = { _, _ -> },
     val remove: (Int) -> Unit = {},
+    val describeOriginal: (Int, String) -> Unit = { _, _ -> },
+    val placeOriginal: (Int, String) -> Unit = { _, _ -> },
+    val removeOriginal: (Int) -> Unit = {},
     val returnPhoto: (Int) -> Unit = {},
     val undo: () -> Unit = {},
     val forget: (Long) -> Unit = {},
@@ -86,14 +102,17 @@ internal fun PhotoSources(actions: PhotoActions, close: () -> Unit) {
 private val badge = Color(0xdb16262e)
 
 @Composable
-internal fun PhotoStrip(state: ComposerState, enabled: Boolean, actions: PhotoActions, preview: PhotoPreview) {
+internal fun PhotoStrip(
+    state: ComposerState, enabled: Boolean, actions: PhotoActions, preview: PhotoPreview, originalPreview: OriginalPreview,
+) {
+    var editingOriginal by rememberSaveable { mutableStateOf<Int?>(null) }
     var editing by rememberSaveable { mutableStateOf<Int?>(null) }
     val colors = MaterialTheme.colorScheme
     val strip = state.photos.withIndex().filter { it.value.placement == null && it.index != state.missingPhoto }
     state.missingPhoto?.let { index ->
         val photo = state.photos[index]
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).semantics { liveRegion = LiveRegionMode.Polite }) {
-            Text(stringResource(R.string.photo_missing, index + 1), color = colors.error,
+            Text(stringResource(R.string.photo_missing, state.originals.size + index + 1), color = colors.error,
                 style = MaterialTheme.typography.bodyMedium)
             if (photo.description.isNotBlank()) Text(photo.description, style = MaterialTheme.typography.bodySmall)
             if (state.missingInText) {
@@ -115,7 +134,7 @@ internal fun PhotoStrip(state: ComposerState, enabled: Boolean, actions: PhotoAc
     if (state.missingPhoto == null) for (index in state.unusedPhotos) {
         val photo = state.photos[index]
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).semantics { liveRegion = LiveRegionMode.Polite }) {
-            Text(stringResource(R.string.photo_unused, index + 1), style = MaterialTheme.typography.bodyMedium)
+            Text(stringResource(R.string.photo_unused, state.originals.size + index + 1), style = MaterialTheme.typography.bodyMedium)
             if (photo.description.isNotBlank()) Text(photo.description, style = MaterialTheme.typography.bodySmall)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(onClick = { actions.returnPhoto(index) }, enabled = enabled,
@@ -124,74 +143,139 @@ internal fun PhotoStrip(state: ComposerState, enabled: Boolean, actions: PhotoAc
                 }
                 TextButton(onClick = { actions.remove(index) }, enabled = enabled,
                     modifier = Modifier.testTag("photo-unused-$index")) {
-                    Text(stringResource(R.string.photo_remove, index + 1))
+                    Text(stringResource(R.string.photo_remove, state.originals.size + index + 1))
                 }
             }
         }
     }
-    if (strip.isNotEmpty()) {
+    val size = strip.size + state.originals.size
+    if (size > 0) {
         val scroll = rememberScrollState()
-        var previousSize by remember { mutableIntStateOf(strip.size) }
+        var previousSize by remember { mutableIntStateOf(size) }
         var undoOffset by rememberSaveable { mutableStateOf<Int?>(null) }
-        LaunchedEffect(strip.size, state.removalId, state.importing) {
+        LaunchedEffect(size, state.removalId, state.importing) {
             // An import appends to the strip. Undo puts a photo back where it was removed.
-            if (strip.size > previousSize) scroll.scrollTo(undoOffset ?: scroll.maxValue)
+            if (size > previousSize) scroll.scrollTo(undoOffset ?: scroll.maxValue)
             if (state.removalId == null || state.importing) undoOffset = null
-            previousSize = strip.size
+            previousSize = size
         }
         Row(
             Modifier.fillMaxWidth().horizontalScroll(scroll).padding(horizontal = 16.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            for ((index, photo) in strip) {
-                val edit = stringResource(R.string.photo_description, index + 1)
-                val label = listOf(edit, photo.description).filter { it.isNotBlank() }.joinToString(". ")
-                Box(Modifier.size(84.dp)) {
-                    Box(
-                        Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp)).background(colors.surfaceContainer)
-                            .testTag("photo-edit-$index").clickable(enabled, role = Role.Button) { editing = index }
-                            .semantics { contentDescription = label },
-                    ) {
-                        preview(photo, Modifier.fillMaxSize())
-                        if (state.missingPhoto != null || state.unusedPhotos.isNotEmpty()) {
-                            Text((index + 1).toString(), Modifier.align(Alignment.TopStart).padding(5.dp)
-                                .background(badge, RoundedCornerShape(5.dp)).padding(horizontal = 5.dp)
-                                .clearAndSetSemantics {}, color = Color.White, style = MaterialTheme.typography.labelSmall)
-                        }
-                        Row(
-                            Modifier.align(Alignment.BottomStart).padding(5.dp)
-                                .background(badge, RoundedCornerShape(5.dp)).padding(horizontal = 5.dp, vertical = 2.dp)
-                                .clearAndSetSemantics {},
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp),
-                        ) {
-                            Icon(if (photo.description.isBlank()) WpisnikIcons.Plus else WpisnikIcons.Check,
-                                null, Modifier.size(12.dp), tint = Color.White)
-                            Text(stringResource(R.string.photo_alt), color = Color.White,
-                                style = MaterialTheme.typography.labelSmall, fontSize = 11.sp)
+            for ((index, photo) in state.originals.withIndex()) key(photo.original) {
+                val id = photo.original
+                var requested by remember { mutableStateOf(false) }
+                Box(Modifier.onGloballyPositioned { if (!requested && !it.boundsInWindow().isEmpty) requested = true }) {
+                    val result = if (requested || editingOriginal == id) originalPreview(id) else OriginalImage.Loading
+                    val image = (result as? OriginalImage.Ready)?.bitmap
+                    val open = { editingOriginal = id }
+                    val remove = { undoOffset = scroll.value; actions.removeOriginal(index) }
+                    if (result == OriginalImage.Unavailable) UnavailablePhoto(index, photo.description, enabled, open, remove)
+                    else PhotoTile("original", index, index + 1, photo.description, false, enabled, open, remove) {
+                        if (image != null) Image(image, null, it, contentScale = ContentScale.Crop)
+                        else Box(it, contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(Modifier.size(24.dp).testTag("original-loading-$index"))
                         }
                     }
-                    IconButton(
-                        onClick = {
-                            undoOffset = scroll.value
-                            actions.remove(index)
-                        },
-                        enabled = enabled,
-                        modifier = Modifier.align(Alignment.TopEnd).testTag("photo-remove-$index"),
-                    ) {
-                        Icon(WpisnikIcons.Close, stringResource(R.string.photo_remove, index + 1),
-                            Modifier.size(24.dp).background(badge, CircleShape).padding(4.dp), tint = Color.White)
+                    if (editingOriginal == id) {
+                        DescriptionSheet(id, photo.description,
+                            describe = { actions.describeOriginal(index, it) },
+                            place = { actions.placeOriginal(index, it) },
+                            close = { editingOriginal = null },
+                        ) { modifier ->
+                            if (result == OriginalImage.Loading) Box(modifier, contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator()
+                            } else if (image == null) Box(modifier, contentAlignment = Alignment.Center) {
+                                Icon(WpisnikIcons.Image, stringResource(R.string.composer_unavailable_photo))
+                            } else Image(image, null, modifier, contentScale = ContentScale.Crop)
+                        }
                     }
                 }
+            }
+            for ((index, photo) in strip) {
+                PhotoTile("photo", index, state.originals.size + index + 1, photo.description,
+                    state.missingPhoto != null || state.unusedPhotos.isNotEmpty(), enabled,
+                    open = { editing = index }, remove = { undoOffset = scroll.value; actions.remove(index) },
+                ) { preview(photo, it) }
             }
         }
     }
     if (state.importing || state.photoIssue != null) {
-        PhotoNotice(state.photoIssue, PostPhotos.LIMIT - state.photos.size, actions)
+        PhotoNotice(state.photoIssue, (PostPhotos.LIMIT - state.photos.size - state.originalCount).coerceAtLeast(0), actions)
     }
     editing?.let { index ->
         val photo = state.photos.getOrNull(index) ?: return@let
-        if (photo.placement == null) DescriptionSheet(index, photo, actions, preview) { editing = null }
+        if (photo.placement == null) DescriptionSheet(index to photo.sha256, photo.description,
+            describe = { actions.describe(index, it) }, place = { actions.place(index, it) }, close = { editing = null },
+        ) { preview(photo, it) }
+    }
+}
+
+@Composable
+private fun PhotoTile(
+    tag: String, index: Int, number: Int, description: String, numbered: Boolean,
+    enabled: Boolean, open: () -> Unit, remove: () -> Unit, preview: @Composable (Modifier) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val edit = stringResource(R.string.photo_description, number)
+    val label = listOf(edit, description).filter { it.isNotBlank() }.joinToString(". ")
+    Box(Modifier.size(84.dp)) {
+        Box(
+            Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp)).background(colors.surfaceContainer)
+                .testTag("$tag-edit-$index").clickable(enabled, role = Role.Button, onClick = open)
+                .semantics { contentDescription = label },
+        ) {
+            preview(Modifier.fillMaxSize())
+            if (numbered) {
+                Text(number.toString(), Modifier.align(Alignment.TopStart).padding(5.dp)
+                    .background(badge, RoundedCornerShape(5.dp)).padding(horizontal = 5.dp)
+                    .clearAndSetSemantics {}, color = Color.White, style = MaterialTheme.typography.labelSmall)
+            }
+            Row(
+                Modifier.align(Alignment.BottomStart).padding(5.dp)
+                    .background(badge, RoundedCornerShape(5.dp)).padding(horizontal = 5.dp, vertical = 2.dp)
+                    .clearAndSetSemantics {},
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Icon(if (description.isBlank()) WpisnikIcons.Plus else WpisnikIcons.Check,
+                    null, Modifier.size(12.dp), tint = Color.White)
+                Text(stringResource(R.string.photo_alt), color = Color.White,
+                    style = MaterialTheme.typography.labelSmall, fontSize = 11.sp)
+            }
+        }
+        IconButton(
+            onClick = remove,
+            enabled = enabled,
+            modifier = Modifier.align(Alignment.TopEnd).testTag("$tag-remove-$index"),
+        ) {
+            Icon(WpisnikIcons.Close, stringResource(R.string.photo_remove, number),
+                Modifier.size(24.dp).background(badge, CircleShape).padding(4.dp), tint = Color.White)
+        }
+    }
+}
+
+@Composable
+private fun UnavailablePhoto(index: Int, description: String, enabled: Boolean, open: () -> Unit, remove: () -> Unit) {
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val label = stringResource(R.string.photo_description, index + 1)
+    Row(Modifier.width(268.dp).heightIn(min = 84.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.weight(1f).heightIn(min = 48.dp).testTag("original-edit-$index")
+                .clickable(enabled, role = Role.Button, onClickLabel = label, onClick = open),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(WpisnikIcons.Image, null, tint = muted)
+            Column(Modifier.padding(start = 12.dp)) {
+                if (description.isNotBlank()) Text(description, style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 3, overflow = TextOverflow.Ellipsis)
+                Text(stringResource(R.string.composer_unavailable_photo), style = MaterialTheme.typography.bodySmall, color = muted)
+            }
+        }
+        IconButton(onClick = remove, enabled = enabled, modifier = Modifier.testTag("original-remove-$index")) {
+            Icon(WpisnikIcons.Close, stringResource(R.string.photo_remove, index + 1))
+        }
     }
 }
 
@@ -234,14 +318,15 @@ private fun PhotoNotice(issue: PhotoIssue?, room: Int, actions: PhotoActions) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DescriptionSheet(
-    index: Int, photo: DraftPhoto, actions: PhotoActions, preview: PhotoPreview, close: () -> Unit,
+    id: Any, initial: String, describe: (String) -> Unit, place: (String) -> Unit,
+    close: () -> Unit, preview: @Composable (Modifier) -> Unit,
 ) {
-    var description by rememberSaveable(index, photo.sha256) { mutableStateOf(photo.description) }
+    var description by rememberSaveable(id) { mutableStateOf(initial) }
     val focus = remember { FocusRequester() }
-    val finish = { actions.describe(index, description); close() }
+    val finish = { describe(description); close() }
     PhotoSheet(finish) {
         LaunchedEffect(focus) { focus.requestFocus() }
-        preview(photo, Modifier.fillMaxWidth().height(144.dp).clip(RoundedCornerShape(12.dp)))
+        preview(Modifier.fillMaxWidth().height(144.dp).clip(RoundedCornerShape(12.dp)))
         OutlinedTextField(
             value = description,
             onValueChange = { description = it },
@@ -256,7 +341,7 @@ private fun DescriptionSheet(
             verticalArrangement = Arrangement.spacedBy(8.dp),
             itemVerticalAlignment = Alignment.CenterVertically,
         ) {
-            TextButton(onClick = { close(); actions.place(index, description) }) {
+            TextButton(onClick = { close(); place(description) }) {
                 Text(stringResource(R.string.photo_place))
             }
             Button(onClick = finish) {

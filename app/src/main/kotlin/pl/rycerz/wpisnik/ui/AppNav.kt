@@ -10,10 +10,20 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.unit.dp
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -28,6 +38,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.lifecycle.Lifecycle
@@ -47,6 +59,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import pl.rycerz.wpisnik.AppContainer
+import pl.rycerz.wpisnik.ui.parts.WpisnikIcons
 import pl.rycerz.wpisnik.WpisnikApp
 import pl.rycerz.wpisnik.R
 import pl.rycerz.wpisnik.core.git.Identity
@@ -68,7 +81,9 @@ import pl.rycerz.wpisnik.ui.composer.LocalPhoto
 import pl.rycerz.wpisnik.ui.composer.PhotoActions
 import pl.rycerz.wpisnik.ui.composer.PhotoPicker
 import pl.rycerz.wpisnik.ui.composer.PhotoRequestState
-import pl.rycerz.wpisnik.ui.composer.asComposerOutbox
+import pl.rycerz.wpisnik.ui.composer.EditorEntry
+import pl.rycerz.wpisnik.ui.composer.OpenNotice
+import pl.rycerz.wpisnik.ui.composer.OpenPost
 import pl.rycerz.wpisnik.ui.composer.rememberPhotoPicker
 import pl.rycerz.wpisnik.ui.home.HomeScreen
 import pl.rycerz.wpisnik.ui.home.HomeViewModel
@@ -91,7 +106,7 @@ sealed interface Route {
     data object Repair : Route
     data object Home : Route
     data class Folders(val ready: ConnectOutcome.Ready? = null) : Route
-    data class Composer(val id: String? = null, val photoConflict: String? = null) : Route
+    data class Composer(val id: String? = null, val photoConflict: String? = null, val revision: String? = null) : Route
     data object Settings : Route
 }
 
@@ -191,6 +206,7 @@ fun guard(top: Route, hasSite: Boolean): Route = when (top) {
 @Composable
 fun AppNav(container: AppContainer) {
     val holder = viewModel<NavHolder>()
+    val homeState = rememberSaveableStateHolder()
     val photoRequest = viewModel<PhotoRequestState>()
     val picker = rememberPhotoPicker(container.photoInputs, photoRequest)
     val hasSite by container.siteStore.hasSite.collectAsState()
@@ -240,7 +256,7 @@ fun AppNav(container: AppContainer) {
                     Box(entryModifier.then(routeTag)) {
                         when (route) {
                             Route.AddSite, Route.Repair -> SetupRoute(container, nav, owner, repair = route == Route.Repair)
-                            Route.Home -> HomeRoute(container, nav, owner)
+                            Route.Home -> homeState.SaveableStateProvider("home") { HomeRoute(container, nav, owner) }
                             is Route.Composer -> ComposerRoute(container, nav, owner, route, picker, inbox, incoming)
                             Route.Settings -> SettingsRoute(container, nav, owner)
                             is Route.Folders -> FoldersRoute(container, nav, owner, route.ready)
@@ -290,6 +306,16 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
     // recreation, so an answer that arrives after a rotation still opens one composer. One that arrives after the user
     // left, came back, or opened a composer meanwhile (another answer, or a new post) opens nothing.
     val savePhoto = rememberSavePhoto(container.outbox)
+    val opener = viewModel { OpenPost(container) }
+    val version = nav.revision
+    // A rotation keeps the same Home entry. Leaving it retires the request and its Retry action.
+    DisposableEffect(opener, version) {
+        onDispose { if (nav.revision != version) opener.clear() }
+    }
+    val show: (String?, String) -> Unit = { id, revision ->
+        if (nav.isTop(owner) && nav.revision == version) nav.go(Route.Composer(id = id, revision = revision))
+    }
+
     val edit: (String) -> Unit = { id ->
         val asked = nav.revision
         val refusal = state.outbox.firstOrNull { it.id == id }?.reason as? Attention.Stale
@@ -314,6 +340,7 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
             onSettings = { if (nav.isTop(owner)) nav.go(Route.Settings) },
             onFix = { if (nav.isTop(owner)) nav.go(Route.Repair) },
             onNewPost = { if (nav.isTop(owner)) nav.go(Route.Composer()) },
+            onPost = { if (nav.isTop(owner)) opener.open(site, it, show) },
             today = container.clock().toLocalDate(),
             onOutboxTap = { row -> edit(row.id) },
             onOutboxAction = { row ->
@@ -336,7 +363,18 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
             onAuthorDismiss = model::dismissAuthor,
             onUndo = undo,
             preview = { photo, modifier -> HomePhoto(container.photoInputs, photo, modifier) },
+            postNotice = {
+                opener.notice?.let { notice ->
+                    OpenMessage(notice, opener::clear) {
+                        if (notice == OpenNotice.Changed) {
+                            opener.clear()
+                            model.refresh()
+                        } else opener.retry(site, show)
+                    }
+                }
+            },
         )
+        BackHandler(enabled = opener.notice != null, onBack = opener::clear)
     }
 }
 
@@ -555,22 +593,35 @@ private fun FoldersRoute(container: AppContainer, nav: NavState, owner: ViewMode
     )
 }
 
-/**
- * The cached posts' tags, one entry per use: read once per composer entry, off the main thread, then kept in memory.
- * Null until they are read.
- */
-private class UsedTags(container: AppContainer) : ViewModel() {
-    var nextDraft: String? = null
-    private val read = MutableStateFlow<List<String>?>(null)
-    val tags: StateFlow<List<String>?> = read.asStateFlow()
-
-    init {
-        viewModelScope.launch {
-            read.value = withContext(Dispatchers.IO) {
-                container.siteStore.load()?.let { site -> container.postCache(site).posts().flatMap { it.tags } }.orEmpty()
-            }
-        }
+@Composable
+private fun OpenMessage(notice: OpenNotice, close: () -> Unit, retry: () -> Unit) {
+    val message = when (notice) {
+        OpenNotice.Reading -> R.string.home_open_reading
+        OpenNotice.Unavailable -> R.string.home_open_failed
+        OpenNotice.Changed -> R.string.home_open_changed
+        OpenNotice.Pending -> R.string.home_open_pending
     }
+    val action = when (notice) {
+        OpenNotice.Reading -> R.string.setup_cancel
+        OpenNotice.Pending -> R.string.new_post_close
+        OpenNotice.Changed -> R.string.home_refresh_posts
+        OpenNotice.Unavailable -> R.string.home_retry
+    }
+    val dismiss = notice == OpenNotice.Reading || notice == OpenNotice.Pending
+    Snackbar(
+        modifier = Modifier.padding(12.dp).semantics { liveRegion = LiveRegionMode.Polite },
+        dismissAction = if (dismiss) null else ({
+            IconButton(onClick = close) {
+                Icon(WpisnikIcons.Close, stringResource(R.string.new_post_close))
+            }
+        }),
+        action = {
+            TextButton(
+                onClick = if (dismiss) close else retry,
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.inversePrimary),
+            ) { Text(stringResource(action)) }
+        },
+    ) { Text(stringResource(message)) }
 }
 
 /**
@@ -585,20 +636,23 @@ private fun ComposerRoute(
     inbox: ShareInbox, incoming: ShareInbox.Result?,
 ) {
     val id = route.id
-    val entry = viewModel { UsedTags(container) }
-    val used = entry.tags.collectAsState().value
-    if (used == null) {
-        // Nothing is open yet, so there is nothing to keep: Back leaves at once.
-        BackHandler { if (nav.isTop(owner) && !nav.back()) nav.replaceAll(Route.Home) }
+    val entry = viewModel { EditorEntry(container, id, route.revision) }
+    val source = entry.source
+    if (source == null) {
+        val back = { if (nav.isTop(owner) && !nav.back()) nav.replaceAll(Route.Home) }
+        BackHandler(onBack = back)
+        if (entry.failed) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+            OpenMessage(OpenNotice.Unavailable, back, entry::load)
+        }
         return
     }
     val model = viewModel {
         ComposerViewModel(
-            outbox = container.outboxActions.asComposerOutbox(),
+            outbox = source.outbox,
             site = container.siteStore::load,
             saveAuthor = container::saveAuthor,
             cure = container.outboxActions::retryCured,
-            usedTags = { used },
+            usedTags = { source.tags },
             defaultLanguage = container.prefs.defaultLanguage.value,
             id = id,
             photoConflict = route.photoConflict,
@@ -660,6 +714,9 @@ private fun ComposerRoute(
             describe = model::describePhoto,
             place = model::placePhoto,
             remove = model::removePhoto,
+            describeOriginal = model::describeOriginal,
+            placeOriginal = model::placeOriginal,
+            removeOriginal = model::removeOriginal,
             returnPhoto = model::returnPhoto,
             undo = model::undoRemoval,
             forget = model::forgetRemoval,
@@ -672,6 +729,7 @@ private fun ComposerRoute(
             },
         ),
         preview = { photo, modifier -> LocalPhoto(container.photoInputs, photo, modifier) },
+        originalPreview = { index -> remember(entry, index) { entry.image(index) }.collectAsState().value },
     )
 }
 

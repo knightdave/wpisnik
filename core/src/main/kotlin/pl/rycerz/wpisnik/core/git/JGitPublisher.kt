@@ -68,7 +68,7 @@ internal class JGitPublisher(
 
     init {
         val fs = FS.DETECTED.newInstance().setUserHome(home)
-        val existing = checkCacheIdentity(dir, fs, remote)
+        val existing = checkCacheIdentity(dir, fs, remote.url, remote.branch)
         keyPair = (remote.auth as? Auth.SshKey)?.privateKey?.inputStream()?.use {
             OpenSSHKeyPairResourceParser.INSTANCE.loadKeyPairs(null, NamedResource.ofName("private key"), null, it).single()
         }
@@ -310,23 +310,7 @@ internal class JGitPublisher(
 
     override fun hasLocalTip(): Boolean = tip() != null
 
-    override fun list(prefix: String): List<TreeEntry> {
-        val tip = tip() ?: return emptyList()
-        return RevWalk(repo).use { walk ->
-            TreeWalk(repo).use { tree ->
-                tree.addTree(walk.parseCommit(tip).tree)
-                tree.isRecursive = true
-                buildList {
-                    while (tree.next()) {
-                        val path = tree.pathString
-                        if (path.startsWith(prefix) && tree.rawPath.contentEquals(Constants.encode(path))) {
-                            add(TreeEntry(path, tree.getObjectId(0).name(), tree.getRawMode(0)))
-                        }
-                    }
-                }
-            }
-        }
-    }
+    override fun list(prefix: String): List<TreeEntry> = tip()?.let { entriesAt(repo, it, prefix) }.orEmpty()
 
     override fun read(path: String): ByteArray? {
         if (path.isEmpty() || path.endsWith('/')) return null
@@ -540,14 +524,62 @@ private fun checkedRemote(remote: RemoteSpec): URIish {
     return uri
 }
 
-private fun checkCacheIdentity(dir: File, fs: FS, remote: RemoteSpec): Boolean {
+private fun entriesAt(repo: Repository, tip: ObjectId, prefix: String): List<TreeEntry> {
+    return RevWalk(repo).use { walk ->
+        TreeWalk(repo).use { tree ->
+            tree.addTree(walk.parseCommit(tip).tree)
+            tree.isRecursive = true
+            buildList {
+                while (tree.next()) {
+                    val path = tree.pathString
+                    if (path.startsWith(prefix) && tree.rawPath.contentEquals(Constants.encode(path))) {
+                        add(TreeEntry(path, tree.getObjectId(0).name(), tree.getRawMode(0)))
+                    }
+                }
+            }
+        }
+    }
+}
+
+private inline fun <T> readCache(dir: File, url: String, branch: String?, read: (Repository) -> T): T = gitIo {
+    IsolatedSystemReader.install()
+    val fs = FS.DETECTED.newInstance().setUserHome(File(dir, "home"))
+    check(checkCacheIdentity(dir, fs, url.trim(), branch)) { "No local repository" }
+    FileRepositoryBuilder().setGitDir(dir).setBare().setMustExist(true).setFS(fs).build().use(read)
+}
+
+/** The entries belong to a single immutable commit, even if a concurrent sync moves the ref. */
+class LocalTree internal constructor(val branch: String, val entries: List<TreeEntry>)
+
+fun Publishers.localTree(dir: File, url: String, branch: String?): LocalTree = readCache(dir, url, branch) { repo ->
+    val resolved = checkNotNull(repo.config.getString(WPISNIK, null, "branch"))
+    check(branch == null || branch == resolved)
+    val tip = checkNotNull(repo.exactRef(trackingRef(resolved))?.objectId)
+    LocalTree(resolved, entriesAt(repo, tip, ""))
+}
+
+/** Read one verified object without credentials or network access. Only a missing object needs a fetch. */
+fun Publishers.localBlob(dir: File, url: String, branch: String?, entry: TreeEntry, limit: Int): ByteArray? =
+    readCache(dir, url, branch) { repo ->
+        require(regularMode(entry.mode) && ObjectId.isId(entry.blobId))
+        val id = ObjectId.fromString(entry.blobId)
+        if (!repo.objectDatabase.has(id)) return@readCache null
+        repo.newObjectReader().use { reader ->
+            require(reader.getObjectSize(id, Constants.OBJ_BLOB) in 0L..limit.toLong())
+            readBlob(reader, entry.path, id).also {
+                check(it.size <= limit && blobId(it) == entry.blobId)
+            }
+        }
+    }
+
+private fun checkCacheIdentity(dir: File, fs: FS, url: String, branch: String?): Boolean {
     val file = File(dir, "config")
     if (file.exists()) {
         val config = FileBasedConfig(file, fs).apply { load() }
         val urls = config.getStringList("remote", ORIGIN, "url")
         val branches = config.getStringList(WPISNIK, null, "requestedBranch")
         // JGit reloads a present empty value as null. The list still has that entry.
-        if (!urls.contentEquals(arrayOf(remote.url)) || branches.size != 1 || branches[0].orEmpty() != remote.branch.orEmpty()) {
+        if (!urls.contentEquals(arrayOf(url)) || branches.size != 1 || branches[0].orEmpty() != branch.orEmpty()) {
             throw IllegalStateException("the directory holds the cache of another remote or branch")
         }
         return true

@@ -107,6 +107,42 @@ class SiteStoreTest {
 
     private fun stored(): SiteStore = SiteStore(tmp.root).also { assertTrue(it.save(site)) }
 
+    @Test fun localReadDoesNotWaitForAnOpenPublisher() {
+        val store = stored()
+        store.use(site).use {
+            val read = pool.submit(Callable { store.readGeneration(site) { it } })
+            assertEquals(store.generationDir(site), read.get(5, SECONDS))
+        }
+        assertThrows(SiteStore.StaleGeneration::class.java) {
+            store.readGeneration(site.copy(branch = "another")) { fail() }
+        }
+    }
+
+    @Test fun retirementWaitsForLocalReadThenRejectsTheOldGeneration() {
+        val store = stored()
+        val entered = CountDownLatch(1)
+        val leave = CountDownLatch(1)
+        val read = pool.submit(Callable {
+            store.readGeneration(site) { dir ->
+                entered.countDown()
+                leave.await(10, SECONDS)
+                dir
+            }
+        })
+        assertTrue(entered.await(5, SECONDS))
+        val clearing = CountDownLatch(1)
+        val clear = pool.submit(Callable { clearing.countDown(); store.clear() })
+        try {
+            assertTrue(clearing.await(5, SECONDS))
+            assertThrows(java.util.concurrent.TimeoutException::class.java) { clear.get(200, java.util.concurrent.TimeUnit.MILLISECONDS) }
+        } finally {
+            leave.countDown()
+        }
+        assertEquals(store.generationDir(site), read.get(5, SECONDS))
+        assertTrue(clear.get(5, SECONDS))
+        assertThrows(SiteStore.StaleGeneration::class.java) { store.readGeneration(site) { fail() } }
+    }
+
     @Test fun repositoryUseIsExclusive() {
         val store = stored()
         val opened = CountDownLatch(1)

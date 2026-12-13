@@ -11,6 +11,8 @@ import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import pl.rycerz.wpisnik.core.post.PostDraft
+import pl.rycerz.wpisnik.core.post.PostEdit
+import pl.rycerz.wpisnik.core.post.StripPhoto
 import pl.rycerz.wpisnik.outbox.SendOutcome
 import kotlin.coroutines.CoroutineContext
 
@@ -86,6 +88,7 @@ internal class DraftSession(
     private val onRevision: () -> Unit = {},
     private val onAutoSaveFailed: () -> Unit = {},
     private val onRecovered: () -> Unit = {},
+    private val strip: () -> List<StripPhoto> = { emptyList() },
 ) {
     sealed interface SendResult {
         data object NotSaved : SendResult       // a save failed, this one or one before the Send ran: nothing was sent
@@ -100,7 +103,7 @@ internal class DraftSession(
     sealed interface Then {
         data object Stay : Then
         data object Close : Then
-        data class Send(val expected: PostDraft) : Then     // only while the editor still holds [expected]
+        data class Send(val expected: PostDraft, val photos: List<StripPhoto> = emptyList()) : Then     // only while the editor still holds [expected]
     }
 
     sealed interface RetryResult {
@@ -117,14 +120,15 @@ internal class DraftSession(
         private set
     var revision = 0L
         private set
-    var snapshot = PostDraft("", "")
-        private set
+    private var current = PostEdit(PostDraft("", ""), emptyList())
+    val snapshot get() = current.draft
+    val stripSnapshot get() = current.strip
     var over = false
         private set
 
     private var started = false
     private var accepting = true
-    private var acked = PostDraft("", "")   // what the store holds for [id], or the loaded draft before any save
+    private var acked = current   // what the store holds for [id], or the loaded draft before any save
     private var automatic = true            // off after a failed write, until a write succeeds
     private var failures = 0                // failed writes so far; what was asked before the newest one does not write
     private var queued = false              // a save job waits in the queue; it looks at the fields when it runs
@@ -156,8 +160,8 @@ internal class DraftSession(
     fun start(id: String?, base: PostDraft) {
         check(!started) { "The session has started" }
         this.id = id
-        snapshot = base
-        acked = base
+        current = PostEdit(base, strip())
+        acked = current
         started = true
         restartTicker()
     }
@@ -165,10 +169,10 @@ internal class DraftSession(
     /** Reads the editor; a new revision when it differs from the last snapshot taken. */
     fun take(): Boolean {
         if (!started || over) return false
-        val now = read()
-        if (now == snapshot) return false
+        val now = PostEdit(read(), strip())
+        if (now == current) return false
         revision++
-        snapshot = now
+        current = now
         onRevision()
         return true
     }
@@ -217,7 +221,7 @@ internal class DraftSession(
                 CloseResult.Closed -> RetryResult.Closed
                 CloseResult.NotSaved -> RetryResult.NotSaved
             }
-            is Then.Send -> if (snapshot == then.expected) {
+            is Then.Send -> if (snapshot == then.expected && current.strip == then.photos) {
                 when (val sent = sending(then.expected)) {
                     is SendResult.Answered -> RetryResult.Answered(sent.outcome)
                     SendResult.NotSaved, SendResult.Changed -> RetryResult.NotSaved
@@ -230,10 +234,11 @@ internal class DraftSession(
     /** Saves [expected] and sends that snapshot under the id the save answered, if the editor still holds it. */
     fun send(expected: PostDraft, done: (SendResult) -> Unit) {
         val asked = failures
+        val photos = current.strip
         run {
             if (asked != failures) return@run done(SendResult.NotSaved)
             take()
-            done(if (snapshot != expected) SendResult.Changed else sending(expected))
+            done(if (snapshot != expected || photos != current.strip) SendResult.Changed else sending(expected))
         }
     }
 
@@ -242,7 +247,7 @@ internal class DraftSession(
         val asked = failures
         run {
             take()
-            done(automatic && asked == failures && save())
+            done(automatic && asked == failures && if (outbox.opened != null && id == null) write() != null else save())
         }
     }
 
@@ -264,7 +269,7 @@ internal class DraftSession(
     }
 
     private suspend fun closing(): CloseResult {
-        if (!snapshot.meaningful()) {
+        if (outbox.opened?.let { current == it.initial } ?: !snapshot.meaningful()) {
             val target = id
             if (target != null && !withContext(io) { outbox.discard(target) }) {
                 failed()
@@ -279,7 +284,7 @@ internal class DraftSession(
 
     /** The fields last taken differ from what the store holds, and saving them may run on its own. */
     private fun needsSave() =
-        started && !over && automatic && snapshot != acked && (id != null || snapshot.meaningful())
+        started && !over && automatic && current != acked && (outbox.opened != null || id != null || snapshot.meaningful())
 
     private fun queueSave() {
         queued = true
@@ -300,17 +305,21 @@ internal class DraftSession(
 
     /** An explicit save of the fields last taken; true also when nothing needs writing (which is no recovery). */
     private suspend fun save(): Boolean {
-        if (if (id == null) !snapshot.meaningful() else snapshot == acked) return true
+        if (outbox.opened != null) {
+            if (current == acked) return true
+        } else if (if (id == null) !snapshot.meaningful() else current == acked) return true
         return write() != null
     }
 
     /** One saveDraft of the fields last taken, under the session's id. Null: not saved. */
     private suspend fun write(): String? {
-        val draft = snapshot
+        val draft = current
         val target = id
         restartTicker()
         writing = true
-        val saved = withContext(io) { outbox.saveDraft(target, draft) }
+        val saved = withContext(io) {
+            if (outbox.opened == null) outbox.saveDraft(target, draft.draft) else outbox.saveEdit(target, draft)
+        }
         writing = false
         if (saved == null) {
             failed()

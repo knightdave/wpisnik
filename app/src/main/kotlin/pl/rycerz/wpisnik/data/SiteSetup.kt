@@ -182,7 +182,7 @@ private class LeasedPublisher(private val inner: Publisher, private val lease: S
     }
 }
 
-private fun repoDir(generation: File): File = File(generation, "repo")
+internal fun repoDir(generation: File): File = File(generation, "repo")
 
 private fun mediaDirs(entries: List<TreeEntry>): List<String> = entries.asSequence().mapNotNull { entry ->
     val parts = entry.path.split('/', limit = 3)
