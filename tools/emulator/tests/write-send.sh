@@ -305,8 +305,71 @@ for variant in good with-body wrong-body wrong-subject extra-path duplicate-comm
 done
 expect_result network-limit 0 20 _write_send_network_limit
 
-# The scanner knows the three new phases and refuses a key record in them.
-for phase in send queued delivered; do
+# Fabricate VP8 headers, not decodable pictures. This exercises the server
+# checks for paths, file modes, metadata and frame sizes without an emulator.
+photo_oracle() (
+    local variant=$1 base=$t/photo-oracle/$1 before
+    unset GATE_TEST_REMOTE GATE_TEST_PIXEL
+    OUT=$base/out IMAGE=newest scenario_dir=$base/check
+    mkdir -p -- "$OUT" "$scenario_dir" "$base/work/public/images" "$base/work/src/content/post"
+    cd "$base/work" || return 98
+    local -a g=(git -c user.name=Gate -c user.email=gate@example.invalid -c commit.gpgsign=false)
+    "${g[@]}" init -q --template= -b main || return 98
+    "${g[@]}" commit --allow-empty -qm Start || return 98
+    before=$("${g[@]}" rev-parse HEAD) || return 98
+    SRV=$base
+    cat >src/content/post/quiet-bay.md <<'POST'
+---
+title: "Quiet bay"
+description: "Quiet bay. Two small boats."
+publishDate: 2026-01-02T03:04:05Z
+tags: []
+---
+
+Quiet bay. Two small boats.
+
+![A blue tile](/images/quiet-bay-1.webp)
+![](/images/quiet-bay-2.webp)
+![](/images/quiet-bay-3.webp)
+![](/images/quiet-bay-4.webp)
+POST
+    python3 -IB - "$variant" <<'PY' || return 98
+import struct
+import sys
+from pathlib import Path
+for n, (w, h) in enumerate([(400,800), (96,64), (128,80), (2048,1024)], 1):
+    if n == 1 and sys.argv[1] == "orientation":
+        w, h = h, w
+    frame = b"\x10\x00\x00\x9d\x01\x2a" + struct.pack("<HH", w, h)
+    riff = b"WEBPVP8 " + struct.pack("<I", len(frame)) + frame
+    if n == 2 and sys.argv[1] == "metadata":
+        riff += b"EXIF\x04\x00\x00\x00test"
+    Path(f"public/images/quiet-bay-{n}.webp").write_bytes(b"RIFF" + struct.pack("<I", len(riff)) + riff)
+PY
+    case $variant in
+        body) echo 'extra text' >>src/content/post/quiet-bay.md ;;
+        executable) chmod +x public/images/quiet-bay-1.webp ;;
+        absent) rm public/images/quiet-bay-3.webp ;;
+        extra) touch public/images/another.jpg ;;
+        parent) "${g[@]}" commit --allow-empty -qm Other || return 98 ;;
+    esac
+    "${g[@]}" add . && "${g[@]}" commit -qm 'post: Quiet bay' || return 98
+    mv .git "$base/site.git" || return 98
+    _gate_server_photos "$before" 2>/dev/null
+)
+expect_result photos-good 0 '' photo_oracle good
+for variant in orientation metadata executable absent extra body parent; do
+    case $variant in
+        orientation|metadata) reason=bytes ;;
+        absent|extra) reason=paths ;;
+        executable) reason=mode ;;
+        *) reason=$variant ;;
+    esac
+    expect_result "photos-$variant" 1 "CHECK_FAILED photo-$reason" photo_oracle "$variant"
+done
+
+# The scanner checks each scenario phase and refuses unexpected key records.
+for phase in send queued delivered photos restart published; do
     write_send_log "$phase" "$nonce" >"$t/write-send.log"
     expect_scan "scan-$phase" 0 PASS "$t/write-send.log" "scenario-$phase"
     write_send_log "$phase" "$nonce" extra-key >"$t/write-send.log"

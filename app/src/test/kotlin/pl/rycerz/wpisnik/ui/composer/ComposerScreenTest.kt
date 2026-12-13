@@ -97,6 +97,12 @@ import pl.rycerz.wpisnik.ui.assertDialogTitleWhole
 import pl.rycerz.wpisnik.ui.assertInsidePanel
 import pl.rycerz.wpisnik.ui.assertNamedDialog
 import pl.rycerz.wpisnik.ui.assertSharedDialog
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import pl.rycerz.wpisnik.ui.ShareFailure
+import pl.rycerz.wpisnik.ui.SharePrompt
 import pl.rycerz.wpisnik.ui.assertTarget48
 import pl.rycerz.wpisnik.ui.assertTextsWhole
 import pl.rycerz.wpisnik.ui.captureWindows
@@ -352,12 +358,21 @@ class ComposerScreenTest {
     }
 
     @Test fun goldenUnusedPhotoCanBeRemovedExplicitly() {
+        unusedPhoto(pictured, "composer-photo-unused", "Remove photo 1")
+    }
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun goldenUnusedPhotoPolish() {
+        unusedPhoto(polish, "composer-photo-unused-pl", "Usuń zdjęcie 1")
+    }
+
+    private fun unusedPhoto(draft: ComposerState, image: String, remove: String) {
         val target = PhotoTarget(MediaRule("public/media", "/media", "slug-n"), "ferry-1.webp")
         val placed = photos.first().copy(placement = target)
-        val state = pictured.copy(photos = listOf(placed, photos[1]), unusedPhotos = setOf(0))
+        val state = draft.copy(photos = listOf(placed, photos[1]), unusedPhotos = setOf(0))
         val body = field(FERRY)
-        rule.shot("composer-photo-unused") { Screen(state, body) }
-        rule.target("Remove photo 1").assertTarget48().assertIsDisplayed().performClick()
+        rule.shot(image) { Screen(state, body) }
+        rule.target(remove).assertTarget48().assertIsDisplayed().performClick()
         assertEquals(listOf("remove:0"), calls)
         assertEquals(FERRY, body.text.toString())
     }
@@ -486,6 +501,49 @@ class ComposerScreenTest {
     @Test fun goldenEmpty() = rule.shot("composer-empty") { Screen(base, field()) }
 
     @Test fun goldenWriting() = rule.shot("composer-writing") { Screen(writing, field(WRITING)) }
+
+    @Test fun goldenShareChoice() {
+        val body = field(FOG)
+        rule.windowShot("composer-share-choice", hasText("Open shared post?")) {
+            Screen(fogState, body)
+            SharePrompt(keep = { calls += "keep" }, open = { calls += "open" })
+        }
+        rule.target("Keep writing").assertTarget48().assertIsDisplayed()
+        rule.target("Open").assertTarget48().performClick()
+        assertEquals(listOf("open"), calls)
+        assertEquals(FOG, body.text.toString())
+    }
+
+    @Test @Config(qualifiers = "pl-w320dp-h560dp-xhdpi", fontScale = 2f)
+    fun goldenShareChoicePolishLarge() {
+        val body = field(FERRY)
+        rule.windowShot("composer-share-choice-pl-large", hasText("Otworzyć wpis z innej aplikacji?"), dark = true) {
+            Screen(polish, body)
+            SharePrompt(keep = { calls += "keep" }, open = { calls += "open" })
+        }
+        rule.target("Otwórz").performScrollTo().assertTarget48().assertIsDisplayed()
+        rule.target("Pisz dalej").performScrollTo().assertTarget48().performClick()
+        assertEquals(listOf("keep"), calls)
+    }
+
+    @Test fun goldenShareWithCaption() {
+        val body = field("Last ferry.")
+        val state = pictured.copy(autoTitle = "Last ferry", language = "en", photos = photos.take(2))
+        rule.shot("composer-share-open") { Screen(state, body) }
+        node("photo-edit-1").assertIsDisplayed()
+        assertEquals("Last ferry.", body.text.toString())
+    }
+
+    @Test fun goldenShareFailure() {
+        val body = field(FOG)
+        rule.shot("composer-share-failed", atMillis = 500) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+                Screen(fogState, body)
+                ShareFailure(Unit) {}
+            }
+        }
+        rule.onNodeWithText("Could not open the shared post.").assertIsDisplayed()
+    }
 
     @Test fun goldenWritingDark() = rule.shot("composer-writing-dark", dark = true) {
         Screen(writing.copy(suggestions = emptyList()), field("$FERRY\n\n#podroz #wybrzeze #prom"))

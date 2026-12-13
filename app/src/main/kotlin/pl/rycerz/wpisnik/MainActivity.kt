@@ -1,5 +1,6 @@
 package pl.rycerz.wpisnik
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -20,6 +21,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val app = application as WpisnikApp
+        if (savedInstanceState == null) app.shares.receive(intent)
         setContent {
             val container = produceState<AppContainer?>(null, app) {
                 value = withContext(Dispatchers.IO) { app.container }
@@ -31,6 +33,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        (application as WpisnikApp).shares.receive(intent)
     }
 
     // Cold start, recreation and every return to the foreground; the check runs on the process scope.
