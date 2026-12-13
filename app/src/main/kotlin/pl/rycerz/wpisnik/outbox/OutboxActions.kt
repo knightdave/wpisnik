@@ -69,8 +69,8 @@ class OutboxActions(
     fun undo(id: String): PostDraft? = outbox.undo(id)
 
     /**
-     * Clears an attention other than Uncertain of this item only, after WorkManager confirmed a run, which may wait behind
-     * a run that is backing off. False when the run was not confirmed (nothing changes) or the outbox refused, and
+     * Clears an attention other than Uncertain of this item only, after WorkManager confirmed a run.
+     * False when the run was not confirmed (nothing changes) or the outbox refused, and
      * false at once, with no scheduler call and no store write, while a Retry or Send again of [id] is in flight,
      * whoever asked for it. Call off the main thread.
      */
@@ -112,7 +112,7 @@ class OutboxActions(
     // Appended behind any live run or started fresh, so some run begins after the record is visible. Its answer is
     // ignored: if it failed, a run still pending or the check at the next app open picks the item up.
     private fun runAfterTheWrite() {
-        scheduler.afterSend(Duration.ZERO)
+        scheduler.afterWrite()
     }
 }
 

@@ -3,10 +3,12 @@ package pl.rycerz.wpisnik
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.SystemClock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import pl.rycerz.wpisnik.core.git.Auth
 import pl.rycerz.wpisnik.core.git.Publisher
 import pl.rycerz.wpisnik.core.git.RemoteAddress
@@ -83,18 +85,52 @@ open class AppContainer(
         val online = MutableStateFlow(false)
         val lock = Any()
         var heard = false
-        fun report(value: Boolean) = synchronized(lock) {
-            heard = true
-            online.value = value
+        var current: Network? = null
+        var validated: Boolean? = null
+        fun checkQueue() {
+            // Never wait for disk or WorkManager on the connectivity callback.
+            (context.applicationContext as WpisnikApp).processScope.launch { onAppOpened() }
         }
         connectivity.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) = report(true)
+            override fun onAvailable(network: Network) {
+                synchronized(lock) {
+                    heard = true
+                    if (current == network) return
+                    current = network
+                    validated = null
+                    online.value = true
+                }
+                // A direct handover can keep online true.
+                checkQueue()
+            }
 
-            override fun onLost(network: Network) = report(false)
+            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                // A captive portal can clear without a new default network. Do not require validation to use a
+                // private server, or count the first capabilities event as a second connection.
+                val usable = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                val recovered = synchronized(lock) {
+                    if (network != current) return
+                    val restored = validated == false && usable
+                    validated = usable
+                    restored
+                }
+                if (recovered) checkQueue()
+            }
+
+            override fun onLost(network: Network) = synchronized(lock) {
+                heard = true
+                if (current == network) {
+                    current = null
+                    online.value = false
+                }
+            }
         })
-        val active = connectivity.activeNetwork != null
+        val active = connectivity.activeNetwork
         synchronized(lock) {
-            if (!heard) online.value = active
+            if (!heard) {
+                current = active
+                online.value = active != null
+            }
         }
         return online.asStateFlow()
     }
@@ -110,7 +146,7 @@ open class AppContainer(
         is CredentialStore.KeyRead.Present -> Auth.SshKey(read.key.privateKey)
     }
 
-    /** Lets WorkManager send what waits, keeping a run that is already enqueued; call off the main thread. */
+    /** Recheck a waiting queue on foreground return or a new network. Call off the main thread. */
     fun onAppOpened() {
         if (outbox.hasWaiting()) outboxScheduler.onAppOpened()
     }
