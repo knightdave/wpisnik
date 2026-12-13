@@ -71,6 +71,8 @@ with tempfile.TemporaryDirectory() as work:
     expect("advance", opened, "edit-premature")
     changed = expect("unrelated", changed)
     source = site.blob(opened, post)
+    if not source.endswith(b"\n\n![Waves](/media/tide-shared.png)\n![Pier](/media/tide-local.png)\n"):
+        raise RuntimeError("expected both photos in one final paragraph")
     edited = source.replace(b'"Post 12"', b'"Low tide"')
     update, delete = "edit: Low tide", "delete: Low tide"
     merged = site.blob(changed, post).replace(b'"High water"', b'"Low tide"')
