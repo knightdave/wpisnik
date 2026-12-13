@@ -292,6 +292,24 @@ class OutboxSenderTest {
         }
     }
 
+    @Test fun theCreationPathCannotPublishAnUpdateOrDelete() {
+        for (delete in listOf(false, true)) {
+            val e = Env("change-$delete")
+            val destination = Destination(e.address, "main")
+            val entry = TreeEntry(path(1), blob(1), 0x81a4)
+            val revision = e.outbox.revisions.capture(destination, workedExample, entry, bytes(1), listOf(entry))!!
+            val before = e.outbox.revisions.open(revision)!!.post.initial
+            val edit = before.copy(draft = before.draft.copy(text = text(2)))
+            val id = e.outbox.saveEdit(null, revision, edit)!!
+            assertEquals(QueueResult.Queued(path(1)), e.outbox.queueEdit(id, sentAt, destination, delete))
+            e.now += 5 * second
+            assertEquals(SendRun.Finished, e.run())
+            assertEquals(0, e.opened)
+            assertEquals(NeedsAttention(Attention.Damaged), e.state(id))
+            assertEquals(edit, e.outbox.loadEdit(id))
+        }
+    }
+
     @Test fun nothingToClaimIsFinished() {
         val e = Env("empty")
         assertEquals(SendRun.Finished, e.run())

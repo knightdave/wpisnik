@@ -158,7 +158,10 @@ class OutboxSender(
                     continue
                 }
                 recheck = false
-                batch(claims)?.let { return it }
+                // The new-post path can only publish creations. Never give it an edit or a deletion.
+                val creations = claims.filter { it.change == null }
+                for (claim in claims) if (claim.change != null) hold(claim, Attention.Damaged, clearMark = false)
+                if (creations.isNotEmpty()) batch(creations)?.let { return it }
             }
         }
 
