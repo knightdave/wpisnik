@@ -95,6 +95,39 @@ class OpenedPostTest {
         }
     }
 
+    @Test fun openingABlockBeforeTheUnchangedTagLineDoesNotAddItToTheFile() {
+        for (start in listOf("~~~", "```", "<pre>", "<!--", "<script>")) {
+            for (end in listOf("", "\n", "\n\n")) {
+                val source = open(header + "Body" + end)
+                val code = "Body\n\n$start\ncode"
+                assertEquals(header + code + end, source.replace("Body", code))
+            }
+        }
+    }
+
+    @Test fun neverGuessWhetherEditedTagsInAnOpenBlockAreLiteral() {
+        val source = open(header + "Body")
+        for (start in listOf("~~~", "```", "<pre>", "<!--", "<script>")) {
+            for (line in listOf("#bay #lake", "#lake", "#lake\n#bay")) {
+                val edit = source.initial.draft.copy(text = "Body\n\n$start\ncode\n\n$line")
+                assertThrows(AmbiguousEditTags::class.java) { source.update(edit) }
+            }
+        }
+    }
+
+    @Test fun typingTheCurrentLanguageTagDoesNotDuplicateItsMarker() {
+        for (tags in listOf("Bay, BAY, pl", "pl, Bay, BAY", "Bay, PL, BAY")) {
+            val text = header.replace("Bay, BAY, pl", tags) + "Body"
+            val source = open(text)
+            val typed = source.initial.draft.text.replace("#bay", "#pl #bay")
+            assertNull(source.render(source.initial.copy(draft = source.initial.draft.copy(text = typed))))
+            val after = source.replace("#bay", "#bay #pl #lake")
+            val result = FrontMatter.parse(after)!!.frontMatter.list("tags")!!
+            assertEquals(1, result.count { it.equals("pl", ignoreCase = true) })
+            assertTrue("lake" in result)
+        }
+    }
+
     @Test fun deletingWhitespaceBeforeATrailingPhotoKeepsItInTheStrip() {
         val raw = fixture("imported-note")
         val source = open(raw)
@@ -123,13 +156,17 @@ class OpenedPostTest {
             "handwritten-post" to "clutch went", "no-front-matter" to "paragraph", "jekyll-post" to "path",
             "date-iso" to "Text", "date-long" to "Text", "date-plain" to "Text", "date-short" to "Text",
         )) {
-            val raw = fixture(name)
-            val base = if (name == "imported-note") raw.substringBefore("\n\n[#") + "\n" else raw
-            val source = open(raw)
-            assertEquals(name, base.replace(word, "revised"), source.replace(word, "revised"))
-            val title = source.initial.draft.title ?: continue
-            assertEquals(name, base.replaceFirst(title, "Dawn"),
-                source.update(source.initial.draft.copy(title = "Dawn")).bytes.decodeToString())
+            val original = fixture(name)
+            for (raw in listOf(original, original.trimEnd('\n'),
+                "\uFEFF" + original.removePrefix("\uFEFF").replace("\n", "\r\n"))) {
+                val eol = if ("\r\n" in raw) "\r\n" else "\n"
+                val base = if (name == "imported-note") raw.substringBefore(eol + eol + "[#") + eol else raw
+                val source = open(raw)
+                assertEquals(name, base.replace(word, "revised"), source.replace(word, "revised"))
+                val title = source.initial.draft.title ?: continue
+                assertEquals(name, base.replaceFirst(title, "Dawn"),
+                    source.update(source.initial.draft.copy(title = "Dawn")).bytes.decodeToString())
+            }
         }
     }
 
@@ -303,7 +340,10 @@ class OpenedPostTest {
         val source = open(header + "One")
         val edited = "One\n\n~~~\n\n#bay"
         val bytes = source.update(source.initial.draft.copy(text = edited)).bytes
-        assertEquals(header + edited, bytes.decodeToString())
+        assertEquals(header + "One\n\n~~~", bytes.decodeToString())
+        // An identical literal inside a closed fence stays in the source.
+        val closed = "$edited\n~~~"
+        assertEquals(header + closed, source.replace("One", closed))
     }
 
     @Test fun whenARealTagLineBecomesProseKeepItInTheBody() {

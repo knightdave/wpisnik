@@ -1,11 +1,16 @@
 package pl.rycerz.wpisnik.core.post
 
+import org.commonmark.node.FencedCodeBlock
+import org.commonmark.node.HtmlBlock
 import org.commonmark.node.Paragraph
 import org.commonmark.parser.IncludeSourceSpans
 import org.commonmark.parser.Parser
 import pl.rycerz.wpisnik.core.site.Folder
 import pl.rycerz.wpisnik.core.site.PostKeys
 import pl.rycerz.wpisnik.core.site.hides
+
+/** The editor can ask the writer to close the block or move the tag paragraph. */
+class AmbiguousEditTags : IllegalArgumentException("The tag line is inside an unfinished block")
 
 /** Project editable values once. Fields absent from the source are not inferred from other posts. */
 internal class EditFields(private val folder: Folder, private val header: FrontMatter?) {
@@ -59,11 +64,21 @@ internal class EditFields(private val folder: Folder, private val header: FrontM
         if (text == body + suffix) return PostRules.Hashtags(body, visibleTags)
         if (text == body || text.trimEnd('\n') == body.trimEnd('\n') && suffix.isNotEmpty())
             return PostRules.Hashtags(body, emptyList())
-        val block = PostRules.tagBlock(text, markdown.parse(text))
+        val document = markdown.parse(text)
+        val block = PostRules.tagBlock(text, document)
         if (block.tags.isEmpty()) {
-            // Inside a code fence the same characters are literal. Keep the header unchanged.
-            val keep = suffix.isNotEmpty() && text.endsWith(suffix)
-            return PostRules.Hashtags(text, if (keep) visibleTags else emptyList())
+            // A newly opened block can swallow the generated paragraph. Only the exact
+            // original line can be separated safely. Leave an ambiguous edit on the phone.
+            if (suffix.isNotEmpty() && (document.lastChild is FencedCodeBlock || document.lastChild is HtmlBlock)) {
+                val end = text.trimEnd()
+                val line = end.substringAfterLast('\n')
+                val tail = end.substringAfterLast("\n\n")
+                if (line == hashtagLine && text.endsWith(suffix) &&
+                    (tail == line || PostRules.splitHashtags(tail).tags.isEmpty()))
+                    return PostRules.Hashtags(text.removeSuffix(suffix), visibleTags)
+                if (PostRules.splitHashtags(line).tags.isNotEmpty()) throw AmbiguousEditTags()
+            }
+            return PostRules.Hashtags(text, emptyList())
         }
         val last = requireNotNull(block.paragraph)
         val paragraph = text.substring(last.start, last.end)
@@ -113,7 +128,9 @@ internal class EditFields(private val folder: Folder, private val header: FrontM
             result = result.withBoolean(rule.key, if (draft.draft) rule.hiddenValue else rule.visibleValue)
         }
         if (tags != null && (split.tags != visibleTags || language != draft.language && tags.any(::isLanguage))) {
-            val updated = editedTags(tags, split.tags, draft.language)
+            val requested = if (language == draft.language && tags.any(::isLanguage))
+                split.tags.filterNot(::isLanguage) else split.tags
+            val updated = editedTags(tags, requested, draft.language)
             if (updated != tags) result = result.withList(requireNotNull(tagKey), updated)
         }
         return result.text
