@@ -446,7 +446,7 @@ class OutboxSenderGitTest {
 
         val resumed = App()
         val box = resumed.outbox
-        assertTrue(box.edit(id) is EditResult.Opened)
+        assertTrue(box.edit(id, conflict) is EditResult.Opened)
         val edit = box.loadEdit(id)!!
         assertTrue("The pier was empty." in edit.draft.text)
         assertEquals(id, box.saveEdit(id, box.editRevision(id)!!, edit.copy(strip = emptyList())))
@@ -569,6 +569,8 @@ class OutboxSenderGitTest {
         assertEquals(Publishers.blobId(next), latest.actualBlobId)
         assertTrue(!again.outbox.overwrite(id, warned))
         assertTrue(!again.outbox.dropMine(id, warned))
+        assertEquals(EditResult.Gone, again.outbox.edit(id, warned))
+        assertEquals(NeedsAttention(latest), again.state(id))
         assertTrue(again.outbox.overwrite(id, latest))
         val restart = App()
         assertEquals(SendRun.Finished, restart.sender.run())

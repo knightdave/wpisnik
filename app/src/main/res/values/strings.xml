@@ -72,7 +72,8 @@
     <string name="home_discard_sent_delete">This clears the request on this phone. The post may already be deleted from the site. This will not restore it.</string>
     <string name="home_discard_sent_update">This removes the edit from this phone. The update may already be on the site. This will not undo it.</string>
     <string name="home_discard_edit_text">This removes the changes from this phone. It leaves the post on the site alone.</string>
-    <string name="home_conflict_copy">Could not make a new post. Check the connection and the photos on the site.</string>
+    <string name="home_conflict_copy">Could not make a new post</string>
+    <string name="home_copy_help">Edit your version to check the photos or copy your text.</string>
     <string name="home_on_phone">On this phone</string>
     <string name="home_unfinished">Unfinished</string>
     <string name="home_waiting">Waiting for connection</string>

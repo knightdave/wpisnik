@@ -133,6 +133,16 @@ internal fun DeleteQuestion(post: PostMeta, cancel: () -> Unit, confirm: () -> U
 }
 
 @Composable
+internal fun CopyQuestion(close: () -> Unit, edit: () -> Unit) {
+    SiteQuestion(stringResource(R.string.home_conflict_copy), stringResource(R.string.home_copy_help), close) {
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            DialogButton(R.string.new_post_close, close)
+            DialogButton(R.string.home_edit, edit)
+        }
+    }
+}
+
+@Composable
 internal fun ResolveQuestion(row: OnPhoneRow, cancel: () -> Unit, decide: (Resolution) -> Unit) {
     var confirmingDrop by rememberSaveable(row.question()) { mutableStateOf(false) }
     if (confirmingDrop && !row.deleting) {

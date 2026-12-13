@@ -1,13 +1,7 @@
 package pl.rycerz.wpisnik.ui.home
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.indication
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.PressInteraction
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -66,6 +60,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -301,6 +296,11 @@ fun HomeScreen(
                         val visit = if (post.draft || !post.downloaded || working) null
                             else address(post)?.let { url -> { onVisit(url) } }
                         Box(Modifier.fillMaxWidth()) {
+                            // Fill the gaps around the title, link and menu without adding a focus stop.
+                            // The list can delay a normal press until it knows the gesture is not a scroll.
+                            Box(Modifier.matchParentSize().clearAndSetSemantics {}
+                                .focusProperties { canFocus = false }
+                                .clickable(enabled = !working) { onPost(post) })
                             PostRow(post, shown, post.path in state.sentPaths, refreshSemantics, preview, onPost, visit, working)
                             Box(Modifier.align(Alignment.TopEnd)) {
                                 PostMenu(post, working, { onPost(post) }, visit) { deleting = post.question() }
@@ -557,35 +557,16 @@ private fun PostRow(
     )
     val sentLabel = if (sent) stringResource(R.string.home_sent) else null
     val spoken = (listOf(text) + listOfNotNull(chip?.second, sentLabel) + meta).joinToString(", ")
-    // The title is the single keyboard and accessibility stop. Extend touch to its
-    // thumbnail, padding and metadata. Taps handled by the title are consumed there.
     val edit = stringResource(R.string.home_edit)
-    val interaction = remember { MutableInteractionSource() }
     WithThumbnail(
         Modifier.fillMaxWidth().heightIn(min = 72.dp).testTag("site-row")
-            .indication(interaction, LocalIndication.current)
-            .pointerInput(post, onPost, working) {
-                if (!working) detectTapGestures(
-                    onPress = { point ->
-                        val press = PressInteraction.Press(point)
-                        var released = false
-                        try {
-                            interaction.emit(press)
-                            released = tryAwaitRelease()
-                        } finally {
-                            interaction.tryEmit(if (released) PressInteraction.Release(press) else PressInteraction.Cancel(press))
-                        }
-                    },
-                    onTap = { onPost(post) },
-                )
-            }
             .padding(start = 16.dp, end = 52.dp, top = 14.dp, bottom = 12.dp),
         post.thumbnail?.photo(), preview,
     ) {
         Text(
             text,
             modifier = refreshSemantics.testTag("post-row")
-                .clickable(interactionSource = interaction, indication = null, enabled = !working, onClickLabel = edit) { onPost(post) }
+                .clickable(enabled = !working, onClickLabel = edit) { onPost(post) }
                 .semantics { contentDescription = spoken },
             style = when {
                 !post.downloaded -> PostType.code

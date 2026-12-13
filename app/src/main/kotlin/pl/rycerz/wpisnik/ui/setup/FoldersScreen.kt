@@ -114,7 +114,12 @@ private fun PublicLinks(
             key(link.path) {
                 val label = stringResource(R.string.folders_pattern, link.path)
                 // Keep a long folder path outside the field and give the field the same accessible name.
-                Text(label, Modifier.padding(top = 8.dp).clearAndSetSemantics {}, style = MaterialTheme.typography.labelLarge)
+                val heading = buildAnnotatedString {
+                    append(label)
+                    val start = label.lastIndexOf(link.path)
+                    if (start >= 0) addStyle(SpanStyle(fontFamily = PostType.code.fontFamily), start, start + link.path.length)
+                }
+                Text(heading, Modifier.padding(top = 8.dp).clearAndSetSemantics {}, style = MaterialTheme.typography.labelLarge)
                 OutlinedTextField(
                     value = link.pattern,
                     textStyle = PostType.code,

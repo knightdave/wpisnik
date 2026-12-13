@@ -74,7 +74,8 @@
     <string name="home_discard_sent_delete">Zlecenie zniknie z telefonu. Jeśli wpis został już usunięty ze strony, ta czynność go nie przywróci.</string>
     <string name="home_discard_sent_update">Zmiany znikną z telefonu. Jeśli już trafiły na stronę, ta czynność ich nie cofnie.</string>
     <string name="home_discard_edit_text">Zmiany znikną z tego telefonu. Wpis na stronie pozostanie bez zmian.</string>
-    <string name="home_conflict_copy">Nie udało się utworzyć wpisu. Sprawdź połączenie i zdjęcia na stronie.</string>
+    <string name="home_conflict_copy">Nie udało się utworzyć wpisu</string>
+    <string name="home_copy_help">Edytuj swoją wersję, aby sprawdzić zdjęcia lub skopiować tekst.</string>
     <string name="home_on_phone">Na tym telefonie</string>
     <string name="home_unfinished">Niedokończony</string>
     <string name="home_waiting">Czeka na połączenie</string>

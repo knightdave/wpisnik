@@ -13,6 +13,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -84,7 +85,7 @@ class SiteActionsTest {
             onPost = { calls += "Edit" }, address = { address }, onVisit = { calls += it },
             onDelete = { calls += "Delete" }, onResolve = { _, result -> calls += result.name },
             postNotice = {
-                state.actionMessage?.let { ActionMessage(it) { calls += "Close" } }
+                ActionMessage(state, edit = { id, _ -> calls += "Edit $id" }) { calls += "Close" }
                 if (notice != null) OpenMessage(notice, { calls += "Close" }, { calls += "Retry" })
             },
         )
@@ -201,6 +202,28 @@ class SiteActionsTest {
         rule.waitForIdle()
         assertEquals(listOf("Edit"), calls)
         assertTrue("the row shows a press outside its title", before[10, before.height - 12] != pressed[10, pressed.height - 12])
+    }
+
+    @Test fun draggingFromThePaddingDoesNotFlashAPressOrOpenThePost() {
+        val posts = List(12) { post.copy(path = "posts/$it.md") }
+        show(home.copy(posts = posts))
+        val row = rule.onAllNodesWithTag("site-row", useUnmergedTree = true)[0]
+        val before = row.captureToImage().toPixelMap()
+        rule.mainClock.autoAdvance = false
+        try {
+            row.performTouchInput { down(Offset(10f, height - 12f)) }
+            rule.mainClock.advanceTimeBy(48)
+            val held = row.captureToImage().toPixelMap()
+            row.performTouchInput {
+                moveBy(Offset(0f, -viewConfiguration.touchSlop * 2))
+                up()
+            }
+            assertEquals("a scroll starts without a ripple", before[10, before.height - 12], held[10, held.height - 12])
+        } finally {
+            rule.mainClock.autoAdvance = true
+        }
+        rule.waitForIdle()
+        assertTrue(calls.isEmpty())
     }
 
     @Test fun siteMenuAndLinkAreExplicit() {
@@ -326,6 +349,30 @@ class SiteActionsTest {
         rule.target("Edytuj").performScrollTo().assertIsDisplayed().assertTarget48()
         rule.onNodeWithText(path).performScrollTo().assertIsDisplayed()
         rule.captureWindows("home-site-photo-changed-pl-large-end")
+    }
+
+    @Test @Config(qualifiers = "pl-w320dp-h560dp-xhdpi")
+    fun failedCopyAtLargeText() {
+        RuntimeEnvironment.setFontScale(2f)
+        val state = conflict()
+        val row = state.outbox.single()
+        val failure = CopyFailure(row.id, row.reason as Attention.Stale)
+        show(state.copy(actionMessage = R.string.home_conflict_copy, failedCopy = failure), dark = true)
+        rule.assertNamedDialog("Nie udało się utworzyć wpisu")
+        rule.captureWindows("home-site-copy-pl-large")
+        rule.target("Zamknij").performScrollTo().assertIsDisplayed().assertTarget48()
+        rule.target("Edytuj").performScrollTo().assertIsDisplayed().assertTarget48()
+        tap("Edytuj")
+        assertEquals(listOf("Close", "Edit local"), calls)
+    }
+
+    @Test fun failedCopyOnlyReopensTheConflictThatWasShown() {
+        val failed = conflict().outbox.single()
+        val newer = conflict(blob = "3".repeat(40))
+        show(newer.copy(actionMessage = R.string.home_conflict_copy,
+            failedCopy = CopyFailure(failed.id, failed.reason as Attention.Stale)))
+        rule.onNodeWithText("Edit").assertDoesNotExist()
+        rule.onNodeWithText("Could not make a new post", substring = true).assertDoesNotExist()
     }
 
     @Test @Config(qualifiers = "pl-w320dp-h560dp-xhdpi")

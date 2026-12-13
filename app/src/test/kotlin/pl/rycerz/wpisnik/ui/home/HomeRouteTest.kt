@@ -372,11 +372,14 @@ class HomeRouteTest {
         }
     }
 
-    private fun stoppedEdit(delete: Boolean = false, photo: String? = null): Pair<String, Attention.Stale> {
+    private fun stoppedEdit(
+        delete: Boolean = false, photo: String? = null, postAlsoMissing: Boolean = false,
+    ): Pair<String, Attention.Stale> {
         val path = "src/content/post/weather.md"
         val source = "---\ntitle: Harbour notes\nlanguage: en\n---\n\nRain.\n"
         val other = source.replace("Rain.", "Different weather.")
-        app.publisherFactory = { FakeSite(mapOf(path to if (photo == null) other else source), { true }, offer) }
+        val siteFiles = if (postAlsoMissing) emptyMap() else mapOf(path to if (photo == null) other else source)
+        app.publisherFactory = { FakeSite(siteFiles, { true }, offer) }
         assertTrue(c.siteStore.save(Site(address, "main", workedExample, Identity("Ola", "ola@example.org"))))
         val bytes = source.encodeToByteArray()
         val entry = TreeEntry(path, Publishers.blobId(bytes), 0x81a4)
@@ -391,7 +394,8 @@ class HomeRouteTest {
         ShadowSystemClock.advanceBy(Outbox.UNDO_WINDOW)
         val run = box.beginRun()!!
         assertEquals(id, box.claim(run, 1, Long.MAX_VALUE).single().id)
-        val changed = Attention.Stale(target ?: path, Publishers.blobId(other.encodeToByteArray()), existing = true, actualMode = entry.mode)
+        val changed = if (postAlsoMissing) Attention.Stale(path, null, existing = true)
+        else Attention.Stale(target ?: path, Publishers.blobId(other.encodeToByteArray()), existing = true, actualMode = entry.mode)
         assertTrue(box.attention(run, id, changed, clearMark = true))
         box.endRun(run)
         return id to changed
@@ -427,6 +431,30 @@ class HomeRouteTest {
             waitFor(hasText(words))
             assertEquals(OutboxState.Unfinished, state(id))
             assertEquals(words, c.outbox.loadEdit(id)!!.draft.text)
+        }
+    }
+
+    @Test @Config(qualifiers = PHONE) fun siteActionFailedCopyCanRecoverTextEvenIfTheOriginalIsGone() {
+        val (id, changed) = stoppedEdit(photo = "sail.webp", postAlsoMissing = true)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            fun tryCopy() {
+                waitFor(hasText("Resolve"))
+                rule.target("Resolve").performClick()
+                rule.onNodeWithText("Overwrite the site version").assertDoesNotExist()
+                rule.target("Keep as a new post").performClick()
+                waitFor(hasText("Edit"))
+                assertEquals(OutboxState.NeedsAttention(changed), state(id))
+            }
+            tryCopy()
+            rule.target("Close").performClick()
+            rule.onNodeWithText("Edit").assertDoesNotExist()
+            tryCopy()
+            scenario.recreate()
+            waitFor(hasText("Edit"))
+            rule.target("Edit").performClick()
+            waitFor(hasText("Fresh words.\n\n![Sail](/media/sail.webp)"))
+            waitFor(hasText("Update"))
+            assertEquals(OutboxState.Unfinished, state(id))
         }
     }
 
