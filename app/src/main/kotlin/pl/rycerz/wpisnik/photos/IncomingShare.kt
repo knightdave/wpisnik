@@ -81,11 +81,6 @@ private fun parse(intent: Intent): Share? {
             item.uri?.let { add(it) }
         }
     }
-    val caption = when (val value = extras?.get(Intent.EXTRA_TEXT)) {
-        null -> clip?.getItemAt(0)?.text?.toString().orEmpty()
-        is CharSequence -> value.toString()
-        else -> return null
-    }
     val streams = when (val value = extras?.get(Intent.EXTRA_STREAM)) {
         null -> clipped
         is Uri -> if (multiple) return null else listOf(value)
@@ -97,6 +92,23 @@ private fun parse(intent: Intent): Share? {
     }
     // Many senders repeat the same URIs in ClipData to convey the grants. Do not merge two different lists.
     if (clipped.isNotEmpty() && streams != clipped) return null
+    // A group can have one caption or a parallel list. Keep the sender's order and take the text only once.
+    val caption = when (val value = extras?.get(Intent.EXTRA_TEXT)) {
+        null -> if (clip == null) "" else (0 until clip.itemCount)
+            .mapNotNull { clip.getItemAt(it).text?.toString() }.joinToString("\n")
+        is CharSequence -> value.toString()
+        is ArrayList<*> -> {
+            if (!multiple || value.size != streams.size) return null
+            value.mapNotNull {
+                when (it) {
+                    null -> null
+                    is CharSequence -> it.toString()
+                    else -> return null
+                }
+            }.joinToString("\n")
+        }
+        else -> return null
+    }
     if (streams.isEmpty()) {
         if (multiple || intent.type != "text/plain" || caption.isBlank()) return null
     } else {

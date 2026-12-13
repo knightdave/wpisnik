@@ -87,6 +87,34 @@ class IncomingShareTest {
         assertTrue(draft.photos.all { box.photos.read(it) != null })
     }
 
+    @Test fun captionsForMultiplePhotosStayInOrderInOneDraft() = runBlocking {
+        picture(one, 0xff438268.toInt())
+        picture(two, 0xff2054da.toInt())
+        val share = many(one, two).putCharSequenceArrayListExtra(Intent.EXTRA_TEXT, arrayListOf("Bay", "Ferry"))
+        assertNotNull(save(share))
+        val draft = box.items.value.single().draft
+        assertEquals("Bay\nFerry", draft.text)
+        assertEquals(2, draft.photos.size)
+    }
+
+    @Test fun aClipWithTwoPhotosKeepsBothCaptions() = runBlocking {
+        picture(one, 0xff438268.toInt())
+        picture(two, 0xff2054da.toInt())
+        val share = many(one, two).apply {
+            clipData = ClipData("pictures", arrayOf("image/jpeg"), ClipData.Item("Bay", null, one)).apply {
+                addItem(ClipData.Item("Ferry", null, two))
+            }
+        }
+        assertNotNull(save(share))
+        assertEquals("Bay\nFerry", box.items.value.single().draft.text)
+    }
+
+    @Test fun differentNumbersOfImagesAndCaptionsDoNotMakeAPartialDraft() = runBlocking {
+        val share = many(one, two).putCharSequenceArrayListExtra(Intent.EXTRA_TEXT, arrayListOf("Bay"))
+        assertNull(save(share) { fail("Unexpected grant lookup"); false })
+        assertTrue(box.items.value.isEmpty())
+    }
+
     @Test fun clipOnlyStreamsAlsoNeedTheGrant() = runBlocking {
         picture(one, 0xff438268.toInt())
         val share = Intent(Intent.ACTION_SEND).setType("image/png")
