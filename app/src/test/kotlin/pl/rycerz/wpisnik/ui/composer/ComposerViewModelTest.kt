@@ -339,6 +339,26 @@ class ComposerViewModelTest {
         assertTrue(m.now.canSend)
     }
 
+    @Test fun sharingBeforeSetupOffersTheFolderChoiceUntilPhotosHaveADestination() = composerTest {
+        val fake = FakeOutbox()
+        val share = PostDraft("Bay", "", photos = listOf(shore), awaitingSetup = true)
+        fake.drafts["saved"] = share
+        val site = site(workedExample.copy(media = MediaRule("", "", "slug-n")))
+        val m = vm(fake, "saved", site = site)
+        checked()
+        assertEquals(PhotoIssue.Folder, m.now.photoIssue)
+        assertFalse(m.now.canSend)
+        m.send()
+        runCurrent()
+        assertTrue(fake.sends.isEmpty())
+        val saved = fake.drafts.getValue("saved")
+        assertEquals(share.copy(folder = post, language = "en", awaitingSetup = false), saved)
+        m.removePhoto(0)
+        checked()
+        assertNull(m.now.photoIssue)
+        assertTrue(m.now.canSend)
+    }
+
     @Test fun anOversizedPickerResultShowsTheLimitBeforeOpeningAnyStream() = composerTest {
         val m = vm(FakeOutbox())
         checked()
@@ -366,9 +386,13 @@ class ComposerViewModelTest {
         type(m.text, "Hills")
         checked()
         assertEquals(setOf(0), m.now.unusedPhotos)
+        type(m.text, "Hills and bay")
+        assertEquals("The removal control must stay visible while typing", setOf(0), m.now.unusedPhotos)
+        checked()
         m.removePhoto(0)
         checked()
         assertEquals(9, m.now.photos.size)
+        assertTrue(m.now.unusedPhotos.isEmpty())
         assertEquals(9, fake.drafts.values.single().photos.size)
         m.undoRemoval()
         checked()

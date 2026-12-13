@@ -358,12 +358,21 @@ class ComposerScreenTest {
     }
 
     @Test fun goldenUnusedPhotoCanBeRemovedExplicitly() {
+        unusedPhoto(pictured, "composer-photo-unused", "Remove photo 1")
+    }
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun goldenUnusedPhotoPolish() {
+        unusedPhoto(polish, "composer-photo-unused-pl", "Usuń zdjęcie 1")
+    }
+
+    private fun unusedPhoto(draft: ComposerState, image: String, remove: String) {
         val target = PhotoTarget(MediaRule("public/media", "/media", "slug-n"), "ferry-1.webp")
         val placed = photos.first().copy(placement = target)
-        val state = pictured.copy(photos = listOf(placed, photos[1]), unusedPhotos = setOf(0))
+        val state = draft.copy(photos = listOf(placed, photos[1]), unusedPhotos = setOf(0))
         val body = field(FERRY)
-        rule.shot("composer-photo-unused") { Screen(state, body) }
-        rule.target("Remove photo 1").assertTarget48().assertIsDisplayed().performClick()
+        rule.shot(image) { Screen(state, body) }
+        rule.target(remove).assertTarget48().assertIsDisplayed().performClick()
         assertEquals(listOf("remove:0"), calls)
         assertEquals(FERRY, body.text.toString())
     }
@@ -508,7 +517,7 @@ class ComposerScreenTest {
     @Test @Config(qualifiers = "pl-w320dp-h560dp-xhdpi", fontScale = 2f)
     fun goldenShareChoicePolishLarge() {
         val body = field(FERRY)
-        rule.windowShot("composer-share-choice-pl-large", hasText("Otworzyć udostępniony wpis?"), dark = true) {
+        rule.windowShot("composer-share-choice-pl-large", hasText("Otworzyć wpis z innej aplikacji?"), dark = true) {
             Screen(polish, body)
             SharePrompt(keep = { calls += "keep" }, open = { calls += "open" })
         }

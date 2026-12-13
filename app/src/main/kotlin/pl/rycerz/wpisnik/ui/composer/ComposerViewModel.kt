@@ -166,6 +166,7 @@ class ComposerViewModel(
         val languageGone: Boolean,          // the folder shows a language and no longer offers the stored one
         val missingInText: Boolean,
         val unusedPhotos: Set<Int> = emptySet(),
+        val photos: List<DraftPhoto> = emptyList(),
     )
 
     // Main thread only.
@@ -609,10 +610,13 @@ class ComposerViewModel(
 
     private fun blocksMarked() = check?.errors.orEmpty().keys.any { it != ComposerField.Language }
 
+    private fun needsMediaFolder() =
+        photos.any { it.placement == null } && profile?.media?.let(PostPhotos::usable) != true
+
     private fun canSend(): Boolean {
         val checked = check ?: return false
         return loaded && !frozen() && !authorWriting && !importing && picker == null && missingPhoto == null &&
-            checked.revision == session.revision && !checked.bodyBlank &&
+            checked.revision == session.revision && !checked.bodyBlank && !needsMediaFolder() &&
             checked.errors.isEmpty()
     }
 
@@ -656,7 +660,7 @@ class ComposerViewModel(
         val current = check
         check = Check(session.revision, marks, current?.autoTitle.orEmpty(), current?.autoDescription.orEmpty(),
             bodyBlank = false, languageGone = current?.languageGone == true, missingInText = current?.missingInText == true,
-            unusedPhotos = unusedPhotos())
+            unusedPhotos = unusedPhotos(), photos = photos)
         if (blocksMarked()) fieldsOpen = true
     }
 
@@ -751,11 +755,12 @@ class ComposerViewModel(
             messageId = messageId,
             photos = photos,
             missingPhoto = missingPhoto,
-            unusedPhotos = unusedPhotos(),
+            // Keep the row during typing. Removal still checks the current text revision.
+            unusedPhotos = checked?.takeIf { it.photos == photos }?.unusedPhotos.orEmpty(),
             missingInText = missingPhoto?.let { photos[it].placement != null } == true &&
                 (check?.revision != session.revision || check?.missingInText != false),
             importing = importing,
-            photoIssue = photoIssue,
+            photoIssue = photoIssue ?: PhotoIssue.Folder.takeIf { missingPhoto == null && needsMediaFolder() },
             picker = picker,
             removalId = removalId.takeIf { removed != null },
         )
@@ -784,7 +789,7 @@ class ComposerViewModel(
         val used = PostPhotos.referenced(draft)
         val unused = draft.photos.indices.filterTo(mutableSetOf()) { draft.photos[it] !in used }
         return Check(revision, errors, auto?.title.orEmpty(), auto?.description.orEmpty(), bodyBlank, languageGone,
-            absent != null && absent in used, unused)
+            absent != null && absent in used, unused, draft.photos)
     }
 }
 

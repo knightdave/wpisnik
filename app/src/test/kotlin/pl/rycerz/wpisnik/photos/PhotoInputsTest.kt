@@ -103,6 +103,18 @@ class PhotoInputsTest {
         assertNull(reopened.homePreview(photo))
     }
 
+    @Test fun startingWithoutACachedListingRemovesOrphanedPreviewsOnly() {
+        val previews = File(app.cacheDir, "post-previews").apply { mkdirs() }
+        val unused = File(previews, "a".repeat(64)).apply { writeBytes(picture) }
+        val other = File(previews, "other").apply { writeText("keep") }
+        val link = File(previews, "b".repeat(64)).toPath()
+        java.nio.file.Files.createSymbolicLink(link, other.toPath())
+        pl.rycerz.wpisnik.AppContainer(app)
+        assertFalse(unused.exists())
+        assertEquals("keep", other.readText())
+        assertTrue(java.nio.file.Files.isSymbolicLink(link))
+    }
+
     @Test fun clearingTheSiteAlsoErasesTheDeliveredThumbnail() = runBlocking {
         assertNotNull(inputs.cameraUri(id))
         raw.writeBytes(picture)
