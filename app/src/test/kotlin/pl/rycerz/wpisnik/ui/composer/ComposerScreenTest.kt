@@ -207,7 +207,7 @@ class ComposerScreenTest {
         title: TextFieldState = noTitle,
         description: TextFieldState = noDescription,
         gate: InputTransformation = open,
-        originalPreview: OriginalPreview = { null },
+        originalPreview: OriginalPreview = { OriginalImage.Unavailable },
     ) {
         colors = MaterialTheme.colorScheme
         view = LocalView.current
@@ -291,6 +291,42 @@ class ComposerScreenTest {
     private val coast = "Low tide just before six.\n\nThe boats were resting on the sand.\n\n#coast #morning"
     private val withBoat = existing.copy(originals = listOf(StripPhoto(0, "Fishing boats at low tide")), originalCount = 1)
 
+    @Test fun existingPhotoWaitsForBytesAndRecoversOnReconnect() {
+        val online = kotlinx.coroutines.flow.MutableStateFlow(false)
+        val answer = CompletableDeferred<Unit>()
+        var attempts = 0
+        val picture = android.graphics.Bitmap.createBitmap(8, 8, android.graphics.Bitmap.Config.ARGB_8888)
+        val images = originalImages(online) {
+            attempts++
+            answer.await()
+            if (online.value) picture.asImageBitmap() else null
+        }
+        val text = field(coast)
+        val title = field(weather)
+        rule.setContent {
+            WpisnikTheme {
+                Screen(withBoat, text, title, originalPreview = { images.collectAsState(OriginalImage.Loading).value })
+            }
+        }
+        val tile = node("original-edit-0")
+        val start = tile.fetchSemanticsNode().boundsInRoot.width
+        node("original-loading-0").assertIsDisplayed()
+        rule.onNodeWithText("Photo unavailable", useUnmergedTree = true).assertDoesNotExist()
+        answer.complete(Unit)
+        rule.waitForIdle()
+        rule.onNodeWithText("Photo unavailable", useUnmergedTree = true).assertIsDisplayed()
+        assertEquals(1, attempts)
+        online.value = true
+        rule.waitForIdle()
+        node("original-loading-0").assertDoesNotExist()
+        assertEquals(start, tile.fetchSemanticsNode().boundsInRoot.width)
+        assertEquals(2, attempts)
+        online.value = false
+        rule.waitForIdle()
+        assertEquals(2, attempts)
+        assertEquals(coast, text.text.toString())
+    }
+
     @Test fun goldenExistingPhoto() {
         val picture = android.graphics.Bitmap.createBitmap(128, 128, android.graphics.Bitmap.Config.ARGB_8888)
         val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
@@ -303,7 +339,7 @@ class ComposerScreenTest {
             drawRect(-32f, 91f, 160f, 160f, paint)
         }
         val bitmap = picture.asImageBitmap()
-        rule.shot("composer-existing-photo") { Screen(withBoat, field(coast), field(weather), originalPreview = { bitmap }) }
+        rule.shot("composer-existing-photo") { Screen(withBoat, field(coast), field(weather), originalPreview = { OriginalImage.Ready(bitmap) }) }
         node("original-edit-0").assertIsDisplayed()
         node("original-remove-0").assertIsDisplayed()
         rule.assertTextsWhole()

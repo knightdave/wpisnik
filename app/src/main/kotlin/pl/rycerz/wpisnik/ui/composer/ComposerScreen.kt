@@ -126,7 +126,7 @@ fun ComposerScreen(
     onRetrySave: () -> Unit,
     photoActions: PhotoActions = PhotoActions(),
     preview: PhotoPreview = { _, _ -> },
-    originalPreview: OriginalPreview = { null },
+    originalPreview: OriginalPreview = { OriginalImage.Unavailable },
 ) {
     val colors = MaterialTheme.colorScheme
     var sources by remember { mutableStateOf(false) }
@@ -542,7 +542,7 @@ private fun TitleLine(state: ComposerState, title: TextFieldState, onToggleField
         Row(
             Modifier.fillMaxWidth().heightIn(min = 48.dp)
                 .clickable(onClickLabel = stringResource(R.string.composer_show_fields), role = Role.Button, onClick = onToggleFields)
-                .semantics { if (automatic) stateDescription = automaticWord }
+                .semantics { if (automatic && (!state.updating || !hint)) stateDescription = automaticWord }
                 .padding(horizontal = 16.dp)
                 .testTag("composer-title-line"),
             verticalAlignment = Alignment.CenterVertically,
@@ -578,6 +578,7 @@ private fun TitleBlock(
     val automatic = title.text.isBlank()
     val limit = state.titleLimit
     val right = when {
+        automatic && state.updating && state.autoTitle.isBlank() -> null
         automatic -> stringResource(R.string.composer_automatic)
         limit != null -> stringResource(R.string.composer_counter, title.text.trim().length, limit)
         else -> null
@@ -590,7 +591,7 @@ private fun TitleBlock(
                 right = right,
                 rightMarked = error is FieldError.TitleTooLong,
                 error = error,
-                automaticText = state.autoTitle.ifBlank { stringResource(R.string.composer_title_auto) },
+                automaticText = state.autoTitle.ifBlank { stringResource(if (state.updating) R.string.composer_empty_title else R.string.composer_title_auto) },
                 automaticStyle = if (state.autoTitle.isBlank()) MaterialTheme.typography.bodyMedium else null,
                 automaticLines = Int.MAX_VALUE,
                 style = MaterialTheme.typography.titleLarge,
@@ -621,7 +622,8 @@ private fun DescriptionBlock(state: ComposerState, description: TextFieldState, 
         Block(
             field = description,
             label = stringResource(R.string.composer_description),
-            right = if (description.text.isBlank()) stringResource(R.string.composer_automatic) else null,
+            right = if (description.text.isBlank() && (!state.updating || state.autoDescription.isNotBlank()))
+                stringResource(R.string.composer_automatic) else null,
             rightMarked = false,
             error = error,
             automaticText = state.autoDescription,

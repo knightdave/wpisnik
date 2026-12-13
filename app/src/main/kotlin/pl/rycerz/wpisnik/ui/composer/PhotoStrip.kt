@@ -37,7 +37,13 @@ import pl.rycerz.wpisnik.core.post.PostPhotos
 import pl.rycerz.wpisnik.photos.PhotoFailure
 import pl.rycerz.wpisnik.ui.parts.WpisnikIcons
 
-typealias OriginalPreview = @Composable (Int) -> ImageBitmap?
+sealed interface OriginalImage {
+    data object Loading : OriginalImage
+    data object Unavailable : OriginalImage
+    class Ready(val bitmap: ImageBitmap) : OriginalImage
+}
+
+typealias OriginalPreview = @Composable (Int) -> OriginalImage
 typealias PhotoPreview = @Composable (DraftPhoto, Modifier) -> Unit
 
 class PhotoActions(
@@ -161,12 +167,16 @@ internal fun PhotoStrip(
                 val id = photo.original
                 var requested by remember { mutableStateOf(false) }
                 Box(Modifier.onGloballyPositioned { if (!requested && !it.boundsInWindow().isEmpty) requested = true }) {
-                    val image = if (requested || editingOriginal == id) originalPreview(id) else null
+                    val result = if (requested || editingOriginal == id) originalPreview(id) else OriginalImage.Loading
+                    val image = (result as? OriginalImage.Ready)?.bitmap
                     val open = { editingOriginal = id }
                     val remove = { undoOffset = scroll.value; actions.removeOriginal(index) }
-                    if (image == null) UnavailablePhoto(index, photo.description, enabled, open, remove)
+                    if (result == OriginalImage.Unavailable) UnavailablePhoto(index, photo.description, enabled, open, remove)
                     else PhotoTile("original", index, index + 1, photo.description, false, enabled, open, remove) {
-                        Image(image, null, it, contentScale = ContentScale.Crop)
+                        if (image != null) Image(image, null, it, contentScale = ContentScale.Crop)
+                        else Box(it, contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(Modifier.size(24.dp).testTag("original-loading-$index"))
+                        }
                     }
                     if (editingOriginal == id) {
                         DescriptionSheet(id, photo.description,
@@ -174,7 +184,9 @@ internal fun PhotoStrip(
                             place = { actions.placeOriginal(index, it) },
                             close = { editingOriginal = null },
                         ) { modifier ->
-                            if (image == null) Box(modifier, contentAlignment = Alignment.Center) {
+                            if (result == OriginalImage.Loading) Box(modifier, contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator()
+                            } else if (image == null) Box(modifier, contentAlignment = Alignment.Center) {
                                 Icon(WpisnikIcons.Image, stringResource(R.string.composer_unavailable_photo))
                             } else Image(image, null, modifier, contentScale = ContentScale.Crop)
                         }

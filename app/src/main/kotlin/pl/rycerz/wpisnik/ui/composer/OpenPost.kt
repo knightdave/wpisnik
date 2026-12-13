@@ -10,7 +10,11 @@ import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -114,7 +118,7 @@ internal class EditorEntry(
     var failed by mutableStateOf(false)
         private set
 
-    private val images = mutableMapOf<Int, StateFlow<ImageBitmap?>>()
+    private val images = mutableMapOf<Int, StateFlow<OriginalImage>>()
     private val decoding = Mutex()
 
     init { load() }
@@ -143,22 +147,35 @@ internal class EditorEntry(
         }
     }
 
-    /** At most one decode in flight, one preview per requested original for this editor's lifetime. */
-    fun image(index: Int): StateFlow<ImageBitmap?> = images.getOrPut(index) {
-        val result = MutableStateFlow<ImageBitmap?>(null)
+    /** Load on demand. Share a read across rotation, stop listening if its tile leaves the editor. */
+    fun image(index: Int): StateFlow<OriginalImage> = images.getOrPut(index) {
         val editor = requireNotNull(source)
-        val site = editor.site
         val base = requireNotNull(editor.base)
         val photo = base.post.photos[index]
-        viewModelScope.launch {
-            result.value = withContext(Dispatchers.IO) {
+        flow {
+            originalImages(container.online) {
                 decoding.withLock {
                     readOrNull {
-                        container.postReader.photo(site, base, photo.path)?.let(container.photoInputs::originalPreview)
+                        container.postReader.photo(editor.site, base, photo.path)?.let(container.photoInputs::originalPreview)
                     }
                 }
-            }
+            }.collect { emit(it) }
+        }.flowOn(Dispatchers.IO).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), OriginalImage.Loading)
+    }
+}
+
+/** Try the pinned local object even offline. Only a reconnect restarts a failed read. */
+internal fun originalImages(online: StateFlow<Boolean>, read: suspend () -> ImageBitmap?) = flow<OriginalImage> {
+    while (true) {
+        val startedOnline = online.value
+        emit(OriginalImage.Loading)
+        val image = read()
+        if (image != null) {
+            emit(OriginalImage.Ready(image))
+            return@flow
         }
-        result
+        emit(OriginalImage.Unavailable)
+        if (startedOnline) online.first { !it }
+        online.first { it }
     }
 }

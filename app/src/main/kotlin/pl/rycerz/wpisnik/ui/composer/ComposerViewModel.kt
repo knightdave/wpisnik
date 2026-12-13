@@ -877,7 +877,7 @@ class ComposerViewModel(
                 else choice.draft || folder?.draft != null || listed.any { it.draft != null },
             draftAllowed = folder?.draft != null,
             draft = choice.draft,
-            titleLimit = folder?.titleLimit?.takeIf { it >= MIN_TITLE_LIMIT },
+            titleLimit = (if (opened != null) opened.titleLimit else folder?.titleLimit)?.takeIf { it >= MIN_TITLE_LIMIT },
             hasDescription = if (opened != null) opened.initial.draft.description != null
                 else folder?.template?.any { it.kind == "description" } ?: description.text.isNotBlank(),
             autoTitle = checked?.autoTitle.orEmpty(),
@@ -916,13 +916,21 @@ class ComposerViewModel(
             val edit = PostEdit(draft, strip)
             val used = PostPhotos.referenced(draft)
             val unused = draft.photos.indices.filterTo(mutableSetOf()) { draft.photos[it] !in used }
-            val limit = profile?.folders?.firstOrNull { it.path == draft.folder }?.titleLimit
-            val errors = if (limit != null && draft.title != opened.initial.draft.title &&
-                (draft.title?.length ?: 0) > limit) mapOf(ComposerField.Title to FieldError.TitleTooLong(limit, draft.title!!.length))
-                else emptyMap()
+            val limit = opened.titleLimit
+            val errors = mutableMapOf<ComposerField, FieldError>()
+            if (limit != null && draft.title != opened.initial.draft.title && (draft.title?.length ?: 0) > limit) {
+                errors[ComposerField.Title] = FieldError.TitleTooLong(limit, draft.title!!.length)
+            }
             var issue: UpdateIssue? = null
+            var title = ""
+            var description = ""
             val unchanged = try {
-                opened.render(edit) == null
+                val generated = opened.automatic(draft)
+                title = generated.title.orEmpty()
+                description = generated.description.orEmpty()
+                if (generated.title != null && title.isBlank()) errors[ComposerField.Title] = FieldError.Required
+                if (generated.description != null && description.isBlank()) errors[ComposerField.Description] = FieldError.Required
+                errors.isNotEmpty() || opened.render(edit) == null
             } catch (_: AmbiguousEditTags) {
                 issue = UpdateIssue.AmbiguousTags
                 true
@@ -930,7 +938,7 @@ class ComposerViewModel(
                 if (errors.isEmpty()) issue = UpdateIssue.Unsupported
                 true
             }
-            return Check(revision, errors, "", "", unchanged, false, absent != null && absent in used, unused,
+            return Check(revision, errors, title, description, unchanged, false, absent != null && absent in used, unused,
                 draft.photos, issue, opened.photoCount(edit) - draft.photos.size)
         }
         val bodyBlank = PostRules.splitHashtags(draft.text).body.isBlank() && draft.photos.none { it.placement == null }

@@ -44,10 +44,16 @@ class OpenedPost private constructor(
     private val originalGap = before.substring(body.length)
     private val tail = block?.let { source.substring(it.end) }.orEmpty()
     val acceptsTags = fields.acceptsTags(body)
+    val titleLimit = folder.titleLimit
     val initial = PostEdit(fields.fields.copy(text = body + fields.suffix(body)),
         photos.mapIndexed { i, photo -> StripPhoto(i, photo.description) })
 
     data class Placed(val edit: PostEdit, val cursor: Int)
+
+    /** Null leaves this field as entered. A blank result means there is no prose to generate it from. */
+    data class Automatic(val title: String?, val description: String?)
+
+    fun automatic(draft: PostDraft): Automatic = fields.automatic(draft, fields.split(body, draft.text))
 
     private fun imageLine(item: StripPhoto): String {
         val photo = requireNotNull(photos.getOrNull(item.original))

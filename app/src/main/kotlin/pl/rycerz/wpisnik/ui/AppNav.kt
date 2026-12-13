@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
@@ -57,6 +59,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import pl.rycerz.wpisnik.AppContainer
+import pl.rycerz.wpisnik.ui.parts.WpisnikIcons
 import pl.rycerz.wpisnik.WpisnikApp
 import pl.rycerz.wpisnik.R
 import pl.rycerz.wpisnik.core.git.Identity
@@ -607,6 +610,11 @@ private fun OpenMessage(notice: OpenNotice, close: () -> Unit, retry: () -> Unit
     val dismiss = notice == OpenNotice.Reading || notice == OpenNotice.Pending
     Snackbar(
         modifier = Modifier.padding(12.dp).semantics { liveRegion = LiveRegionMode.Polite },
+        dismissAction = if (dismiss) null else ({
+            IconButton(onClick = close) {
+                Icon(WpisnikIcons.Close, stringResource(R.string.new_post_close))
+            }
+        }),
         action = {
             TextButton(
                 onClick = if (dismiss) close else retry,

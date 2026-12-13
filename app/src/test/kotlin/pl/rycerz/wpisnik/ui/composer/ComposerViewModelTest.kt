@@ -619,6 +619,51 @@ class ComposerViewModelTest {
         }
     }
 
+    @Test fun existingClearedFieldsShowExactlyWhatUpdateWrites() = composerTest {
+        val env = real()
+        val binding = env.existing("---\ntitle: Old\ndescription: Short\ntags: [\"bay\"]\n---\n\nAt the pier. Fog.")
+        val m = vm(binding)
+        type(m.title, "")
+        checked()
+        assertEquals("At the pier", m.now.autoTitle)
+        assertEquals("Short", m.description.text.toString())
+        type(m.description, "")
+        type(m.text, "\nLow tide. Mist.\n\n#bay")
+        checked()
+        assertEquals("Low tide", m.now.autoTitle)
+        assertEquals("Low tide. Mist.", m.now.autoDescription)
+        assertTrue(m.now.canSend)
+        val expected = "---\ntitle: ${m.now.autoTitle}\ndescription: ${m.now.autoDescription}\ntags: [\"bay\"]\n---\n\nLow tide. Mist."
+        m.send()
+        runCurrent()
+        assertTrue(m.now.closed)
+        val restarted = Outbox(env.dir) { 0L }
+        val run = restarted.beginRun()!!
+        try {
+            val claim = restarted.claim(run, 10, Long.MAX_VALUE).single()
+            assertEquals(expected, restarted.payload(run, claim)!!.single().bytes.decodeToString())
+        } finally {
+            restarted.endRun(run)
+        }
+    }
+
+    @Test fun existingClearedFieldsWithoutProseNeedTextInsteadOfAFormatWarning() = composerTest {
+        val m = vm(real().existing("---\ntitle: Old\ndescription: Short\n---\n\n"))
+        type(m.title, "")
+        type(m.description, " ")
+        checked()
+        assertNull(m.now.updateIssue)
+        assertEquals(FieldError.Required, m.now.errors[ComposerField.Title])
+        assertEquals(FieldError.Required, m.now.errors[ComposerField.Description])
+        assertTrue(m.now.fieldsOpen)
+        assertFalse(m.now.canSend)
+        type(m.text, "Rain")
+        checked()
+        assertTrue(m.now.canSend)
+        assertEquals("Rain", m.now.autoTitle)
+        assertEquals("Rain", m.now.autoDescription)
+    }
+
     @Test fun existingDescriptionRemovalUndoAndPlacePersistTheSamePhoto() = composerTest {
         val env = real()
         val binding = env.existing()
