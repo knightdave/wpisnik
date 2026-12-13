@@ -317,6 +317,27 @@ _gate_png() {
         [[ ${signature//[[:space:]]/} == 89504e470d0a1a0a ]]
 }
 
+_gate_edit_history() {
+    local prefix=$1 phase action before after extra last='' i
+    local -a phases=(seed send edit reopen conflict overwrite delete)
+    local -a actions=(seed posted unchanged advance unrelated updated deleted)
+    local -a sizes=(5 2 1 2 2 2 3) lines
+    for i in "${!phases[@]}"; do
+        phase=${phases[i]}
+        mapfile -t lines <"$prefix-$phase-server.txt" || return 1
+        [[ ${#lines[@]} == "${sizes[i]}" ]] || return 1
+        read -r action before after extra <<<"${lines[0]}" || return 1
+        [[ $action == "${actions[i]}" && -z $extra && $before =~ ^[0-9a-f]{40}$ && $after =~ ^[0-9a-f]{40}$ ]] || return 1
+        [[ -z $last || $before == "$last" ]] || return 1
+        if [[ $action == unchanged ]]; then
+            [[ $before == "$after" ]] || return 1
+        else
+            [[ $before != "$after" ]] || return 1
+        fi
+        last=$after
+    done
+}
+
 bundle_ok() (
     local LC_ALL=C IFS=$' \t\n' dir=$1 img=$2 sha=$3 run detail line key value expected_image sdk tree
     local entry label step file n build phase_count provenance=''
@@ -411,6 +432,15 @@ bundle_ok() (
             scenario-queued) phase_count=3 ;;
             scenario-delivered) phase_count=2 ;;
             scenario-photos) phase_count=4 ;;
+            scenario-edit)
+                phase_count=2
+                if ! _gate_edit_history "$dir/$img-scenario" 2>/dev/null; then
+                    _gate_bundle_bad 5 'incomplete edit history or broken chain of server commits'
+                    return
+                fi ;;
+            scenario-reopen|scenario-conflict|scenario-overwrite|scenario-delete)
+                phase_count=2
+                required+=("$img-$step-server.txt") ;;
             scenario-restart) phase_count=1 ;;
             scenario-published)
                 phase_count=2

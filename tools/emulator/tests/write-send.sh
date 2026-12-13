@@ -368,8 +368,65 @@ for variant in orientation metadata executable absent extra body parent; do
     expect_result "photos-$variant" 1 "CHECK_FAILED photo-$reason" photo_oracle "$variant"
 done
 
+# Exercise branch movement, exact post bytes, duplicate commits and photo retention.
+python3 -IB "$here/tests/edit-fixture.py" || fail_case 'edit fixture controls'
+
+# A disposable server and the real stage runner. Only the device and its pushes
+# are simulated. No dependent phase can run on a missing or unverified parent.
+edit_scenario_case() (
+    local edit_variant=$1 base=$t/edit-case-$1 trace=$t/edit-case-$1.trace
+    unset GATE_TEST_REMOTE GATE_TEST_PIXEL
+    HOME=$base/home S=$base/state OUT=$base/out IMAGE=min HERE=$here
+    mkdir -p "$HOME" "$S" "$OUT" || return 99
+    bash "$here/mkrepo.sh" "$base/repo" || return 99
+    printf 'SRV=%q\n' "$base/repo" >"$S/env"
+    _setup_read_install() { :; }
+    _setup_read_key() { printf 'PASS\n'; }
+    compile_speed() { :; }
+    dadb() { printf '%s\n' "$2" >>"$trace"; }
+    _scenario_unreverse() { printf 'disconnected\n' >>"$trace"; }
+    _write_send_network() { printf '%s\n' "$1" >>"$trace"; }
+    setup_read_phase() {
+        printf '%s\n' "$1" >>"$trace"
+        case $edit_variant:$1 in
+            bad-send:send|bad-edit:edit)
+                printf 'CHECK_FAILED crash\n'; return 1 ;;
+            bad-tip:reopen)
+                _gate_server_git update-ref refs/heads/main "$scenario_start" || return 2 ;;
+            bad-fixture:read|broken-site:edit)
+                mv "$SRV/site.git" "$SRV/broken" || return 2 ;;
+            *:send|*:overwrite|*:delete)
+                python3 -IB "$here/tests/edit-fixture.py" "$1" "$SRV/site.git" || return 2 ;;
+        esac
+        printf 'PASS\n'
+    }
+    edit_post_steps
+)
+expect_result edit-scenario 0 '' edit_scenario_case good
+edit_prefix=$t/edit-case-good/out/min-scenario
+_gate_edit_history "$edit_prefix" || fail_case 'complete edit history'
+[[ $(wc -l <"$t/edit-case-good/out/summary.txt") == 10 ]] || fail_case 'edit stage count'
+edit_trace=$'read\nsend\ncmd connectivity airplane-mode enable\nnone\nedit\nnone\nnone\nreopen\nnone\ncmd connectivity airplane-mode disable\nonline\nconflict\noverwrite\ndelete\ndisconnected'
+[[ $(<"$t/edit-case-good.trace") == "$edit_trace" ]] || fail_case 'edit network and stage order'
+sed -i '1s/ [a-f0-9]\{40\} / 0000000000000000000000000000000000000000 /' "$edit_prefix-reopen-server.txt"
+if _gate_edit_history "$edit_prefix"; then fail_case 'accepted broken parent'; fi
+for variant in bad-edit bad-send bad-tip bad-fixture broken-site; do
+    case $variant in
+        bad-edit) reason='edit CHECK_FAILED crash' status=1 ;;
+        bad-send) reason='send CHECK_FAILED crash' status=1 ;;
+        bad-tip) reason='reopen CHECK_FAILED edit-premature' status=1 ;;
+        bad-fixture) reason='send HARNESS_ERROR server-read' status=2 ;;
+        broken-site) reason='edit HARNESS_ERROR edit-fixture' status=2 ;;
+    esac
+    expect_result "edit-$variant" "$status" '' edit_scenario_case "$variant" 2>"$t/$variant.err"
+    [[ $(tail -n1 "$t/edit-case-$variant/out/summary.txt") == "min-scenario-$reason" ]] || fail_case "edit-$variant outcome"
+done
+for variant in bad-edit broken-site; do
+    [[ $(tail -n1 "$t/edit-case-$variant.trace") == 'cmd connectivity airplane-mode disable' ]] || fail_case "$variant cleanup"
+done
+
 # The scanner checks each scenario phase and refuses unexpected key records.
-for phase in send queued delivered photos restart published; do
+for phase in send queued delivered photos restart published edit reopen conflict overwrite delete; do
     write_send_log "$phase" "$nonce" >"$t/write-send.log"
     expect_scan "scan-$phase" 0 PASS "$t/write-send.log" "scenario-$phase"
     write_send_log "$phase" "$nonce" extra-key >"$t/write-send.log"
