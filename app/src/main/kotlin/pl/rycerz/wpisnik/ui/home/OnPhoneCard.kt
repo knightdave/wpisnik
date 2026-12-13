@@ -311,7 +311,7 @@ private fun StateLine(row: OnPhoneRow, working: Boolean, onAction: (OnPhoneRow) 
 @Composable
 private fun StateItems(row: OnPhoneRow) {
     FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (row.thumbnail != null) 8.dp else 12.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
         itemVerticalAlignment = Alignment.CenterVertically,
     ) {
@@ -353,6 +353,7 @@ private fun RowAction.label(): Int = when (this) {
     RowAction.Retry -> R.string.home_retry
     RowAction.SendAgain -> R.string.home_send_again
     RowAction.Edit -> R.string.home_edit
+    RowAction.SavePhoto -> R.string.home_photo_save
 }
 
 /**

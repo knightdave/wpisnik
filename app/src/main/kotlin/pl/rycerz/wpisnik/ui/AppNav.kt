@@ -203,6 +203,7 @@ fun AppNav(container: AppContainer) {
     val allowed = guard(route, hasSite)
     val inbox = (LocalContext.current.applicationContext as WpisnikApp).shares
     val shares by inbox.results.collectAsState()
+    val copying by inbox.inProgress.collectAsState()
     val incoming = shares.firstOrNull { it.draftId != null }
     val failure = shares.firstOrNull { it.draftId == null }
     // Setup can take longer than the read grant. The processed draft is already on disk.
@@ -224,7 +225,10 @@ fun AppNav(container: AppContainer) {
     Scaffold(
         modifier = Modifier.fillMaxSize().semantics { testTagsAsResourceId = true },
         contentWindowInsets = WindowInsets.safeDrawing,
-        snackbarHost = { if (failure != null) ShareFailure(failure) { inbox.consume(failure) } },
+        snackbarHost = {
+            if (failure != null) ShareFailure(failure, failure.problem) { inbox.consume(failure) }
+            else if (copying > 0) ShareProgress()
+        },
     ) { padding ->
         if (allowed == route) {
             key(owner) {
@@ -284,6 +288,7 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
     // the opener when its edit answers, from its own scope: the navigation state, its revision and this entry outlive a
     // recreation, so an answer that arrives after a rotation still opens one composer. One that arrives after the user
     // left, came back, or opened a composer meanwhile (another answer, or a new post) opens nothing.
+    val savePhoto = rememberSavePhoto(container.outbox)
     val edit: (String) -> Unit = { id ->
         val asked = nav.revision
         model.edit(id) { opened -> if (nav.revision == asked && nav.isTop(owner)) nav.go(Route.Composer(opened)) }
@@ -316,6 +321,7 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
                     RowAction.Retry -> model.retry(row.id, row.reason)
                     RowAction.SendAgain -> model.sendAgain(row.id)
                     RowAction.Edit -> edit(row.id)
+                    RowAction.SavePhoto -> if (nav.isTop(owner)) savePhoto(row)
                     null -> Unit
                 }
             },
@@ -647,6 +653,7 @@ private fun ComposerRoute(
             describe = model::describePhoto,
             place = model::placePhoto,
             remove = model::removePhoto,
+            returnPhoto = model::returnPhoto,
             undo = model::undoRemoval,
             forget = model::forgetRemoval,
             dismiss = model::dismissPhotoIssue,

@@ -31,6 +31,8 @@ import pl.rycerz.wpisnik.core.site.Folder
 import pl.rycerz.wpisnik.core.site.SiteProfile
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.outbox.SendOutcome
+import pl.rycerz.wpisnik.photos.PhotoBatch
+import pl.rycerz.wpisnik.photos.PhotoFailure
 import java.time.OffsetDateTime
 
 /** The live check runs this long after the last edit and belongs to the revision it checked (Decision 3). */
@@ -57,9 +59,15 @@ enum class Busy { Saving, Sending, Closing }
 
 data class AuthorAsk(val editId: Long, val saving: Boolean, val failed: Boolean)
 
-enum class PhotoIssue { Read, Limit, Folder, Placement }
+sealed interface PhotoIssue {
+    data object Read : PhotoIssue
+    data object Limit : PhotoIssue
+    data object Folder : PhotoIssue
+    data object Placement : PhotoIssue
+    data class Skipped(val reasons: Map<Int, PhotoFailure>) : PhotoIssue
+}
 
-data class PickerRequest(val draftId: String?, val camera: Boolean)
+data class PickerRequest(val draftId: String?, val camera: Boolean, val room: Int)
 
 data class ComposerState(
     val loaded: Boolean,
@@ -226,7 +234,7 @@ class ComposerViewModel(
                 busy = Busy.Saving
                 session.beforePicker { saved ->
                     busy = null
-                    if (saved) picker = PickerRequest(session.id, camera) else saveFailed(Failed.Save)
+                    if (saved) picker = PickerRequest(session.id, camera, PostPhotos.LIMIT - photos.size) else saveFailed(Failed.Save)
                     publish()
                 }
             }
@@ -242,7 +250,7 @@ class ComposerViewModel(
     internal fun ownsPicker(draftId: String?) = session.id == draftId && canChangePhotos()
 
     /** One batch is installed together. While copying, only the text and posting choices can change. */
-    internal fun importPhotos(selected: Int = 0, read: suspend (List<DraftPhoto>) -> List<DraftPhoto>?) {
+    internal fun importPhotos(selected: Int = 0, read: suspend (List<DraftPhoto>) -> PhotoBatch?) {
         if (!canChangePhotos() || missingPhoto != null) return
         if (selected > PostPhotos.LIMIT - photos.size) {
             photoIssue = PhotoIssue.Limit
@@ -259,8 +267,11 @@ class ComposerViewModel(
             if (closed || busy == Busy.Closing) return@launch
             when {
                 added == null -> photoIssue = PhotoIssue.Read
-                added.size + photos.size > PostPhotos.LIMIT -> photoIssue = PhotoIssue.Limit
-                added.isNotEmpty() -> updatePhotos(photos + added)
+                added.photos.size + photos.size > PostPhotos.LIMIT -> photoIssue = PhotoIssue.Limit
+                else -> {
+                    if (added.photos.isNotEmpty()) updatePhotos(photos + added.photos)
+                    if (added.skipped.isNotEmpty()) photoIssue = PhotoIssue.Skipped(added.skipped)
+                }
             }
             publish()
         }
@@ -286,6 +297,14 @@ class ComposerViewModel(
     fun describePhoto(index: Int, description: String) {
         if (!canEditPhoto(index)) return
         updatePhotos(photos.toMutableList().apply { set(index, get(index).copy(description = description)) })
+    }
+
+    /** Clear only an unused assignment. A newly restored image line still owns its name. */
+    fun returnPhoto(index: Int) {
+        if (!canChangePhotos() || missingPhoto != null || index !in photos.indices) return
+        session.take()
+        if (index !in unusedPhotos()) return
+        updatePhotos(photos.toMutableList().apply { set(index, get(index).copy(placement = null)) })
     }
 
     fun removePhoto(index: Int) {

@@ -229,9 +229,24 @@
     <string name="photo_folder">Choose where photos go first.</string>
     <string name="photo_limit">A post can have up to 10 photos.</string>
     <string name="home_att_photo_missing">Photo missing on site</string>
-    <string name="home_att_photo_missing_help">The post is on your site, but a photo is missing. Restore the file on the site. Discarding here removes only the copy on this phone.</string>
+    <string name="home_att_photo_missing_help">Save a copy and restore it at the path below. Discard removes only the copy on this phone.</string>
     <string name="photo_missing">Photo %1$d is no longer on this phone.</string>
     <string name="photo_missing_line">Remove the image line containing %1$s from the text first.</string>
     <string name="photo_remove_missing">Remove missing photo</string>
     <string name="photo_unused">Photo %1$d is no longer in the text.</string>
+    <string name="share_copying">Saving the shared post...</string>
+    <string name="share_access">No access to a photo. Share the post again.</string>
+    <string name="share_count">Share up to 10 photos at a time.</string>
+    <string name="share_photo">Could not read one of the shared photos. No post was saved.</string>
+    <string name="share_total">Shared photos exceed 32 MiB. Share fewer at once.</string>
+    <string name="share_save">Could not save the shared post. Check the free space on this phone.</string>
+    <string name="photo_room">You can still add %1$d of 10 photos.</string>
+    <string name="photo_skip_read">Could not read photo %1$s in your selection.</string>
+    <string name="photo_skip_save">Could not save photo %1$s on this phone.</string>
+    <string name="photo_skip_total">Photo %1$s would take this post over 32 MiB.</string>
+    <string name="photo_dismiss">Dismiss notice</string>
+    <string name="photo_return">Put back with photos</string>
+    <string name="home_photo_save">Save photo</string>
+    <string name="home_photo_saved">Photo saved</string>
+    <string name="home_photo_failed">Could not save this photo.</string>
 </resources>

@@ -98,7 +98,7 @@ class OnPhoneTest {
     private fun serialName(reason: Attention) =
         Json.encodeToJsonElement(Attention.serializer(), reason).jsonObject.getValue("type").jsonPrimitive.content
 
-    @Test fun missingPhotoOfAPublishedPostCanOnlyBeDiscardedLocally() {
+    @Test fun missingPhotoOfAPublishedPostCanBeSavedWithoutResending() {
         val path = "images/rain-1.webp"
         val reason = Attention.Stale(path, null, photo = true, missingFromPost = true)
         val row = rows(failed(reason)).single()
@@ -108,7 +108,7 @@ class OnPhoneTest {
         assertEquals(RowTap.None, row.tap)
         assertEquals(RowMenu.DiscardOnly, row.menu)
         assertTrue(row.phoneOnlyDiscard)
-        assertNull(row.action)
+        assertEquals(RowAction.SavePhoto, row.action)
     }
 
     @Test fun everyAttentionHasItsRow() {

@@ -1650,7 +1650,9 @@ class HomeScreenTest {
     @Test fun goldenPhotoPreviewsAreOnlyOnLocalRows() {
         rule.shot("home-photos") { CardScreen(photoListing()) }
         rule.onAllNodesWithTag("home-thumbnail", useUnmergedTree = true).assertCountEquals(2)
-        rule.onNodeWithText("2 photos", useUnmergedTree = true).assertIsDisplayed()
+        val count = rule.onNodeWithText("2 photos", useUnmergedTree = true).assertIsDisplayed()
+        val chip = rule.onNodeWithText("Waiting for connection", useUnmergedTree = true).fetchSemanticsNode()
+        assertTrue(count.fetchSemanticsNode().boundsInRoot.center.y in chip.boundsInRoot.top..chip.boundsInRoot.bottom)
         rule.onNodeWithText("4 photos", useUnmergedTree = true).assertIsDisplayed()
     }
 
@@ -1670,7 +1672,9 @@ class HomeScreenTest {
         RuntimeEnvironment.setFontScale(2f)
         rule.shot("home-photos-pl-large") { CardScreen(photoListing()) }
         rule.onNodeWithTag("outbox-card").assertIsDisplayed()
-        rule.onNodeWithText("2 zdjęcia", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+        val count = rule.onNodeWithText("2 zdjęcia", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+        val thumb = rule.onAllNodesWithTag("home-thumbnail", useUnmergedTree = true)[0]
+        assertTrue(thumb.fetchSemanticsNode().boundsInRoot.top >= count.fetchSemanticsNode().boundsInRoot.bottom)
     }
 
     @Test fun photoOnlyDraftHasOneSpokenCountAndOpensForEditing() {
@@ -1717,6 +1721,7 @@ class HomeScreenTest {
         val rows = cardRows(failed(1, problem, "Zielone wzgórza nad zatoką", language = "pl"))
         rule.shot("home-photo-missing-pl") { CardScreen(home.copy(outbox = rows)) }
         rule.onNodeWithText("Brak zdjęcia na stronie", useUnmergedTree = true).assertIsDisplayed()
+        rule.target("Zapisz zdjęcie").assertTarget48().assertIsDisplayed()
     }
 
     @Test fun goldenMissingServerPhoto() {
@@ -1724,6 +1729,7 @@ class HomeScreenTest {
         val rows = cardRows(failed(1, problem, "Green hills above the bay"))
         rule.shot("home-photo-missing") { CardScreen(home.copy(outbox = rows)) }
         rule.onNodeWithText("Photo missing on site", useUnmergedTree = true).assertIsDisplayed()
+        rule.target("Save photo").assertTarget48().assertIsDisplayed()
     }
 
     /**

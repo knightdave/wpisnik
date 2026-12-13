@@ -463,6 +463,27 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         }
     }
 
+    /** Copy one held photo without claiming, editing or resending the post. Never use a caller's path on disk. */
+    internal fun missingPhotoCopy(id: String, path: String): ByteArray? {
+        val file = synchronized(this) {
+            if (!ensureListed()) return null
+            val record = records[id] ?: return null
+            val issue = record.attention as? Attention.Stale ?: return null
+            if (!issue.missingFromPost || issue.path != path) return null
+            record.queued?.files?.singleOrNull { it.path == path && it.photo != null } ?: return null
+        }
+        return try {
+            if ((payloadAttributes(id, file.blob)?.size() ?: return null) !in 1..PhotoImport.MAX_PHOTO.toLong()) return null
+            val bytes = files.read(payloadDir(id).resolve(file.blob))
+            bytes.takeIf {
+                Publishers.blobId(it) == file.blob &&
+                    MessageDigest.getInstance("SHA-256").digest(it).toHexString() == file.photo?.sha256
+            }
+        } catch (_: IOException) {
+            null
+        }
+    }
+
     /** The shortest remaining grace period of a Waiting item; null when none runs. */
     @Synchronized
     internal fun nanosUntilClaimable(): Long? {

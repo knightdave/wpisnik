@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -15,17 +16,33 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import pl.rycerz.wpisnik.R
+import pl.rycerz.wpisnik.photos.ShareProblem
 import pl.rycerz.wpisnik.ui.parts.DialogButton
 import pl.rycerz.wpisnik.ui.parts.WpisnikDialog
 
 @Composable
-internal fun ShareFailure(notice: Any, onShown: () -> Unit) {
+internal fun ShareProgress() {
+    Snackbar(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 80.dp)
+        .semantics { liveRegion = LiveRegionMode.Polite }) { Text(stringResource(R.string.share_copying)) }
+}
+
+@Composable
+internal fun ShareFailure(notice: Any, problem: ShareProblem? = null, onShown: () -> Unit) {
     val host = remember { SnackbarHostState() }
-    val message = stringResource(R.string.share_failed)
+    val message = stringResource(when (problem) {
+        ShareProblem.Access -> R.string.share_access
+        ShareProblem.Count -> R.string.share_count
+        ShareProblem.Photo -> R.string.share_photo
+        ShareProblem.Total -> R.string.share_total
+        ShareProblem.Save -> R.string.share_save
+        ShareProblem.Invalid, null -> R.string.share_failed
+    })
     LaunchedEffect(notice, host) {
         host.showSnackbar(message)
         onShown()

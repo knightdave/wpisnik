@@ -26,6 +26,11 @@ import pl.rycerz.wpisnik.outbox.DraftPhotos
 
 class CameraProvider : FileProvider()
 
+enum class PhotoFailure { Read, Save, Total }
+
+/** Keys in skipped are one-based positions in this selection, independent of the draft's numbering. */
+internal data class PhotoBatch(val photos: List<DraftPhoto>, val skipped: Map<Int, PhotoFailure> = emptyMap())
+
 /** Keep the camera's original in a private, unbacked directory. Only its new URI is ever granted. */
 internal class PhotoInputs(
     private val context: Context,
@@ -68,9 +73,9 @@ internal class PhotoInputs(
         capture(id)?.delete()
     }
 
-    suspend fun cameraResult(id: String, ok: Boolean, existing: List<DraftPhoto>): List<DraftPhoto>? =
+    suspend fun cameraResult(id: String, ok: Boolean, existing: List<DraftPhoto>): PhotoBatch =
         try {
-            if (!ok) emptyList() else import(existing, listOf {
+            if (!ok) PhotoBatch(emptyList()) else import(existing, listOf {
                 val path = capture(id)?.toPath()
                 if (path == null || !Files.isRegularFile(path, NOFOLLOW_LINKS)) null
                 else Files.newInputStream(path, NOFOLLOW_LINKS)
@@ -89,23 +94,47 @@ internal class PhotoInputs(
         }
     }
 
-    suspend fun picked(uris: List<Uri>, existing: List<DraftPhoto>): List<DraftPhoto>? {
+    private fun sources(uris: List<Uri>): List<() -> InputStream?> =
+        uris.map { uri -> { if (accepts(uri)) context.contentResolver.openInputStream(uri) else null } }
+
+    /** The picker is a set of independent choices. Keep later photos even if one cannot be copied. */
+    suspend fun selection(uris: List<Uri>, existing: List<DraftPhoto>): PhotoBatch =
+        import(existing, sources(uris))
+
+    /** A shared post must stay complete. Check the entire group before opening the first stream. */
+    suspend fun picked(
+        uris: List<Uri>, existing: List<DraftPhoto>, failed: (PhotoFailure) -> Unit = {},
+    ): List<DraftPhoto>? {
         if (uris.size + existing.size > PostPhotos.LIMIT || uris.any { !accepts(it) }) return null
-        return import(existing, uris.map { uri -> { context.contentResolver.openInputStream(uri) } })
+        val batch = import(existing, sources(uris), stopOnError = true)
+        val problem = batch.skipped.values.firstOrNull() ?: return batch.photos
+        failed(problem)
+        return null
     }
 
-    private suspend fun import(existing: List<DraftPhoto>, sources: List<() -> InputStream?>): List<DraftPhoto>? =
-        withContext(Dispatchers.IO) {
-            if (sources.size + existing.size > PostPhotos.LIMIT) return@withContext null
-            val limit = size()
-            val result = mutableListOf<DraftPhoto>()
-            for (open in sources) {
-                val encoded = PhotoImport.read(limit, open) ?: return@withContext null
-                result += files.save(encoded) ?: return@withContext null
-                if (!files.fits(existing + result)) return@withContext null
+    private suspend fun import(
+        existing: List<DraftPhoto>, sources: List<() -> InputStream?>, stopOnError: Boolean = false,
+    ): PhotoBatch = withContext(Dispatchers.IO) {
+        require(sources.size + existing.size <= PostPhotos.LIMIT)
+        val limit = size()
+        val result = mutableListOf<DraftPhoto>()
+        val skipped = mutableMapOf<Int, PhotoFailure>()
+        for ((index, open) in sources.withIndex()) {
+            val encoded = PhotoImport.read(limit, open)
+            val photo = encoded?.let(files::save)
+            skipped[index + 1] = when {
+                encoded == null -> PhotoFailure.Read
+                photo == null -> PhotoFailure.Save
+                !files.fits(existing + result + photo) -> PhotoFailure.Total
+                else -> {
+                    result += photo
+                    continue
+                }
             }
-            result
+            if (stopOnError) break
         }
+        PhotoBatch(result, skipped)
+    }
 
     private val previews = File(context.cacheDir, "post-previews")
 
