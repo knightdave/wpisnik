@@ -207,6 +207,39 @@ private fun ByteArrayOutputStream.length(value: Int) {
     for (shift in 0..24 step 8) write(value ushr shift)
 }
 
+/** Only for Bitmap.compress output, after conversion to sRGB. Some encoders add a redundant ICC profile.
+ * Keep the lossy pixels and any alpha plane unchanged. Only alpha needs the extended header. */
+internal fun ByteArray.withoutStillMetadata(): ByteArray {
+    require(at(0, "RIFF") && at(8, "WEBP") && little(4) == size - 8)
+    var alpha = 0
+    var pixels = 0
+    chunks(12, size) { offset, length ->
+        when {
+            at(offset, "ALPH") -> {
+                require(at(12, "VP8X") && little(16) == 10 && alpha == 0 && pixels == 0 && length > 0)
+                alpha = offset
+            }
+            at(offset, "VP8 ") -> {
+                require(pixels == 0 && length >= 10)
+                pixels = offset
+            }
+        }
+    }
+    require(pixels != 0)
+    fun padded(offset: Int) = little(offset + 4).let { 8 + it + (it and 1) }
+    if (pixels == 12 && pixels + padded(pixels) == size) return this
+    val header = if (alpha == 0) 12 else 30
+    val pixelStart = header + if (alpha == 0) 0 else padded(alpha)
+    val result = copyOf(pixelStart + padded(pixels))
+    for (i in 0..3) result[4 + i] = ((result.size - 8) ushr (8 * i)).toByte()
+    if (alpha != 0) {
+        result[20] = 0x10
+        copyInto(result, header, alpha, alpha + padded(alpha))
+    }
+    copyInto(result, pixelStart, pixels, pixels + padded(pixels))
+    return result
+}
+
 private fun ByteArray.webP(budget: FrameBudget): ImportedPhoto? {
     val length = little(4)
     require(length in 4..size - 8)

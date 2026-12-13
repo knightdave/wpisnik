@@ -101,7 +101,35 @@ class PhotoImportTest {
             assertFalse(text.contains("GPS-PLACE"))
             assertFalse(text.contains("Exif"))
             assertFalse(text.contains("EXIF"))
+            assertEquals("Only one opaque sRGB frame should be published", "VP8 ", result.bytes.decodeToString(12, 16))
+            val payload = ByteBuffer.wrap(result.bytes).order(ByteOrder.LITTLE_ENDIAN).getInt(16)
+            assertEquals(20 + payload + payload % 2, result.bytes.size)
         }
+    }
+
+    @Test fun transparentStillKeepsItsAlphaWithoutColorProfileOrMetadata() {
+        val source = Bitmap.createBitmap(20, 12, Bitmap.Config.ARGB_8888)
+        source.eraseColor(0x801f4c51.toInt())
+        val png = ByteArrayOutputStream()
+        assertTrue(source.compress(Bitmap.CompressFormat.PNG, 100, png))
+        source.recycle()
+        val result = requireNotNull(import(png.toByteArray()))
+        assertStill(result, 20, 12)
+        val bytes = result.bytes
+        val data = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        var offset = 12
+        val chunks = mutableListOf<String>()
+        while (offset < bytes.size) {
+            chunks += bytes.decodeToString(offset, offset + 4)
+            val length = data.getInt(offset + 4)
+            offset += 8 + length + length % 2
+        }
+        assertEquals(bytes.size, offset)
+        assertEquals(listOf("VP8X", "ALPH", "VP8 "), chunks)
+        assertEquals(16, bytes[20].toInt())
+        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        assertEquals(128, decoded.getPixel(0, 0) ushr 24)
+        decoded.recycle()
     }
 
     // One scan line at a time, so constructing a 50 MP test image costs very little memory.
