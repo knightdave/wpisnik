@@ -49,10 +49,8 @@ sealed interface SendRun {
  * What it guarantees about copies: it never gives one post two paths by its own choice, and it never publishes a post
  * whose exact bytes already stand at its own path as a regular file (the same bytes elsewhere, or there as a link, do not
  * count). If another writer changed the copy in place, the path is taken by other bytes and the item is kept for the
- * user. What it does not guarantee: if an earlier push lands and another writer moves or deletes that copy in the
- * seconds before the replay's push is rebuilt on the moved branch, the publisher finds the path absent and the replay
- * puts the post there again. Closing that needs a publish that refuses to rebuild, a change to the core interface left
- * for the milestone that adds edits.
+ * user. A replay applies only on the marked tip. If another writer moves the branch, check the exact outcome
+ * again before making any more commits, even for an unrelated fresh post in that batch.
  *
  * [run] blocks: call it off the main thread.
  */
@@ -107,6 +105,7 @@ class OutboxSender(
         private val marked = HashSet<String>()
         private val chosen = HashSet<String>()
         private val renames = HashMap<String, Int>()
+        private var moves = 0
 
         fun send(): SendRun {
             val answer = try {
@@ -234,7 +233,7 @@ class OutboxSender(
                     snapshot.holds(claim) -> delivered += claim
                     snapshot.matches(claim.files.first()) -> partial(claim, snapshot, replay = attempt != null)
                     attempt == null -> sendable += claim
-                    attempt.base == openingTip && snapshot.isFree(claim) -> sendable += claim
+                    attempt.base == openingTip && attempt.base == snapshot.tip && snapshot.isFree(claim) -> sendable += claim
                     else -> hold(claim, Attention.Uncertain(claim.path), clearMark = false)
                 }
             }
@@ -360,13 +359,15 @@ class OutboxSender(
                     Item(markedClaim, item.payload, item.replay)
                 }
                 val staged = HashMap<String, String>()
-                val changes = items.map { it.change(snapshot, staged) }
+                val guard = snapshot.tip.takeIf { items.any { item -> item.replay || item.claim.change != null } }
+                val changes = items.map { it.change(snapshot, staged).copy(expectedTip = guard) }
                 try {
                     when (val result = remote(afterPublish = true) { publisher.publish(changes, author) }) {
                         is PublishResult.Done -> {
                             deliver(site, publisher, items.map { it.claim })
                             return null
                         }
+                        is PublishResult.Moved -> return reconsider(items)
                         is PublishResult.Stale -> {
                             val next = afterStale(site, publisher, items, result)
                             items = next.first
@@ -379,6 +380,22 @@ class OutboxSender(
                 }
             }
             return null
+        }
+
+        /**
+         * No commit in this call reached the branch. Only marks created by this call can be cleared.
+         * The publisher has already synced the new tree. Reconsider the complete batch in queue order,
+         * including the earlier attempts whose outcomes may be visible now. Recursion is bounded per run.
+         */
+        private fun reconsider(items: List<Item>): SendRun? {
+            val claims = items.map { item ->
+                val claim = item.claim
+                marked.remove(claim.id)
+                chosen.remove(claim.path)
+                if (item.replay) claim else stored(outbox.clearAttempt(run, claim.id))
+            }
+            if (++moves >= MAX_MOVES || remaining() <= 0) return SendRun.Retry
+            return batch(claims)
         }
 
         /**
@@ -405,7 +422,7 @@ class OutboxSender(
                         partial(claim, snapshot, item.replay)
                         null
                     }
-                    item.replay -> if (claim.id != hit.id && snapshot.isFree(claim)) item else {
+                    item.replay -> if (claim.id != hit.id && claim.attempt?.base == snapshot.tip && snapshot.isFree(claim)) item else {
                         hold(claim, Attention.Uncertain(claim.path), clearMark = false)
                         null
                     }
@@ -645,6 +662,7 @@ private fun serverText(message: String): String = buildString {
 private const val REGULAR_FILE = 0x81A4          // 100644 in octal, as git stores a regular file
 private const val MAX_FAILURES = 5
 private const val MAX_RENAMES = 3
+private const val MAX_MOVES = 3
 private const val MAX_HOST_UNITS = 253          // a DNS name
 private const val MAX_SERVER_TEXT_UNITS = 2000
 private const val NANOS_PER_MILLI = 1_000_000L

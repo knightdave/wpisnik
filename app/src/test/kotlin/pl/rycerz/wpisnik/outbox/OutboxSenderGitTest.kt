@@ -513,6 +513,22 @@ class OutboxSenderGitTest {
         assertTrue(again.outbox.items.value.none { it.id == id })
     }
 
+    @Test fun replayCannotRecreateAPostMovedToAnotherPathBeforeThePush() {
+        val first = App(dyingBeforeThePush)
+        val id = first.queue("Rain over the old bridge", rain)
+        now += 5 * second
+        assertThrows(Death::class.java) { first.sender.run() }
+        val destination = "src/content/post/moved.md"
+        val bytes = post("Rain over the old bridge")
+        val moved = server.moveMainDuringNextPush("site", destination, bytes)
+        val again = App()
+        assertEquals(SendRun.Finished, again.sender.run())
+        assertEquals(moved, main())
+        assertEquals(NeedsAttention(Attention.Uncertain(rain)), again.state(id))
+        assertEquals("", server.git("site", "ls-tree", "main", rain))
+        assertArrayEquals(bytes, serverBytes(destination))
+    }
+
     @Test fun movedBranchIsRebuiltOnTheNewTip() {
         val app = App()
         app.queue("Rain over the old bridge", rain)

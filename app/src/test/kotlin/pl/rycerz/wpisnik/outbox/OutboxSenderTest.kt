@@ -1262,6 +1262,24 @@ class OutboxSenderTest {
         return e to id
     }
 
+    @Test fun replayGuardsTheWholeBatchButDoesNotStrandAFreshPost() {
+        val (e, id) = replayStart("mixed-replay")
+        val fresh = e.queuedPastGrace(2).single()
+        val mark = e.attempt(id)
+        e.publisher.script += { changes ->
+            assertEquals(listOf(e.tip, e.tip), changes.map { it.expectedTip })
+            e.publisher.advance { e.publisher.put("elsewhere.md", bytes(1)) }
+            PublishResult.Moved(e.publisher.tip)
+        }
+        assertEquals(SendRun.Finished, e.run())
+        assertEquals(NeedsAttention(Attention.Uncertain(path(1, "-2"))), e.state(id))
+        assertEquals(mark, e.attempt(id))
+        assertNull(e.publisher.bytesAt(path(1, "-2")))
+        assertTrue(e.gone(fresh))
+        assertArrayEquals(bytes(2), e.publisher.bytesAt(path(2)))
+        assertEquals(3, e.publisher.published.size)
+    }
+
     @Test fun replayKeepsItsPath() {
         // The next run opens on A: the post is published again at p-2, never at p, and is never without its mark.
         val (e, id) = replayStart("replay")
