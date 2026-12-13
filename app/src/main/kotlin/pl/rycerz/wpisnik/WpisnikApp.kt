@@ -7,6 +7,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import pl.rycerz.wpisnik.data.SettingsStore
+import pl.rycerz.wpisnik.photos.ShareInbox
 import java.io.File
 
 open class WpisnikApp : Application(), Configuration.Provider {
@@ -17,6 +18,7 @@ open class WpisnikApp : Application(), Configuration.Provider {
 
     // Work of the process, not of a screen: it runs on IO and outlives any composition. Tests await its jobs.
     internal val processScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    internal val shares = ShareInbox(this)
 
     /**
      * On every start of the screen: on the process scope, obtains the container and lets WorkManager send what waits

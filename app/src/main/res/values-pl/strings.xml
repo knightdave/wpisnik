@@ -1,5 +1,10 @@
 <resources>
     <string name="app_name">Wpisnik</string>
+    <string name="share_question">Otworzyć udostępniony wpis?</string>
+    <string name="share_detail">Obecny wpis zostanie na tym telefonie.</string>
+    <string name="share_keep">Pisz dalej</string>
+    <string name="share_open">Otwórz</string>
+    <string name="share_failed">Nie udało się otworzyć udostępnionego wpisu.</string>
     <string name="new_post">Nowy wpis</string>
     <string name="new_post_close">Zamknij</string>
 

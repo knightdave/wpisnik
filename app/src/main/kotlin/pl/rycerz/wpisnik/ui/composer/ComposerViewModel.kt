@@ -553,9 +553,11 @@ class ComposerViewModel(
         }
         profile = current?.profile
         // An empty title or description is automatic, as an empty field is.
-        val base = stored?.let {
-            it.copy(title = it.title?.ifEmpty { null }, description = it.description?.ifEmpty { null })
-        } ?: newDraft()
+        val base = when {
+            stored == null -> newDraft()
+            stored.awaitingSetup -> newDraft().copy(text = stored.text, photos = stored.photos)
+            else -> stored.copy(title = stored.title?.ifEmpty { null }, description = stored.description?.ifEmpty { null })
+        }
         choice = Choice(base.folder, base.language, base.draft)
         photos = base.photos
         if (stored != null) {
@@ -564,9 +566,10 @@ class ComposerViewModel(
             description.setTextAndPlaceCursorAtEnd(base.description.orEmpty())
             for (field in listOf(text, title, description)) field.undoState.clearHistory()
         }
-        session.start(id.takeIf { stored != null }, base)
+        session.start(id.takeIf { stored != null }, stored?.takeIf { it.awaitingSetup } ?: base)
         // The gate was shut until now (a new draft too), so the fields hold exactly the baseline when it opens.
         loaded = true
+        if (stored?.awaitingSetup == true) session.flush()
         scheduleCheck(0)
         publish()
     }

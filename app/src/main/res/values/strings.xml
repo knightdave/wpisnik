@@ -1,5 +1,10 @@
 <resources>
     <string name="app_name">Wpisnik</string>
+    <string name="share_question">Open shared post?</string>
+    <string name="share_detail">Your current post will stay on this phone.</string>
+    <string name="share_keep">Keep writing</string>
+    <string name="share_open">Open</string>
+    <string name="share_failed">Could not open the shared post.</string>
     <string name="new_post">New post</string>
     <string name="new_post_close">Close</string>
 
