@@ -127,6 +127,23 @@ class ShareRouteTest {
         }
     }
 
+    @Test fun anOversizedGroupReportsFailureWithoutSavingItsCaptionOrReplacingTheEditor() {
+        configure()
+        ActivityScenario.launch<MainActivity>(share("Still writing")).use { scenario ->
+            awaitEditor("Still writing")
+            val id = items.single().id
+            val photos = ArrayList(List(12) { Uri.parse("content://pictures/$it") })
+            scenario.receive(share("These must stay together").setAction(Intent.ACTION_SEND_MULTIPLE)
+                .setType("image/*").putParcelableArrayListExtra(Intent.EXTRA_STREAM, photos)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+            awaitText("Could not open the shared post.")
+            awaitEditor("Still writing")
+            assertEquals(id, items.single().id)
+            assertEquals("Still writing", items.single().draft.text)
+            assertTrue(items.single().draft.photos.isEmpty())
+        }
+    }
+
     @Test fun aBadShareLeavesTheCurrentEditorAlone() {
         configure()
         ActivityScenario.launch<MainActivity>(share("Still here")).use { scenario ->
