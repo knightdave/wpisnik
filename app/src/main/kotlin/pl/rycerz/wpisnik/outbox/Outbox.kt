@@ -27,6 +27,7 @@ import java.nio.file.Path
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributes
 import java.security.SecureRandom
+import java.security.MessageDigest
 import java.time.DateTimeException
 import java.time.Duration
 import java.time.OffsetDateTime
@@ -112,14 +113,19 @@ internal class Run
 
 /** Written before a push: the tip it was built on ([base], 40 hex), and the item's path and first blob. */
 @Serializable
-internal data class Attempt(val base: String, val path: String, val blob: String)
+internal data class Attempt(val base: String, val path: String, val blob: String,
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val manifest: String? = null)
 
 internal class Payload(val path: String, val bytes: ByteArray, val blobId: String)
 
 /** A queued item held by one run. [size] is the payload length measured when it was claimed. */
 internal class Claim(val id: String, val layout: PostFile.Layout, val renderedPath: String, val path: String,
     val message: String, val sentAt: OffsetDateTime, val destination: Destination, val draftRule: DraftRule?,
-    val attempt: Attempt?, val blob: String, val size: Long)
+    val attempt: Attempt?, val files: List<FileRecord>, val size: Long) {
+    val blob: String get() = files.first().blob
+    fun attemptOn(base: String) = Attempt(base, path, blob, manifest(files))
+}
 
 /**
  * Drafts and queued posts on disk: one record `<id>.json` per item and its payload files `<id>/<blobId>` in [dir].
@@ -434,13 +440,17 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         }
         return listed.map { file ->
             val bytes = try {
-                payloadAttributes(id, file.blob) ?: return null
+                val size = (payloadAttributes(id, file.blob) ?: return null).size()
+                if (file.photo != null && (claim.size == 0L || size !in 1..PhotoImport.MAX_PHOTO.toLong())) return null
                 files.read(payloadDir(id).resolve(file.blob))
             } catch (_: NoSuchFileException) {
                 return null
             }
             val blobId = Publishers.blobId(bytes)
             if (blobId != file.blob) return null
+            if (file.photo != null && MessageDigest.getInstance("SHA-256").digest(bytes).toHexString() != file.photo.sha256) {
+                return null
+            }
             Payload(file.path, bytes, blobId)
         }
     }
@@ -654,7 +664,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     private fun claimOf(record: OutboxRecord, size: Long): Claim {
         val q = record.queued!!
         return Claim(record.id, q.layout, q.renderedPath, q.path, q.message, parseSentAt(q.sentAt), q.destination, q.draftRule,
-            q.attempt, q.files[0].blob, size)
+            q.attempt, q.files, size)
     }
 
     /** The total length of the item's payload files; null when one is missing. */
@@ -969,8 +979,20 @@ private fun OutboxRecord.isReadable(): Boolean {
     }
 }
 
+// The files are ordered and safe paths cannot contain NUL. Keep the legacy mark for a text-only post.
+private fun manifest(files: List<FileRecord>): String? {
+    if (files.size == 1) return null
+    val digest = MessageDigest.getInstance("SHA-256")
+    for (file in files) {
+        digest.update(file.path.encodeToByteArray())
+        digest.update(0)
+        digest.update(file.blob.encodeToByteArray())
+    }
+    return digest.digest().toHexString()
+}
+
 private fun Attempt.fits(queued: QueuedRecord): Boolean =
-    blobPattern.matches(base) && path == queued.path && blob == queued.files[0].blob
+    blobPattern.matches(base) && path == queued.path && blob == queued.files[0].blob && manifest == manifest(queued.files)
 
 /** At most [MAX_PATH_UNITS] units, relative, without empty, "." or ".." segments, backslashes or control characters. */
 private fun isSafePath(path: String): Boolean = path.length <= MAX_PATH_UNITS &&

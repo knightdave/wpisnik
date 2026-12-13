@@ -163,6 +163,24 @@ class JGitPublisherWriteTest(transport: String) : JGitPublisherTestBase(transpor
         assertEquals(tip, server.git("site", "rev-parse", "main")); assertEquals(sessions, server.pushSessions)
     }
 
+    @Test fun reusingAnExistingImageRejectsALinkToTheSameBlobAfterARebuild() {
+        synced().use { publisher ->
+            val path = "README.md"
+            val blob = server.git("site", "rev-parse", "main:$path")
+            val entries = server.git("site", "ls-tree", "main").lines().map { entry ->
+                if (entry.endsWith("\t$path")) "120000 blob $blob\t$path" else entry
+            }
+            val tree = GitProcess.run(site.dir, "mktree", stdin = entries.joinToString("\n", postfix = "\n").toByteArray())
+                .decodeToString().trim()
+            val moved = server.git("site", "commit-tree", tree, "-p", "main", "-m", "link fixture")
+            server.git("site", "update-ref", "refs/heads/main", moved)
+            val post = change("reuse", mapOf("note.md" to post(2)), expect = mapOf(path to blob, "note.md" to null))
+                .copy(requireRegular = setOf(path))
+            assertEquals(PublishResult.Stale(0, path, blob), publisher.publish(listOf(post), author))
+            assertEquals(moved, server.git("site", "rev-parse", "main"))
+        }
+    }
+
     @Test fun replacingAnExecutableRetainsItsMode() {
         val path = "README.md"
         val entries = server.git("site", "ls-tree", "main").lines().map { entry ->

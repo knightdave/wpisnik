@@ -28,6 +28,7 @@ import pl.rycerz.wpisnik.core.git.SshKeys
 import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.core.post.PostFile
 import pl.rycerz.wpisnik.core.post.PostFile.Layout
+import pl.rycerz.wpisnik.core.site.MediaRule
 import pl.rycerz.wpisnik.data.ConnectOutcome
 import pl.rycerz.wpisnik.data.HostKeyStore
 import pl.rycerz.wpisnik.data.PostCache
@@ -36,6 +37,7 @@ import pl.rycerz.wpisnik.data.SiteSetup
 import pl.rycerz.wpisnik.data.SiteStore
 import pl.rycerz.wpisnik.data.trustForTest
 import pl.rycerz.wpisnik.outbox.OutboxState.NeedsAttention
+import pl.rycerz.wpisnik.photos.ImportedPhoto
 import java.io.File
 import java.time.OffsetDateTime
 
@@ -134,6 +136,77 @@ class OutboxSenderGitTest {
         object : Publisher by inner {
             override fun publish(changes: List<Change>, author: Identity): PublishResult = throw Death()
         }
+    }
+
+    private val picture = ImportedPhoto(byteArrayOf(3, 5, 7, 0), "webp")
+    private val sharded = MediaRule("public/media", "/media", "sha256-sharded")
+
+    private fun App.queuePicture(title: String): Pair<String, PostFile.Prepared> {
+        val draft = PostDraft(title, layout.folder, title = title, language = "en",
+            photos = listOf(outbox.photos.save(picture)!!))
+        val id = outbox.saveDraft(null, draft)!!
+        val prepared = PostFile.prepare(site.profile.copy(media = sharded), draft, sentAt)
+        assertEquals(QueueResult.Queued(prepared.renderedPath), outbox.queue(id, draft, prepared,
+            sentAt, Destination(site.address, "main"), emptyList()))
+        return id to prepared
+    }
+
+    @Test fun photosAreCommittedWithTheirPostAndReusedWithinAndAcrossPushes() {
+        val app = App()
+        val first = app.queuePicture("A new pier").second
+        val other = app.queuePicture("A second pier").second
+        val path = first.photos.single().path
+        val before = main()
+        now += 5 * second
+        assertEquals(SendRun.Finished, app.sender.run())
+        assertEquals(before, server.git("site", "rev-parse", "main~2"))
+        assertArrayEquals(first.bytes, serverBytes(first.renderedPath))
+        assertArrayEquals(other.bytes, serverBytes(other.renderedPath))
+        assertArrayEquals(picture.bytes, GitProcess.run(repo.dir, "cat-file", "blob", "main~1:$path"))
+        val again = App()
+        val third = again.queuePicture("Another pier").second
+        now += 5 * second
+        assertEquals(SendRun.Finished, again.sender.run())
+        assertArrayEquals(third.bytes, serverBytes(third.renderedPath))
+        assertArrayEquals(picture.bytes, serverBytes(path))
+        assertEquals(1, server.git("site", "log", "--format=%H", "--", path).lines().size)
+    }
+
+    @Test fun photosAreReconciledAsASetAfterAnInterruptedPush() {
+        val first = App(dying)
+        val (_, one) = first.queuePicture("A dark sky")
+        val (id, two) = first.queuePicture("A bright sky")
+        now += 5 * second
+        assertThrows(Death::class.java) { first.sender.run() }
+        val landed = main()
+        assertArrayEquals(one.bytes, serverBytes(one.renderedPath))
+        assertArrayEquals(two.bytes, serverBytes(two.renderedPath))
+        val path = one.photos.single().path
+        assertArrayEquals(picture.bytes, serverBytes(path))
+        val changed = byteArrayOf(78, 4)
+        server.commitDirect("site", path, changed)
+        val tip = main()
+        assertEquals(landed, server.git("site", "rev-parse", "main~1"))
+        val again = App()
+        assertEquals(SendRun.Finished, again.sender.run())
+        assertEquals(NeedsAttention(Attention.Uncertain(two.renderedPath)), again.state(id))
+        assertEquals(2, again.outbox.items.value.size)
+        assertArrayEquals(changed, serverBytes(path))
+        assertEquals(tip, main())
+    }
+
+    @Test fun photosAreNeverOverwrittenOnAChangedTip() {
+        val app = App()
+        val (id, prepared) = app.queuePicture("A red sail")
+        val path = prepared.photos.single().path
+        val foreign = byteArrayOf(8, 1, 0)
+        val raced = server.moveMainDuringNextPush("site", path, foreign)
+        now += 5 * second
+        assertEquals(SendRun.Finished, app.sender.run())
+        assertEquals(NeedsAttention(Attention.Stale(path, Publishers.blobId(foreign))), app.state(id))
+        assertEquals(raced, main())
+        assertArrayEquals(foreign, serverBytes(path))
+        assertTrue(server.git("site", "ls-tree", "main", "--", prepared.renderedPath).isEmpty())
     }
 
     @Test fun queuedPostsGoOutAsOneCommitEachInOnePush() {
