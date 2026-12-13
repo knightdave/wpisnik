@@ -62,6 +62,28 @@ class UnusedPhotosTest {
         })
     }
 
+    @Test fun aSiteLandingPageAndAnAncestorSectionDoNotOwnEveryPhoto() {
+        for (page in listOf("index.md", "index.html", "public/_index.pl.md")) {
+            val tree = scene + (page to source.copy(path = page))
+            assertEquals(page, setOf(photo.path), unreferencedPhotos(tree, setOf(photo), updated, emptySet(), emptySet()) { _, _ ->
+                "Welcome".encodeToByteArray()
+            })
+        }
+        val own = scene + ("public/media/_index.md" to source.copy(path = "public/media/_index.md"))
+        assertTrue(unreferencedPhotos(own, setOf(photo), updated, emptySet(), emptySet()) { _, _ -> byteArrayOf() }.isEmpty())
+    }
+
+    @Test fun aGalleryMayUseExternalPhotosByPatternOrByFolder() {
+        val template = "layouts/gallery.html"
+        val tree = scene + (template to source.copy(path = template))
+        for (text in listOf("{{ readDir \"media\" }}", "{{ os.ReadDir \"public\" }}", "{{ resources.Match \"media/**\" }}",
+            "{% for image in site.static_files %}", "gallery: *.jpg", "glob('public/media/*')", "os.readdir(path)")) {
+            assertTrue(text, unreferencedPhotos(tree, setOf(photo), updated, emptySet(), emptySet()) { _, _ ->
+                text.encodeToByteArray()
+            }.isEmpty())
+        }
+    }
+
     @Test fun implicitBundleArtworkSurvivesEditsButMayBeRemovedWithItsPage() {
         val cover = photo.copy(path = "bridge/cover.jpg")
         for (page in listOf("bridge/index.md", "bridge/index.pl.md", "bridge/_index.mdx")) {

@@ -34,10 +34,18 @@ internal fun unreferencedPhotos(
     val paths = (tree.keys - deletes) + writes.keys
     // A surviving page bundle can select its cover or gallery by convention, even with no
     // literal image name in the repository. Look at the resulting pages, including new ones.
-    val bundles = paths.asSequence().filter { bundleIndex.matches(it.substringAfterLast('/')) }
-        .map { it.substringBeforeLast('/', "") }.toSet()
+    val bundles = hashSetOf<String>()
+    val sections = hashSetOf<String>()
+    for (path in paths) {
+        val page = path.substringAfterLast('/')
+        if (!bundleIndex.matches(page)) continue
+        val folder = path.substringBeforeLast('/', "")
+        if (page.startsWith('_')) sections.add(folder)
+        else if (folder.isNotEmpty()) bundles.add(folder)
+    }
     possible.removeAll { photo ->
         var folder = photo.path.substringBeforeLast('/', "")
+        if (folder in sections) return@removeAll true
         while (folder.isNotEmpty() && folder !in bundles) folder = folder.substringBeforeLast('/', "")
         folder in bundles
     }
@@ -68,6 +76,10 @@ internal fun unreferencedPhotos(
 
 private val escape = Regex("%[0-9A-Fa-f]{2}")
 
+// A gallery can select a directory of resources without naming a single image.
+private val selection = Regex("""\.resources\b|\b(?:getmatch|bytype|readdir|glob|resources\.match|site\.static_files)\b|\*\.|/\*(?=[^ \t\r\n]|$)""",
+    RegexOption.IGNORE_CASE)
+
 private fun scanText(bytes: ByteArray): String? {
     val source = try {
         bytes.decodeToString(throwOnInvalidSequence = true)
@@ -76,13 +88,13 @@ private fun scanText(bytes: ByteArray): String? {
     }
     // Avoid claiming absence in escaped HTML, CSS, templates and non-text data.
     if ("&#" in source || '\\' in source || "<base " in source.lowercase()) return null
-    if (".Resources" in source || "GetMatch" in source || "ByType" in source) return null
     val decoded = try {
         if (escape.containsMatchIn(source)) URLDecoder.decode(source.replace("+", "%2B"), "UTF-8") else source
     } catch (_: IllegalArgumentException) {
         return null
     }
     if ('\uFFFD' in decoded || escape.containsMatchIn(decoded)) return null
+    if (selection.containsMatchIn(decoded)) return null
     return Normalizer.normalize(decoded, Normalizer.Form.NFC)
 }
 
