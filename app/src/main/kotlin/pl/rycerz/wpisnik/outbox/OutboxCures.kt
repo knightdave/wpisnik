@@ -52,7 +52,7 @@ private fun Attention.isCurable(): Boolean = when (this) {
     Attention.KeyNotOnServer, Attention.SignInRefused, Attention.ReadOnly, is Attention.KeyChanged,
     Attention.ServerNotTrusted, is Attention.Redirected, is Attention.PushRefused,
     Attention.NoFilter, Attention.NotFound, Attention.KeyUnreadable, Attention.NoAuthor, Attention.Failed -> true
-    is Attention.Stale -> !photo
+    is Attention.Stale -> !photo && !existing
     is Attention.Uncertain, Attention.OtherDestination, Attention.DraftRuleChanged, Attention.NoFreeName,
     Attention.Damaged -> false
 }

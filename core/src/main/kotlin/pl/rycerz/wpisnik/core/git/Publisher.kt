@@ -64,6 +64,9 @@ interface Publisher : AutoCloseable {
     fun read(path: String): ByteArray?
     /** Downloads blobs the filter left out. */
     fun fetch(paths: List<String>): Map<String, ByteArray>
+    /** Read a bounded regular blob without downloading it. Used to prove absence of media references. */
+    fun readLocal(entry: TreeEntry, maxBytes: Int): ByteArray? =
+        read(entry.path)?.takeIf { it.size <= maxBytes && Publishers.blobId(it) == entry.blobId }
     /** Read this exact regular blob even if the path has changed. Return null for invalid or oversized entries. */
     fun fetchBlob(entry: TreeEntry, maxBytes: Int): ByteArray? = null
     /** One commit per change on top of the synced tip, one push. On a rejected push: sync, check every expect again, rebuild, at most three rounds. */

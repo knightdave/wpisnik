@@ -398,11 +398,18 @@ internal class JGitPublisher(
         repo.newObjectReader().use { reader -> blobs.mapValues { (path, id) -> readBlob(reader, path, id) } }
     }
 
-    override fun fetchBlob(entry: TreeEntry, maxBytes: Int): ByteArray? = gitIo {
+    override fun readLocal(entry: TreeEntry, maxBytes: Int): ByteArray? = exactBlob(entry, maxBytes, fetch = false)
+
+    override fun fetchBlob(entry: TreeEntry, maxBytes: Int): ByteArray? = exactBlob(entry, maxBytes, fetch = true)
+
+    private fun exactBlob(entry: TreeEntry, maxBytes: Int, fetch: Boolean): ByteArray? = gitIo {
         if (maxBytes < 0 || !regularMode(entry.mode) || !ObjectId.isId(entry.blobId)) return@gitIo null
         val id = ObjectId.fromString(entry.blobId)
         if (id.name() != entry.blobId || id == ObjectId.zeroId()) return@gitIo null
-        if (!repo.objectDatabase.has(id)) fetchMissingBlobs(setOf(id))
+        if (!repo.objectDatabase.has(id)) {
+            if (!fetch) return@gitIo null
+            fetchMissingBlobs(setOf(id))
+        }
         repo.newObjectReader().use { reader ->
             if (reader.getObjectSize(id, Constants.OBJ_BLOB) !in 0L..maxBytes.toLong()) return@gitIo null
             val bytes = readBlob(reader, entry.path, id)

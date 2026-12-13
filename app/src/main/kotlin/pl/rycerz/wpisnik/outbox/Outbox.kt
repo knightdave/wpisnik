@@ -101,6 +101,10 @@ sealed interface Attention {                  // @SerialName values are the pers
         val path: String, val actualBlobId: String?, val photo: Boolean = false,
         // The post itself was found intact. A new copy cannot repair its broken image.
         val missingFromPost: Boolean = false,
+        @OptIn(ExperimentalSerializationApi::class)
+        @EncodeDefault(EncodeDefault.Mode.NEVER) val existing: Boolean = false,
+        @OptIn(ExperimentalSerializationApi::class)
+        @EncodeDefault(EncodeDefault.Mode.NEVER) val actualMode: Int? = null,
     ) : Attention
     @Serializable @SerialName("uncertain") data class Uncertain(val path: String) : Attention
     @Serializable @SerialName("other-destination") data object OtherDestination : Attention
@@ -451,7 +455,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         val current = records[id] ?: return false
         val queued = current.queued ?: return false
         val attention = current.attention
-        if (attention is Attention.Stale && attention.photo) return false
+        if (attention is Attention.Stale && (attention.photo || attention.existing)) return false
         if (attention == null || attention is Attention.Uncertain || attention != expected || id in claims) return false
         return rewrite(current.copy(queued = queued.copy(failures = 0), attention = null))
     }

@@ -410,6 +410,106 @@ class OutboxSenderGitTest {
         assertTrue(server.git("site", "ls-tree", "main", "--", prepared.renderedPath).isEmpty())
     }
 
+    private val savedImage = "public/media/original.webp"
+    private val originalBytes = post("Rain over the old bridge") + "\n![Dock](/media/original.webp)\n".encodeToByteArray()
+
+    private fun App.existingPost(delete: Boolean, remove: Boolean = false): String {
+        server.commitDirect("site", "docs/at-limit.md", "Index\n".encodeToByteArray())
+        server.commitDirect("site", savedImage, picture.bytes)
+        server.commitDirect("site", rain, originalBytes)
+        val profile = site.profile.copy(media = sharded)
+        val target = Destination(site.address, "main")
+        val key = sites.open(site, auth(), keys()).use { publisher ->
+            publisher.sync()
+            val tree = publisher.list()
+            outbox.revisions.capture(target, profile, tree.single { it.path == rain }, originalBytes, tree)!!
+        }
+        val original = outbox.revisions.open(key)!!.post.initial
+        val draft = original.draft.copy(text = original.draft.text.replace("square", "pier"))
+        val edit = original.copy(draft = draft, strip = if (remove) emptyList() else original.strip)
+        val id = outbox.saveEdit(null, key, edit)!!
+        assertEquals(QueueResult.Queued(rain), outbox.queueEdit(id, sentAt, target, delete))
+        return id
+    }
+
+    @Test fun existingUpdateAndCreationUseOnePushAndRemoveOnlyTheUnusedPhoto() {
+        val app = App()
+        app.existingPost(delete = false, remove = true)
+        app.queue("Fog over the harbour", fog)
+        val before = main()
+        val sessions = server.pushSessions
+        now += 5 * second
+        assertEquals(SendRun.Finished, app.sender.run())
+        assertEquals(before, server.git("site", "rev-parse", "main~2"))
+        assertEquals(sessions + 1, server.pushSessions)
+        assertEquals("edit: Rain over the old bridge", server.git("site", "log", "-1", "--format=%s", "main~1"))
+        assertEquals("", server.git("site", "ls-tree", "main~1", savedImage))
+        assertTrue("The pier was empty." in serverBytes(rain).decodeToString())
+        assertArrayEquals(post("Fog over the harbour"), serverBytes(fog))
+        assertTrue(app.outbox.items.value.isEmpty())
+    }
+
+    @Test fun existingDeleteRechecksReferencesAfterAnotherWriterChangesOnlyAnSvg() {
+        val app = App()
+        app.existingPost(delete = true)
+        now += 5 * second
+        val moved = server.moveMainDuringNextPush("site", "elsewhere.svg",
+            "<image href='/media/original.webp'/>".encodeToByteArray())
+        assertEquals(SendRun.Finished, app.sender.run())
+        assertEquals(moved, server.git("site", "rev-parse", "main^"))
+        assertEquals("delete: Rain over the old bridge", server.git("site", "log", "-1", "--format=%s"))
+        assertEquals("", server.git("site", "ls-tree", "main", rain))
+        assertArrayEquals(picture.bytes, serverBytes(savedImage))
+        assertTrue(app.outbox.items.value.isEmpty())
+        assertTrue(app.outbox.sent.value.isEmpty())
+    }
+
+    @Test fun existingDeleteCannotTouchAReplacementAtItsPath() {
+        val app = App()
+        val id = app.existingPost(delete = true)
+        val replacement = post("Different post")
+        val moved = server.moveMainDuringNextPush("site", rain, replacement)
+        now += 5 * second
+        assertEquals(SendRun.Finished, app.sender.run())
+        assertEquals(moved, main())
+        assertArrayEquals(replacement, serverBytes(rain))
+        assertArrayEquals(picture.bytes, serverBytes(savedImage))
+        val stale = (app.state(id) as NeedsAttention).reason as Attention.Stale
+        assertEquals(Publishers.blobId(replacement), stale.actualBlobId)
+        assertTrue(!app.outbox.retry(id, stale))
+    }
+
+    @Test fun existingInterruptedDeleteNeedsEveryMarkedAbsence() {
+        val app = App(dying)
+        val id = app.existingPost(delete = true)
+        now += 5 * second
+        assertThrows(Death::class.java) { app.sender.run() }
+        assertEquals("", server.git("site", "ls-tree", "main", rain, savedImage))
+        val tip = server.commitDirect("site", savedImage, byteArrayOf(9))
+        val again = App()
+        assertEquals(SendRun.Finished, again.sender.run())
+        assertEquals(NeedsAttention(Attention.Uncertain(rain)), again.state(id))
+        assertEquals(tip, main())
+        assertArrayEquals(byteArrayOf(9), serverBytes(savedImage))
+    }
+
+    @Test fun existingUpdateSurvivesProcessDeathBeforeAndAfterPush() {
+        val app = App(dyingBeforeThePush)
+        app.existingPost(delete = false)
+        val before = main()
+        now += 5 * second
+        assertThrows(Death::class.java) { app.sender.run() }
+        assertEquals(before, main())
+        assertThrows(Death::class.java) { App(dying).sender.run() }
+        val landed = main()
+        assertEquals(before, server.git("site", "rev-parse", "main^"))
+        val again = App()
+        assertEquals(SendRun.Finished, again.sender.run())
+        assertEquals(landed, main())
+        assertTrue(again.outbox.items.value.isEmpty())
+        assertArrayEquals(picture.bytes, serverBytes(savedImage))
+    }
+
     @Test fun queuedPostsGoOutAsOneCommitEachInOnePush() {
         val app = App()
         app.queue("Rain over the old bridge", rain)
