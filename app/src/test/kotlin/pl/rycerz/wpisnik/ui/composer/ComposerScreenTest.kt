@@ -47,6 +47,8 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
@@ -84,6 +86,9 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import pl.rycerz.wpisnik.core.post.PostDraft
+import pl.rycerz.wpisnik.core.post.DraftPhoto
+import pl.rycerz.wpisnik.core.post.PhotoTarget
+import pl.rycerz.wpisnik.core.site.MediaRule
 import pl.rycerz.wpisnik.core.post.PostFile
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.outbox.SendOutcome
@@ -206,6 +211,15 @@ class ComposerScreenTest {
             onAuthorDismiss = { calls += "dismiss" },
             onMessageShown = { calls += "shown" },
             onRetrySave = { calls += "retry" },
+            photoActions = PhotoActions(
+                choose = { calls += if (it) "camera" else "choose" },
+                describe = { i, caption -> calls += "describe:$i:$caption" },
+                place = { i, caption -> calls += "place:$i:$caption" },
+                remove = { calls += "remove:$it" },
+                undo = { calls += "undo" },
+                folders = { calls += "folders" },
+            ),
+            preview = { photo, modifier -> TestPhoto(photo, modifier) },
         )
     }
 
@@ -252,7 +266,222 @@ class ComposerScreenTest {
     private fun bounds(interaction: SemanticsNodeInteraction): Rect = interaction.fetchSemanticsNode().boundsInRoot
     private fun dp(value: Float) = value * rule.onRoot().fetchSemanticsNode().layoutInfo.density.density
 
-    // ---- The 14 goldens (look-composer.html) ----
+    private val photos = List(4) { i -> DraftPhoto((i + 1).toString().repeat(64), "webp",
+        if (i == 0) "Green hills above the bay" else "") }
+    private val pictured = writing.copy(suggestions = emptyList(), photos = photos)
+
+    @Test fun attachingToALongPostShowsTheResultWithoutMovingTheInsertionPoint() {
+        val body = TextFieldState("From the shore\n".repeat(90), TextRange(1))
+        var state by mutableStateOf(writing.copy(suggestions = emptyList()))
+        rule.setContent { WpisnikTheme { Screen(state, body) } }
+        rule.runOnIdle { state = pictured.copy(photos = photos.take(1)) }
+        node("photo-edit-0").assertIsDisplayed()
+        assertEquals(TextRange(1), body.selection)
+        rule.runOnIdle { state = state.copy(photoIssue = PhotoIssue.Read) }
+        rule.target("Choose photos").assertIsDisplayed()
+        assertEquals(TextRange(1), body.selection)
+    }
+
+    @Test fun goldenPhotoSources() {
+        setScreen(base, field())
+        rule.target("Add photos").assertTarget48().performClick()
+        rule.target("Choose photos").assertTarget48().assertIsDisplayed()
+        rule.target("Take photo").assertTarget48().assertIsDisplayed()
+        rule.captureWindows("composer-photo-sources")
+        rule.target("Take photo").performClick()
+        assertEquals(listOf("camera"), calls)
+    }
+
+    @Test fun goldenPhotoStrip() {
+        setScreen(pictured, field(FERRY))
+        node("photo-edit-0").assertTarget48().assertIsDisplayed()
+        rule.captureWindows("composer-photos")
+        node("photo-remove-3").performScrollTo().assertTarget48().performClick()
+        assertEquals(listOf("remove:3"), calls)
+    }
+
+    @Test fun goldenPhotoPlaced() {
+        val target = PhotoTarget(MediaRule("public/media", "/media", "slug-n"), "ferry-1.webp")
+        val placed = photos.first().copy(placement = target)
+        val state = pictured.copy(photos = listOf(placed, photos[1]), language = "en", autoTitle = "The ferry came in")
+        val words = "The ferry came in.\n\n![Green hills above the bay](/media/ferry-1.webp)"
+        val body = field(words)
+        rule.shot("composer-photo-placed") { Screen(state, body) }
+        node("photo-edit-0").assertDoesNotExist()
+        node("photo-edit-1").assertIsDisplayed()
+        assertEquals(words, body.text.toString())
+    }
+
+    @Test fun goldenPhotoLimit() {
+        val state = pictured.copy(photos = List(10) { photos[it % photos.size] }, photoIssue = PhotoIssue.Limit)
+        val body = field(FERRY)
+        rule.shot("composer-photo-limit") { Screen(state, body) }
+        rule.onNodeWithText("A post can have up to 10 photos.").assertIsDisplayed()
+        node("photo-remove-9").performScrollTo().assertTarget48().assertIsDisplayed()
+    }
+
+    @Test fun tappingAPhotoOpensItsDescription() {
+        setScreen(pictured, field(FERRY))
+        node("photo-edit-0").performClick()
+        node("photo-description").assertIsDisplayed()
+        rule.target("Done").performClick()
+        assertEquals(listOf("describe:0:Green hills above the bay"), calls)
+    }
+
+    @Test fun goldenPhotoDescriptionDark() {
+        rule.setContent { WpisnikTheme(dark = true, dynamicColor = false) { Screen(pictured, field(FERRY)) } }
+        // Capture the sheet without the transient touch ripple on the thumbnail behind it.
+        node("photo-edit-0").performSemanticsAction(SemanticsActions.OnClick)
+        node("photo-description").assertIsDisplayed()
+        rule.captureWindows("composer-photo-description-dark")
+        node("photo-description").performTextReplacement("Green hills")
+        rule.target("Place in text here").performScrollTo().performClick()
+        assertEquals(listOf("place:0:Green hills"), calls)
+    }
+
+    @Test @Config(qualifiers = "pl-w320dp-h560dp-xhdpi", fontScale = 2f)
+    fun goldenPhotoDescriptionPolishLarge() {
+        val caption = "Zielone wzgórza nad zatoką"
+        setScreen(polish.copy(photos = listOf(photos.first().copy(description = caption))), field("Prom."))
+        node("photo-edit-0").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+        node("photo-description").assertIsDisplayed()
+        rule.captureWindows("composer-photo-description-pl-large")
+        rule.target("Wstaw tutaj w tekście").performScrollTo().assertTarget48().assertIsDisplayed()
+        rule.target("Gotowe").performScrollTo().assertTarget48().performClick()
+        assertEquals(listOf("describe:0:$caption"), calls)
+    }
+
+    @Test fun goldenUnusedPhotoCanBeRemovedExplicitly() {
+        val target = PhotoTarget(MediaRule("public/media", "/media", "slug-n"), "ferry-1.webp")
+        val placed = photos.first().copy(placement = target)
+        val state = pictured.copy(photos = listOf(placed, photos[1]), unusedPhotos = setOf(0))
+        val body = field(FERRY)
+        rule.shot("composer-photo-unused") { Screen(state, body) }
+        rule.target("Remove photo 1").assertTarget48().assertIsDisplayed().performClick()
+        assertEquals(listOf("remove:0"), calls)
+        assertEquals(FERRY, body.text.toString())
+    }
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun goldenPhotoStripPolish() {
+        setScreen(polish.copy(photos = photos), field(FERRY))
+        node("photo-edit-0").assertIsDisplayed()
+        rule.captureWindows("composer-photos-pl")
+        rule.target("Usuń zdjęcie 2").assertTarget48().performClick()
+        assertEquals(listOf("remove:1"), calls)
+    }
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun goldenPhotoSourcesPolish() {
+        setScreen(polish, field(FERRY))
+        rule.target("Dodaj zdjęcia").performSemanticsAction(SemanticsActions.OnClick)
+        rule.target("Wybierz zdjęcia").assertTarget48().assertIsDisplayed()
+        rule.target("Zrób zdjęcie").assertTarget48().assertIsDisplayed()
+        rule.captureWindows("composer-photo-sources-pl")
+    }
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun goldenPhotoFailurePolish() {
+        setScreen(polish.copy(photos = photos, photoIssue = PhotoIssue.Read), field(FERRY))
+        rule.target("Wybierz zdjęcia").assertIsDisplayed()
+        rule.captureWindows("composer-photo-failed-pl")
+    }
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun goldenPhotoLimitPolish() {
+        val full = polish.copy(photos = List(10) { photos[it % photos.size] }, photoIssue = PhotoIssue.Limit)
+        val body = field(FERRY)
+        rule.shot("composer-photo-limit-pl") { Screen(full, body) }
+        rule.onNodeWithText("Do wpisu możesz dodać do 10 zdjęć.").assertIsDisplayed()
+    }
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun goldenPhotoFolderPolish() {
+        setScreen(polish.copy(photoIssue = PhotoIssue.Folder), field(FERRY))
+        rule.onNodeWithText("Najpierw wybierz miejsce na zdjęcia.").assertIsDisplayed()
+        rule.captureWindows("composer-photo-folder-pl")
+    }
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun goldenPhotoRemovedPolish() {
+        setScreen(polish.copy(photos = photos, removalId = 1), field(FERRY))
+        rule.target("Cofnij").assertIsDisplayed()
+        rule.captureWindows("composer-photo-removed-pl")
+        rule.target("Cofnij").performClick()
+        assertEquals(listOf("undo"), calls)
+    }
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun goldenPhotoMissingPolish() {
+        setScreen(polish.copy(photos = photos, missingPhoto = 1, canSend = false), field(FERRY))
+        rule.onNodeWithText("Na tym telefonie nie ma już zdjęcia nr 2.").assertIsDisplayed()
+        rule.target("Usuń zdjęcie 3").assertIsDisplayed()
+        rule.onNode(hasContentDescription("Usuń zdjęcie 2")).assertDoesNotExist()
+        rule.captureWindows("composer-photo-missing-pl")
+    }
+
+    @Test fun goldenPhotoRemoved() {
+        setScreen(pictured.copy(removalId = 1), field(FERRY))
+        rule.target("Undo").assertIsDisplayed()
+        rule.captureWindows("composer-photo-removed")
+        rule.target("Undo").performClick()
+        assertEquals(listOf("undo"), calls)
+    }
+
+    @Test fun goldenPhotoMissing() {
+        setScreen(pictured.copy(missingPhoto = 1, canSend = false), field(FERRY))
+        rule.onNodeWithText("Photo 2 is no longer on this phone.").assertIsDisplayed()
+        rule.target("Add photos").assertIsNotEnabled()
+        node("composer-send").assertIsNotEnabled()
+        rule.captureWindows("composer-photo-missing")
+        node("photo-forget-1").assertTarget48().performClick()
+        assertEquals(listOf("remove:1"), calls)
+    }
+
+    @Test fun goldenPhotoFailure() {
+        setScreen(pictured.copy(photoIssue = PhotoIssue.Read), field(FERRY))
+        rule.target("Choose photos").assertIsDisplayed()
+        rule.captureWindows("composer-photo-failed")
+        rule.target("Choose photos").performClick()
+        assertEquals(listOf("choose"), calls)
+    }
+
+    @Test fun goldenPhotoImporting() {
+        rule.shot("composer-photo-importing", atMillis = 3000L) {
+            Screen(pictured.copy(importing = true, canSend = false), field(FERRY))
+        }
+        node("composer-send").assertIsNotEnabled()
+        rule.target("Add photos").assertIsNotEnabled()
+    }
+
+    @Test fun goldenPhotoFolder() {
+        setScreen(base.copy(photoIssue = PhotoIssue.Folder), field())
+        rule.target("Where posts go").assertIsDisplayed()
+        rule.captureWindows("composer-photo-folder")
+        rule.target("Where posts go").performClick()
+        assertEquals(listOf("folders"), calls)
+    }
+
+    @Test fun goldenLanguageError() {
+        rule.shot("composer-language-required") {
+            Screen(base.copy(errors = mapOf(ComposerField.Language to FieldError.Required)), field("Ferry."))
+        }
+    }
+
+    @Test fun goldenRequiredField() {
+        rule.shot("composer-title-required") {
+            Screen(base.copy(fieldsOpen = true, errors = mapOf(ComposerField.Title to FieldError.Required)), field("Ferry."))
+        }
+    }
+
+    @Test fun goldenLanguageMenu() {
+        setScreen(base, field())
+        rule.target("Language: EN").performSemanticsAction(SemanticsActions.OnClick)
+        rule.onNode(isPopup()).assertIsDisplayed()
+        rule.captureWindows("composer-language-menu")
+    }
+
+    // ---- Writing and fields (look-composer.html) ----
 
     @Test fun goldenEmpty() = rule.shot("composer-empty") { Screen(base, field()) }
 
@@ -513,11 +742,11 @@ class ComposerScreenTest {
             }
             return nodes.size
         }
-        // Close, folder, two chips, the title line, the text, three suggestions, Send.
-        assertEquals(10, checkAll())
+        // Close, folder, two chips, the title line, the text, three suggestions, Add photos and Send.
+        assertEquals(11, checkAll())
         rule.runOnIdle { state = writing.copy(suggestions = emptyList(), fieldsOpen = true, draft = true) }
-        // Close, folder, two chips, the chevron, title, description, the text, Send.
-        assertEquals(9, checkAll())
+        // Close, folder, two chips, the chevron, title, description, the text, Add photos and Send.
+        assertEquals(10, checkAll())
         for (menu in listOf("Folder: post", "Language: PL", "Visibility: Draft")) {
             rule.target(menu).performClick()
             val items = rule.onAllNodes(hasClickAction() and hasAnyAncestor(isPopup()))
@@ -528,7 +757,7 @@ class ComposerScreenTest {
         }
     }
 
-    @Test fun bottomRowHoldsOnlySend() {
+    @Test fun bottomRowHoldsAddPhotosAndSend() {
         var state by mutableStateOf(base.copy(autoTitle = FOG_TITLE, canSend = true))
         rule.setContent { WpisnikTheme(dark = false, dynamicColor = false) { Screen(state, field(FOG)) } }
         for ((s, label) in listOf(
@@ -537,11 +766,16 @@ class ComposerScreenTest {
         )) {
             rule.runOnIdle { state = s }
             val inRow = rule.onAllNodes(hasClickAction() and hasAnyAncestor(hasTestTag("composer-bottom"))).fetchSemanticsNodes()
-            assertEquals(1, inRow.size)
-            assertEquals(listOf(label), inRow.single().config[SemanticsProperties.Text].map { it.text })
+            assertEquals(2, inRow.size)
+            val photo = inRow.single { it.config.getOrNull(SemanticsProperties.TestTag) == "composer-add-photo" }
+            assertEquals(listOf("Add photos"), photo.config[SemanticsProperties.ContentDescription])
+            val button = inRow.single { it.config.getOrNull(SemanticsProperties.TestTag) == "composer-send" }
+            assertEquals(listOf(label), button.config[SemanticsProperties.Text].map { it.text })
             // The row's node is its content, inside the 4 dp padding above and below.
             val row = bounds(node("composer-bottom"))
-            val send = inRow.single().boundsInRoot
+            val send = button.boundsInRoot
+            assertEquals("Add photos has the first 48 dp target", row.left + dp(24f), photo.boundsInRoot.center.x, 1f)
+            assertTrue(photo.boundsInRoot.right <= send.left)
             assertEquals("Send stands 12 dp from the right edge", bounds(rule.onRoot()).right - dp(12f), send.right, 1f)
             assertEquals("Send is centred in the row", row.center.y, send.center.y, 1f)
             assertEquals("the row is 56 dp high with its padding", dp(56f), row.height + dp(8f), 1f)

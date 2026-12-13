@@ -44,12 +44,20 @@ internal class DraftPhotos(private val dir: Path, private val files: OutboxFiles
     }
 
     // Only stat the immutable files on draft autosave. Read and verify bytes at use, including Send.
-    fun fits(photos: List<DraftPhoto>): Boolean {
+    fun fits(photos: List<DraftPhoto>, acknowledged: List<DraftPhoto> = emptyList()): Boolean {
         if (photos.size > PostPhotos.LIMIT) return false
+        val saved = acknowledged.map { it.sha256 to it.extension }.toMutableList()
         var total = 0
         for (photo in photos) {
             if (!valid(photo)) return false
-            total += size(dir.resolve(photo.sha256)) ?: return false
+            val bytes = size(dir.resolve(photo.sha256))
+            if (bytes == null) {
+                // Autosave can preserve an existing missing reference alongside a restored, readable photo.
+                // Send, import and new drafts have no such allowance.
+                if (!saved.remove(photo.sha256 to photo.extension)) return false
+                continue
+            }
+            total += bytes
             if (total > MAX_TOTAL) return false
         }
         return true

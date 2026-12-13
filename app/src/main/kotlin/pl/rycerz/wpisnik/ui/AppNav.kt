@@ -60,7 +60,14 @@ import pl.rycerz.wpisnik.outbox.Destination
 import pl.rycerz.wpisnik.outbox.retryCured
 import pl.rycerz.wpisnik.ui.composer.ComposerScreen
 import pl.rycerz.wpisnik.ui.composer.ComposerViewModel
+import pl.rycerz.wpisnik.ui.composer.HandlePhotoResult
+import pl.rycerz.wpisnik.ui.composer.HomePhoto
+import pl.rycerz.wpisnik.ui.composer.LocalPhoto
+import pl.rycerz.wpisnik.ui.composer.PhotoActions
+import pl.rycerz.wpisnik.ui.composer.PhotoPicker
+import pl.rycerz.wpisnik.ui.composer.PhotoRequestState
 import pl.rycerz.wpisnik.ui.composer.asComposerOutbox
+import pl.rycerz.wpisnik.ui.composer.rememberPhotoPicker
 import pl.rycerz.wpisnik.ui.home.HomeScreen
 import pl.rycerz.wpisnik.ui.home.HomeViewModel
 import pl.rycerz.wpisnik.ui.home.RowAction
@@ -182,9 +189,14 @@ fun guard(top: Route, hasSite: Boolean): Route = when (top) {
 @Composable
 fun AppNav(container: AppContainer) {
     val holder = viewModel<NavHolder>()
+    val photoRequest = viewModel<PhotoRequestState>()
+    val picker = rememberPhotoPicker(container.photoInputs, photoRequest)
     val hasSite by container.siteStore.hasSite.collectAsState()
     val nav = holder.nav ?: NavState(if (hasSite) Route.Home else Route.AddSite)
-        .also { holder.nav = it }
+        .also {
+            if (hasSite && photoRequest.waiting) it.go(Route.Composer(photoRequest.draftId))
+            holder.nav = it
+        }
     val route = nav.top
     val owner = nav.topOwner
     val allowed = guard(route, hasSite)
@@ -208,7 +220,7 @@ fun AppNav(container: AppContainer) {
                         when (route) {
                             Route.AddSite, Route.Repair -> SetupRoute(container, nav, owner, repair = route == Route.Repair)
                             Route.Home -> HomeRoute(container, nav, owner)
-                            is Route.Composer -> ComposerRoute(container, nav, owner, route.id)
+                            is Route.Composer -> ComposerRoute(container, nav, owner, route.id, picker)
                             Route.Settings -> SettingsRoute(container, nav, owner)
                             is Route.Folders -> FoldersRoute(container, nav, owner, route.ready)
                         }
@@ -296,6 +308,7 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
             onAuthorSave = model::saveAuthor,
             onAuthorDismiss = model::dismissAuthor,
             onUndo = undo,
+            preview = { photo, modifier -> HomePhoto(container.photoInputs, photo, modifier) },
         )
     }
 }
@@ -539,7 +552,7 @@ private class UsedTags(container: AppContainer) : ViewModel() {
  * opened), and only while it is on top. Going to the background saves the newest edits.
  */
 @Composable
-private fun ComposerRoute(container: AppContainer, nav: NavState, owner: ViewModelStoreOwner, id: String?) {
+private fun ComposerRoute(container: AppContainer, nav: NavState, owner: ViewModelStoreOwner, id: String?, picker: PhotoPicker) {
     val entry = viewModel { UsedTags(container) }
     val used = entry.tags.collectAsState().value
     if (used == null) {
@@ -561,6 +574,10 @@ private fun ComposerRoute(container: AppContainer, nav: NavState, owner: ViewMod
     BackHandler(onBack = model::close)
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { if (nav.isTop(owner)) model.onBackground() }
     val state by model.state.collectAsState()
+    HandlePhotoResult(model, state, picker, container.photoInputs)
+    LaunchedEffect(nav, owner) {
+        if (nav.consumeReturn(owner)) model.reloadFolders()
+    }
     LaunchedEffect(nav, owner, state.closed) {
         if (state.closed && nav.isTop(owner) && !nav.back()) nav.replaceAll(Route.Home)
     }
@@ -582,6 +599,22 @@ private fun ComposerRoute(container: AppContainer, nav: NavState, owner: ViewMod
         onAuthorDismiss = model::dismissAuthor,
         onMessageShown = model::messageShown,
         onRetrySave = model::retrySave,
+        photoActions = PhotoActions(
+            choose = model::preparePicker,
+            describe = model::describePhoto,
+            place = model::placePhoto,
+            remove = model::removePhoto,
+            undo = model::undoRemoval,
+            forget = model::forgetRemoval,
+            dismiss = model::dismissPhotoIssue,
+            folders = {
+                if (nav.isTop(owner)) {
+                    model.onBackground()
+                    nav.go(Route.Folders())
+                }
+            },
+        ),
+        preview = { photo, modifier -> LocalPhoto(container.photoInputs, photo, modifier) },
     )
 }
 

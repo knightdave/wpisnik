@@ -15,6 +15,7 @@ import pl.rycerz.wpisnik.core.git.GitError
 import pl.rycerz.wpisnik.core.git.Publisher
 import pl.rycerz.wpisnik.core.git.Publishers
 import pl.rycerz.wpisnik.core.git.TreeEntry
+import pl.rycerz.wpisnik.core.post.DraftPhoto
 import pl.rycerz.wpisnik.core.post.FrontMatter
 import pl.rycerz.wpisnik.core.post.PostDate
 import pl.rycerz.wpisnik.core.site.Folder
@@ -28,6 +29,12 @@ import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.text.Normalizer
 
+/** Only this phone's confirmed deliveries supply a preview. Neither a URL nor matching Markdown is enough. */
+@Serializable
+data class LocalPhotoRef(val path: String, val blob: String, val sha256: String) {
+    fun photo() = DraftPhoto(sha256, path.substringAfterLast('.'))
+}
+
 @Serializable
 data class PostMeta(
     val path: String,
@@ -40,6 +47,7 @@ data class PostMeta(
     val photos: Int,
     val draft: Boolean,
     val downloaded: Boolean = true,
+    val thumbnail: LocalPhotoRef? = null,
 )
 
 /** A note shows its text on Home: it has no title, a cut title, or a title that is only its first sentence. */
@@ -65,7 +73,7 @@ private fun String.cut(units: Int): String {
 }
 
 /** A generation's cached blob facts and the last projection of its listed folders. */
-class PostCache(private val file: File) {
+class PostCache(private val file: File, private val keepPreview: (DraftPhoto) -> Unit = {}) {
     @Volatile private var current: CacheSnapshot? = null
     private val snapshots = MutableStateFlow(0L)
 
@@ -89,7 +97,10 @@ class PostCache(private val file: File) {
     }
 
     @Synchronized
-    fun update(publisher: Publisher, profile: SiteProfile): List<PostMeta> {
+    fun update(
+        publisher: Publisher, profile: SiteProfile,
+        delivered: Map<Pair<String, String>, LocalPhotoRef> = emptyMap(),
+    ): List<PostMeta> {
         // Keep facts even when a path disappears: the same blob can return under a new path.
         val previous = snapshot()
         if (!publisher.hasLocalTip()) return previous.posts
@@ -98,6 +109,13 @@ class PostCache(private val file: File) {
         val folderPaths = folders.map { it.path }
         val foldersByPath = folders.associateBy { it.path }
         val tree = publisher.list()
+        val local = previous.posts.mapNotNull { post ->
+            post.thumbnail?.let { (post.path to post.blobId) to it }
+        }.toMap() + delivered
+        val mediaPaths = local.values.mapTo(HashSet()) { it.path }
+        val present = if (mediaPaths.isEmpty()) emptyMap() else tree.asSequence()
+            .filter { it.path in mediaPaths && it.mode == 0x81A4 }
+            .associate { it.path to it.blobId }
         val entries = folders.asSequence()
             .flatMap { PostFiles.of(tree, it.path).asSequence() }
             .distinctBy { it.path }
@@ -108,11 +126,17 @@ class PostCache(private val file: File) {
                 // A concurrent sync changed this path. Keep the last complete projection.
                 readFacts(publisher, entry) ?: return previous.posts
             }
-            rows += blob.project(entry, foldersByPath.getValue(owner))
+            val key = entry.path to entry.blobId
+            val preview = local[key]?.takeIf { blob.photos > 0 && present[it.path] == it.blob }
+            val row = blob.project(entry, foldersByPath.getValue(owner))
+            rows += if (preview == null) row else row.copy(thumbnail = preview)
         }
         // A missing tracking ref makes list() return empty, even when the last readable revision had posts.
         if (rows.isEmpty() && !publisher.hasLocalTip()) return previous.posts
         val posts = rows.sortedWith(compareByDescending<PostMeta> { it.date }.thenBy { it.path })
+        if (delivered.isNotEmpty()) for (post in posts) {
+            if (post.thumbnail != null && (post.path to post.blobId) in delivered) keepPreview(post.thumbnail.photo())
+        }
         save(CacheSnapshot(facts, posts, tree.mapTo(HashSet()) { it.path }))
         snapshots.update { it + 1 }
         return posts

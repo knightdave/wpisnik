@@ -1,6 +1,10 @@
 package pl.rycerz.wpisnik.ui
 
 import android.os.Looper
+import android.app.Activity
+import android.provider.MediaStore
+import android.graphics.Bitmap
+import android.net.Uri
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
@@ -36,6 +40,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.Config
 import pl.rycerz.wpisnik.MainActivity
 import pl.rycerz.wpisnik.TestWpisnikApp
@@ -135,6 +141,62 @@ class AppNavTest {
             awaitRoute("Composer")
             assertEquals(listOf(Route.Home, Route.Composer()), scenario.nav().routes)
             rule.onAllNodes(hasText("New post") or hasContentDescription("New post")).assertCountEquals(0)
+        }
+    }
+
+    // Import and draft writes both resume on Main. Reading the outbox alone leaves that looper paused.
+    private fun awaitPhotoSave(saved: () -> Boolean) {
+        rule.waitUntil(10_000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            saved()
+        }
+    }
+
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun cameraReturnsToTheSameAcknowledgedDraftAfterRecreation() {
+        assertTrue(app.container.siteStore.save(Site(ready.address.url, "main", workedExample)))
+        val provider = app.packageManager.resolveContentProvider(app.packageName + ".camera", 0)!!
+        pl.rycerz.wpisnik.photos.CameraProvider().attachInfo(app, provider)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            openComposer()
+            val words = "A photo by the pier."
+            rule.onNodeWithTag("composer-text").performTextInput(words)
+            rule.target("Add photos").performClick()
+            rule.target("Take photo").performClick()
+            var code = -1
+            lateinit var uri: Uri
+            rule.waitUntil(10_000) {
+                scenario.onActivity { activity ->
+                    shadowOf(activity).nextStartedActivityForResult?.let {
+                        assertEquals(MediaStore.ACTION_IMAGE_CAPTURE, it.intent.action)
+                        code = it.requestCode
+                        uri = requireNotNull(it.intent.getParcelableExtra(MediaStore.EXTRA_OUTPUT, Uri::class.java))
+                    }
+                }
+                code != -1
+            }
+            val before = items.single()
+            assertEquals(words, before.draft.text)
+            val raw = File(app.cacheDir, "captures/" + uri.lastPathSegment)
+            val image = Bitmap.createBitmap(32, 18, Bitmap.Config.ARGB_8888)
+            image.eraseColor(0xff438268.toInt())
+            raw.outputStream().use { assertTrue(image.compress(Bitmap.CompressFormat.JPEG, 90, it)) }
+            image.recycle()
+            scenario.recreate()
+            awaitRoute("Composer")
+            scenario.onActivity { assertTrue(it.activityResultRegistry.dispatchResult(code, Activity.RESULT_OK, null)) }
+            awaitPhotoSave { items.singleOrNull()?.draft?.photos?.size == 1 }
+            assertFalse(raw.exists())
+            assertEquals(before.id, items.single().id)
+            assertEquals(words, items.single().draft.text)
+            rule.onNodeWithTag("photo-edit-0").performClick()
+            rule.onNodeWithTag("photo-description").performTextInput("Blue water")
+            rule.target("Done").performClick()
+            awaitPhotoSave { items.single().draft.photos.single().description == "Blue water" }
+            rule.onNodeWithTag("photo-remove-0").performClick()
+            awaitPhotoSave { items.single().draft.photos.isEmpty() }
+            rule.target("Undo").performClick()
+            awaitPhotoSave { items.single().draft.photos.singleOrNull()?.description == "Blue water" }
         }
     }
 

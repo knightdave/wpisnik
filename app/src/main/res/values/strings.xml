@@ -208,4 +208,25 @@
     <string name="preview_sample_title">A rainy day at the old bridge</string>
     <string name="preview_sample_text">A rainy day at the old bridge. The square was empty and the coffee cost two coins.</string>
     <string name="preview_sample_tag">travel</string>
+
+    <string name="photo_add">Add photos</string>
+    <string name="photo_choose">Choose photos</string>
+    <string name="photo_take">Take photo</string>
+    <string name="photo_describe">Describe this photo</string>
+    <string name="photo_description">Photo %1$d. Edit description</string>
+    <string name="photo_remove">Remove photo %1$d</string>
+    <string name="photo_removed">Photo removed</string>
+    <string name="photo_alt">ALT</string>
+    <string name="photo_place">Place in text here</string>
+    <string name="photo_adding">Adding photos...</string>
+    <string name="photo_failed">Could not add the photos. Try another selection.</string>
+    <string name="photo_placement">Move the cursor to a new paragraph and try again.</string>
+    <string name="photo_folder">Choose where photos go first.</string>
+    <string name="photo_limit">A post can have up to 10 photos.</string>
+    <string name="home_att_photo_missing">Photo missing on site</string>
+    <string name="home_att_photo_missing_help">The post is on your site, but a photo is missing. Restore the file on the site. Discarding here removes only the copy on this phone.</string>
+    <string name="photo_missing">Photo %1$d is no longer on this phone.</string>
+    <string name="photo_missing_line">Remove the image line containing %1$s from the text first.</string>
+    <string name="photo_remove_missing">Remove missing photo</string>
+    <string name="photo_unused">Photo %1$d is no longer in the text.</string>
 </resources>

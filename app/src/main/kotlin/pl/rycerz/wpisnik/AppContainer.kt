@@ -30,6 +30,7 @@ import pl.rycerz.wpisnik.outbox.OutboxScheduler
 import pl.rycerz.wpisnik.outbox.OutboxSender
 import pl.rycerz.wpisnik.outbox.SendRun
 import pl.rycerz.wpisnik.outbox.WorkOutboxScheduler
+import pl.rycerz.wpisnik.photos.PhotoInputs
 import java.io.File
 import java.net.URI
 import java.net.URISyntaxException
@@ -52,6 +53,7 @@ open class AppContainer(
     val siteStore = SiteStore(siteDir, retired = ::forgetPostCaches)
     val hostKeys = HostKeyStore(File(siteDir, "host-keys.json"))
     val outbox = Outbox(File(siteDir, "outbox"), SystemClock::elapsedRealtimeNanos)
+    internal val photoInputs = PhotoInputs(context, outbox.photos) { prefs.photoSize.value }
 
     // Both made on first use, so creating the container never touches WorkManager.
     val outboxScheduler: OutboxScheduler by lazy { createOutboxScheduler() }
@@ -64,12 +66,18 @@ open class AppContainer(
 
     init {
         siteStore.sweep()
+        photoInputs.sweep()
+        photoInputs.prunePreviews {
+            siteStore.load()?.let { site ->
+                postCache(site).posts().mapNotNullTo(HashSet()) { it.thumbnail?.sha256 }
+            }.orEmpty()
+        }
     }
 
     /** One shared instance per generation, kept until adoption or clear retires that generation. */
     fun postCache(site: Site): PostCache {
         val file = File(siteStore.generationDir(site), "post-cache.json")
-        return synchronized(postCaches) { postCaches.getOrPut(site.generation) { PostCache(file) } }
+        return synchronized(postCaches) { postCaches.getOrPut(site.generation) { PostCache(file, photoInputs::keepPreview) } }
     }
 
     // A null generation: clear retired every generation.
@@ -77,6 +85,7 @@ open class AppContainer(
         synchronized(postCaches) {
             if (generation == null) postCaches.clear() else postCaches.remove(generation)
         }
+        if (generation == null) photoInputs.prunePreviews { emptySet() }
     }
 
     // Registered first: from then on the callback reports every change of the default network. The read that follows

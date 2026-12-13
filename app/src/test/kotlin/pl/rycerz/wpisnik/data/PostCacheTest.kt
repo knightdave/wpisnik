@@ -52,6 +52,37 @@ class PostCacheTest {
         "src/content/tag/t.md" to "---\ntitle: Travel\n---\n")
     private val pub = FakePublisher(files)
 
+    @Test fun onlyTheDeliveredPostAndImagePairKeepsAPreviewAfterRestart() {
+        val disk = File(tmp.root, "local.json")
+        val path = "src/content/post/a.md"
+        val copy = "src/content/post/other.md"
+        files[copy] = files.getValue(path)
+        val image = "public/media/a.webp"
+        files[image] = "photo"
+        val photo = LocalPhotoRef(image, Publishers.blobId("photo".toByteArray()), "a".repeat(64))
+        val blob = Publishers.blobId(files.getValue(path).toByteArray())
+        val delivered = mapOf((path to blob) to photo)
+        val saved = mutableListOf<String>()
+        val cache = PostCache(disk) { saved += it.sha256 }
+        fun List<PostMeta>.preview() = filter { it.thumbnail != null }.map { it.path }
+        assertTrue(cache.update(pub, profile).preview().isEmpty())
+        val reads = pub.reads
+        assertEquals(listOf(path), cache.update(pub, profile, delivered).preview())
+        assertEquals(listOf(photo.sha256), saved)
+        val again = PostCache(disk)
+        assertEquals(listOf(path), again.posts().preview())
+        assertEquals(listOf(path), again.update(pub, profile).preview())
+        assertEquals(reads, pub.reads)
+        files[image] = "changed"
+        assertTrue(again.update(pub, profile).preview().isEmpty())
+        assertEquals(reads, pub.reads)
+        files[image] = "photo"
+        assertEquals(listOf(path), again.update(pub, profile, delivered).preview())
+        files[path] = files.getValue(path) + "Edited"
+        assertTrue(again.update(pub, profile, delivered).preview().isEmpty())
+        assertTrue(PostCache(disk).posts().preview().isEmpty())
+    }
+
     @Test fun unrepresentableDatesLeaveOnlyTheirOwnRowsUndated() {
         val publisher = FakePublisher(mutableMapOf(
             "src/content/post/a.md" to post("Past", "-300000000-01-01"),
