@@ -114,6 +114,12 @@ class OutboxActions(
     /** Like [retry], for Uncertain only: the item is sent as new. Call off the main thread. */
     fun sendAgain(id: String): Boolean = alone(id) { scheduled { outbox.sendAgain(id) } }
 
+    internal fun overwrite(id: String, expected: Attention.Stale): Boolean =
+        alone(id) { scheduled { outbox.overwrite(id, expected) } }
+
+    internal fun dropMine(id: String, expected: Attention.Stale): Boolean =
+        alone(id) { outbox.dropMine(id, expected) }
+
     /**
      * Opens a queued item for editing: it becomes Unfinished under the same id, or nothing changes and the answer says
      * why (see [Outbox.edit]). No run is asked for: the item has left the queue. Call off the main thread.

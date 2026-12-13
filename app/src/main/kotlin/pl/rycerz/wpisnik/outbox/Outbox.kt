@@ -460,6 +460,29 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         return rewrite(current.copy(queued = queued.copy(failures = 0), attention = null))
     }
 
+    /** A decision applies only to the conflict the writer saw, never an ambiguous attempt. */
+    private fun conflict(id: String, expected: Attention.Stale): OutboxRecord? =
+        records[id]?.takeIf {
+            expected.existing && it.attention == expected && id !in claims &&
+                it.queued?.change != null && it.queued.attempt == null
+        }
+
+    @Synchronized
+    internal fun dropMine(id: String, expected: Attention.Stale): Boolean =
+        conflict(id, expected) != null && discard(id)
+
+    /** Confirm replacing just this version of a regular post. Its media was never offered for removal. */
+    @Synchronized
+    internal fun overwrite(id: String, expected: Attention.Stale): Boolean {
+        val record = conflict(id, expected) ?: return false
+        val queued = record.queued ?: return false
+        val change = queued.change ?: return false
+        if (change.delete || expected.path != queued.path || !validRevision(record)) return false
+        val target = TreeEntry(expected.path, expected.actualBlobId ?: return false, expected.actualMode ?: return false)
+        val approved = change.copy(overwrite = target, removals = emptyList())
+        return rewrite(record.copy(queued = queued.copy(change = approved, failures = 0), attention = null))
+    }
+
     /** For Uncertain only: clears the attempt mark and the attention, so the item is sent as new. */
     @Synchronized
     fun sendAgain(id: String): Boolean {
@@ -1178,6 +1201,10 @@ private fun manifest(files: List<FileRecord>, change: PostChange?, removals: Lis
         field("edit-v2")
         field(if (change.delete) "delete" else "update")
         identity(change.original)
+        change.overwrite?.let {
+            field("overwrite")
+            identity(it)
+        }
         field(change.retained.size.toString())
         change.retained.forEach(::identity)
         field(change.removals.size.toString())

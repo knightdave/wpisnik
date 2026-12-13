@@ -34,8 +34,15 @@ internal data class PostChange(
     val retained: List<TreeEntry>,
     val removals: List<TreeEntry>,
     val required: List<String>,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    val overwrite: TreeEntry? = null,
 ) {
+    val expected: TreeEntry get() = overwrite ?: original
+
     fun valid(files: List<FileRecord>): Boolean {
+        if (overwrite != null && (delete || removals.isNotEmpty() ||
+                overwrite.path != original.path || !overwrite.isRegularSource())) return false
         if (delete && (retained.isNotEmpty() || required.isNotEmpty() || files.isNotEmpty())) return false
         if (!delete && files.firstOrNull()?.path != original.path) return false
         val paths = hashSetOf(original.path)

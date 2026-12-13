@@ -413,16 +413,16 @@ class OutboxSenderGitTest {
     private val savedImage = "public/media/original.webp"
     private val originalBytes = post("Rain over the old bridge") + "\n![Dock](/media/original.webp)\n".encodeToByteArray()
 
-    private fun App.existingPost(delete: Boolean, remove: Boolean = false): String {
+    private fun App.existingPost(delete: Boolean, remove: Boolean = false, source: ByteArray = originalBytes): String {
         server.commitDirect("site", "docs/at-limit.md", "Index\n".encodeToByteArray())
         server.commitDirect("site", savedImage, picture.bytes)
-        server.commitDirect("site", rain, originalBytes)
+        server.commitDirect("site", rain, source)
         val profile = site.profile.copy(media = sharded)
         val target = Destination(site.address, "main")
         val key = sites.open(site, auth(), keys()).use { publisher ->
             publisher.sync()
             val tree = publisher.list()
-            outbox.revisions.capture(target, profile, tree.single { it.path == rain }, originalBytes, tree)!!
+            outbox.revisions.capture(target, profile, tree.single { it.path == rain }, source, tree)!!
         }
         val original = outbox.revisions.open(key)!!.post.initial
         val draft = original.draft.copy(text = original.draft.text.replace("square", "pier"))
@@ -477,6 +477,64 @@ class OutboxSenderGitTest {
         val stale = (app.state(id) as NeedsAttention).reason as Attention.Stale
         assertEquals(Publishers.blobId(replacement), stale.actualBlobId)
         assertTrue(!app.outbox.retry(id, stale))
+    }
+
+    @Test fun existingOverwriteNeedsANewDecisionForEveryNewPostAtThePath() {
+        val app = App()
+        val id = app.existingPost(delete = false, remove = true)
+        val first = post("Upstream")
+        server.commitDirect("site", rain, first)
+        now += 5 * second
+        assertEquals(SendRun.Finished, app.sender.run())
+        val warned = (app.state(id) as NeedsAttention).reason as Attention.Stale
+        assertTrue(!app.outbox.overwrite(id, warned.copy(actualBlobId = null)))
+        assertTrue(app.outbox.overwrite(id, warned))
+        val next = post("A second change")
+        val moved = server.moveMainDuringNextPush("site", rain, next)
+        val again = App()
+        assertEquals(SendRun.Finished, again.sender.run())
+        assertEquals(moved, main())
+        assertArrayEquals(next, serverBytes(rain))
+        val latest = (again.state(id) as NeedsAttention).reason as Attention.Stale
+        assertEquals(Publishers.blobId(next), latest.actualBlobId)
+        assertTrue(!again.outbox.overwrite(id, warned))
+        assertTrue(!again.outbox.dropMine(id, warned))
+        assertTrue(again.outbox.overwrite(id, latest))
+        val restart = App()
+        assertEquals(SendRun.Finished, restart.sender.run())
+        assertTrue(restart.outbox.items.value.isEmpty())
+        assertEquals(moved, server.git("site", "rev-parse", "main~1"))
+        assertTrue("The pier" in serverBytes(rain).decodeToString())
+        // The confirmation concerned the post only, never the older revision's media.
+        assertArrayEquals(picture.bytes, serverBytes(savedImage))
+    }
+
+    @Test fun existingDeleteConflictCanOnlyBeDroppedLocally() {
+        val app = App()
+        val id = app.existingPost(delete = true)
+        val tip = server.commitDirect("site", rain, post("Someone else's post"))
+        now += 5 * second
+        assertEquals(SendRun.Finished, app.sender.run())
+        val warned = (app.state(id) as NeedsAttention).reason as Attention.Stale
+        assertTrue(!app.outbox.overwrite(id, warned))
+        assertTrue(app.outbox.dropMine(id, warned))
+        assertTrue(App().outbox.items.value.isEmpty())
+        assertEquals(tip, main())
+        assertArrayEquals(picture.bytes, serverBytes(savedImage))
+    }
+
+    @Test fun existingCoverAndOldBrokenLinkSurviveAnUnrelatedEdit() {
+        val app = App()
+        val source = originalBytes.decodeToString().replace("tags: ", "cover: /media/original.webp\ntags: ")
+            .replace("The square", "![Old](/media/gone.webp) The square").encodeToByteArray()
+        app.existingPost(delete = false, remove = true, source = source)
+        now += 5 * second
+        assertEquals(SendRun.Finished, app.sender.run())
+        assertTrue(app.outbox.items.value.isEmpty())
+        val changed = serverBytes(rain).decodeToString()
+        assertTrue("The pier" in changed && "![Old](/media/gone.webp)" in changed)
+        assertTrue("cover: /media/original.webp" in changed && "![Dock]" !in changed)
+        assertArrayEquals(picture.bytes, serverBytes(savedImage))
     }
 
     @Test fun existingInterruptedDeleteNeedsEveryMarkedAbsence() {

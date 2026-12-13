@@ -608,7 +608,7 @@ private class Snapshot(val tip: String, private val tree: Map<String, TreeEntry>
 
     fun conflict(claim: Claim, added: Set<String>): Attention.Stale? {
         val change = claim.change ?: return null
-        if (tree[claim.path] != change.original) return stale(claim.path)
+        if (tree[claim.path] != change.expected) return stale(claim.path)
         for (image in change.retained) if (tree[image.path] != image) return stale(image.path)
         for (path in change.required) if (path !in added && tree[path]?.mode != REGULAR_FILE) return stale(path)
         return null
@@ -622,12 +622,12 @@ private class Snapshot(val tip: String, private val tree: Map<String, TreeEntry>
             }) return false
         if (change.retained.any { tree[it.path] != it } || change.required.any { tree[it]?.mode != REGULAR_FILE }) return false
         return claim.files.all { file ->
-            val mode = if (file.photo == null) change.original.mode else REGULAR_FILE
+            val mode = if (file.photo == null) change.expected.mode else REGULAR_FILE
             tree[file.path]?.let { it.blobId == file.blob && it.mode == mode } == true
         }
     }
 
-    fun canReplay(claim: Claim): Boolean = if (claim.change == null) isFree(claim) else tree[claim.path] == claim.change.original
+    fun canReplay(claim: Claim): Boolean = if (claim.change == null) isFree(claim) else tree[claim.path] == claim.change.expected
 
     fun hasPostOnly(claim: Claim): Boolean = claim.change == null && claim.files.firstOrNull()?.let(::matches) == true
 
@@ -697,7 +697,7 @@ private class Item(val claim: Claim, val payload: List<Payload>, val replay: Boo
         }
         val change = claim.change
         if (change != null) {
-            requireOriginal(change.original)
+            requireOriginal(change.expected)
             for (entry in change.retained) requireOriginal(entry)
             for (index in claim.attempt?.removals.orEmpty()) requireOriginal(change.removals[index])
             for (path in change.required) {
@@ -709,7 +709,7 @@ private class Item(val claim: Claim, val payload: List<Payload>, val replay: Boo
             val data = payload[index]
             check(file.blob == data.blobId)
             if (change != null && file.photo == null) {
-                writeModes[file.path] = change.original.mode
+                writeModes[file.path] = change.expected.mode
                 writes[file.path] = data.bytes
             } else if (file.photo != null && (staged[file.path] == file.blob || snapshot.matches(file))) {
                 expect[file.path] = file.blob
