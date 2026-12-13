@@ -101,7 +101,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import pl.rycerz.wpisnik.photos.PhotoFailure
+import pl.rycerz.wpisnik.photos.ShareProblem
 import pl.rycerz.wpisnik.ui.ShareFailure
+import pl.rycerz.wpisnik.ui.ShareProgress
 import pl.rycerz.wpisnik.ui.SharePrompt
 import pl.rycerz.wpisnik.ui.assertTarget48
 import pl.rycerz.wpisnik.ui.assertTextsWhole
@@ -276,6 +279,48 @@ class ComposerScreenTest {
         if (i == 0) "Green hills above the bay" else "") }
     private val pictured = writing.copy(suggestions = emptyList(), photos = photos)
 
+    @Test fun dismissingTheDescriptionSheetKeepsTheWords() {
+        setScreen(pictured, field(FERRY))
+        node("photo-edit-0").performClick()
+        node("photo-description").assertIsFocused().performTextReplacement("Green hills")
+        rule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss))
+            .performSemanticsAction(SemanticsActions.Dismiss)
+        rule.waitForIdle()
+        node("photo-description").assertDoesNotExist()
+        assertEquals(listOf("describe:0:Green hills"), calls)
+    }
+
+    @Test fun undoKeepsTheRestoredFirstPhotoVisible() {
+        val full = pictured.copy(photos = List(10) { photos[it % photos.size] })
+        var state by mutableStateOf(full)
+        val body = field(FERRY)
+        rule.setContent { WpisnikTheme { Screen(state, body) } }
+        node("photo-remove-0").performClick()
+        rule.runOnIdle { state = full.copy(photos = full.photos.drop(1), removalId = 1) }
+        rule.target("Undo").performClick()
+        rule.runOnIdle { state = full }
+        node("photo-edit-0").assertIsDisplayed()
+        assertEquals(listOf("remove:0", "undo"), calls)
+    }
+
+    @Test fun unusedPhotoNoticeIsRevealedAfterALongPostWithoutMovingTheCursor() {
+        val body = TextFieldState("From the shore\n".repeat(90), TextRange(1))
+        val target = PhotoTarget(MediaRule("public/media", "/media", "slug-n"), "ferry-1.webp")
+        var state by mutableStateOf(pictured.copy(photos = listOf(photos.first().copy(placement = target))))
+        rule.setContent { WpisnikTheme { Screen(state, body) } }
+        rule.runOnIdle { state = state.copy(unusedPhotos = setOf(0)) }
+        node("photo-unused-0").assertIsDisplayed()
+        assertEquals(TextRange(1), body.selection)
+    }
+
+    @Test fun disabledControlsSayWhichPhotoIsMissing() {
+        setScreen(pictured.copy(missingPhoto = 1, canSend = false), field(FERRY))
+        for (tag in listOf("composer-send", "composer-add-photo")) {
+            assertEquals("Photo 2 is no longer on this phone.",
+                node(tag).assertIsNotEnabled().fetchSemanticsNode().config.getOrNull(SemanticsProperties.StateDescription))
+        }
+    }
+
     @Test fun attachingToALongPostShowsTheResultWithoutMovingTheInsertionPoint() {
         val body = TextFieldState("From the shore\n".repeat(90), TextRange(1))
         var state by mutableStateOf(writing.copy(suggestions = emptyList()))
@@ -357,6 +402,23 @@ class ComposerScreenTest {
         assertEquals(listOf("describe:0:$caption"), calls)
     }
 
+    @Test fun goldenTakenPhoto() = takenPhoto(pictured, "composer-photo-taken")
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun goldenTakenPhotoPolish() = takenPhoto(polish, "composer-photo-taken-pl")
+
+    private fun takenPhoto(draft: ComposerState, image: String) {
+        val target = PhotoTarget(MediaRule("public/media", "/media", "slug-n"), "ferry-1.webp")
+        val photo = photos.first().copy(placement = target)
+        val state = draft.copy(photos = listOf(photo), takenPhoto = target.name, canSend = false)
+        val body = field(FERRY + "\n\n![Green hills](/media/ferry-1.webp)")
+        rule.shot(image) { Screen(state, body) }
+        val reason = node("composer-send").assertIsNotEnabled().fetchSemanticsNode()
+            .config.getOrNull(SemanticsProperties.StateDescription)
+        check(reason != null && target.name in reason)
+        rule.onNodeWithText(reason).assertIsDisplayed()
+    }
+
     @Test fun goldenUnusedPhotoCanBeRemovedExplicitly() {
         unusedPhoto(pictured, "composer-photo-unused", "Remove photo 1")
     }
@@ -372,6 +434,7 @@ class ComposerScreenTest {
         val state = draft.copy(photos = listOf(placed, photos[1]), unusedPhotos = setOf(0))
         val body = field(FERRY)
         rule.shot(image) { Screen(state, body) }
+        node("photo-return-0").assertTarget48().assertIsDisplayed()
         rule.target(remove).assertTarget48().assertIsDisplayed().performClick()
         assertEquals(listOf("remove:0"), calls)
         assertEquals(FERRY, body.text.toString())
@@ -461,6 +524,20 @@ class ComposerScreenTest {
         assertEquals(listOf("choose"), calls)
     }
 
+    @Test fun goldenPartialPick() {
+        val issue = PhotoIssue.Skipped(mapOf(2 to PhotoFailure.Read), 3)
+        setScreen(pictured.copy(photos = photos.take(2), photoIssue = issue), field(FERRY))
+        rule.onNodeWithText("Could not read item 2 of 3 from the photo picker.").assertIsDisplayed()
+        rule.captureWindows("composer-photo-selection")
+        rule.target("Dismiss notice").assertIsDisplayed().assertTarget48().performClick()
+        node("photo-edit-1").assertIsDisplayed()
+    }
+
+    @Test fun oversizedSelectionShowsTheRemainingCapacity() {
+        setScreen(pictured.copy(photoIssue = PhotoIssue.Limit), field(FERRY))
+        rule.onNodeWithText("You can still add 6 of 10 photos.").assertIsDisplayed()
+    }
+
     @Test fun goldenPhotoImporting() {
         rule.shot("composer-photo-importing", atMillis = 3000L) {
             Screen(pictured.copy(importing = true, canSend = false), field(FERRY))
@@ -532,6 +609,29 @@ class ComposerScreenTest {
         rule.shot("composer-share-open") { Screen(state, body) }
         node("photo-edit-1").assertIsDisplayed()
         assertEquals("Last ferry.", body.text.toString())
+    }
+
+    @Test fun goldenCopyingSharedPhotosKeepsTheDraftInView() {
+        val body = field(FOG)
+        rule.shot("composer-share-copying") {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+                Screen(fogState, body)
+                ShareProgress()
+            }
+        }
+        rule.onNodeWithText("Saving the shared post...").assertIsDisplayed()
+    }
+
+    @Test @Config(qualifiers = "pl-w320dp-h560dp-xhdpi", fontScale = 2f)
+    fun goldenShareDeniedPolishLarge() {
+        val body = field("Prom.")
+        rule.shot("composer-share-denied-pl-large", atMillis = 500) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+                Screen(polish, body)
+                ShareFailure(Unit, ShareProblem.Access) {}
+            }
+        }
+        rule.onNodeWithText("Brak dostępu do zdjęcia. Udostępnij wpis ponownie.").assertIsDisplayed()
     }
 
     @Test fun goldenShareFailure() {

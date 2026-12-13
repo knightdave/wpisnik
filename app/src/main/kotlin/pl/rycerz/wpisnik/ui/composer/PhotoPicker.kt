@@ -66,6 +66,7 @@ internal fun rememberPhotoPicker(inputs: PhotoInputs, state: PhotoRequestState):
     val picker = rememberLauncherForActivityResult(PickMultipleVisualMedia(PostPhotos.LIMIT)) {
         state.receive(images = it)
     }
+    val single = rememberLauncherForActivityResult(PickVisualMedia()) { state.receive(images = listOfNotNull(it)) }
     val camera = rememberLauncherForActivityResult(TakePicture()) { state.receive(ok = it) }
     return PhotoPicker(state) { request ->
         val id = if (request.camera) UUID.randomUUID().toString() else null
@@ -75,7 +76,9 @@ internal fun rememberPhotoPicker(inputs: PhotoInputs, state: PhotoRequestState):
             currentCoroutineContext().ensureActive()
             state.start(request.draftId, id)
             when {
-                id == null -> picker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly))
+                id == null && request.room == 1 -> single.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly))
+                id == null -> picker.launch(PickVisualMediaRequest.Builder()
+                    .setMediaType(PickVisualMedia.ImageOnly).setMaxItems(request.room).build())
                 uri != null -> camera.launch(uri)
                 else -> throw ActivityNotFoundException()
             }
@@ -111,7 +114,7 @@ internal fun HandlePhotoResult(model: ComposerViewModel, state: ComposerState, p
         model.importPhotos(selected = returned.images?.size ?: 0) { existing ->
             when {
                 camera != null -> inputs.cameraResult(camera, returned.ok, existing)
-                returned.images != null -> inputs.picked(returned.images, existing)
+                returned.images != null -> inputs.selection(returned.images, existing)
                 else -> null
             }
         }

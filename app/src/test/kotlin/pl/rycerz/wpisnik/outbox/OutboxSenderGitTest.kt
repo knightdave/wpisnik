@@ -295,6 +295,9 @@ class OutboxSenderGitTest {
         val reason = (restarted.state(id) as NeedsAttention).reason as Attention.Stale
         assertEquals(path, reason.path)
         assertNull(reason.actualBlobId)
+        assertArrayEquals(picture.bytes, restarted.outbox.missingPhotoCopy(id, path))
+        assertNull(restarted.outbox.missingPhotoCopy(id, prepared.renderedPath))
+        assertNull(restarted.outbox.missingPhotoCopy("other", path))
         assertTrue(!restarted.outbox.retry(id, reason))
         assertEquals(EditResult.Attempted, restarted.outbox.edit(id))
         assertArrayEquals(prepared.bytes, serverBytes(prepared.renderedPath))
@@ -352,6 +355,38 @@ class OutboxSenderGitTest {
         assertEquals(SendRun.Finished, restarted.sender.run())
         assertTrue((restarted.state(id) as NeedsAttention).reason is Attention.PushRefused)
         assertEquals(before, main())
+    }
+
+    @Test fun aPlacedNameTakenDuringSendCanBeReplacedWithoutAnotherImport() {
+        val app = App()
+        site = site.copy(profile = site.profile.copy(media = MediaRule("images", "/images", "slug-n")))
+        assertTrue(app.sites.save(site))
+        val box = app.outbox
+        val actions = OutboxActions(box, app.sites, app::cache, RecordingScheduler()) { sentAt }
+        val original = PostDraft("Ferry", layout.folder, title = "Ferry", language = "en",
+            photos = listOf(box.photos.save(picture)!!.copy(description = "Morning")))
+        val id = box.saveDraft(null, original)!!
+        val placed = actions.place(site, id, original, 0, 0).draft
+        assertTrue(placed.text.contains("/images/ferry-1.webp"))
+        assertEquals(id, box.saveDraft(id, placed))
+        assertTrue(actions.send(id, placed) is SendOutcome.Queued)
+        val path = "images/ferry-1.webp"
+        val other = byteArrayOf(8, 1, 0)
+        val raced = server.moveMainDuringNextPush("site", path, other)
+        now += 5 * second
+        assertEquals(SendRun.Finished, app.sender.run())
+        assertEquals(NeedsAttention(Attention.Stale(path, Publishers.blobId(other), photo = true)), app.state(id))
+        val opened = (box.edit(id) as EditResult.Opened).draft
+        val reused = opened.copy(text = original.text, photos = opened.photos.map { it.copy(placement = null) })
+        assertEquals(original, reused)
+        assertEquals(id, box.saveDraft(id, reused))
+        assertTrue(actions.send(id, reused) is SendOutcome.Queued)
+        now += 5 * second
+        assertEquals(SendRun.Finished, app.sender.run())
+        assertTrue(box.items.value.isEmpty())
+        assertArrayEquals(other, serverBytes(path))
+        assertArrayEquals(picture.bytes, serverBytes("images/ferry-2.webp"))
+        assertEquals(raced, server.git("site", "rev-parse", "main~1"))
     }
 
     @Test fun photosAreNeverOverwrittenOnAChangedTip() {

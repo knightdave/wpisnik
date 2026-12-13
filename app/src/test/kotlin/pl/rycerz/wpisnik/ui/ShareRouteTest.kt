@@ -136,7 +136,7 @@ class ShareRouteTest {
             scenario.receive(share("These must stay together").setAction(Intent.ACTION_SEND_MULTIPLE)
                 .setType("image/*").putParcelableArrayListExtra(Intent.EXTRA_STREAM, photos)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
-            awaitText("Could not open the shared post.")
+            awaitText("Share up to 10 photos at a time.")
             awaitEditor("Still writing")
             assertEquals(id, items.single().id)
             assertEquals("Still writing", items.single().draft.text)
@@ -149,7 +149,7 @@ class ShareRouteTest {
         ActivityScenario.launch<MainActivity>(share("Still here")).use { scenario ->
             awaitEditor("Still here")
             scenario.receive(share("Ignore").setType("image/*").putExtra(Intent.EXTRA_STREAM, Uri.parse("file:///bad.jpg")))
-            awaitText("Could not open the shared post.")
+            awaitText("No access to a photo. Share the post again.")
             awaitEditor("Still here")
             assertEquals("Still here", items.single().draft.text)
         }

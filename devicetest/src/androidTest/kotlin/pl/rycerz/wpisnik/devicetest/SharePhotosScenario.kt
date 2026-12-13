@@ -132,6 +132,39 @@ class SharePhotosScenario {
         }
     }
 
+    private fun exercisePhotoLimit() {
+        // Two frames with different pixels and delays. Repeat the URI to exercise ten logical slots.
+        val file = File(source.cacheDir, "loop.gif")
+        file.writeBytes(("47494638396101000100800000000000ffffff21ff0b4e45545343415045322e300301000000" +
+            "21f90400050000002c0000000001000100000202440100" +
+            "21f904000c0000002c00000000010001000002024c01003b").hexToByteArray())
+        val caption = "Ten harbour lights."
+        share(caption, List(10) { file.name })
+        ui.waitText("Open shared post?", 30_000)
+        ui.tapReady("Open")
+        editor(caption)
+        require(file.delete())
+        ui.tapEnabled("photo-remove-0")
+        ui.waitText("Photo removed")
+        ui.tapReady("Undo")
+        require(ui.waitGone(10_000) { ui.hasText("Photo removed") })
+        ui.tapEnabled("photo-edit-0")
+        ui.waitText("Describe this photo")
+        ui.describePhoto("A flashing light")
+        ui.waitText("A flashing light")
+        ui.tapReady("Place in text here")
+        require(ui.waitGone(10_000) { ui.hasText("Describe this photo") })
+        require(ui.await(10_000) {
+            val text = ui.waitResText("composer-text")
+            caption in text && "![A flashing light](" in text && ".gif)" in text
+        }) { ui.screen() }
+        ui.tapEnabled("composer-add-photo")
+        ui.tapReady("Choose photos")
+        ui.waitText("A post can have up to 10 photos.")
+        ui.tapReady("Dismiss notice")
+        require(ui.waitGone(10_000) { ui.hasText("A post can have up to 10 photos.") })
+    }
+
     @Test fun published() = phase("published") {
         check(1, "sent-photos") {
             ui.launch()
@@ -146,7 +179,8 @@ class SharePhotosScenario {
             require("Unfinished" in ui.cardRowWords(DRAFT)) { ui.screen() }
             ui.tap(DRAFT)
             editor(DRAFT)
-            "the first post still opens with its own photo"
+            exercisePhotoLimit()
+            "reopened the first draft, restored a removed GIF, placed it and checked the ten-photo limit"
         }
     }
 

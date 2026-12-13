@@ -49,6 +49,20 @@ class IncomingShareTest {
         shadowOf(app.contentResolver).registerInputStream(uri, bytes.inputStream())
     }
 
+    @Test fun refusedSharesSayWhyAndSaveNoPartialDraft() = runBlocking {
+        val reasons = mutableListOf<ShareProblem>()
+        suspend fun refuse(intent: Intent, grant: Boolean) {
+            assertNull(app.container.saveSharedDraft(intent, { grant }, { reasons.add(it) }))
+            assertTrue(box.items.value.isEmpty())
+        }
+        refuse(image(), false)
+        refuse(many(*Array(11) { one }), true)
+        picture(one, 0xff438268.toInt())
+        shadowOf(app.contentResolver).registerInputStream(two, byteArrayOf(0).inputStream())
+        refuse(many(one, two), true)
+        assertEquals(listOf(ShareProblem.Access, ShareProblem.Count, ShareProblem.Photo), reasons)
+    }
+
     @Test fun textStaysLiteralInItsOwnUnfinishedPostUntilSetup() = runBlocking {
         val text = " A harbour\n#sea"
         assertNotNull(save(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)))

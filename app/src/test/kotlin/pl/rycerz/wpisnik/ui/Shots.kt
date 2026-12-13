@@ -47,10 +47,23 @@ fun ComposeContentTestRule.shot(name: String, dark: Boolean = false, atMillis: L
         waitForIdle()
         // Roborazzi's own view capture sometimes read nothing Compose had drawn (a page-colored golden, in long runs);
         // Compose's capture waits for a drawn frame, so the golden is that bitmap.
-        onNodeWithTag(GOLDEN).captureToImage().asAndroidBitmap().captureRoboImage("src/test/screenshots/$name.png", options())
+        val image = onNodeWithTag(GOLDEN).captureToImage().asAndroidBitmap()
+        checkDrawn(image, name)
+        image.captureRoboImage("src/test/screenshots/$name.png", options())
     } finally {
         mainClock.autoAdvance = autoAdvance // later assertions of the same test wait for frames as usual
     }
+}
+
+// A solid window has no UI. Fail before Roborazzi can save that frame as a reference.
+internal fun checkDrawn(image: android.graphics.Bitmap, name: String) {
+    val first = image.getPixel(0, 0)
+    val row = IntArray(image.width)
+    for (y in 0 until image.height) {
+        image.getPixels(row, 0, image.width, 0, y, image.width, 1)
+        if (row.any { it != first }) return
+    }
+    throw AssertionError("$name captured a solid window of ${image.width} by ${image.height} pixels")
 }
 
 private const val GOLDEN = "golden"

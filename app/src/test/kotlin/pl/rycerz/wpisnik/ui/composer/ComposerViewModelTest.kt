@@ -52,6 +52,8 @@ import pl.rycerz.wpisnik.outbox.Outbox
 import pl.rycerz.wpisnik.outbox.OutboxActions
 import pl.rycerz.wpisnik.outbox.OutboxState
 import pl.rycerz.wpisnik.outbox.SendOutcome
+import pl.rycerz.wpisnik.photos.PhotoBatch
+import pl.rycerz.wpisnik.photos.PhotoFailure
 import pl.rycerz.wpisnik.workedExample
 import java.io.File
 import java.time.OffsetDateTime
@@ -143,6 +145,7 @@ class ComposerViewModelTest {
         defaultLanguage: String? = "en",
         store: ViewModelStore = ViewModelStore(),
         usedTags: List<String> = emptyList(),
+        conflict: String? = null,
     ): ComposerViewModel {
         stores += store
         if (!::settings.isInitialized) {
@@ -176,6 +179,7 @@ class ComposerViewModelTest {
                     defaultLanguage = defaultLanguage,
                     id = id,
                     io = io,
+                    photoConflict = conflict,
                 )
             }
         }
@@ -280,7 +284,7 @@ class ComposerViewModelTest {
         val fake = FakeOutbox()
         val noFields = site(folderChanged { it.copy(template = emptyList()) })
         val first = vm(fake, site = noFields)
-        first.importPhotos { listOf(shore, bay) }
+        first.importPhotos { PhotoBatch(listOf(shore, bay)) }
         checked()
         assertTrue(first.now.canSend)
         first.describePhoto(1, "The bay")
@@ -303,7 +307,7 @@ class ComposerViewModelTest {
     @Test fun aPhotoAloneStillShowsTheSitesRequiredFields() = composerTest {
         val fake = FakeOutbox()
         val m = vm(fake)
-        m.importPhotos { listOf(shore) }
+        m.importPhotos { PhotoBatch(listOf(shore)) }
         checked()
         assertTrue(m.now.fieldsOpen)
         assertEquals(FieldError.Required, m.now.errors[ComposerField.Title])
@@ -319,7 +323,7 @@ class ComposerViewModelTest {
         val fake = FakeOutbox()
         val m = written(fake)
         val wait = kotlinx.coroutines.CompletableDeferred<Unit>()
-        m.importPhotos { wait.await(); listOf(shore) }
+        m.importPhotos { wait.await(); PhotoBatch(listOf(shore)) }
         runCurrent()
         assertTrue(m.now.importing)
         type(m.text, "Still writing")
@@ -359,10 +363,47 @@ class ComposerViewModelTest {
         assertTrue(m.now.canSend)
     }
 
+    @Test fun unreadableCameraResultOffersAnotherPickWithoutCallingItASelection() = composerTest {
+        val m = written(FakeOutbox())
+        m.importPhotos { PhotoBatch(emptyList(), mapOf(1 to PhotoFailure.Read)) }
+        checked()
+        assertEquals(PhotoIssue.Read, m.now.photoIssue)
+        assertTrue(m.now.photos.isEmpty())
+    }
+
+    @Test fun unreadableSinglePickOffersAnotherPick() = composerTest {
+        val m = written(FakeOutbox())
+        m.importPhotos(selected = 1) { PhotoBatch(emptyList(), mapOf(1 to PhotoFailure.Read)) }
+        checked()
+        assertEquals(PhotoIssue.Read, m.now.photoIssue)
+        assertTrue(m.now.photos.isEmpty())
+    }
+
+    @Test fun aPartialPickSavesBothGoodPhotosAndReportsTheSkippedPosition() = composerTest {
+        val fake = FakeOutbox()
+        val m = written(fake)
+        val reasons = mapOf(2 to PhotoFailure.Read)
+        m.importPhotos(selected = 3) { PhotoBatch(listOf(shore, bay), reasons) }
+        checked()
+        assertEquals(PhotoIssue.Skipped(reasons, 3), m.now.photoIssue)
+        assertEquals(listOf(shore, bay), fake.drafts.values.single().photos)
+        assertTrue(m.now.canSend)
+    }
+
+    @Test fun thePickerOnlyOffersTheSpaceLeftInThePost() = composerTest {
+        val m = vm(FakeOutbox())
+        checked()
+        m.importPhotos { PhotoBatch(List(9) { shore }) }
+        checked()
+        m.preparePicker()
+        checked()
+        assertEquals(1, m.now.picker?.room)
+    }
+
     @Test fun anOversizedPickerResultShowsTheLimitBeforeOpeningAnyStream() = composerTest {
         val m = vm(FakeOutbox())
         checked()
-        m.importPhotos { listOf(shore, bay) }
+        m.importPhotos { PhotoBatch(listOf(shore, bay)) }
         checked()
         m.importPhotos(selected = 9) { error("The selection is already too large") }
         checked()
@@ -371,11 +412,64 @@ class ComposerViewModelTest {
         assertFalse(m.now.importing)
     }
 
+    @Test fun editingANumberConflictIdentifiesTheImageUntilItReturnsToTheStrip() = composerTest {
+        val fake = FakeOutbox()
+        val profile = workedExample.copy(media = MediaRule("pictures", "/img", "slug-n"))
+        val original = PostDraft("Our walk", post, language = "en", photos = listOf(shore))
+        val placed = pl.rycerz.wpisnik.core.post.PostPhotos.place(profile, original, 0, original.text.length).draft
+        val name = placed.photos.single().placement!!.name
+        fake.drafts["saved"] = placed
+        val m = vm(fake, "saved", site = site(profile), conflict = "pictures/$name")
+        checked()
+        assertEquals(name, m.now.takenPhoto)
+        assertFalse(m.now.canSend)
+        m.send()
+        checked()
+        assertTrue(fake.sends.isEmpty())
+        assertEquals(placed.text, m.text.text.toString())
+        type(m.text, original.text)
+        checked()
+        assertNull(m.now.takenPhoto)
+        assertEquals(setOf(0), m.now.unusedPhotos)
+        m.returnPhoto(0)
+        checked()
+        assertEquals(shore, m.now.photos.single())
+        assertTrue(m.now.canSend)
+        m.send()
+        checked()
+        assertEquals(1, fake.sends.size)
+    }
+
+    @Test fun anUnusedPhotoCanReturnToTheStripButNeverWhileStillReferenced() = composerTest {
+        val fake = FakeOutbox()
+        val m = written(fake)
+        m.importPhotos { PhotoBatch(listOf(shore)) }
+        checked()
+        val text = m.text.text.toString()
+        m.placePhoto(0, "Green hills")
+        checked()
+        val placed = m.text.text.toString()
+        assertTrue(placed.contains("![Green hills]"))
+        type(m.text, text)
+        checked()
+        type(m.text, placed)
+        m.returnPhoto(0)
+        checked()
+        assertTrue(m.now.photos.single().placement != null)
+        type(m.text, text)
+        checked()
+        m.returnPhoto(0)
+        checked()
+        assertEquals(shore.copy(description = "Green hills"), m.now.photos.single())
+        assertEquals(m.now.photos, fake.drafts.values.single().photos)
+        assertEquals(text, m.text.text.toString())
+    }
+
     @Test fun deletingAnImageLineAllowsFreeingItsSlotAndUndoRestoresTheReservation() = composerTest {
         val fake = FakeOutbox()
         val m = vm(fake)
         type(m.text, "Hills")
-        m.importPhotos { List(10) { shore } }
+        m.importPhotos { PhotoBatch(List(10) { shore }) }
         runCurrent()
         m.placePhoto(0, "Green hills")
         checked()
@@ -409,7 +503,7 @@ class ComposerViewModelTest {
         val m = vm(fake)
         type(m.text, "SkySea")
         m.text.edit { selection = TextRange(3) }
-        m.importPhotos { listOf(shore, bay) }
+        m.importPhotos { PhotoBatch(listOf(shore, bay)) }
         runCurrent()
         m.placePhoto(0, "Green hills")
         checked()
@@ -420,7 +514,7 @@ class ComposerViewModelTest {
         assertEquals(bay, m.now.photos.last())
         m.removePhoto(0)
         assertEquals(2, m.now.photos.size)
-        m.importPhotos { List(9) { bay } }
+        m.importPhotos { PhotoBatch(List(9) { bay }) }
         checked()
         assertEquals(PhotoIssue.Limit, m.now.photoIssue)
         m.close()

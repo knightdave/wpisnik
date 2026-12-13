@@ -44,6 +44,20 @@ class PhotoInputsTest {
         CameraProvider().attachInfo(app, info)
     }
 
+    @Test fun pickerKeepsGoodPhotosOnBothSidesOfABadFileButSharesStayTogether() = runBlocking {
+        val uris = (1..3).map { Uri.parse("content://pictures/$it") }
+        fun supply() = uris.forEachIndexed { index, uri ->
+            shadowOf(app.contentResolver).registerInputStream(uri,
+                (if (index == 1) byteArrayOf(1, 2) else picture).inputStream())
+        }
+        supply()
+        val picked = inputs.selection(uris, emptyList())
+        assertEquals(2, picked.photos.size)
+        assertEquals(mapOf(2 to PhotoFailure.Read), picked.skipped)
+        supply()
+        assertNull(inputs.picked(uris, emptyList()))
+    }
+
     @Test fun thePhotoGroupIsRefusedTogetherWhenOnlyTheFirstFitsInTheRemainingBytes() = runBlocking {
         val files = app.container.outbox.photos
         val size = requireNotNull(PhotoImport.read { picture.inputStream() }).bytes.size
@@ -59,6 +73,11 @@ class PhotoInputsTest {
         supply(one)
         supply(two)
         assertNull(inputs.picked(listOf(one, two), earlier))
+        supply(one)
+        supply(two)
+        val partial = inputs.selection(listOf(one, two), earlier)
+        assertEquals(1, partial.photos.size)
+        assertEquals(mapOf(2 to PhotoFailure.Total), partial.skipped)
     }
 
     @Test fun aFailedLaunchIsNotReportedAsACancelledCapture() {
@@ -100,17 +119,17 @@ class PhotoInputsTest {
         assertNotNull(inputs.cameraUri(id))
         raw.writeBytes(picture)
         val restored = PhotoInputs(app, app.container.outbox.photos) { 1600 }
-        val photo = restored.cameraResult(id, true, emptyList())!!.single()
+        val photo = restored.cameraResult(id, true, emptyList()).photos.single()
         assertFalse(raw.exists())
         assertEquals("webp", photo.extension)
         assertNotNull(app.container.outbox.photos.read(photo))
-        assertNull(restored.cameraResult(id, true, emptyList()))
+        assertEquals(PhotoFailure.Read, restored.cameraResult(id, true, emptyList()).skipped[1])
     }
 
     @Test fun deliveredThumbnailSurvivesRemovalOfTheFullDraftAndCanBeEvicted() = runBlocking {
         assertNotNull(inputs.cameraUri(id))
         raw.writeBytes(picture)
-        val photo = inputs.cameraResult(id, true, emptyList())!!.single()
+        val photo = inputs.cameraResult(id, true, emptyList()).photos.single()
         inputs.keepPreview(photo)
         app.container.outbox.photos.prune(emptySet())
         val reopened = PhotoInputs(app, app.container.outbox.photos) { 1600 }
@@ -136,7 +155,7 @@ class PhotoInputsTest {
     @Test fun clearingTheSiteAlsoErasesTheDeliveredThumbnail() = runBlocking {
         assertNotNull(inputs.cameraUri(id))
         raw.writeBytes(picture)
-        val photo = inputs.cameraResult(id, true, emptyList())!!.single()
+        val photo = inputs.cameraResult(id, true, emptyList()).photos.single()
         inputs.keepPreview(photo)
         val cached = File(app.cacheDir, "post-previews/" + photo.sha256)
         assertTrue(cached.isFile)
@@ -148,11 +167,11 @@ class PhotoInputsTest {
     @Test fun cancelAndInvalidInputBothEraseTheOriginal() = runBlocking {
         assertNotNull(inputs.cameraUri(id))
         raw.writeBytes(picture)
-        assertEquals(emptyList<Any>(), inputs.cameraResult(id, false, emptyList()))
+        assertEquals(PhotoBatch(emptyList()), inputs.cameraResult(id, false, emptyList()))
         assertFalse(raw.exists())
         assertNotNull(inputs.cameraUri(id))
         raw.writeText("not a photo")
-        assertNull(inputs.cameraResult(id, true, emptyList()))
+        assertEquals(PhotoFailure.Read, inputs.cameraResult(id, true, emptyList()).skipped[1])
         assertFalse(raw.exists())
     }
 

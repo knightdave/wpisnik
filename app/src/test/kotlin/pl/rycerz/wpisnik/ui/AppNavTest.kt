@@ -2,6 +2,7 @@ package pl.rycerz.wpisnik.ui
 
 import android.os.Looper
 import android.app.Activity
+import android.content.Intent
 import android.provider.MediaStore
 import android.graphics.Bitmap
 import android.net.Uri
@@ -21,6 +22,7 @@ import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
@@ -57,6 +59,8 @@ import pl.rycerz.wpisnik.core.git.SyncProgress
 import pl.rycerz.wpisnik.core.git.SyncResult
 import pl.rycerz.wpisnik.core.git.TreeEntry
 import pl.rycerz.wpisnik.core.post.PostDraft
+import pl.rycerz.wpisnik.core.post.PostPhotos
+import pl.rycerz.wpisnik.core.site.MediaRule
 import pl.rycerz.wpisnik.data.PostCache
 import pl.rycerz.wpisnik.data.ConnectOutcome
 import pl.rycerz.wpisnik.data.Site
@@ -75,6 +79,7 @@ import pl.rycerz.wpisnik.outbox.Attention
 import pl.rycerz.wpisnik.outbox.Destination
 import pl.rycerz.wpisnik.outbox.Outbox
 import pl.rycerz.wpisnik.outbox.QueueResult
+import pl.rycerz.wpisnik.photos.ImportedPhoto
 import java.time.OffsetDateTime
 import kotlinx.coroutines.runBlocking
 import java.util.concurrent.atomic.AtomicReference
@@ -197,6 +202,56 @@ class AppNavTest {
             awaitPhotoSave { items.single().draft.photos.isEmpty() }
             rule.target("Undo").performClick()
             awaitPhotoSave { items.single().draft.photos.singleOrNull()?.description == "Blue water" }
+        }
+    }
+
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun photoPickerUsesOnlyTheRemainingSlotsAndSingleSelectionForTheLastOne() {
+        assertTrue(app.container.siteStore.save(Site(ready.address.url, "main", workedExample)))
+        val outbox = app.container.outbox
+        val photo = outbox.photos.save(ImportedPhoto(byteArrayOf(1, 2, 3), "webp"))!!
+        val draft = PostDraft("Pier", "src/content/post", language = "en", photos = List(8) { photo })
+        val id = outbox.saveDraft(null, draft)!!
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitRoute("Home")
+            scenario.onActivity { ViewModelProvider(it)[NavHolder::class.java].nav!!.go(Route.Composer(id)) }
+            awaitRoute("Composer")
+            fun select(room: Int): Int {
+                rule.waitUntil(10_000) {
+                    rule.onAllNodes(hasTestTag("composer-add-photo") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+                }
+                rule.target("Add photos").performClick()
+                rule.target("Choose photos").performClick()
+                var code = -1
+                rule.waitUntil(10_000) {
+                    scenario.onActivity { activity ->
+                        shadowOf(activity).nextStartedActivityForResult?.let {
+                            assertEquals(MediaStore.ACTION_PICK_IMAGES, it.intent.action)
+                            assertEquals(room, it.intent.getIntExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, 1))
+                            code = it.requestCode
+                        }
+                    }
+                    code != -1
+                }
+                return code
+            }
+            val code = select(2)
+            val image = Bitmap.createBitmap(32, 18, Bitmap.Config.ARGB_8888)
+            val bytes = java.io.ByteArrayOutputStream()
+            assertTrue(image.compress(Bitmap.CompressFormat.PNG, 100, bytes))
+            image.recycle()
+            val uri = Uri.parse("content://pictures/ferry")
+            shadowOf(app.contentResolver).registerInputStream(uri, bytes.toByteArray().inputStream())
+            scenario.onActivity {
+                assertTrue(it.activityResultRegistry.dispatchResult(code, Activity.RESULT_OK, Intent().setData(uri)))
+            }
+            awaitPhotoSave { items.single().draft.photos.size == 9 }
+            val last = select(1)
+            scenario.onActivity {
+                assertTrue(it.activityResultRegistry.dispatchResult(last, Activity.RESULT_CANCELED, null))
+            }
+            rule.waitForIdle()
+            assertEquals(9, items.single().draft.photos.size)
         }
     }
 
@@ -539,6 +594,94 @@ class AppNavTest {
     }
 
     private fun stateOf(id: String) = items.single { it.id == id }.state
+
+    @Test fun editFromARefusedPhotoLeadsToTheSavedCopyAndANewName() {
+        val profile = workedExample.copy(media = MediaRule("pictures", "/img", "slug-n"))
+        val site = Site(ready.address.url, "main", profile)
+        assertTrue(app.container.siteStore.save(site))
+        val outbox = app.container.outbox
+        val photo = outbox.photos.save(ImportedPhoto(byteArrayOf(3, 5, 7), "webp"))!!
+        val original = PostDraft("Pier", "src/content/post", language = "en", photos = listOf(photo))
+        val draft = PostPhotos.place(profile, original, 0, original.text.length).draft
+        val time = OffsetDateTime.parse("2026-12-02T14:05:12+01:00")
+        val prepared = PostFile.prepare(profile, draft, time)
+        val path = prepared.photos.single().path
+        val id = outbox.saveDraft(null, draft)!!
+        assertTrue(outbox.queue(id, draft, prepared, time, Destination(site.address, "main"), emptyList())
+            is QueueResult.Queued)
+        ShadowSystemClock.advanceBy(Outbox.UNDO_WINDOW)
+        val run = outbox.beginRun()!!
+        assertEquals(id, outbox.claim(run, 1, Long.MAX_VALUE).single().id)
+        assertTrue(outbox.attention(run, id, Attention.Stale(path, "a".repeat(40), photo = true), clearMark = false))
+        outbox.endRun(run)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitRoute("Home")
+            rule.waitUntil(10_000) { rule.onAllNodesWithText("Edit").fetchSemanticsNodes().isNotEmpty() }
+            rule.target("Edit").performClick()
+            awaitRoute("Composer")
+            val help = app.getString(pl.rycerz.wpisnik.R.string.photo_taken, path.substringAfterLast('/'))
+            fun awaitingPhoto() = rule.waitUntil(10_000) {
+                rule.onAllNodesWithText(help).fetchSemanticsNodes().isNotEmpty()
+            }
+            awaitingPhoto()
+            scenario.recreate()
+            awaitingPhoto()
+            rule.onNodeWithTag("composer-text").performTextReplacement(original.text)
+            rule.waitUntil(10_000) { rule.onAllNodesWithText("Put back with photos").fetchSemanticsNodes().isNotEmpty() }
+            rule.target("Put back with photos").performClick()
+            awaitPhotoSave { items.single().draft.photos == original.photos }
+            assertEquals(original.text, items.single().draft.text)
+            val updated = PostFile.prepare(profile, items.single().draft, time, used = setOf(path))
+            assertTrue(updated.photos.single().path != path)
+            assertEquals(photo.sha256, items.single().draft.photos.single().sha256)
+        }
+    }
+
+    @Test fun missingPhotoExportRechecksTheHeldCopyAfterRotation() {
+        val site = Site(ready.address.url, "main", workedExample)
+        assertTrue(app.container.siteStore.save(site))
+        val outbox = app.container.outbox
+        val bytes = byteArrayOf(3, 5, 7)
+        val photo = outbox.photos.save(ImportedPhoto(bytes, "webp"))!!
+        val draft = PostDraft("Pier", "src/content/post", language = "en", photos = listOf(photo))
+        val time = OffsetDateTime.parse("2026-12-02T14:05:12+01:00")
+        val prepared = PostFile.prepare(workedExample, draft, time)
+        val path = prepared.photos.single().path
+        val id = outbox.saveDraft(null, draft)!!
+        assertTrue(outbox.queue(id, draft, prepared, time, Destination(site.address, "main"), emptyList())
+            is QueueResult.Queued)
+        ShadowSystemClock.advanceBy(Outbox.UNDO_WINDOW)
+        val run = outbox.beginRun()!!
+        assertEquals(id, outbox.claim(run, 1, Long.MAX_VALUE).single().id)
+        val reason = Attention.Stale(path, null, photo = true, missingFromPost = true)
+        assertTrue(outbox.attention(run, id, reason, clearMark = false))
+        outbox.endRun(run)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitRoute("Home")
+            rule.waitUntil(10_000) { rule.onAllNodesWithText("Save photo").fetchSemanticsNodes().isNotEmpty() }
+            rule.target("Save photo").performClick()
+            var code = -1
+            scenario.onActivity { activity ->
+                val request = requireNotNull(shadowOf(activity).nextStartedActivityForResult)
+                assertEquals(Intent.ACTION_CREATE_DOCUMENT, request.intent.action)
+                assertEquals(path.substringAfterLast('/'), request.intent.getStringExtra(Intent.EXTRA_TITLE))
+                assertEquals("image/webp", request.intent.type)
+                code = request.requestCode
+            }
+            scenario.recreate()
+            awaitRoute("Home")
+            val target = Uri.parse("content://documents/export")
+            val output = java.io.ByteArrayOutputStream()
+            shadowOf(app.contentResolver).registerOutputStream(target, output)
+            app.grantUriPermission(app.packageName, target, Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            scenario.onActivity {
+                assertTrue(it.activityResultRegistry.dispatchResult(code, Activity.RESULT_OK, Intent().setData(target)))
+            }
+            awaitPhotoSave { output.size() == bytes.size }
+            org.junit.Assert.assertArrayEquals(bytes, output.toByteArray())
+            assertEquals(OutboxState.NeedsAttention(reason), stateOf(id))
+        }
+    }
 
     /** A repair that is adopted retries what it cures, on the process's own scope; a first setup retries nothing. */
     @Test fun anAdoptedRepairRetriesTheCuredItemsAFirstSetupDoesNot() {

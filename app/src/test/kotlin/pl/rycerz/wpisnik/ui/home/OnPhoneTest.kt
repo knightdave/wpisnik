@@ -81,7 +81,8 @@ class OnPhoneTest {
         Case(Attention.Failed, R.string.home_att_failed, null, null, RowAction.Retry),
         Case(Attention.Stale("src/content/post/rain.md", "2".repeat(40)), R.string.home_att_name_taken, null,
             "src/content/post/rain.md", RowAction.Retry),
-        Case(Attention.Stale("images/rain-1.webp", "3".repeat(40), photo = true), R.string.home_att_name_taken, null,
+        Case(Attention.Stale("images/rain-1.webp", "3".repeat(40), photo = true), R.string.home_att_name_taken,
+            text(R.string.home_att_photo_taken_help),
             "images/rain-1.webp", RowAction.Edit, attemptHelp, null),
         Case(Attention.Uncertain("src/content/post/rain.md"), R.string.home_att_uncertain, text(R.string.home_att_uncertain_help),
             null, RowAction.SendAgain),
@@ -98,7 +99,7 @@ class OnPhoneTest {
     private fun serialName(reason: Attention) =
         Json.encodeToJsonElement(Attention.serializer(), reason).jsonObject.getValue("type").jsonPrimitive.content
 
-    @Test fun missingPhotoOfAPublishedPostCanOnlyBeDiscardedLocally() {
+    @Test fun missingPhotoOfAPublishedPostCanBeSavedWithoutResending() {
         val path = "images/rain-1.webp"
         val reason = Attention.Stale(path, null, photo = true, missingFromPost = true)
         val row = rows(failed(reason)).single()
@@ -108,7 +109,7 @@ class OnPhoneTest {
         assertEquals(RowTap.None, row.tap)
         assertEquals(RowMenu.DiscardOnly, row.menu)
         assertTrue(row.phoneOnlyDiscard)
-        assertNull(row.action)
+        assertEquals(RowAction.SavePhoto, row.action)
     }
 
     @Test fun everyAttentionHasItsRow() {

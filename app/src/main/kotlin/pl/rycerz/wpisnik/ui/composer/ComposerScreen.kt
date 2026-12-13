@@ -449,10 +449,11 @@ private fun Fields(
     val count = state.photos.count { it.placement == null }
     var before by remember { mutableStateOf(count) }
     // Reveal the result below a long post without moving the cursor used by Place in text here.
-    LaunchedEffect(count, state.photoIssue, state.importing, state.missingPhoto) {
+    LaunchedEffect(count, state.photoIssue, state.importing, state.missingPhoto, state.takenPhoto, state.unusedPhotos) {
         val added = count > before
         before = count
-        if (added || state.photoIssue != null || state.importing || state.missingPhoto != null) {
+        if (added || state.photoIssue != null || state.importing || state.missingPhoto != null ||
+            state.takenPhoto != null || state.unusedPhotos.isNotEmpty()) {
             withFrameNanos { }
             scroll.scrollTo(scroll.maxValue)
         }
@@ -726,6 +727,13 @@ private fun Suggestions(tags: List<String>, onSuggestion: (String) -> Unit) {
     }
 }
 
+@Composable
+private fun ComposerState.photoBlock(): String? = when {
+    missingPhoto != null -> stringResource(R.string.photo_missing, missingPhoto + 1)
+    importing -> stringResource(R.string.photo_adding)
+    else -> null
+}
+
 /** Keep Send at the right even when it needs a line of its own. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -741,12 +749,15 @@ private fun BottomRow(state: ComposerState, hairline: Boolean, onSend: () -> Uni
                 verticalArrangement = Arrangement.Center,
                 itemVerticalAlignment = Alignment.CenterVertically,
             ) {
+                val photoBlock = state.photoBlock()
                 IconButton(
                     onClick = onPhotos,
                     colors = IconButtonDefaults.iconButtonColors(contentColor = colors.primary),
                     enabled = state.loaded && !state.closed && state.busy == null && !state.importing &&
                         state.author == null && state.missingPhoto == null,
-                    modifier = Modifier.testTag("composer-add-photo"),
+                    modifier = Modifier.testTag("composer-add-photo").semantics {
+                        if (photoBlock != null) stateDescription = photoBlock
+                    },
                 ) {
                     Icon(WpisnikIcons.Image, stringResource(R.string.photo_add))
                 }
@@ -771,9 +782,13 @@ private fun SendButton(state: ComposerState, onSend: () -> Unit) {
     val marks = ComposerField.entries.mapNotNull { field ->
         state.errors[field]?.let { "${field.label()}: ${it.sentence()}" }
     }
+    val photoBlock = state.photoBlock()
     val sendingWord = stringResource(R.string.home_sending)
     val described = when {
         sending -> sendingWord
+        photoBlock != null -> photoBlock
+        state.takenPhoto != null -> stringResource(R.string.photo_taken, state.takenPhoto)
+        !state.canSend && state.photoIssue == PhotoIssue.Folder -> stringResource(R.string.photo_folder)
         marks.isNotEmpty() -> marks.joinToString(" ")
         else -> null
     }
