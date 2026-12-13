@@ -184,17 +184,16 @@ fun HomeScreen(
             shownQuery = state.query
         }
     }
-    // The stock scaffold puts the Undo bar above the new-post button; while the bar is there, the end of the list clears
-    // both, so every row's action can be scrolled above them.
+    // Reserve room for the whole stack, including an open-post notice above Undo.
     var snackbarHeight by remember { mutableIntStateOf(0) }
-    val snackbarRoom = if (state.undo != null) with(LocalDensity.current) { snackbarHeight.toDp() } else 0.dp
+    val snackbarRoom = with(LocalDensity.current) { snackbarHeight.toDp() }
 
     Scaffold(
         modifier = Modifier.fillMaxSize().imePadding(),
         containerColor = colors.background,
         topBar = { HomeBar(state, onSearch, closeSearch, onQuery, onSettings) },
         snackbarHost = {
-            Column {
+            Column(Modifier.onSizeChanged { snackbarHeight = it.height }) {
                 postNotice()
                 state.undo?.let { offer ->
                     UndoBar(
@@ -202,7 +201,7 @@ fun HomeScreen(
                         online = state.online,
                         working = offer.id in state.working,
                         onUndo = onUndo,
-                        modifier = Modifier.testTag("home-snackbar").onSizeChanged { snackbarHeight = it.height },
+                        modifier = Modifier.testTag("home-snackbar"),
                     )
                 }
             }

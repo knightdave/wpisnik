@@ -98,7 +98,7 @@ internal class OpenPost(private val container: AppContainer) : ViewModel() {
 internal class EditorSource(
     val tags: List<String>,
     val outbox: ComposerOutbox,
-    val site: Site?,
+    val site: Site,
     val base: Revision?,
 )
 
@@ -147,7 +147,7 @@ internal class EditorEntry(
     fun image(index: Int): StateFlow<ImageBitmap?> = images.getOrPut(index) {
         val result = MutableStateFlow<ImageBitmap?>(null)
         val editor = requireNotNull(source)
-        val site = requireNotNull(editor.site)
+        val site = editor.site
         val base = requireNotNull(editor.base)
         val photo = base.post.photos[index]
         viewModelScope.launch {

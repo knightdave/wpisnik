@@ -363,6 +363,44 @@ class HomeRouteTest {
             generation = root.name)))
     }
 
+    @Test fun existingOpenFailureDoesNotReturnFromSettings() {
+        savedSite(replaceFirst = true)
+        ActivityScenario.launch(MainActivity::class.java).use {
+            waitFor(hasText("Post 12"))
+            rule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Post 01"))
+            rule.onNodeWithText("Post 01").performClick()
+            val message = "This post changed. Refresh the list and try again."
+            waitFor(hasText(message))
+            rule.target("Settings").performClick()
+            waitFor(hasTestTag("route-Settings"))
+            pressBack()
+            waitFor(hasText("Post 01"))
+            rule.onNodeWithText(message).assertDoesNotExist()
+        }
+    }
+
+    @Test fun existingBackCancelsAReadBeforeItCanOpenTheEditor() {
+        savedSite()
+        val box = app.container.outbox
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitFor(hasText("Post 12"))
+            // Hold the first edit lookup off the UI thread until after Back.
+            synchronized(box) {
+                rule.onNodeWithText("Post 12").performClick()
+                waitFor(hasText("Opening post..."))
+                scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+                rule.onNodeWithText("Opening post...").assertDoesNotExist()
+                assertEquals(Route.Home, scenario.nav().top)
+            }
+            rule.onNodeWithText("Post 11").performClick()
+            waitFor(hasTestTag("composer-text"))
+            rule.onNodeWithText("Post 11").assertIsDisplayed()
+            scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+            waitFor(hasText("Post 12"))
+            assertTrue(box.items.value.isEmpty())
+        }
+    }
+
     @Test fun existingCacheOpensTheActualPostAndKeepsTheReadersPlace() {
         savedSite()
         val c = app.container

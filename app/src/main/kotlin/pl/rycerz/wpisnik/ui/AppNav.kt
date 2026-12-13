@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.TextButton
@@ -19,6 +21,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -33,6 +36,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.lifecycle.Lifecycle
@@ -300,6 +305,10 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
     val savePhoto = rememberSavePhoto(container.outbox)
     val opener = viewModel { OpenPost(container) }
     val version = nav.revision
+    // A rotation keeps the same Home entry. Leaving it retires the request and its Retry action.
+    DisposableEffect(opener, version) {
+        onDispose { if (nav.revision != version) opener.clear() }
+    }
     val show: (String?, String) -> Unit = { id, revision ->
         if (nav.isTop(owner) && nav.revision == version) nav.go(Route.Composer(id = id, revision = revision))
     }
@@ -597,8 +606,13 @@ private fun OpenMessage(notice: OpenNotice, close: () -> Unit, retry: () -> Unit
     }
     val dismiss = notice == OpenNotice.Reading || notice == OpenNotice.Pending
     Snackbar(
-        modifier = Modifier.padding(12.dp),
-        action = { TextButton(onClick = if (dismiss) close else retry) { Text(stringResource(action)) } },
+        modifier = Modifier.padding(12.dp).semantics { liveRegion = LiveRegionMode.Polite },
+        action = {
+            TextButton(
+                onClick = if (dismiss) close else retry,
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.inversePrimary),
+            ) { Text(stringResource(action)) }
+        },
     ) { Text(stringResource(message)) }
 }
 
