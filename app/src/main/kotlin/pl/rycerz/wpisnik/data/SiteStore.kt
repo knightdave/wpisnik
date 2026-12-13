@@ -22,6 +22,7 @@ import java.nio.file.attribute.BasicFileAttributes
 import java.security.SecureRandom
 import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.locks.ReentrantReadWriteLock
 
 const val SITE_DIR = "sites/main"
 
@@ -59,6 +60,7 @@ class SiteStore internal constructor(
 
     // Not owned by a thread: a publisher may be closed on another thread than the one that opened it.
     private val permit = Semaphore(1, true)
+    private val lifetime = ReentrantReadWriteLock(true)
 
     // Under the store's lock: how many clears ran, and how many had run when this process allocated each generation.
     private var clears = 0L
@@ -227,9 +229,35 @@ class SiteStore internal constructor(
             return false
         }
         try {
-            return block()
+            val write = lifetime.writeLock()
+            try {
+                write.lockInterruptibly()
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return false
+            }
+            try {
+                return block()
+            } finally {
+                write.unlock()
+            }
         } finally {
             permit.release()
+        }
+    }
+
+    /** Pin a generation for a short local object read. Publishers may move refs but never modify a blob. */
+    internal fun <T> readGeneration(site: Site, block: (File) -> T): T {
+        check(!Thread.holdsLock(this))
+        val read = lifetime.readLock()
+        read.lockInterruptibly()
+        try {
+            val current = load()
+            if (current == null || current.generation != site.generation ||
+                current.address != site.address || current.branch != site.branch) throw StaleGeneration()
+            return block(generationDir(site))
+        } finally {
+            read.unlock()
         }
     }
 
