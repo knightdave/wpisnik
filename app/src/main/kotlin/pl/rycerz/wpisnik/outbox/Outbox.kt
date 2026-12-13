@@ -3,14 +3,19 @@ package pl.rycerz.wpisnik.outbox
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import pl.rycerz.wpisnik.core.git.Publishers
 import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.core.post.PostFile
+import pl.rycerz.wpisnik.core.post.PostPhotos
 import pl.rycerz.wpisnik.core.site.DraftRule
+import pl.rycerz.wpisnik.core.site.PostFiles
 import pl.rycerz.wpisnik.data.atomicWrite
+import pl.rycerz.wpisnik.photos.PhotoImport
 import java.io.File
 import java.io.IOException
 import java.nio.channels.FileChannel
@@ -22,6 +27,7 @@ import java.nio.file.Path
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributes
 import java.security.SecureRandom
+import java.security.MessageDigest
 import java.time.DateTimeException
 import java.time.Duration
 import java.time.OffsetDateTime
@@ -89,7 +95,9 @@ sealed interface Attention {                  // @SerialName values are the pers
     @Serializable @SerialName("server-not-trusted") data object ServerNotTrusted : Attention
     @Serializable @SerialName("redirected") data class Redirected(val host: String?) : Attention
     @Serializable @SerialName("push-refused") data class PushRefused(val message: String) : Attention
-    @Serializable @SerialName("stale") data class Stale(val path: String, val actualBlobId: String?) : Attention
+    @Serializable @SerialName("stale") data class Stale(
+        val path: String, val actualBlobId: String?, val photo: Boolean = false,
+    ) : Attention
     @Serializable @SerialName("uncertain") data class Uncertain(val path: String) : Attention
     @Serializable @SerialName("other-destination") data object OtherDestination : Attention
     @Serializable @SerialName("draft-rule-changed") data object DraftRuleChanged : Attention
@@ -107,14 +115,19 @@ internal class Run
 
 /** Written before a push: the tip it was built on ([base], 40 hex), and the item's path and first blob. */
 @Serializable
-internal data class Attempt(val base: String, val path: String, val blob: String)
+internal data class Attempt(val base: String, val path: String, val blob: String,
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val manifest: String? = null)
 
 internal class Payload(val path: String, val bytes: ByteArray, val blobId: String)
 
 /** A queued item held by one run. [size] is the payload length measured when it was claimed. */
 internal class Claim(val id: String, val layout: PostFile.Layout, val renderedPath: String, val path: String,
     val message: String, val sentAt: OffsetDateTime, val destination: Destination, val draftRule: DraftRule?,
-    val attempt: Attempt?, val blob: String, val size: Long)
+    val attempt: Attempt?, val files: List<FileRecord>, val size: Long) {
+    val blob: String get() = files.first().blob
+    fun attemptOn(base: String) = Attempt(base, path, blob, manifest(files))
+}
 
 /**
  * Drafts and queued posts on disk: one record `<id>.json` per item and its payload files `<id>/<blobId>` in [dir].
@@ -173,10 +186,11 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     private val claims = HashMap<String, Held>()
     private var activeRun: Run? = null
     private var listed = false
+    internal val photos = DraftPhotos(dir.toPath().resolve("photos"), files)
 
     init {
         synchronized(this) {
-            listed = open()
+            listed = open(coldStart = true)
             publish()
         }
     }
@@ -186,6 +200,12 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     /** A null [id] creates an Unfinished item; otherwise only an existing Unfinished item is rewritten. Null: not saved. */
     @Synchronized
     fun saveDraft(id: String?, draft: PostDraft): String? {
+        // A missing file must not prevent saving text or removing another attachment.
+        // Only previously acknowledged references can survive a failed file check.
+        if (!photos.fits(draft.photos)) {
+            val saved = records[id]?.draft?.photos?.map { it.sha256 to it.extension }?.toMutableList() ?: return null
+            if (draft.photos.any { !saved.remove(it.sha256 to it.extension) }) return null
+        }
         val record = if (id == null) {
             if (!ensureListed()) return null
             OutboxRecord(VERSION, drawId() ?: return null, nextSeq(except = null), draft, queued = null, attention = null)
@@ -213,15 +233,29 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         }
         val path = PostFile.freePath(prepared.layout, prepared.renderedPath, taken + reservedPaths(id))
             ?: return QueueResult.NoFreeName
+        if (!photos.fits(draft.photos) || prepared.photos.size > PostPhotos.LIMIT) return QueueResult.WriteFailed
         val blob = Publishers.blobId(prepared.bytes)
+        val content = linkedMapOf(blob to prepared.bytes)
+        val entries = mutableListOf(FileRecord(path, blob))
+        val referenced = PostPhotos.referenced(draft).associateBy { it.sha256 to it.extension }
+        for (photo in prepared.photos) {
+            val source = referenced[photo.sha256 to photo.extension] ?: return QueueResult.WriteFailed
+            val data = photos.read(source) ?: return QueueResult.WriteFailed
+            val key = Publishers.blobId(data)
+            val existing = content.putIfAbsent(key, data)
+            if (existing != null && !existing.contentEquals(data)) return QueueResult.WriteFailed
+            entries += FileRecord(photo.atPost(path), key, PhotoRecord(photo.sha256, photo.url))
+        }
+        if (entries.mapNotNull { it.photo?.sha256 }.toSet() != referenced.keys.map { it.first }.toSet()) {
+            return QueueResult.WriteFailed
+        }
         val queued = QueuedRecord(prepared.title, prepared.layout, prepared.renderedPath, path, ISO_OFFSET_DATE_TIME.format(sentAt),
-            prepared.message, destination, prepared.draftRule, listOf(FileRecord(path, blob)), attempt = null, failures = 0)
+            prepared.message, destination, prepared.draftRule, entries, attempt = null, failures = 0)
         val record = current.copy(seq = nextSeq(except = id), draft = draft, queued = queued, attention = null)
         val bytes = encode(record, NEW_RECORD_LIMIT) ?: return QueueResult.WriteFailed
         val payloadDir = payloadDir(id)
-        val payloadFile = payloadDir.resolve(blob)
         var madeDir = false
-        var madeFile = false
+        val created = mutableListOf<Path>()
         val stored = try {
             // Read without following links: the payload folder must be absent or a real folder, the blob name absent
             // or a regular file (replaced through the atomic write). Anything else fails before anything is written.
@@ -233,12 +267,15 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
                 false -> return QueueResult.WriteFailed
                 true -> Unit
             }
-            when (attributesOf(payloadFile)?.isRegularFile) {
-                null -> madeFile = true
-                false -> return QueueResult.WriteFailed
-                true -> Unit
-            }
-            files.write(payloadFile.toFile(), prepared.bytes) && files.write(recordFile(id), bytes)
+            content.all { (key, data) ->
+                val target = payloadDir.resolve(key)
+                when (attributesOf(target)?.isRegularFile) {
+                    null -> created.add(target)
+                    false -> return@all false
+                    true -> Unit
+                }
+                files.write(target.toFile(), data)
+            } && (entries.size == 1 || files.sync(payloadDir.toFile())) && files.write(recordFile(id), bytes)
         } catch (_: IOException) {
             false
         } catch (_: SecurityException) {
@@ -246,7 +283,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         }
         if (!stored) {
             // The record still says Unfinished. Remove only what this attempt created; the next open prunes the rest.
-            if (madeFile) files.delete(payloadFile)
+            for (file in created) files.delete(file)
             if (madeDir) files.delete(payloadDir)
             return QueueResult.WriteFailed
         }
@@ -313,6 +350,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         val current = records[id] ?: return false
         val queued = current.queued ?: return false
         val attention = current.attention
+        if (attention is Attention.Stale && attention.photo) return false
         if (attention == null || attention is Attention.Uncertain || attention != expected || id in claims) return false
         return rewrite(current.copy(queued = queued.copy(failures = 0), attention = null))
     }
@@ -410,13 +448,17 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         }
         return listed.map { file ->
             val bytes = try {
-                payloadAttributes(id, file.blob) ?: return null
+                val size = (payloadAttributes(id, file.blob) ?: return null).size()
+                if (file.photo != null && (claim.size == 0L || size !in 1..PhotoImport.MAX_PHOTO.toLong())) return null
                 files.read(payloadDir(id).resolve(file.blob))
             } catch (_: NoSuchFileException) {
                 return null
             }
             val blobId = Publishers.blobId(bytes)
             if (blobId != file.blob) return null
+            if (file.photo != null && MessageDigest.getInstance("SHA-256").digest(bytes).toHexString() != file.photo.sha256) {
+                return null
+            }
             Payload(file.path, bytes, blobId)
         }
     }
@@ -433,6 +475,18 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     internal fun reservedPaths(exceptId: String): Set<String> =
         records.values.filter { it.id != exceptId }.flatMapTo(HashSet()) { r -> r.queued?.files.orEmpty().map { it.path } }
 
+    @Synchronized
+    internal fun photoReservations(exceptId: String?): Set<String> = buildSet {
+        for (record in records.values) {
+            if (record.id == exceptId) continue
+            addAll(PostPhotos.reservations(record.draft))
+            for (file in record.queued?.files.orEmpty()) {
+                add(file.path)
+                file.photo?.url?.takeIf { it.startsWith('/') }?.let { add(it) }
+            }
+        }
+    }
+
     /**
      * Writes [path] as the item's path; the payload does not move. Throws IllegalStateException while the item has an
      * attempt mark, and IllegalArgumentException for a path that is not a safe relative path of at most 2 048 units.
@@ -445,7 +499,13 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         val queued = current.queued!!
         check(queued.attempt == null) { "A marked item keeps its path until the mark is cleared" }
         require(isSafePath(path)) { "Not a relative repository path" }
-        val files = listOf(queued.files[0].copy(path = path)) + queued.files.drop(1)
+        val files = queued.files.mapIndexed { index, file ->
+            when {
+                index == 0 -> file.copy(path = path)
+                file.photo?.beside == true -> file.copy(path = PostFiles.join(path.substringBeforeLast('/', ""), file.photo.url))
+                else -> file
+            }
+        }
         return update(current.copy(queued = queued.copy(path = path, files = files)), held)
     }
 
@@ -612,13 +672,22 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     private fun claimOf(record: OutboxRecord, size: Long): Claim {
         val q = record.queued!!
         return Claim(record.id, q.layout, q.renderedPath, q.path, q.message, parseSentAt(q.sentAt), q.destination, q.draftRule,
-            q.attempt, q.files[0].blob, size)
+            q.attempt, q.files, size)
     }
 
     /** The total length of the item's payload files; null when one is missing. */
     private fun payloadSize(record: OutboxRecord): Long? {
         var total = 0L
-        for (file in record.queued!!.files) total += (payloadAttributes(record.id, file.blob) ?: return null).size()
+        var pictures = 0L
+        for (file in record.queued!!.files) {
+            val size = (payloadAttributes(record.id, file.blob) ?: return null).size()
+            if (file.photo != null) {
+                if (size !in 1..PhotoImport.MAX_PHOTO.toLong()) return null
+                pictures += size
+                if (pictures > DraftPhotos.MAX_TOTAL) return null
+            }
+            total += size
+        }
         return total
     }
 
@@ -660,7 +729,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
      * folder gates the cleanup (one failed listing skips all of it until a later open); listings inside trees already
      * known to be garbage happen while they are deleted.
      */
-    private fun open(): Boolean {
+    private fun open(coldStart: Boolean = false): Boolean {
         val root = dir.toPath()
         val entries = try {
             Files.createDirectories(root)
@@ -703,6 +772,9 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
                     !directory && name.endsWith(STAGE) -> files.delete(entry)
                 }
             }
+        }
+        if (coldStart && complete && unreadableEntries == 0) {
+            photos.prune(found.values.flatMapTo(HashSet()) { it.draft.photos.map { photo -> photo.sha256 } })
         }
         records.clear()
         records.putAll(found)
@@ -829,7 +901,14 @@ private data class QueuedRecord(
 )
 
 @Serializable
-private data class FileRecord(val path: String, val blob: String)
+internal data class FileRecord(val path: String, val blob: String,
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val photo: PhotoRecord? = null)
+
+@Serializable
+internal data class PhotoRecord(val sha256: String, val url: String) {
+    val beside: Boolean get() = !url.startsWith('/')
+}
 
 private const val VERSION = 1
 private const val RECORD = ".json"
@@ -884,8 +963,17 @@ private fun encode(record: OutboxRecord, limit: Long): ByteArray? {
  */
 private fun OutboxRecord.isReadable(): Boolean {
     if (version != VERSION || !idPattern.matches(id) || seq < 1) return false
+    if (draft.photos.size > PostPhotos.LIMIT || draft.photos.any { !DraftPhotos.valid(it) }) return false
     val q = queued ?: return attention == null
-    if (q.files.isEmpty() || q.files[0].path != q.path) return false
+    if (q.files.size !in 1..PostPhotos.LIMIT + 1 || q.files[0].path != q.path || q.files[0].photo != null) return false
+    if (q.files.map { it.path }.distinct().size != q.files.size) return false
+    for (entry in q.files.drop(1)) {
+        val photo = entry.photo ?: return false
+        if (draft.photos.none { it.sha256 == photo.sha256 }) return false
+        if (photo.beside && ('/' in photo.url || entry.path != PostFiles.join(q.path.substringBeforeLast('/', ""), photo.url))) {
+            return false
+        }
+    }
     if (q.files.any { !blobPattern.matches(it.blob) }) return false
     if (q.attempt != null && !q.attempt.fits(q)) return false
     val paths = listOf(q.path, q.renderedPath) + q.files.map { it.path }
@@ -899,8 +987,20 @@ private fun OutboxRecord.isReadable(): Boolean {
     }
 }
 
+// The files are ordered and safe paths cannot contain NUL. Keep the legacy mark for a text-only post.
+private fun manifest(files: List<FileRecord>): String? {
+    if (files.size == 1) return null
+    val digest = MessageDigest.getInstance("SHA-256")
+    for (file in files) {
+        digest.update(file.path.encodeToByteArray())
+        digest.update(0)
+        digest.update(file.blob.encodeToByteArray())
+    }
+    return digest.digest().toHexString()
+}
+
 private fun Attempt.fits(queued: QueuedRecord): Boolean =
-    blobPattern.matches(base) && path == queued.path && blob == queued.files[0].blob
+    blobPattern.matches(base) && path == queued.path && blob == queued.files[0].blob && manifest == manifest(queued.files)
 
 /** At most [MAX_PATH_UNITS] units, relative, without empty, "." or ".." segments, backslashes or control characters. */
 private fun isSafePath(path: String): Boolean = path.length <= MAX_PATH_UNITS &&

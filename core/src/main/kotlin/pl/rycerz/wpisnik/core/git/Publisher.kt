@@ -31,6 +31,7 @@ data class Change(
     val deletes: Set<String>,
     val expect: Map<String, String?>,            // path to the blob id it must have at the tip; null means it must not exist
     val time: java.time.OffsetDateTime,          // author and commit time
+    val requireRegular: Set<String> = emptySet(), // existing files reused by this commit, including after a rebuild
 )
 
 sealed interface PublishResult {

@@ -125,7 +125,8 @@ private fun reasonOf(attention: Attention, hasMismatch: (String, Int) -> Boolean
     Attention.NotFound -> Reason(R.string.home_att_not_found, says(R.string.setup_not_found), RowAction.Retry)
     Attention.NoFilter -> Reason(R.string.home_att_no_filter, says(R.string.setup_no_filter), RowAction.Retry)
     Attention.Failed -> Reason(R.string.home_att_failed, null, RowAction.Retry)
-    is Attention.Stale -> Reason(R.string.home_att_name_taken, null, RowAction.Retry, server = attention.path)
+    is Attention.Stale -> Reason(R.string.home_att_name_taken, null,
+        if (attention.photo) RowAction.Edit else RowAction.Retry, server = attention.path)
     is Attention.Uncertain -> Reason(R.string.home_att_uncertain, says(R.string.home_att_uncertain_help), RowAction.SendAgain)
     Attention.OtherDestination -> Reason(R.string.home_att_other_site, says(R.string.home_att_other_site_help), RowAction.Edit)
     Attention.DraftRuleChanged -> Reason(R.string.home_att_draft_rule, says(R.string.home_att_resend_help), RowAction.Edit)

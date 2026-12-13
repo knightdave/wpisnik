@@ -73,9 +73,9 @@ object PostPhotos {
         return draft.photos.filter { it.placement == null || it.placement.url() in urls }
     }
 
-    /** A numbered name is taken even if the storage folder or the public prefix has since changed. */
+    /** Keep placed names while a draft can restore the image line, even after a folder or URL change. */
     fun reservations(draft: PostDraft): Set<String> = buildSet {
-        for (photo in referenced(draft)) {
+        for (photo in draft.photos) {
             val target = photo.placement ?: continue
             if (target.rule.naming == "slug-n") {
                 add(target.path())

@@ -55,7 +55,9 @@ open class AppContainer(
 
     // Both made on first use, so creating the container never touches WorkManager.
     val outboxScheduler: OutboxScheduler by lazy { createOutboxScheduler() }
-    val outboxActions: OutboxActions by lazy { OutboxActions(outbox, siteStore, ::postCache, outboxScheduler, clock) }
+    val outboxActions: OutboxActions by lazy {
+        OutboxActions(outbox, siteStore, ::postCache, outboxScheduler, clock)
+    }
 
     /** Whether the phone has a default network. Made on first use, which registers a callback: read it first off the main thread. */
     val online: StateFlow<Boolean> by lazy { createOnline() }
