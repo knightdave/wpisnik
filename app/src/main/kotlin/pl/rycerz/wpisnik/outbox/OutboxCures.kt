@@ -50,8 +50,9 @@ internal fun OutboxItem.curedReason(): Attention? =
 // Every reason is decided here, so a new one cannot be retried by accident.
 private fun Attention.isCurable(): Boolean = when (this) {
     Attention.KeyNotOnServer, Attention.SignInRefused, Attention.ReadOnly, is Attention.KeyChanged,
-    Attention.ServerNotTrusted, is Attention.Redirected, is Attention.PushRefused, is Attention.Stale,
+    Attention.ServerNotTrusted, is Attention.Redirected, is Attention.PushRefused,
     Attention.NoFilter, Attention.NotFound, Attention.KeyUnreadable, Attention.NoAuthor, Attention.Failed -> true
+    is Attention.Stale -> !photo
     is Attention.Uncertain, Attention.OtherDestination, Attention.DraftRuleChanged, Attention.NoFreeName,
     Attention.Damaged -> false
 }

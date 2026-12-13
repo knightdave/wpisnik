@@ -3,6 +3,7 @@ package pl.rycerz.wpisnik.outbox
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -10,6 +11,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.rules.Timeout
+import pl.rycerz.wpisnik.RecordingScheduler
 import pl.rycerz.wpisnik.core.git.Auth
 import pl.rycerz.wpisnik.core.git.Change
 import pl.rycerz.wpisnik.core.git.GitProcess
@@ -35,6 +37,7 @@ import pl.rycerz.wpisnik.data.PostCache
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteSetup
 import pl.rycerz.wpisnik.data.SiteStore
+import pl.rycerz.wpisnik.data.open
 import pl.rycerz.wpisnik.data.trustForTest
 import pl.rycerz.wpisnik.outbox.OutboxState.NeedsAttention
 import pl.rycerz.wpisnik.photos.ImportedPhoto
@@ -151,6 +154,100 @@ class OutboxSenderGitTest {
         return id to prepared
     }
 
+    @Test fun photosUseTheSavedListingDuringAnotherPublishEvenAfterRestart() {
+        val app = App()
+        val profile = site.profile.copy(media = MediaRule("images", "/images", "slug-n"))
+        site = site.copy(profile = profile)
+        assertTrue(app.sites.save(site))
+        server.commitDirect("site", "images/ferry-1.webp", byteArrayOf(2))
+        app.sites.open(site, auth(), keys()).use { publisher ->
+            publisher.sync()
+            app.cache(site).update(publisher, profile)
+        }
+        val reopened = App()
+        val box = reopened.outbox
+        val actions = OutboxActions(box, reopened.sites, reopened::cache, RecordingScheduler()) { sentAt }
+        val draft = PostDraft("Ferry", layout.folder, title = "Ferry", language = "en",
+            photos = listOf(box.photos.save(picture)!!))
+        val id = box.saveDraft(null, draft)!!
+        val lease = reopened.sites.lease(site)
+        val task = java.util.concurrent.FutureTask {
+            val placed = actions.place(site, id, draft, 0, 0)
+            assertTrue(actions.send(id, draft) is SendOutcome.Queued)
+            placed.draft.text
+        }
+        try {
+            Thread(task).start()
+            assertTrue(task.get(5, java.util.concurrent.TimeUnit.SECONDS).contains("/images/ferry-2.webp"))
+        } finally {
+            lease.release()
+        }
+        now += 5 * second
+        val run = box.beginRun()!!
+        val claim = box.claim(run, 1, Long.MAX_VALUE).single()
+        assertEquals("images/ferry-2.webp", claim.files.last().path)
+        box.endRun(run)
+    }
+
+    @Test fun photosFollowTheRenamedBundleInOneRealCommit() {
+        val app = App()
+        val profile = site.profile.copy(media = MediaRule("", "", "beside-post"),
+            folders = site.profile.folders.map {
+                if (it.path == layout.folder) it.copy(bundle = true, fileName = "{slug}/index.md") else it
+            })
+        site = site.copy(profile = profile)
+        assertTrue(app.sites.save(site))
+        val inputs = (1..10).map { ImportedPhoto(byteArrayOf(it.toByte(), 42), "webp") }
+        val draft = PostDraft("Ferry", layout.folder, title = "Ferry", language = "en",
+            photos = inputs.map { app.outbox.photos.save(it)!! })
+        val id = app.outbox.saveDraft(null, draft)!!
+        val prepared = PostFile.prepare(profile, draft, sentAt)
+        assertTrue(app.outbox.queue(id, draft, prepared, sentAt, Destination(site.address, "main"),
+            emptyList()) is QueueResult.Queued)
+        val other = server.moveMainDuringNextPush("site", prepared.renderedPath, byteArrayOf(2))
+        now += 5 * second
+        assertEquals(SendRun.Finished, app.sender.run())
+        assertEquals(other, server.git("site", "rev-parse", "main~1"))
+        val renamed = "${layout.folder}/ferry-2/index.md"
+        assertArrayEquals(prepared.bytes, serverBytes(renamed))
+        assertArrayEquals(byteArrayOf(2), serverBytes(prepared.renderedPath))
+        prepared.photos.forEachIndexed { index, photo ->
+            assertArrayEquals(inputs[index].bytes, serverBytes(photo.atPost(renamed)))
+        }
+        assertEquals(11, server.git("site", "diff", "--name-only", other, "main").lines().size)
+    }
+
+    @Test fun photosAlreadyAddedBySomeoneElseDuringThePushAreReused() {
+        val app = App()
+        val (_, prepared) = app.queuePicture("A silver mast")
+        val path = prepared.photos.single().path
+        val race = server.moveMainDuringNextPush("site", path, picture.bytes)
+        now += 5 * second
+        assertEquals(SendRun.Finished, app.sender.run())
+        assertEquals(race, server.git("site", "rev-parse", "main~1"))
+        assertEquals(prepared.renderedPath, server.git("site", "diff", "--name-only", race, "main"))
+        assertArrayEquals(picture.bytes, serverBytes(path))
+        assertTrue(app.outbox.items.value.isEmpty())
+    }
+
+    @Test fun photosWithIdenticalBytesButAnExecutableModeCannotBeReused() {
+        val app = App()
+        val (id, prepared) = app.queuePicture("An island")
+        val path = prepared.photos.single().path
+        val old = server.commitDirect("site", path, picture.bytes)
+        val env = mapOf("GIT_INDEX_FILE" to File(tmp.root, "mode-index").path)
+        fun git(vararg args: String) = GitProcess.text(repo.dir, *args, env = env)
+        git("read-tree", old)
+        git("update-index", "--cacheinfo", "100755,${Publishers.blobId(picture.bytes)},$path")
+        val tip = git("-c", "commit.gpgsign=false", "commit-tree", git("write-tree"), "-p", old, "-m", "Mode change")
+        git("update-ref", "refs/heads/main", tip, old)
+        now += 5 * second
+        assertEquals(SendRun.Finished, app.sender.run())
+        assertEquals(tip, main())
+        assertTrue((app.state(id) as NeedsAttention).reason is Attention.Stale)
+        assertNull(app.outbox.items.value.single().curedReason())
+    }
+
     @Test fun photosAreCommittedWithTheirPostAndReusedWithinAndAcrossPushes() {
         val app = App()
         val first = app.queuePicture("A new pier").second
@@ -197,7 +294,7 @@ class OutboxSenderGitTest {
         // Explicitly clearing the ambiguous attempt must allow correction, not ask the same question forever.
         assertTrue(again.outbox.sendAgain(id))
         assertEquals(SendRun.Finished, again.sender.run())
-        assertEquals(NeedsAttention(Attention.Stale(path, Publishers.blobId(changed))), again.state(id))
+        assertEquals(NeedsAttention(Attention.Stale(path, Publishers.blobId(changed), photo = true)), again.state(id))
         assertEquals(tip, main())
         val edit = again.outbox.edit(id) as EditResult.Opened
         assertArrayEquals(picture.bytes, again.outbox.photos.read(edit.draft.photos.single()))
@@ -233,7 +330,14 @@ class OutboxSenderGitTest {
         val raced = server.moveMainDuringNextPush("site", path, foreign)
         now += 5 * second
         assertEquals(SendRun.Finished, app.sender.run())
-        assertEquals(NeedsAttention(Attention.Stale(path, Publishers.blobId(foreign))), app.state(id))
+        val conflict = Attention.Stale(path, Publishers.blobId(foreign), photo = true)
+        assertEquals(NeedsAttention(conflict), app.state(id))
+        val again = App()
+        assertTrue(path in again.cache(site).knownPaths())
+        assertEquals(NeedsAttention(conflict), again.state(id))
+        assertNull(again.outbox.items.value.single().curedReason())
+        assertTrue(!again.outbox.retry(id, conflict))
+        assertTrue(again.outbox.edit(id) is EditResult.Opened)
         assertEquals(raced, main())
         assertArrayEquals(foreign, serverBytes(path))
         assertTrue(server.git("site", "ls-tree", "main", "--", prepared.renderedPath).isEmpty())

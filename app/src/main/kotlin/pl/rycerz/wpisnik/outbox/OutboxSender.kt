@@ -421,7 +421,9 @@ class OutboxSender(
                         named?.let { Item(it, item.payload, replay = false) }
                     }
                     else -> {
-                        hold(claim, Attention.Stale(stale.path, stale.actualBlobId), clearMark = true)
+                        val photo = claim.files.drop(1).any { it.path == stale.path || it.path.startsWith(stale.path + "/") }
+                        if (photo) postCache(site).rememberPaths(snapshot.paths)
+                        hold(claim, Attention.Stale(stale.path, stale.actualBlobId, photo), clearMark = true)
                         null
                     }
                 }
@@ -526,14 +528,14 @@ private sealed interface Connected {
 
 /** The local tip and the tree at it, read together under the lease. */
 private class Snapshot(val tip: String, private val tree: Map<String, TreeEntry>) {
-    val paths: Collection<String> get() = tree.keys
+    val paths: Set<String> get() = tree.keys
 
     /** A post alone cannot prove delivery when any of its photos is missing or different. */
     fun holds(claim: Claim): Boolean = claim.files.all(::matches)
 
     fun photoConflict(claim: Claim): Attention.Stale {
         val conflict = claim.files.first { it.photo != null && !matches(it) }
-        return Attention.Stale(conflict.path, tree[conflict.path]?.blobId)
+        return Attention.Stale(conflict.path, tree[conflict.path]?.blobId, photo = true)
     }
 
     fun matches(file: FileRecord): Boolean =

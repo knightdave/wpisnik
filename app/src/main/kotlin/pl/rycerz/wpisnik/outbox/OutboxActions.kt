@@ -22,7 +22,6 @@ class OutboxActions(
     private val sites: SiteStore,
     private val postCache: (Site) -> PostCache,
     private val scheduler: OutboxScheduler,
-    private val mediaPaths: (Site) -> Set<String> = { emptySet() },
     private val clock: () -> OffsetDateTime,
 ) {
     /** Every readable item, ascending seq; see [Outbox.items]. */
@@ -54,17 +53,16 @@ class OutboxActions(
         val problems = PostFile.validate(site.profile, draft, time)
         if (problems.isNotEmpty()) return SendOutcome.Refused(problems)
         if (!scheduler.afterSend(Outbox.UNDO_WINDOW)) return SendOutcome.NotScheduled
-        val taken = postCache(site).posts().map { it.path }
-        // Take the repository lease before the outbox lock, in the same order as the sender.
-        val tree = if (draft.photos.isEmpty()) emptySet() else mediaPaths(site)
+        val cache = postCache(site)
+        val taken = if (draft.photos.isEmpty()) cache.posts().map { it.path } else cache.knownPaths()
         val queued = synchronized(outbox) {
-            val used = if (draft.photos.isEmpty()) emptySet() else tree + outbox.photoReservations(id)
+            val used = if (draft.photos.isEmpty()) emptySet() else taken.toSet() + outbox.photoReservations(id)
             val prepared = try {
                 PostFile.prepare(site.profile, draft, time, used)
             } catch (_: IllegalArgumentException) {
                 return SendOutcome.NoFreeName
             }
-            outbox.queue(id, draft, prepared, time, Destination(site.address, branch), taken + tree)
+            outbox.queue(id, draft, prepared, time, Destination(site.address, branch), taken)
         }
         return when (queued) {
             is QueueResult.Queued -> {
@@ -78,7 +76,7 @@ class OutboxActions(
     }
 
     internal fun place(site: Site, id: String?, draft: PostDraft, index: Int, cursor: Int): PostPhotos.Placed {
-        val used = mediaPaths(site) + outbox.photoReservations(id)
+        val used = postCache(site).knownPaths() + outbox.photoReservations(id)
         return PostPhotos.place(site.profile, draft, index, cursor, used)
     }
 

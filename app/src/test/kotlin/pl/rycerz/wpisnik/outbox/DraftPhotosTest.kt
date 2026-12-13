@@ -34,6 +34,21 @@ class DraftPhotosTest {
         assertFalse(file(photo).exists())
     }
 
+    @Test fun aMissingFileCannotPreventFurtherWritingOrAdmitANewMissingFile() {
+        val box = open()
+        val photo = box.photos.save(input)!!
+        val id = box.saveDraft(null, draft(photo))!!
+        assertTrue(file(photo).delete())
+        val restored = open()
+        val text = draft(photo).copy(text = "Keep these words")
+        assertEquals(id, restored.saveDraft(id, text))
+        assertEquals(text, open().items.value.single().draft)
+        assertNull(restored.saveDraft(id, draft(photo, photo)))
+        assertNull(restored.saveDraft(id, draft(photo.copy(sha256 = "0".repeat(64)))))
+        assertEquals(id, restored.saveDraft(id, draft()))
+        assertNull(restored.saveDraft(id, text))
+    }
+
     @Test fun noPruningWithUnreadableRecordsOrWhenRetryingAnIncompleteOpen() {
         val box = open()
         val photo = box.photos.save(input)!!
