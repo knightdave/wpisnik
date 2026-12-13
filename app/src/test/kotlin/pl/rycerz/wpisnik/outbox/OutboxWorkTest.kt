@@ -19,6 +19,8 @@ import androidx.work.testing.SynchronousExecutor
 import androidx.work.testing.TestListenableWorkerBuilder
 import androidx.work.testing.WorkManagerTestInitHelper
 import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -50,8 +52,10 @@ import java.time.OffsetDateTime
 import java.util.Collections
 import java.util.concurrent.CancellationException
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import javax.crypto.KeyGenerator
 import kotlin.concurrent.thread
@@ -106,15 +110,37 @@ class OutboxWorkTest {
     // OutboxWorker switches to IO even with the synchronous test executor. Wait for the worker to finish before
     // inspecting its effects or closing the database. Leave the original request's constraints unmet.
     private fun finishOpportunity(request: WorkInfo) {
-        val deadline = System.nanoTime() + 30 * second
         WorkManagerTestInitHelper.getTestDriver(app)!!.setAllConstraintsMet(request.id)
+        awaitSuccess(request)
+    }
+
+    private fun awaitSuccess(request: WorkInfo) {
+        val deadline = System.nanoTime() + 30 * second
         while (true) {
-            val info = opportunities().single { it.id == request.id }
+            val info = WorkManager.getInstance(app).getWorkInfoById(request.id).get()!!
             if (info.state == WorkInfo.State.SUCCEEDED) return
             check(!info.state.isFinished && info.runAttemptCount <= 1 && System.nanoTime() - deadline < 0) {
                 "Expected one successful attempt, got $info"
             }
             Thread.sleep(10)
+        }
+    }
+
+    private fun <T> duringAttempt(request: WorkInfo, checkRunning: () -> T): T {
+        val entered = CountDownLatch(1)
+        val finish = CountDownLatch(1)
+        app.runOutbox = {
+            entered.countDown()
+            check(finish.await(30, TimeUnit.SECONDS))
+            SendRun.Finished
+        }
+        try {
+            WorkManagerTestInitHelper.getTestDriver(app)!!.setAllConstraintsMet(request.id)
+            assertTrue(entered.await(30, TimeUnit.SECONDS))
+            return checkRunning()
+        } finally {
+            finish.countDown()
+            awaitSuccess(request)
         }
     }
 
@@ -246,6 +272,48 @@ class OutboxWorkTest {
         assertEquals(original, work().single())
         scheduler.onAppOpened()
         assertTrue(opportunities().any { it.id != now.id && it.state == WorkInfo.State.ENQUEUED })
+    }
+
+    @Test fun aHandoverDuringAnAttemptOnTheOldNetworkLeavesAFreshAttempt() {
+        val scheduler = WorkOutboxScheduler(app)
+        assertTrue(scheduler.afterSend(Duration.ZERO))
+        duringAttempt(work().single()) {
+            scheduler.onAppOpened()
+            assertEquals(WorkInfo.State.RUNNING, work().single().state)
+            assertEquals(listOf(WorkInfo.State.ENQUEUED), opportunities().map { it.state })
+        }
+    }
+
+    @Test fun aHandoverDuringAnOpportunityGetsOneFollowUpEvenForRepeatedSignals() {
+        val scheduler = WorkOutboxScheduler(app)
+        delayedRequest()
+        scheduler.onAppOpened()
+        val active = opportunities().single()
+        duringAttempt(active) {
+            scheduler.onAppOpened()
+            scheduler.onAppOpened()
+            val requests = opportunities()
+            assertEquals(WorkInfo.State.RUNNING, requests.single { it.id == active.id }.state)
+            assertEquals(listOf(WorkInfo.State.BLOCKED), requests.filter { it.id != active.id }.map { it.state })
+        }
+    }
+
+    @Test fun aDurableRunWaitsForAnOpportunityInsteadOfBackingOffFromContention() = runBlocking {
+        delayedRequest()
+        WorkOutboxScheduler(app).onAppOpened()
+        val worker = TestListenableWorkerBuilder<OutboxWorker>(app).build()
+        val entered = CountDownLatch(1)
+        val durable = duringAttempt(opportunities().single()) {
+            app.runOutbox = {
+                entered.countDown()
+                SendRun.Finished
+            }
+            val result = async(start = CoroutineStart.UNDISPATCHED) { worker.doWork() }
+            assertFalse(entered.await(500, TimeUnit.MILLISECONDS))
+            result
+        }
+        assertEquals(ListenableWorker.Result.success(), durable.await())
+        assertEquals(0L, entered.count)
     }
 
     @Test fun sendDuringBackoffCanRunWithTheNewRecordAlreadyVisible() {
