@@ -2,6 +2,7 @@ package pl.rycerz.wpisnik.ui.home
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import java.io.IOException
 import java.time.Duration
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
@@ -24,7 +25,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.time.delay
 import kotlinx.coroutines.withContext
+import pl.rycerz.wpisnik.R
 import pl.rycerz.wpisnik.core.git.GitError
+import pl.rycerz.wpisnik.core.git.TreeEntry
 import pl.rycerz.wpisnik.core.git.HostKeyOffer
 import pl.rycerz.wpisnik.core.git.Identity
 import pl.rycerz.wpisnik.core.git.Publisher
@@ -34,6 +37,10 @@ import pl.rycerz.wpisnik.data.CredentialsUnreadable
 import pl.rycerz.wpisnik.data.HostKeyStore
 import pl.rycerz.wpisnik.data.PostCache
 import pl.rycerz.wpisnik.data.PostMeta
+import pl.rycerz.wpisnik.data.PostChanged
+import pl.rycerz.wpisnik.data.Site
+import pl.rycerz.wpisnik.data.SiteStore
+import pl.rycerz.wpisnik.outbox.SendOutcome
 import pl.rycerz.wpisnik.data.redirectHost
 import pl.rycerz.wpisnik.outbox.Attention
 import pl.rycerz.wpisnik.outbox.Destination
@@ -71,11 +78,16 @@ data class HomeState(
     val working: Set<String> = emptySet(),   // the rows whose call runs: their action shows a ring, nothing on them takes a press
     val author: AuthorAsk? = null,           // the author dialog on Home, asked for by a row's action Author
     val undo: UndoOffer? = null,             // the Undo bar (E.4), while the newest post sent is inside its Undo period
+    val actionMessage: Int? = null,
     val sentPaths: Set<String> = emptySet(), // the site rows marked Sent: delivered from this phone to this site in the last day
 )
 
 /** The Undo Home offers for the item [id] until [until], its Undo deadline on `OutboxActions.elapsed()`. */
-data class UndoOffer(val id: String, val until: Long)
+data class UndoOffer(val id: String, val until: Long, val deleting: Boolean = false)
+
+enum class Resolution { KeepAsNew, DropMine, Overwrite }
+
+internal fun PostMeta.deleteKey() = "delete:$path"
 
 class HomeViewModel(
     private val profile: () -> SiteProfile?,
@@ -173,7 +185,10 @@ class HomeViewModel(
         refreshRequests.trySend(Unit)
     }
 
-    fun reload() = refresh()
+    fun reload(siteName: String = state.value.siteName) {
+        mutableState.update { it.copy(siteName = siteName) }
+        refresh()
+    }
 
     /**
      * Projects the outbox at once: the clock may have run while no timer could fire (Decision 18). An offer whose deadline
@@ -208,7 +223,7 @@ class HomeViewModel(
             val offered = offeredItem(inputs.items, elapsed)
             Projection(
                 rows = onPhoneRows(inputs.items, inputs.online, inputs.problem, mismatch, elapsed),
-                undo = offered?.let { (item, until) -> UndoOffer(item.id, until) },
+                undo = offered?.let { (item, until) -> UndoOffer(item.id, until, deleting = item.queued?.deleting == true) },
                 undoSeq = offered?.first?.seq ?: -1L,
                 sentPaths = marked.mapTo(HashSet()) { it.path },
                 deadline = nearestDeadline(inputs.items, elapsed),
@@ -377,6 +392,7 @@ class HomeViewModel(
                 val draft = withContext(io) { undoPost(offer.id) }
                 when {
                     draft == null -> if (offer.until - actions.elapsed() <= 0) withdraw(offer)
+                    offer.deleting && actions.items.value.none { it.id == offer.id } -> withdraw(offer)
                     !request.superseded && !newerOffered(request.seq, actions.items.value) -> open(offer.id)
                 }
             } finally {
@@ -495,6 +511,65 @@ class HomeViewModel(
         val owner = Any()
         if (reserve(listOf(id), owner, id).isEmpty()) return
         holdUntilDone(listOf(id), owner, viewModelScope.launch { body() })
+    }
+
+    fun message(text: Int?) {
+        mutableState.update { it.copy(actionMessage = text) }
+    }
+
+    /** The tap identifies a version. If the cache moved while the question was open, ask the writer to refresh. */
+    fun delete(post: PostMeta, readRevision: () -> String) = siteAction(post.deleteKey()) {
+        if (state.value.posts.none { it.path == post.path && it.blobId == post.blobId }) return@siteAction R.string.home_open_changed
+        when (actions.deletePost(readRevision())) {
+            is SendOutcome.Queued -> null
+            SendOutcome.NotADraft -> R.string.home_local_edit
+            SendOutcome.NoAuthor -> R.string.home_need_author
+            else -> R.string.home_action_failed
+        }
+    }
+
+    internal fun resolve(row: OnPhoneRow, choice: Resolution, photo: (Site, TreeEntry) -> ByteArray?) {
+        val expected = row.reason as? Attention.Stale ?: return
+        if (!expected.existing || row.action != RowAction.Resolve) return
+        if (choice == Resolution.Overwrite && !row.canOverwrite || row.deleting && choice != Resolution.DropMine) return
+        siteAction(row.id) {
+            val changed = when (choice) {
+                Resolution.DropMine -> actions.dropMine(row.id, expected)
+                Resolution.Overwrite -> actions.overwrite(row.id, expected)
+                Resolution.KeepAsNew -> actions.keepAsNew(row.id, expected, shared = {
+                    // This runs outside the outbox lock. Resolve shared images against a fresh tree.
+                    val publisher = open() ?: throw IOException("Site unavailable")
+                    publisher.use { p ->
+                        if (profile() == null) throw IOException("Site changed")
+                        p.sync()
+                        p.list().associateBy { it.path }
+                    }
+                }, fetch = photo) is SendOutcome.Queued
+            }
+            when {
+                changed -> null
+                choice == Resolution.KeepAsNew -> R.string.home_conflict_copy
+                else -> R.string.home_action_failed
+            }
+        }
+    }
+
+    private fun siteAction(id: String, perform: () -> Int?) = call(id) {
+        message(null)
+        val problem = try {
+            withContext(io) { perform() }
+        } catch (_: PostChanged) {
+            R.string.home_open_changed
+        } catch (_: SiteStore.StaleGeneration) {
+            R.string.home_open_changed
+        } catch (_: GitError) {
+            R.string.home_action_failed
+        } catch (_: IOException) {
+            R.string.home_action_failed
+        } catch (_: SecurityException) {
+            R.string.home_action_failed
+        }
+        if (problem != null) message(problem)
     }
 
     fun openSearch() {

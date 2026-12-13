@@ -10,7 +10,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import pl.rycerz.wpisnik.core.git.Publisher
 import pl.rycerz.wpisnik.core.git.TreeEntry
+import pl.rycerz.wpisnik.core.post.PostDate
 import pl.rycerz.wpisnik.core.post.PostFile
+import pl.rycerz.wpisnik.core.post.PostLinks
 import pl.rycerz.wpisnik.core.site.Folder
 import pl.rycerz.wpisnik.core.site.MediaRule
 import pl.rycerz.wpisnik.core.site.PostFiles
@@ -19,6 +21,15 @@ import pl.rycerz.wpisnik.core.site.SiteProfile
 import pl.rycerz.wpisnik.core.site.mediaUrlPrefix
 import pl.rycerz.wpisnik.core.site.valid
 import pl.rycerz.wpisnik.data.Site
+import pl.rycerz.wpisnik.data.previewFacts
+
+data class FolderLink(
+    val path: String,
+    val pattern: String,
+    val valid: Boolean,
+    val day: String?,
+    val address: String?,
+)
 
 data class FoldersState(
     val profile: SiteProfile,
@@ -27,11 +38,13 @@ data class FoldersState(
     val previewLines: String, // Front matter of the sample post without its delimiter lines.
     val previewNote: String?, // Set when the default folder has no posts yet.
     val noneFound: Boolean, // No folder in profile.folders is detected.
-    val canFinish: Boolean, // profile.media.valid()
+    val canFinish: Boolean,
     // Listed folders where the Draft switch is offered (draftSwitch || draft == null): the default folder first, then by path.
     val switchable: List<String> = emptyList(),
     // The front matter lines a Draft post of the default folder writes and a public one does not; null without a draft rule.
     val previewDraft: String? = null,
+    val links: List<FolderLink> = emptyList(),
+    val siteUrlValid: Boolean = true,
 )
 
 /**
@@ -95,6 +108,13 @@ class FoldersViewModel(
         if (profile.media.naming == BESIDE_POST) null else profile.copy(media = profile.media.copy(urlPrefix = prefix.trim()))
     }
 
+    fun setSiteUrl(address: String) = edit { it.copy(siteUrl = address.ifEmpty { null }) }
+
+    fun setPermalink(path: String, pattern: String) = edit { profile ->
+        if (profile.siteUrl == null || profile.folders.none { it.path == path && it.listed }) null
+        else profile.copy(folders = profile.folders.map { if (it.path == path) it.copy(permalink = pattern) else it })
+    }
+
     /** The default folder cannot be unticked. */
     fun setListed(path: String, listed: Boolean) = edit { profile ->
         if (path == profile.defaultFolder || profile.folders.none { it.path == path }) null
@@ -119,7 +139,14 @@ class FoldersViewModel(
     fun done(): Boolean {
         val current = mutableState.value
         if (!current.canFinish) return false
-        return save(site.copy(profile = current.profile))
+        // Keep unfinished input while the writer toggles a folder, but never save a hidden error.
+        val profile = current.profile
+        val folders = profile.folders.map { folder ->
+            val pattern = folder.permalink
+            if (pattern.isNullOrEmpty() || PostLinks.validPattern(pattern)) folder
+            else folder.copy(permalink = site.profile.folders.firstOrNull { it.path == folder.path }?.permalink)
+        }
+        return save(site.copy(profile = profile.copy(folders = folders)))
     }
 
     // Edits come from the main thread; done() may read the state from a worker.
@@ -137,6 +164,23 @@ class FoldersViewModel(
             null
         }
         val rendered = if (folder != null && post != null) previewOf(folder, post) else null
+        val valid = profile.siteUrl?.let(PostLinks::validSite) ?: true
+        val links = if (profile.siteUrl == null) emptyList() else profile.folders
+            .filter { it.listed }.sortedBy { it.path != profile.defaultFolder }
+            .map { link ->
+                val pattern = link.permalink ?: profile.permalink.orEmpty()
+                val supported = pattern.isEmpty() || PostLinks.validPattern(pattern)
+                val example = if (!valid || !supported || pattern.isEmpty()) null else if (folder == link) rendered else try {
+                    previewOf(link, sample(link).copy(draft = false))
+                } catch (_: IllegalArgumentException) {
+                    null
+                }
+                val facts = example?.let { previewFacts(link, it.text) }
+                FolderLink(
+                    link.path, pattern, supported, facts?.date?.let(PostDate::localDate)?.toString(),
+                    if (example != null && facts != null) PostLinks.address(profile, example.path, facts, false) else null,
+                )
+            }
         return FoldersState(
             profile = profile,
             counts = counts,
@@ -144,7 +188,9 @@ class FoldersViewModel(
             previewLines = rendered?.let { frontMatterLines(it.text).joinToString("\n") }.orEmpty(),
             previewNote = if (counts[profile.defaultFolder] == 0) note(profile.generator) else null,
             noneFound = profile.folders.none { it.detected },
-            canFinish = profile.media.valid(),
+            canFinish = profile.media.valid() && valid && links.all { it.valid },
+            siteUrlValid = valid,
+            links = links,
             switchable = switchable(profile),
             previewDraft = if (folder?.draft != null && post != null) draftLines(folder, post, rendered) else null,
         )

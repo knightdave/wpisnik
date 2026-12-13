@@ -96,6 +96,72 @@ class OnPhoneTest {
             attemptHelp, null),
     )
 
+    @Test fun editsAndDeletionsNeverSuggestDiscardJustBecauseTheOldPostExists() {
+        for (state in listOf(Waiting(null), NeedsAttention(Attention.OtherDestination),
+            NeedsAttention(Attention.Uncertain("posts/rain.md")))) {
+            val new = item(state, attempted = true)
+            val edit = new.copy(editing = true)
+            val delete = edit.copy(queued = edit.queued!!.copy(deleting = true))
+            val shown = rows(new, edit, delete)
+            val messages = shown.map { requireNotNull(it.sentence).id }
+            assertEquals(3, messages.distinct().size)
+            val uncertain = state is NeedsAttention && state.reason is Attention.Uncertain
+            assertEquals(if (uncertain) R.string.home_att_uncertain_update else R.string.home_att_attempt_update,
+                rows(edit).single().sentence!!.id)
+            assertEquals(if (uncertain) R.string.home_att_uncertain_delete else R.string.home_att_attempt_delete,
+                rows(delete).single().sentence!!.id)
+            assertTrue(shown.all { it.mayHaveLanded })
+            assertTrue(shown.all { it.menu == RowMenu.DiscardOnly && it.phoneOnlyDiscard })
+            if (state is NeedsAttention && state.reason is Attention.Uncertain) {
+                assertTrue(shown.all { it.action == RowAction.SendAgain })
+            }
+            val copy = edit.copy(queued = edit.queued!!.copy(copying = true))
+            val together = rows(new, edit, delete, copy)
+            assertEquals(4, together.map { requireNotNull(it.sentence).id }.distinct().size)
+            val copied = rows(copy).single()
+            assertFalse(copied.editing)
+            assertEquals(if (uncertain) R.string.home_att_uncertain_copy else R.string.home_att_attempt_copy,
+                copied.sentence!!.id)
+        }
+    }
+
+    @Test fun queuedDeletionHasItsOwnStatusAndCanOnlyBeCancelledLocally() {
+        val waiting = item(Waiting(now + 1))
+        val delete = waiting.copy(queued = waiting.queued!!.copy(deleting = true))
+        val offline = rows(delete, online = false).single()
+        assertEquals(R.string.home_waiting_delete, offline.chipLabel)
+        assertEquals("Rain over the old bridge", offline.text)
+        assertEquals(RowMenu.None, offline.menu)
+        assertTrue(offline.phoneOnlyDiscard)
+        assertEquals(R.string.home_deleting, rows(delete).single().chipLabel)
+        assertEquals(R.string.home_deleting, rows(delete.copy(state = Sending)).single().chipLabel)
+        val later = rows(delete.copy(state = Waiting(null)), online = false).single()
+        assertEquals(RowTap.None, later.tap)
+        assertEquals(RowMenu.DiscardOnly, later.menu)
+        assertTrue(later.phoneOnlyDiscard)
+    }
+
+    @Test fun aChangedUpdateOffersChoicesBoundToTheConflictButNeverDeletesAReplacement() {
+        val original = item(Waiting(null))
+        val queue = original.queued!!
+        val conflict = Attention.Stale(queue.path, "b".repeat(40), existing = true, actualMode = 0x81ed)
+        fun shown(attention: Attention.Stale, delete: Boolean = false) =
+            rows(original.copy(queued = queue.copy(deleting = delete), state = NeedsAttention(attention))).single()
+        val row = shown(conflict)
+        assertEquals(RowAction.Resolve, row.action)
+        assertEquals(RowMenu.None, row.menu)
+        assertEquals(RowTap.None, row.tap)
+        assertTrue(row.canOverwrite)
+        assertFalse(row.deleting)
+        assertEquals(conflict, row.reason)
+        for (invalid in listOf(conflict.copy(actualMode = 0xa000), conflict.copy(actualBlobId = null),
+                conflict.copy(path = "images/photo.webp"))) assertFalse(shown(invalid).canOverwrite)
+        val changedDelete = shown(conflict, delete = true)
+        assertTrue(changedDelete.deleting)
+        assertFalse(changedDelete.canOverwrite)
+        assertEquals(RowAction.Resolve, changedDelete.action)
+    }
+
     private fun serialName(reason: Attention) =
         Json.encodeToJsonElement(Attention.serializer(), reason).jsonObject.getValue("type").jsonPrimitive.content
 

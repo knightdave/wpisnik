@@ -264,6 +264,191 @@ class HomeRouteTest {
         }
     }
 
+    @Test @Config(qualifiers = PHONE) fun siteActionVisitsOnlyTheExplicitPublicAddress() {
+        val c = app.container
+        val files = mapOf("src/content/post/a.md" to "---\ntitle: Harbour notes\n---\n\nRain.\n")
+        val profile = workedExample.copy(siteUrl = "https://blog.example.org/news",
+            folders = workedExample.folders.map { it.copy(permalink = "/notes/{slug}/") })
+        app.publisherFactory = { FakeSite(files, { true }, offer) }
+        assertTrue(c.siteStore.save(Site(address, "main", profile)))
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitFor(hasText("Harbour notes"))
+            val home = scenario.nav().topOwner
+            val shadow = org.robolectric.Shadows.shadowOf(app)
+            rule.onNodeWithTag("post-menu").performClick()
+            rule.target("Open on site").assertIsDisplayed()
+            assertNull(shadow.peekNextStartedActivity())
+            rule.target("Open on site").performClick()
+            val visit = requireNotNull(shadow.nextStartedActivity)
+            assertEquals(android.content.Intent.ACTION_VIEW, visit.action)
+            assertTrue(visit.hasCategory(android.content.Intent.CATEGORY_BROWSABLE))
+            assertEquals("https://blog.example.org/news/notes/a/", visit.dataString)
+            assertNull(shadow.peekNextStartedActivity())
+            assertSame(home, scenario.nav().topOwner)
+            assertTrue(c.outbox.items.value.isEmpty())
+        }
+    }
+
+    @Test @Config(qualifiers = PHONE) fun siteActionDeleteAsksFirstSurvivesRotationAndCanBeUndone() {
+        savedSite()
+        val box = app.container.outbox
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitFor(hasText("Post 12"))
+            val home = scenario.nav().topOwner
+            fun ask() {
+                rule.onNode(hasContentDescription("Options for Post 12")).performClick()
+                rule.target("Delete").performClick()
+                rule.assertNamedDialog("Delete this post?")
+                rule.onNodeWithText("This will remove “Post 12” from the site and may remove photos no other post uses.").assertIsDisplayed()
+            }
+            ask()
+            pressBack()
+            rule.onNode(isDialog()).assertDoesNotExist()
+            assertTrue(box.items.value.isEmpty())
+            ask()
+            scenario.recreate()
+            waitFor(hasText("Delete this post?"))
+            assertTrue(box.items.value.isEmpty())
+            val click = requireNotNull(rule.target("Delete").fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+            rule.runOnUiThread { click(); click() }
+            waitFor(undo)
+            val queued = box.items.value.single()
+            assertTrue(queued.queued!!.deleting)
+            assertEquals("Post 12", queued.queued.title)
+            assertSame(home, scenario.nav().topOwner)
+            rule.onNode(undo).performClick()
+            rule.waitUntil(10_000) { box.items.value.none { it.queued?.deleting == true } }
+            rule.waitForIdle()
+            assertTrue(box.items.value.isEmpty())
+            assertSame(home, scenario.nav().topOwner)
+            rule.onNode(hasTestTag("composer-text")).assertDoesNotExist()
+            ask()
+            pressBack()
+        }
+    }
+
+    @Test @Config(qualifiers = PHONE) fun siteActionRefusesToDeleteAChangedPost() {
+        savedSite(replaceFirst = true)
+        ActivityScenario.launch(MainActivity::class.java).use {
+            waitFor(hasText("Post 12"))
+            rule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Post 01"))
+            rule.onNode(hasContentDescription("Options for Post 01")).performScrollTo().performClick()
+            rule.target("Delete").performClick()
+            rule.target("Delete").performClick()
+            waitFor(hasText("This post changed. Refresh the list and try again."))
+            assertTrue(app.container.outbox.items.value.isEmpty())
+        }
+    }
+
+    private fun stoppedEdit(delete: Boolean = false): Pair<String, Attention.Stale> {
+        val path = "src/content/post/weather.md"
+        val source = "---\ntitle: Harbour notes\nlanguage: en\n---\n\nRain.\n"
+        val other = source.replace("Rain.", "Different weather.")
+        app.publisherFactory = { FakeSite(mapOf(path to other), { true }, offer) }
+        assertTrue(c.siteStore.save(Site(address, "main", workedExample, Identity("Ola", "ola@example.org"))))
+        val bytes = source.encodeToByteArray()
+        val entry = TreeEntry(path, Publishers.blobId(bytes), 0x81a4)
+        val box = c.outbox
+        val dest = Destination(address, "main")
+        val key = box.revisions.capture(dest, workedExample, entry, bytes, listOf(entry))!!
+        val original = box.revisions.open(key)!!.post.initial
+        val id = box.saveEdit(null, key, original.copy(draft = original.draft.copy(text = "Fresh words.")))!!
+        assertEquals(QueueResult.Queued(path), box.queueEdit(id, queuedAt, dest, delete))
+        ShadowSystemClock.advanceBy(Outbox.UNDO_WINDOW)
+        val run = box.beginRun()!!
+        assertEquals(id, box.claim(run, 1, Long.MAX_VALUE).single().id)
+        val changed = Attention.Stale(path, Publishers.blobId(other.encodeToByteArray()), existing = true, actualMode = entry.mode)
+        assertTrue(box.attention(run, id, changed, clearMark = true))
+        box.endRun(run)
+        return id to changed
+    }
+
+    @Test @Config(qualifiers = PHONE) fun siteActionOverwriteKeepsTheVersionShownBeforeRotation() {
+        val (id, changed) = stoppedEdit()
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitFor(hasText("Resolve"))
+            rule.target("Resolve").performClick()
+            pressBack()
+            assertEquals(OutboxState.NeedsAttention(changed), state(id))
+            rule.target("Resolve").performClick()
+            scenario.recreate()
+            waitFor(hasText("Overwrite the site version"))
+            rule.target("Overwrite the site version").performClick()
+            rule.waitUntil(10_000) { state(id) is OutboxState.Waiting }
+            val run = c.outbox.beginRun()!!
+            val claim = c.outbox.claim(run, 1, Long.MAX_VALUE).single()
+            assertEquals(TreeEntry(changed.path, changed.actualBlobId!!, changed.actualMode!!), claim.change!!.overwrite)
+            assertTrue(claim.change!!.removals.isEmpty())
+            c.outbox.endRun(run)
+        }
+    }
+
+    @Test @Config(qualifiers = PHONE) fun siteActionKeepingACopyGetsAFreshPathAndUndo() {
+        val (id, changed) = stoppedEdit()
+        ActivityScenario.launch(MainActivity::class.java).use {
+            waitFor(hasText("Resolve"))
+            rule.target("Resolve").performClick()
+            rule.target("Keep as a new post").performClick()
+            waitFor(undo)
+            val item = items().single()
+            assertEquals(id, item.id)
+            assertTrue(item.queued!!.copying)
+            assertTrue(changed.path != item.queued.path)
+        }
+    }
+
+    @Test @Config(qualifiers = PHONE) fun siteActionCancellingAStaleDeletionLeavesTheSiteRow() {
+        val (id, _) = stoppedEdit(delete = true)
+        ActivityScenario.launch(MainActivity::class.java).use {
+            waitFor(hasText("Resolve"))
+            rule.target("Resolve").performClick()
+            rule.onNodeWithText("Overwrite the site version").assertDoesNotExist()
+            rule.onNodeWithText("Keep as a new post").assertDoesNotExist()
+            rule.target("Cancel deletion").performClick()
+            rule.waitUntil(10_000) { state(id) == null }
+            waitFor(hasText("Harbour notes") and hasTestTag("post-row"))
+            assertTrue(items().isEmpty())
+        }
+    }
+
+    @Test fun siteLinksRecomputeTheHomeTitleAfterSavingAndClearingTheAddress() {
+        val c = app.container
+        val files = mapOf("src/content/post/a.md" to "---\ntitle: Harbour notes\n---\n\nRain.\n")
+        app.publisherFactory = { FakeSite(files, { true }, offer) }
+        assertTrue(c.siteStore.save(Site(address, "main", workedExample)))
+        val fallback = c.siteName(requireNotNull(c.siteStore.load()))
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitFor(hasText("Harbour notes"))
+            val home = scenario.nav().topOwner
+            fun change(from: String, address: String, expected: String) {
+                rule.target("Settings").performClick()
+                waitFor(hasTestTag("route-Settings"))
+                waitFor(hasText(from))
+                rule.target(from).performClick()
+                rule.onNodeWithText("Where posts go").performClick()
+                waitFor(hasTestTag("public-site"))
+                rule.onNodeWithTag("public-site").performScrollTo().performTextReplacement(address)
+                if (address.isNotEmpty()) {
+                    rule.onNodeWithTag("post-address:src/content/post").performScrollTo().performTextReplacement("/notes/{slug}/")
+                    scenario.recreate()
+                    waitFor(hasTestTag("post-address:src/content/post") and hasText("/notes/{slug}/"))
+                }
+                rule.target("Done").performClick()
+                waitFor(hasText("Start with formatting on"))
+                waitFor(hasText(expected))
+                pressBack()
+                waitFor(hasTestTag("route-Home"))
+                waitFor(hasText(expected))
+                assertSame(home, scenario.nav().topOwner)
+                val profile = requireNotNull(c.siteStore.load()).profile
+                assertEquals(address.ifEmpty { null }, profile.siteUrl)
+                assertEquals("/notes/{slug}/", profile.folders.single { it.path == profile.defaultFolder }.permalink)
+            }
+            change(fallback, "https://blog.example.org/news", "blog.example.org")
+            change("blog.example.org", "", fallback)
+        }
+    }
+
     @Test fun returningFromSettingsReloadsAndNewPostClosesAcrossRecreation() {
         val c = app.container
         val files = mapOf(

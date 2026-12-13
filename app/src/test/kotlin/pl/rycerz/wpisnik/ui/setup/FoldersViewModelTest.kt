@@ -28,6 +28,67 @@ class FoldersViewModelTest {
     private var saved: Site? = null
     private fun vm() = FoldersViewModel(Site("git@git.example.org:ola/blog.git", "main", profile), counts, ::sample) { saved = it; true }
 
+    @Test fun siteLinksShowEachListedPatternAndRefuseUnsafeChanges() {
+        val m = vm()
+        val path = profile.defaultFolder
+        val other = "src/content/pleroma"
+        assertTrue(m.state.value.links.isEmpty())
+        m.setSiteUrl("git@example.org:ola/blog.git")
+        assertFalse(m.state.value.canFinish)
+        assertFalse(m.done())
+        m.setSiteUrl("https://example.org/site/")
+        assertEquals(listOf(path, other), m.state.value.links.map { it.path })
+        val sample = "https://example.org/site/blog/a-rainy-day-at-the-old-bridge/"
+        assertEquals(sample, m.state.value.links.first().address)
+        m.setPermalink(path, "//elsewhere.example.org/{slug}")
+        assertFalse(m.state.value.links.first().valid)
+        assertFalse(m.done())
+        m.setPermalink(path, "/{title}/")
+        assertFalse(m.done())
+        m.setPermalink(path, "/notes/{day}/{slug}/")
+        assertEquals(sample.replace("/blog/", "/notes/02/"), m.state.value.links.first().address)
+        assertEquals(sample, m.state.value.links.last().address)
+        m.setPermalink(other, "")
+        assertNull(m.state.value.links.last().address)
+        assertTrue(m.done())
+        assertEquals("https://example.org/site/", saved!!.profile.siteUrl)
+        assertEquals("/notes/{day}/{slug}/", saved!!.profile.folder(path).permalink)
+        assertEquals("", saved!!.profile.folder(other).permalink)
+        assertNull(saved!!.profile.folder("src/content/tag").permalink)
+        m.setSiteUrl("")
+        assertTrue(m.done())
+        assertNull(saved!!.profile.siteUrl)
+        assertTrue(m.state.value.links.isEmpty())
+    }
+
+    @Test fun siteLinkPreviewUsesTheDateWrittenToTheFile() {
+        val m = vm()
+        m.bindPreview({ f -> sample(f).copy(time = OffsetDateTime.parse("2026-03-01T00:05:00+01:00")) }, { "" })
+        m.setSiteUrl("https://example.org")
+        m.setPermalink(profile.defaultFolder, "/{year}/{month}/{day}/{slug}/")
+        val link = m.state.value.links.first()
+        assertEquals("2026-02-28", link.day)
+        assertEquals("https://example.org/2026/02/28/a-rainy-day-at-the-old-bridge/", link.address)
+        assertTrue(m.done())
+        assertNull(saved!!.profile.folder("src/content/pleroma").permalink)
+    }
+
+    @Test fun siteLinksNeverSaveAnInvalidHiddenPattern() {
+        val m = vm()
+        val path = "src/content/pleroma"
+        m.setSiteUrl("https://example.org")
+        m.setPermalink(path, "/../{slug}")
+        assertFalse(m.done())
+        m.setListed(path, false)
+        assertTrue(m.done())
+        assertNull(saved!!.profile.folder(path).permalink)
+        m.setListed(path, true)
+        assertFalse(m.done())
+        m.setSiteUrl("")
+        assertTrue(m.done())
+        assertNull(saved!!.profile.folder(path).permalink)
+    }
+
     @Test fun previewIsBuiltFromTheDefaultFoldersTemplate() {
         val s = vm().state.value
         assertEquals("src/content/post/a-rainy-day-at-the-old-bridge.md", s.previewPath)

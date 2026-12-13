@@ -1,5 +1,7 @@
 package pl.rycerz.wpisnik.ui
 
+import android.content.ActivityNotFoundException
+import android.net.Uri
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
@@ -88,6 +90,7 @@ import pl.rycerz.wpisnik.ui.composer.rememberPhotoPicker
 import pl.rycerz.wpisnik.ui.home.HomeScreen
 import pl.rycerz.wpisnik.ui.home.HomeViewModel
 import pl.rycerz.wpisnik.ui.home.RowAction
+import pl.rycerz.wpisnik.ui.home.deleteKey
 import pl.rycerz.wpisnik.ui.home.UndoOffer
 import pl.rycerz.wpisnik.ui.settings.SettingsScreen
 import pl.rycerz.wpisnik.ui.settings.SettingsViewModel
@@ -297,7 +300,7 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
         // The pin the user just approved must reach disk before another SSH observation.
         // Consume the return after waiting so recreation cannot lose the reload.
         container.settingsStorage.awaitPending()
-        if (nav.isTop(owner) && nav.consumeReturn(owner)) model.reload()
+        if (nav.isTop(owner) && nav.consumeReturn(owner)) model.reload(container.siteName(site))
     }
     val state by model.state.collectAsState()
     // Edit asks the store; its answer Opened opens the composer, once, and only while the navigation is still the one the
@@ -305,6 +308,7 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
     // the opener when its edit answers, from its own scope: the navigation state, its revision and this entry outlive a
     // recreation, so an answer that arrives after a rotation still opens one composer. One that arrives after the user
     // left, came back, or opened a composer meanwhile (another answer, or a new post) opens nothing.
+    val context = LocalContext.current
     val savePhoto = rememberSavePhoto(container.outbox)
     val opener = viewModel { OpenPost(container) }
     val version = nav.revision
@@ -340,7 +344,36 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
             onSettings = { if (nav.isTop(owner)) nav.go(Route.Settings) },
             onFix = { if (nav.isTop(owner)) nav.go(Route.Repair) },
             onNewPost = { if (nav.isTop(owner)) nav.go(Route.Composer()) },
-            onPost = { if (nav.isTop(owner)) opener.open(site, it, show) },
+            onPost = {
+                if (nav.isTop(owner) && !model.isWorking(it.deleteKey())) {
+                    model.message(null)
+                    opener.open(site, it, show)
+                }
+            },
+            address = { it.publicAddress(site.profile) },
+            onVisit = { address ->
+                if (nav.isTop(owner)) {
+                    try {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(address)).addCategory(Intent.CATEGORY_BROWSABLE))
+                    } catch (_: ActivityNotFoundException) {
+                        model.message(R.string.home_no_browser)
+                    } catch (_: SecurityException) {
+                        model.message(R.string.home_no_browser)
+                    }
+                }
+            },
+            onDelete = { post ->
+                if (nav.isTop(owner)) {
+                    opener.clear()
+                    model.delete(post) { container.postReader.open(site, post.path, post.blobId) }
+                }
+            },
+            onResolve = { row, choice ->
+                if (nav.isTop(owner)) {
+                    opener.clear()
+                    model.resolve(row, choice) { current, image -> container.postReader.image(current, image) }
+                }
+            },
             today = container.clock().toLocalDate(),
             onOutboxTap = { row -> edit(row.id) },
             onOutboxAction = { row ->
@@ -354,7 +387,7 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
                     RowAction.SendAgain -> model.sendAgain(row.id)
                     RowAction.Edit -> edit(row.id)
                     RowAction.SavePhoto -> if (nav.isTop(owner)) savePhoto(row)
-                    null -> Unit
+                    RowAction.Resolve, null -> Unit // Home asks for a decision first.
                 }
             },
             onOutboxEdit = edit,
@@ -364,6 +397,17 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
             onUndo = undo,
             preview = { photo, modifier -> HomePhoto(container.photoInputs, photo, modifier) },
             postNotice = {
+                state.actionMessage?.let { message ->
+                    Snackbar(
+                        modifier = Modifier.padding(12.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                        action = {
+                            TextButton(
+                                onClick = { model.message(null) },
+                                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.inversePrimary),
+                            ) { Text(stringResource(R.string.new_post_close)) }
+                        },
+                    ) { Text(stringResource(message)) }
+                }
                 opener.notice?.let { notice ->
                     OpenMessage(notice, opener::clear) {
                         if (notice == OpenNotice.Changed) {
@@ -590,6 +634,8 @@ private fun FoldersRoute(container: AppContainer, nav: NavState, owner: ViewMode
             }
         },
         onDraftSwitch = model::setDraftSwitch,
+        onSiteUrl = model::setSiteUrl,
+        onPermalink = model::setPermalink,
     )
 }
 
