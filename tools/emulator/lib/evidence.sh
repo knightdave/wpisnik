@@ -411,6 +411,9 @@ bundle_ok() (
             scenario-queued) phase_count=3 ;;
             scenario-delivered) phase_count=2 ;;
             scenario-photos) phase_count=4 ;;
+            scenario-edit|scenario-reopen|scenario-conflict|scenario-overwrite|scenario-delete)
+                phase_count=2
+                required+=("$img-$step-server.txt") ;;
             scenario-restart) phase_count=1 ;;
             scenario-published)
                 phase_count=2

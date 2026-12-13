@@ -831,7 +831,7 @@ setup_read_phase() {
     local app=pl.rycerz.wpisnik tester=pl.rycerz.wpisnik.devicetest
     local epoch t0 listing app_uid tester_uid result scan_rc=0 instrument_rc=0
     case $class in
-        SetupAndReadScenario|WriteAndSendScenario|SharePhotosScenario) ;;
+        SetupAndReadScenario|WriteAndSendScenario|SharePhotosScenario|EditPostsScenario) ;;
         *) _gate_harness scenario-class; return ;;
     esac
     # A freshly booted emulator can draw the activity behind its lock screen.
@@ -1373,6 +1373,58 @@ _share_photo_published() {
     return "$rc"
 }
 
+# Only the disposable fixture is changed. Each successful phase leaves its verified tip
+# for the next one. Distinguish invalid application history from a broken fixture.
+_edit_server() {
+    local operation=$1 parent=$2 step=$3 answer status=0
+    answer=$(bounded 40 python3 -IB "$HERE/edit-fixture.py" "$operation" "$SRV/site.git" "$parent") || status=$?
+    if (( status == 1 )) && [[ $answer =~ ^edit-[a-z]+$ ]]; then _gate_check_failed "$answer"; return; fi
+    if (( status != 0 )) || ! _gate_server_oid "$answer"; then _gate_harness edit-fixture; return; fi
+    printf '%s\n' "$answer" >"$scenario_dir/$step" &&
+        printf '%s %s %s\n' "$operation" "$parent" "$answer" >"$OUT/$IMAGE-scenario-$step-server.txt" ||
+        { _gate_harness evidence; return; }
+}
+
+_edit_post_phase() {
+    local phase=$1 parent previous operation result rc=0
+    [[ $scenario_send == passed ]] || { _gate_harness server-start; return; }
+    case $phase in
+        edit)
+            parent=$scenario_pin operation=unchanged
+            : >"$scenario_dir/airplane" || { _gate_harness evidence; return; }
+            dadb shell 'cmd connectivity airplane-mode enable' >/dev/null || { _gate_harness offline; return; }
+            _write_send_network none || { _gate_harness offline; return; } ;;
+        reopen|conflict|overwrite|delete)
+            case $phase in
+                reopen) previous=edit operation=advance ;;
+                conflict) previous=reopen operation=unchanged ;;
+                overwrite) previous=conflict operation=updated ;;
+                delete) previous=overwrite operation=deleted ;;
+            esac
+            parent=$(_write_send_saved "$previous") || { _gate_harness edit-parent; return; }
+            if [[ $phase == reopen ]]; then _write_send_network none || { _gate_harness offline; return; }; fi
+            if [[ $phase == conflict ]]; then
+                dadb shell 'cmd connectivity airplane-mode disable' >/dev/null && _write_send_network online ||
+                    { _gate_harness online; return; }
+                rm -f -- "$scenario_dir/airplane" || { _gate_harness evidence; return; }
+            fi ;;
+        *) _gate_harness step; return ;;
+    esac
+    result=$(setup_read_phase "$phase" EditPostsScenario) || rc=$?
+    if (( rc == 0 )); then
+        if [[ $phase == edit || $phase == reopen ]]; then
+            _write_send_network none || { _gate_harness offline; return; }
+        fi
+        _edit_server "$operation" "$parent" "$phase" || return
+    fi
+    if [[ $phase == delete ]] && (( rc < 2 )); then
+        _scenario_unreverse || return
+        compile_speed scenario 2 pl.rycerz.wpisnik || return
+    fi
+    printf '%s\n' "$result" || return 2
+    return "$rc"
+}
+
 _write_send_step() {
     case $1 in
         install) _setup_read_install ;;
@@ -1380,12 +1432,19 @@ _write_send_step() {
         frame) _write_send_frame ;;
         key) _setup_read_key ;;
         # The reverse mappings stay: the app sends through them later.
-        read) setup_read_phase read ;;
+        read)
+            if [[ ${edit_fixture:-no} == yes ]]; then
+                local start
+                start=$(_gate_server_tip) || { _gate_harness server-read; return; }
+                _edit_server seed "$start" seed || return
+            fi
+            setup_read_phase read ;;
         send) _write_send_send ;;
         queued) _write_send_queued ;;
         delivered) _write_send_delivered ;;
         photos|restart) _share_photo_offline "$1" ;;
         published) _share_photo_published ;;
+        edit|reopen|conflict|overwrite|delete) _edit_post_phase "$1" ;;
         *) _gate_harness step ;;
     esac
 }
@@ -1443,6 +1502,10 @@ _write_send_leave() {
 # A subshell: its traps and scenario_dir stay inside, and the exit trap sees both.
 write_send_steps() { _posting_steps install compile frame key read send queued delivered; }
 share_photo_steps() { _posting_steps install compile key read send photos restart published; }
+edit_post_steps() {
+    local edit_fixture=yes
+    _posting_steps install compile key read send edit reopen conflict overwrite delete
+}
 
 _posting_steps() (
     rc=0 scenario_dir='' scenario_start='' scenario_send='' scenario_pin=''

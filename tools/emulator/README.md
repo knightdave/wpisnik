@@ -283,3 +283,30 @@ bundle_ok "$evidence" newest "$sha" \
     "scenario-install scenario-compile scenario-key scenario-read scenario-send scenario-photos scenario-restart scenario-published" \
     "app devicetest instr"
 ```
+
+## Editing an existing post
+
+Use a fresh disposable test site for each image. The scenario prepares two
+photos on Post 12. Post 11 uses one of them too. After the first text post,
+the test opens Post 12 offline, inspects its title, description and body,
+changes the title, restarts offline and queues the saved edit.
+
+The fixture changes the same post before the network returns. The test
+checks all three choices and stops the app with the conflict unresolved.
+The site must still have the competing version. After an explicit overwrite,
+the test checks the Sent row and confirms deletion by title.
+
+The branch must advance once for the edit and once for the deletion. The
+first commit may only replace the title. The second must remove the post
+and its unused photo while keeping the shared photo and the other posts.
+The evidence includes the parent and resulting commit for each server check.
+
+```bash
+tools/emulator/run-device-gate.sh --image newest --scenario edit-posts --commit "$sha"
+WPISNIK_GATE_LIB=1 source tools/emulator/run-device-gate.sh
+bundle_ok "$evidence" newest "$sha" \
+    "scenario-install scenario-compile scenario-key scenario-read scenario-send scenario-edit scenario-reopen scenario-conflict scenario-overwrite scenario-delete" \
+    "app devicetest instr"
+```
+
+Repeat with `min`.

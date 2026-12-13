@@ -368,8 +368,11 @@ for variant in orientation metadata executable absent extra body parent; do
     expect_result "photos-$variant" 1 "CHECK_FAILED photo-$reason" photo_oracle "$variant"
 done
 
+# Exercise branch movement, exact post bytes, duplicate commits and photo retention.
+python3 -IB "$repo/tools/emulator/tests/edit-fixture.py" || fail_case 'edit fixture controls'
+
 # The scanner checks each scenario phase and refuses unexpected key records.
-for phase in send queued delivered photos restart published; do
+for phase in send queued delivered photos restart published edit reopen conflict overwrite delete; do
     write_send_log "$phase" "$nonce" >"$t/write-send.log"
     expect_scan "scan-$phase" 0 PASS "$t/write-send.log" "scenario-$phase"
     write_send_log "$phase" "$nonce" extra-key >"$t/write-send.log"

@@ -22,6 +22,11 @@ write_send_log() {
         photos) phase_names=(cold-photo share-group photo-description queued-photos) ;;
         restart) phase_names=(offline-restart) ;;
         published) phase_names=(sent-photos other-draft) ;;
+        edit) phase_names=(opened-original saved-edit) ;;
+        reopen) phase_names=(restored-edit queued-update) ;;
+        conflict) phase_names=(conflict-held conflict-choices) ;;
+        overwrite) phase_names=(confirm-overwrite site-updated) ;;
+        delete) phase_names=(confirm-delete site-deleted) ;;
     esac
     record 'process starting' AndroidRuntime 4300
     start "scenario-$phase" 4242 "$phase_nonce"
