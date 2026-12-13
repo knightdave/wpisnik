@@ -38,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -640,7 +641,7 @@ private fun FoldersRoute(container: AppContainer, nav: NavState, owner: ViewMode
 }
 
 @Composable
-private fun OpenMessage(notice: OpenNotice, close: () -> Unit, retry: () -> Unit) {
+internal fun OpenMessage(notice: OpenNotice, close: () -> Unit, retry: () -> Unit) {
     val message = when (notice) {
         OpenNotice.Reading -> R.string.home_open_reading
         OpenNotice.Unavailable -> R.string.home_open_failed
@@ -656,6 +657,8 @@ private fun OpenMessage(notice: OpenNotice, close: () -> Unit, retry: () -> Unit
     val dismiss = notice == OpenNotice.Reading || notice == OpenNotice.Pending
     Snackbar(
         modifier = Modifier.padding(12.dp).semantics { liveRegion = LiveRegionMode.Polite },
+        // Refresh and Close together can leave only one letter per line on a narrow phone.
+        actionOnNewLine = notice == OpenNotice.Changed || LocalDensity.current.fontScale > 1.3f,
         dismissAction = if (dismiss) null else ({
             IconButton(onClick = close) {
                 Icon(WpisnikIcons.Close, stringResource(R.string.new_post_close))

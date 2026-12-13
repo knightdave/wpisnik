@@ -32,9 +32,12 @@ import pl.rycerz.wpisnik.outbox.Destination
 import pl.rycerz.wpisnik.outbox.OutboxItem
 import pl.rycerz.wpisnik.outbox.OutboxState
 import pl.rycerz.wpisnik.outbox.Queued
+import pl.rycerz.wpisnik.ui.OpenMessage
 import pl.rycerz.wpisnik.ui.assertNamedDialog
 import pl.rycerz.wpisnik.ui.assertTarget48
+import pl.rycerz.wpisnik.ui.assertTextsWhole
 import pl.rycerz.wpisnik.ui.captureWindows
+import pl.rycerz.wpisnik.ui.composer.OpenNotice
 import pl.rycerz.wpisnik.ui.shot
 import pl.rycerz.wpisnik.ui.target
 import pl.rycerz.wpisnik.ui.theme.WpisnikTheme
@@ -64,7 +67,7 @@ class SiteActionsTest {
         return home.copy(outbox = rows, online = false, undo = if (waiting) UndoOffer(item.id, 10_000, delete) else null)
     }
 
-    @Composable private fun Page(state: HomeState) {
+    @Composable private fun Page(state: HomeState, notice: OpenNotice? = null) {
         if (!visible) return
         HomeScreen(
             state, {}, {}, {}, {}, {}, {}, {}, whenWritten.toLocalDate(),
@@ -72,6 +75,9 @@ class SiteActionsTest {
             onAuthorSave = { _, _, _ -> }, onAuthorDismiss = {}, onUndo = { calls += "Undo" },
             onPost = { calls += "Edit" }, address = { address }, onVisit = { calls += it },
             onDelete = { calls += "Delete" }, onResolve = { _, result -> calls += result.name },
+            postNotice = {
+                if (notice != null) OpenMessage(notice, { calls += "Close" }, { calls += "Retry" })
+            },
         )
     }
 
@@ -85,6 +91,48 @@ class SiteActionsTest {
         rule.captureWindows(name)
         visible = false
         rule.waitForIdle()
+    }
+
+    private fun openNotice(
+        name: String, notice: OpenNotice, message: String, action: String, close: String, dark: Boolean = false,
+    ) {
+        val state = home.copy(posts = listOf(post.copy(title = "Low tide", text = "")))
+        rule.shot(name, dark = dark) { Page(state, notice) }
+        rule.onNodeWithText(message).assertIsDisplayed()
+        rule.assertTextsWhole()
+        rule.target(action).assertTarget48().performClick()
+        rule.target(close).assertTarget48().performClick()
+        assertEquals(listOf("Retry", "Close"), calls)
+    }
+
+    @Test @Config(qualifiers = "pl-w320dp-h560dp-xhdpi")
+    fun openNoticeChangedAtLargeText() {
+        RuntimeEnvironment.setFontScale(2f)
+        openNotice(
+            "home-site-changed-pl-large", OpenNotice.Changed,
+            "Wpis się zmienił. Odśwież listę i spróbuj ponownie.", "Odśwież wpisy", "Zamknij",
+        )
+    }
+
+    @Test @Config(qualifiers = "w760dp-h360dp-land-xhdpi")
+    fun openNoticeChangedInLandscape() {
+        RuntimeEnvironment.setFontScale(2f)
+        openNotice(
+            "home-site-changed-land-dark", OpenNotice.Changed,
+            "This post changed. Refresh the list and try again.", "Refresh posts", "Close", dark = true,
+        )
+    }
+
+    @Test @Config(qualifiers = "pl-w320dp-h560dp-xhdpi")
+    fun openNoticeUnavailableAtLargeText() {
+        RuntimeEnvironment.setFontScale(2f)
+        openNotice(
+            "home-site-unavailable-pl-large", OpenNotice.Unavailable, "Nie udało się otworzyć wpisu.", "Ponów", "Zamknij",
+        )
+    }
+
+    @Test fun openNoticeUnavailable() {
+        openNotice("home-site-unavailable", OpenNotice.Unavailable, "Could not open this post.", "Retry", "Close")
     }
 
     private fun uncertain(delete: Boolean): HomeState {
