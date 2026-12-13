@@ -257,9 +257,13 @@
     <string name="share_total">Zdjęcia przekraczają 32 MiB. Udostępnij mniej zdjęć naraz.</string>
     <string name="share_save">Nie udało się zapisać wpisu. Sprawdź wolne miejsce w telefonie.</string>
     <string name="photo_room">Możesz jeszcze dodać %1$d z 10 zdjęć.</string>
-    <string name="photo_skip_read">Nie udało się odczytać zdjęcia nr %1$s z wybranych.</string>
-    <string name="photo_skip_save">Nie udało się zapisać zdjęcia nr %1$s na telefonie.</string>
-    <string name="photo_skip_total">Zdjęcie nr %1$s przekroczyłoby limit 32 MiB na wpis.</string>
+    <string name="photo_skip_read">Nie udało się odczytać pozycji %1$d z %2$d wybranych w galerii.</string>
+    <string name="photo_skip_save">Nie udało się zapisać pozycji %1$d z %2$d wybranych w galerii.</string>
+    <string name="photo_skip_total">Pozycja %1$d z %2$d wybranych w galerii przekroczyłaby limit 32 MiB na wpis.</string>
+    <string name="photo_camera_save">Nie udało się zapisać zrobionego zdjęcia na telefonie.</string>
+    <string name="photo_camera_total">Zrobione zdjęcie przekroczyłoby limit 32 MiB na wpis.</string>
+    <string name="home_att_photo_taken_help">Edytuj wpis. Jeśli zdjęcie jest w tekście, usuń wiersz z nim i wybierz „Przywróć do zdjęć”.</string>
+    <string name="photo_taken">Nazwa %1$s jest zajęta. Usuń z tekstu wiersz z tym zdjęciem i wybierz „Przywróć do zdjęć”, aby nadać mu nową nazwę.</string>
     <string name="photo_dismiss">Zamknij komunikat</string>
     <string name="photo_return">Przywróć do zdjęć</string>
     <string name="home_photo_save">Zapisz zdjęcie</string>

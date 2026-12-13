@@ -135,7 +135,7 @@ private fun reasonOf(attention: Attention, hasMismatch: (String, Int) -> Boolean
     Attention.Failed -> Reason(R.string.home_att_failed, null, RowAction.Retry)
     is Attention.Stale -> if (attention.missingFromPost) Reason(
         R.string.home_att_photo_missing, says(R.string.home_att_photo_missing_help), RowAction.SavePhoto, server = attention.path,
-    ) else Reason(R.string.home_att_name_taken, null,
+    ) else Reason(R.string.home_att_name_taken, if (attention.photo) says(R.string.home_att_photo_taken_help) else null,
         if (attention.photo) RowAction.Edit else RowAction.Retry, server = attention.path)
     is Attention.Uncertain -> Reason(R.string.home_att_uncertain, says(R.string.home_att_uncertain_help), RowAction.SendAgain)
     Attention.OtherDestination -> Reason(R.string.home_att_other_site, says(R.string.home_att_other_site_help), RowAction.Edit)

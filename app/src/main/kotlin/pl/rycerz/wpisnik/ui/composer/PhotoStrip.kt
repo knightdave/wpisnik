@@ -107,6 +107,11 @@ internal fun PhotoStrip(state: ComposerState, enabled: Boolean, actions: PhotoAc
             }
         }
     }
+    if (state.missingPhoto == null && state.takenPhoto != null) {
+        Text(stringResource(R.string.photo_taken, state.takenPhoto),
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp).semantics { liveRegion = LiveRegionMode.Polite },
+            color = colors.error, style = MaterialTheme.typography.bodyMedium)
+    }
     if (state.missingPhoto == null) for (index in state.unusedPhotos) {
         val photo = state.photos[index]
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).semantics { liveRegion = LiveRegionMode.Polite }) {
@@ -127,8 +132,11 @@ internal fun PhotoStrip(state: ComposerState, enabled: Boolean, actions: PhotoAc
     if (strip.isNotEmpty()) {
         val scroll = rememberScrollState()
         var previousSize by remember { mutableIntStateOf(strip.size) }
-        LaunchedEffect(strip.size) {
-            if (strip.size > previousSize) scroll.scrollTo(scroll.maxValue)
+        var undoOffset by rememberSaveable { mutableStateOf<Int?>(null) }
+        LaunchedEffect(strip.size, state.removalId, state.importing) {
+            // An import appends to the strip. Undo puts a photo back where it was removed.
+            if (strip.size > previousSize) scroll.scrollTo(undoOffset ?: scroll.maxValue)
+            if (state.removalId == null || state.importing) undoOffset = null
             previousSize = strip.size
         }
         Row(
@@ -164,7 +172,10 @@ internal fun PhotoStrip(state: ComposerState, enabled: Boolean, actions: PhotoAc
                         }
                     }
                     IconButton(
-                        onClick = { actions.remove(index) },
+                        onClick = {
+                            undoOffset = scroll.value
+                            actions.remove(index)
+                        },
                         enabled = enabled,
                         modifier = Modifier.align(Alignment.TopEnd).testTag("photo-remove-$index"),
                     ) {
@@ -199,12 +210,16 @@ private fun PhotoNotice(issue: PhotoIssue?, room: Int, actions: PhotoActions) {
         val ink = MaterialTheme.colorScheme.onSurfaceVariant
         if (label != null) Text(stringResource(label, room), style = style, color = ink)
         if (issue is PhotoIssue.Skipped) for ((position, reason) in issue.reasons) {
-            val message = when (reason) {
+            val message = if (issue.selected == 0) when (reason) {
+                PhotoFailure.Read -> R.string.photo_failed
+                PhotoFailure.Save -> R.string.photo_camera_save
+                PhotoFailure.Total -> R.string.photo_camera_total
+            } else when (reason) {
                 PhotoFailure.Read -> R.string.photo_skip_read
                 PhotoFailure.Save -> R.string.photo_skip_save
                 PhotoFailure.Total -> R.string.photo_skip_total
             }
-            Text(stringResource(message, position.toString()), style = style, color = ink)
+            Text(stringResource(message, position, issue.selected), style = style, color = ink)
         }
         when (issue) {
             PhotoIssue.Folder -> TextButton(onClick = actions.folders) { Text(stringResource(R.string.settings_folders)) }

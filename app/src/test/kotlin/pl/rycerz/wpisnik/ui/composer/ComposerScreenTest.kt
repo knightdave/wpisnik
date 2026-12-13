@@ -290,6 +290,19 @@ class ComposerScreenTest {
         assertEquals(listOf("describe:0:Green hills"), calls)
     }
 
+    @Test fun undoKeepsTheRestoredFirstPhotoVisible() {
+        val full = pictured.copy(photos = List(10) { photos[it % photos.size] })
+        var state by mutableStateOf(full)
+        val body = field(FERRY)
+        rule.setContent { WpisnikTheme { Screen(state, body) } }
+        node("photo-remove-0").performClick()
+        rule.runOnIdle { state = full.copy(photos = full.photos.drop(1), removalId = 1) }
+        rule.target("Undo").performClick()
+        rule.runOnIdle { state = full }
+        node("photo-edit-0").assertIsDisplayed()
+        assertEquals(listOf("remove:0", "undo"), calls)
+    }
+
     @Test fun unusedPhotoNoticeIsRevealedAfterALongPostWithoutMovingTheCursor() {
         val body = TextFieldState("From the shore\n".repeat(90), TextRange(1))
         val target = PhotoTarget(MediaRule("public/media", "/media", "slug-n"), "ferry-1.webp")
@@ -387,6 +400,23 @@ class ComposerScreenTest {
         rule.target("Wstaw tutaj w tekście").performScrollTo().assertTarget48().assertIsDisplayed()
         rule.target("Gotowe").performScrollTo().assertTarget48().performClick()
         assertEquals(listOf("describe:0:$caption"), calls)
+    }
+
+    @Test fun goldenTakenPhoto() = takenPhoto(pictured, "composer-photo-taken")
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun goldenTakenPhotoPolish() = takenPhoto(polish, "composer-photo-taken-pl")
+
+    private fun takenPhoto(draft: ComposerState, image: String) {
+        val target = PhotoTarget(MediaRule("public/media", "/media", "slug-n"), "ferry-1.webp")
+        val photo = photos.first().copy(placement = target)
+        val state = draft.copy(photos = listOf(photo), takenPhoto = target.name, canSend = false)
+        val body = field(FERRY + "\n\n![Green hills](/media/ferry-1.webp)")
+        rule.shot(image) { Screen(state, body) }
+        val reason = node("composer-send").assertIsNotEnabled().fetchSemanticsNode()
+            .config.getOrNull(SemanticsProperties.StateDescription)
+        check(reason != null && target.name in reason)
+        rule.onNodeWithText(reason).assertIsDisplayed()
     }
 
     @Test fun goldenUnusedPhotoCanBeRemovedExplicitly() {
@@ -495,9 +525,9 @@ class ComposerScreenTest {
     }
 
     @Test fun goldenPartialPick() {
-        val issue = PhotoIssue.Skipped(mapOf(2 to PhotoFailure.Read))
+        val issue = PhotoIssue.Skipped(mapOf(2 to PhotoFailure.Read), 3)
         setScreen(pictured.copy(photos = photos.take(2), photoIssue = issue), field(FERRY))
-        rule.onNodeWithText("Could not read photo 2 in your selection.").assertIsDisplayed()
+        rule.onNodeWithText("Could not read item 2 of 3 from the photo picker.").assertIsDisplayed()
         rule.captureWindows("composer-photo-selection")
         rule.target("Dismiss notice").assertIsDisplayed().assertTarget48().performClick()
         node("photo-edit-1").assertIsDisplayed()

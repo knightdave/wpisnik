@@ -145,6 +145,7 @@ class ComposerViewModelTest {
         defaultLanguage: String? = "en",
         store: ViewModelStore = ViewModelStore(),
         usedTags: List<String> = emptyList(),
+        conflict: String? = null,
     ): ComposerViewModel {
         stores += store
         if (!::settings.isInitialized) {
@@ -178,6 +179,7 @@ class ComposerViewModelTest {
                     defaultLanguage = defaultLanguage,
                     id = id,
                     io = io,
+                    photoConflict = conflict,
                 )
             }
         }
@@ -361,13 +363,21 @@ class ComposerViewModelTest {
         assertTrue(m.now.canSend)
     }
 
+    @Test fun unreadableCameraResultOffersAnotherPickWithoutCallingItASelection() = composerTest {
+        val m = written(FakeOutbox())
+        m.importPhotos { PhotoBatch(emptyList(), mapOf(1 to PhotoFailure.Read)) }
+        checked()
+        assertEquals(PhotoIssue.Read, m.now.photoIssue)
+        assertTrue(m.now.photos.isEmpty())
+    }
+
     @Test fun aPartialPickSavesBothGoodPhotosAndReportsTheSkippedPosition() = composerTest {
         val fake = FakeOutbox()
         val m = written(fake)
         val reasons = mapOf(2 to PhotoFailure.Read)
         m.importPhotos(selected = 3) { PhotoBatch(listOf(shore, bay), reasons) }
         checked()
-        assertEquals(PhotoIssue.Skipped(reasons), m.now.photoIssue)
+        assertEquals(PhotoIssue.Skipped(reasons, 3), m.now.photoIssue)
         assertEquals(listOf(shore, bay), fake.drafts.values.single().photos)
         assertTrue(m.now.canSend)
     }
@@ -392,6 +402,34 @@ class ComposerViewModelTest {
         assertEquals(PhotoIssue.Limit, m.now.photoIssue)
         assertEquals(listOf(shore, bay), m.now.photos)
         assertFalse(m.now.importing)
+    }
+
+    @Test fun editingANumberConflictIdentifiesTheImageUntilItReturnsToTheStrip() = composerTest {
+        val fake = FakeOutbox()
+        val profile = workedExample.copy(media = MediaRule("pictures", "/img", "slug-n"))
+        val original = PostDraft("Our walk", post, language = "en", photos = listOf(shore))
+        val placed = pl.rycerz.wpisnik.core.post.PostPhotos.place(profile, original, 0, original.text.length).draft
+        val name = placed.photos.single().placement!!.name
+        fake.drafts["saved"] = placed
+        val m = vm(fake, "saved", site = site(profile), conflict = "pictures/$name")
+        checked()
+        assertEquals(name, m.now.takenPhoto)
+        assertFalse(m.now.canSend)
+        m.send()
+        checked()
+        assertTrue(fake.sends.isEmpty())
+        assertEquals(placed.text, m.text.text.toString())
+        type(m.text, original.text)
+        checked()
+        assertNull(m.now.takenPhoto)
+        assertEquals(setOf(0), m.now.unusedPhotos)
+        m.returnPhoto(0)
+        checked()
+        assertEquals(shore, m.now.photos.single())
+        assertTrue(m.now.canSend)
+        m.send()
+        checked()
+        assertEquals(1, fake.sends.size)
     }
 
     @Test fun anUnusedPhotoCanReturnToTheStripButNeverWhileStillReferenced() = composerTest {

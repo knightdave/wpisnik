@@ -241,9 +241,13 @@
     <string name="share_total">Shared photos exceed 32 MiB. Share fewer at once.</string>
     <string name="share_save">Could not save the shared post. Check the free space on this phone.</string>
     <string name="photo_room">You can still add %1$d of 10 photos.</string>
-    <string name="photo_skip_read">Could not read photo %1$s in your selection.</string>
-    <string name="photo_skip_save">Could not save photo %1$s on this phone.</string>
-    <string name="photo_skip_total">Photo %1$s would take this post over 32 MiB.</string>
+    <string name="photo_skip_read">Could not read item %1$d of %2$d from the photo picker.</string>
+    <string name="photo_skip_save">Could not save item %1$d of %2$d from the photo picker.</string>
+    <string name="photo_skip_total">Item %1$d of %2$d from the photo picker would take this post over 32 MiB.</string>
+    <string name="photo_camera_save">Could not save the camera photo on this phone.</string>
+    <string name="photo_camera_total">The camera photo would take this post over 32 MiB.</string>
+    <string name="home_att_photo_taken_help">Edit the post. If the photo is in the text, delete its image line and tap “Put back with photos”.</string>
+    <string name="photo_taken">The name %1$s is taken. Delete its image line, then tap “Put back with photos” to get a new name.</string>
     <string name="photo_dismiss">Dismiss notice</string>
     <string name="photo_return">Put back with photos</string>
     <string name="home_photo_save">Save photo</string>

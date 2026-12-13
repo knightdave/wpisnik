@@ -449,10 +449,11 @@ private fun Fields(
     val count = state.photos.count { it.placement == null }
     var before by remember { mutableStateOf(count) }
     // Reveal the result below a long post without moving the cursor used by Place in text here.
-    LaunchedEffect(count, state.photoIssue, state.importing, state.missingPhoto, state.unusedPhotos) {
+    LaunchedEffect(count, state.photoIssue, state.importing, state.missingPhoto, state.takenPhoto, state.unusedPhotos) {
         val added = count > before
         before = count
-        if (added || state.photoIssue != null || state.importing || state.missingPhoto != null || state.unusedPhotos.isNotEmpty()) {
+        if (added || state.photoIssue != null || state.importing || state.missingPhoto != null ||
+            state.takenPhoto != null || state.unusedPhotos.isNotEmpty()) {
             withFrameNanos { }
             scroll.scrollTo(scroll.maxValue)
         }
@@ -786,6 +787,7 @@ private fun SendButton(state: ComposerState, onSend: () -> Unit) {
     val described = when {
         sending -> sendingWord
         photoBlock != null -> photoBlock
+        state.takenPhoto != null -> stringResource(R.string.photo_taken, state.takenPhoto)
         !state.canSend && state.photoIssue == PhotoIssue.Folder -> stringResource(R.string.photo_folder)
         marks.isNotEmpty() -> marks.joinToString(" ")
         else -> null
