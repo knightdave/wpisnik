@@ -867,7 +867,8 @@ setup_read_phase() {
     fi
     result=${result%$'\n'}
     _setup_read_verdict "$scan_rc" "$result" || { _gate_harness scanner-verdict; return; }
-    if (( scan_rc != 2 )) &&
+    # A failed check also fails the instrumentation test. Keep the more specific scanner verdict.
+    if (( scan_rc == 0 )) &&
         { (( instrument_rc != 0 )) || ! grep -Fxq 'OK (1 test)' "$path.instrument.txt" ||
             ! grep -Fxq 'INSTRUMENTATION_CODE: -1' "$path.instrument.txt"; }; then
         result='CHECK_FAILED instrumentation'
@@ -1247,13 +1248,16 @@ _write_send_frame() {
     burst+=" printf '%%s\\\\n' \"\$l\"; printf 'wpisnik-launch=%%s wpisnik-capture=%%s\\\\n' \"\$s\" \"\$c\""
     if ! answer=$(dadb shell "$burst" 2>&1); then
         failure='frame capture'
+    elif ! printf '%s\n' "$answer" >"$OUT/$IMAGE-scenario-launch.txt"; then
+        # The start's own output and both statuses, as the device returned them: evidence for the launch check.
+        failure='frame evidence'
     else
         statuses=${answer##*$'\n'} launch=${answer%$'\n'*}
         if [[ ! $statuses =~ ^wpisnik-launch=([0-9]+)\ wpisnik-capture=([0-9]+)$ ]]; then
             failure='frame capture'
         elif [[ ${BASH_REMATCH[1]} != 0 ]] || ! LC_ALL=C awk '
                 /^(Error|Warning)/ { refused = 1 }
-                index($0, "Starting: Intent {") == 1 && $0 ~ /cmp=pl\.rycerz\.wpisnik\/\.MainActivity[ }]/ { started = 1 }
+                index($0, "Starting: Intent {") == 1 && $0 ~ / cmp=pl\.rycerz\.wpisnik\/\.MainActivity[ }]/ { started = 1 }
                 END { exit !(started && !refused) }
             ' <<<"$launch"; then
             failure='frame launch'

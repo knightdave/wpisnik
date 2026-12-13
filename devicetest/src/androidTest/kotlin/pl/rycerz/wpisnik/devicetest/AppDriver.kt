@@ -48,9 +48,20 @@ internal class AppDriver(private val device: UiDevice) {
         check(await(ms) {
             match = nodes().firstOrNull(matches)
             match != null
-        }) { "missing UI: $label" }
+        }) { "missing UI: $label; on screen: ${screen()}" }
         return requireNotNull(match)
     }
+
+    /** What the app shows, for a failure message: each visible node's text or description, once, in tree order. */
+    fun screen(): String = nodes()
+        .mapNotNull { node -> (node.text ?: node.contentDescription)?.toString()?.takeIf { it.isNotBlank() } }
+        .distinct()
+        .joinToString(" | ")
+        .take(900)
+        .ifEmpty { "nothing of Wpisnik" }
+
+    /** Waits until [condition] no longer holds; false when it still does at the deadline. */
+    fun waitGone(ms: Long, condition: () -> Boolean): Boolean = await(ms) { !condition() }
 
     fun waitText(text: String, ms: Long = 10_000) = find(ms, text) { it.text?.toString() == text }
     fun waitResText(tag: String, ms: Long = 10_000): String =
@@ -58,6 +69,57 @@ internal class AppDriver(private val device: UiDevice) {
 
     fun hasText(text: String) = nodes().any { it.text?.toString() == text }
     fun hasRes(tag: String) = nodes().any { it.viewIdResourceName == tag }
+
+    fun hasDesc(description: String) = nodes().any { it.contentDescription?.toString() == description }
+    fun isFocused(tag: String) = nodes().any { it.viewIdResourceName == tag && it.isFocused }
+
+    /**
+     * Whether the site row whose text is [text] carries [word]. A site row speaks its text, its chips, the Sent mark and
+     * its meta line as one description, joined by commas; the drawn words themselves are hidden from accessibility.
+     */
+    fun siteRowContains(text: String, word: String): Boolean = nodes().any { node ->
+        node.viewIdResourceName == "post-row" && node.text?.toString() == text &&
+            node.contentDescription?.toString().orEmpty().split(", ").contains(word)
+    }
+
+    /**
+     * The words of the card row whose text is [text]: the texts and descriptions under the row's own node, the topmost
+     * node under the card "On this phone"; empty when no such row is shown.
+     */
+    fun cardRowWords(text: String): List<String> {
+        val row = nodes().firstOrNull { it.viewIdResourceName == "outbox-row" && it.text?.toString() == text } ?: return emptyList()
+        val top = generateSequence(row) { it.parent }
+            .takeWhile { it.viewIdResourceName != "outbox-card" }
+            .last()
+        return (sequenceOf(top) + top.descendants().asSequence())
+            .flatMap { sequenceOf(it.text, it.contentDescription, it.stateDescription) }
+            .mapNotNull { it?.toString()?.takeIf(String::isNotBlank) }
+            .toList()
+    }
+
+    /**
+     * The composer's Send while it is busy, or null: one button that says Sending, holds its label and has no
+     * separate progress node of its own.
+     */
+    fun busySend(): String? {
+        val send = nodes().firstOrNull {
+            it.viewIdResourceName == "composer-send" && it.stateDescription?.toString() == "Sending"
+        } ?: return null
+        val inside = send.descendants().toList()
+        val progress = inside.count { it.rangeInfo != null } + if (send.rangeInfo != null) 1 else 0
+        val buttons = nodes().count { it.viewIdResourceName == "composer-send" }
+        val label = (inside.mapNotNull { it.text?.toString() } + listOfNotNull(send.text?.toString())).joinToString(" ")
+        return "busy Send: $buttons button(s) saying Sending, label \"$label\", $progress separate progress node(s)"
+    }
+
+    /** Taps the control tagged [tag] once it is enabled. */
+    fun tapEnabled(tag: String, ms: Long = 10_000) =
+        click(find(ms, "enabled $tag") { it.viewIdResourceName == tag && it.isEnabled })
+
+    /** Taps the control labelled [text] once the control itself, its nearest clickable node, is enabled. */
+    fun tapReady(text: String, ms: Long = 10_000) = click(find(ms, "enabled $text") { node ->
+        node.text?.toString() == text && generateSequence(node) { it.parent }.firstOrNull { it.isClickable }?.isEnabled == true
+    })
 
     fun rowTitles(): List<String> = nodes().filter { it.viewIdResourceName == "post-row" }
         .sortedBy { Rect().also(it::getBoundsInScreen).top }
