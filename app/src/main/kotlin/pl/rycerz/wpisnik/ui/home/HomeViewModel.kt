@@ -79,13 +79,19 @@ data class HomeState(
     val author: AuthorAsk? = null,           // the author dialog on Home, asked for by a row's action Author
     val undo: UndoOffer? = null,             // the Undo bar (E.4), while the newest post sent is inside its Undo period
     val actionMessage: Int? = null,
+    val failedCopy: CopyFailure? = null,
     val sentPaths: Set<String> = emptySet(), // the site rows marked Sent: delivered from this phone to this site in the last day
 )
 
 /** The Undo Home offers for the item [id] until [until], its Undo deadline on `OutboxActions.elapsed()`. */
 data class UndoOffer(val id: String, val until: Long, val deleting: Boolean = false)
 
+data class CopyFailure(val id: String, val conflict: Attention.Stale)
+
 enum class Resolution { KeepAsNew, DropMine, Overwrite }
+
+// Saving the author must not resume a destructive action. Ask the writer to choose Delete again.
+private const val DELETE_AUTHOR = "author:delete"
 
 internal fun PostMeta.deleteKey() = "delete:$path"
 
@@ -336,8 +342,8 @@ class HomeViewModel(
      * Opens the item [id] for editing: `OutboxActions.edit` decides, and only its answer Opened calls [open] with the id,
      * on the main thread. Every other answer opens nothing.
      */
-    fun edit(id: String, open: (String) -> Unit) = call(id) {
-        if (withContext(io) { actions.edit(id) } is EditResult.Opened) open(id)
+    fun edit(id: String, expected: Attention.Stale? = null, open: (String) -> Unit) = call(id) {
+        if (withContext(io) { actions.edit(id, expected) } is EditResult.Opened) open(id)
     }
 
     /**
@@ -447,7 +453,11 @@ class HomeViewModel(
                 }
                 return@launch
             }
-            mutableState.update { if (it.author?.editId == editId) it.copy(author = null) else it }
+            mutableState.update {
+                if (it.author?.editId != editId) it
+                else if (row == DELETE_AUTHOR) it.copy(author = null, actionMessage = R.string.home_author_saved, failedCopy = null)
+                else it.copy(author = null)
+            }
             withContext(io) {
                 actions.eachCured { id, reason ->
                     ensureActive()
@@ -514,7 +524,7 @@ class HomeViewModel(
     }
 
     fun message(text: Int?) {
-        mutableState.update { it.copy(actionMessage = text) }
+        mutableState.update { it.copy(actionMessage = text, failedCopy = null) }
     }
 
     /** The tap identifies a version. If the cache moved while the question was open, ask the writer to refresh. */
@@ -532,7 +542,8 @@ class HomeViewModel(
         val expected = row.reason as? Attention.Stale ?: return
         if (!expected.existing || row.action != RowAction.Resolve) return
         if (choice == Resolution.Overwrite && !row.canOverwrite || row.deleting && choice != Resolution.DropMine) return
-        siteAction(row.id) {
+        val copy = if (choice == Resolution.KeepAsNew) CopyFailure(row.id, expected) else null
+        siteAction(row.id, copy) {
             val changed = when (choice) {
                 Resolution.DropMine -> actions.dropMine(row.id, expected)
                 Resolution.Overwrite -> actions.overwrite(row.id, expected)
@@ -554,7 +565,7 @@ class HomeViewModel(
         }
     }
 
-    private fun siteAction(id: String, perform: () -> Int?) = call(id) {
+    private fun siteAction(id: String, copy: CopyFailure? = null, perform: () -> Int?) = call(id) {
         message(null)
         val problem = try {
             withContext(io) { perform() }
@@ -569,7 +580,12 @@ class HomeViewModel(
         } catch (_: SecurityException) {
             R.string.home_action_failed
         }
-        if (problem != null) message(problem)
+        when {
+            problem == null -> Unit
+            copy != null -> mutableState.update { it.copy(actionMessage = R.string.home_conflict_copy, failedCopy = copy) }
+            problem == R.string.home_need_author && state.value.author == null -> openAuthor(DELETE_AUTHOR)
+            else -> message(problem)
+        }
     }
 
     fun openSearch() {

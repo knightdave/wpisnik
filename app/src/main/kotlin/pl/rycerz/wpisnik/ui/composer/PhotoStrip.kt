@@ -25,6 +25,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalAccessibilityManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.*
@@ -260,14 +261,20 @@ private fun PhotoTile(
 private fun UnavailablePhoto(index: Int, description: String, enabled: Boolean, open: () -> Unit, remove: () -> Unit) {
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     val label = stringResource(R.string.photo_description, index + 1)
-    Row(Modifier.width(268.dp).heightIn(min = 84.dp), verticalAlignment = Alignment.CenterVertically) {
+    val width = if (LocalDensity.current.fontScale > 1.3f) 268.dp else 216.dp
+    Row(
+        Modifier.width(width).heightIn(min = 84.dp).clip(RoundedCornerShape(10.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainer),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Row(
             Modifier.weight(1f).heightIn(min = 48.dp).testTag("original-edit-$index")
-                .clickable(enabled, role = Role.Button, onClickLabel = label, onClick = open),
+                .clickable(enabled, role = Role.Button, onClickLabel = label, onClick = open)
+                .padding(start = 12.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(WpisnikIcons.Image, null, tint = muted)
-            Column(Modifier.padding(start = 12.dp)) {
+            Column(Modifier.padding(start = 8.dp)) {
                 if (description.isNotBlank()) Text(description, style = MaterialTheme.typography.bodyMedium,
                     maxLines = 3, overflow = TextOverflow.Ellipsis)
                 Text(stringResource(R.string.composer_unavailable_photo), style = MaterialTheme.typography.bodySmall, color = muted)

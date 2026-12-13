@@ -104,29 +104,35 @@ private fun PublicLinks(
             modifier = Modifier.fillMaxWidth().testTag("public-site"),
             keyboardOptions = keyboard,
             isError = !state.siteUrlValid,
-            singleLine = true,
+            maxLines = 3,
         )
         if (!state.siteUrlValid) {
             Text(stringResource(R.string.folders_site_invalid), color = colors.error, style = help)
             return@Column
         }
-        if (state.links.isNotEmpty()) {
-            Text(stringResource(R.string.folders_pattern_help), color = colors.onSurfaceVariant, style = help)
-        }
-        state.links.forEach { link ->
+        state.links.forEachIndexed { index, link ->
             key(link.path) {
                 val label = stringResource(R.string.folders_pattern, link.path)
-                // The folder path can wrap. Keep it outside the one-line field and name the field itself.
-                Text(label, Modifier.padding(top = 8.dp).clearAndSetSemantics {}, style = MaterialTheme.typography.labelLarge)
+                // Keep a long folder path outside the field and give the field the same accessible name.
+                val heading = buildAnnotatedString {
+                    append(label)
+                    val start = label.lastIndexOf(link.path)
+                    if (start >= 0) addStyle(SpanStyle(fontFamily = PostType.code.fontFamily), start, start + link.path.length)
+                }
+                Text(heading, Modifier.padding(top = 8.dp).clearAndSetSemantics {}, style = MaterialTheme.typography.labelLarge)
                 OutlinedTextField(
                     value = link.pattern,
+                    textStyle = PostType.code,
                     onValueChange = { onPermalink(link.path, it) },
                     modifier = Modifier.fillMaxWidth().testTag("post-address:" + link.path).semantics { contentDescription = label },
                     enabled = enabled,
                     isError = !link.valid,
-                    singleLine = true,
+                    maxLines = 3,
                     keyboardOptions = keyboard,
                 )
+                if (index == 0 && link.valid) {
+                    Text(stringResource(R.string.folders_pattern_help), color = colors.onSurfaceVariant, style = help)
+                }
                 if (link.day != null && link.address != null) {
                     Text(stringResource(R.string.folders_address_day, link.day),
                         color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
@@ -140,7 +146,7 @@ private fun PublicLinks(
                     result,
                     modifier = Modifier.testTag("address-result:" + link.path),
                     color = if (link.valid) colors.onSurfaceVariant else colors.error,
-                    style = help,
+                    style = if (link.address != null && link.valid) PostType.code else help,
                 )
             }
         }

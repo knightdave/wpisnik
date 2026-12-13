@@ -458,7 +458,9 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
      * which is why Uncertain is refused whether or not a mark is stored.
      */
     @Synchronized
-    fun edit(id: String): EditResult {
+    fun edit(id: String, expected: Attention.Stale? = null): EditResult {
+        // A recovery action can remain visible after another decision has changed this item.
+        if (expected != null && conflict(id, expected)?.queued?.change?.delete != false) return EditResult.Gone
         val current = records[id] ?: return EditResult.Gone
         val queued = current.queued ?: return EditResult.Opened(current.draft)
         when {

@@ -154,7 +154,7 @@ class OutboxActions(
      * Opens a queued item for editing: it becomes Unfinished under the same id, or nothing changes and the answer says
      * why (see [Outbox.edit]). No run is asked for: the item has left the queue. Call off the main thread.
      */
-    fun edit(id: String): EditResult = outbox.edit(id)
+    fun edit(id: String, expected: Attention.Stale? = null): EditResult = outbox.edit(id, expected)
 
     /** Deletes an unclaimed item in any state. Call off the main thread. */
     fun discard(id: String): Boolean = outbox.discard(id)

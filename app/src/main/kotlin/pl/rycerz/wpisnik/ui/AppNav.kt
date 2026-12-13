@@ -38,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -87,7 +88,9 @@ import pl.rycerz.wpisnik.ui.composer.EditorEntry
 import pl.rycerz.wpisnik.ui.composer.OpenNotice
 import pl.rycerz.wpisnik.ui.composer.OpenPost
 import pl.rycerz.wpisnik.ui.composer.rememberPhotoPicker
+import pl.rycerz.wpisnik.ui.home.CopyQuestion
 import pl.rycerz.wpisnik.ui.home.HomeScreen
+import pl.rycerz.wpisnik.ui.home.HomeState
 import pl.rycerz.wpisnik.ui.home.HomeViewModel
 import pl.rycerz.wpisnik.ui.home.RowAction
 import pl.rycerz.wpisnik.ui.home.deleteKey
@@ -320,11 +323,11 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
         if (nav.isTop(owner) && nav.revision == version) nav.go(Route.Composer(id = id, revision = revision))
     }
 
-    val edit: (String) -> Unit = { id ->
+    fun edit(id: String, expected: Attention.Stale? = null) {
         val asked = nav.revision
         val refusal = state.outbox.firstOrNull { it.id == id }?.reason as? Attention.Stale
         val conflict = refusal?.takeIf { it.photo && !it.missingFromPost }?.path
-        model.edit(id) { opened ->
+        model.edit(id, expected ?: refusal?.takeIf { it.existing }) { opened ->
             if (nav.revision == asked && nav.isTop(owner)) nav.go(Route.Composer(opened, conflict))
         }
     }
@@ -390,23 +393,17 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
                     RowAction.Resolve, null -> Unit // Home asks for a decision first.
                 }
             },
-            onOutboxEdit = edit,
+            onOutboxEdit = { edit(it) },
             onOutboxDiscard = model::discard,
             onAuthorSave = model::saveAuthor,
             onAuthorDismiss = model::dismissAuthor,
             onUndo = undo,
             preview = { photo, modifier -> HomePhoto(container.photoInputs, photo, modifier) },
             postNotice = {
-                state.actionMessage?.let { message ->
-                    Snackbar(
-                        modifier = Modifier.padding(12.dp).semantics { liveRegion = LiveRegionMode.Polite },
-                        action = {
-                            TextButton(
-                                onClick = { model.message(null) },
-                                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.inversePrimary),
-                            ) { Text(stringResource(R.string.new_post_close)) }
-                        },
-                    ) { Text(stringResource(message)) }
+                if (opener.notice == null) {
+                    ActionMessage(state, edit = { id, expected ->
+                        if (nav.isTop(owner)) edit(id, expected)
+                    }) { model.message(null) }
                 }
                 opener.notice?.let { notice ->
                     OpenMessage(notice, opener::clear) {
@@ -640,7 +637,34 @@ private fun FoldersRoute(container: AppContainer, nav: NavState, owner: ViewMode
 }
 
 @Composable
-private fun OpenMessage(notice: OpenNotice, close: () -> Unit, retry: () -> Unit) {
+internal fun ActionMessage(state: HomeState, edit: (String, Attention.Stale) -> Unit, close: () -> Unit) {
+    val message = state.actionMessage ?: return
+    val failure = state.failedCopy
+    if (failure != null) {
+        val current = state.outbox.any { row ->
+            row.id == failure.id && row.reason == failure.conflict &&
+                row.action == RowAction.Resolve && !row.deleting && row.id !in state.working
+        }
+        if (current) CopyQuestion(close) {
+            close()
+            edit(failure.id, failure.conflict)
+        }
+        return
+    }
+    Snackbar(
+        modifier = Modifier.padding(12.dp).semantics { liveRegion = LiveRegionMode.Polite },
+        actionOnNewLine = LocalDensity.current.fontScale > 1.3f,
+        action = {
+            TextButton(
+                onClick = close,
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.inversePrimary),
+            ) { Text(stringResource(R.string.new_post_close)) }
+        },
+    ) { Text(stringResource(message)) }
+}
+
+@Composable
+internal fun OpenMessage(notice: OpenNotice, close: () -> Unit, retry: () -> Unit) {
     val message = when (notice) {
         OpenNotice.Reading -> R.string.home_open_reading
         OpenNotice.Unavailable -> R.string.home_open_failed
@@ -656,6 +680,8 @@ private fun OpenMessage(notice: OpenNotice, close: () -> Unit, retry: () -> Unit
     val dismiss = notice == OpenNotice.Reading || notice == OpenNotice.Pending
     Snackbar(
         modifier = Modifier.padding(12.dp).semantics { liveRegion = LiveRegionMode.Polite },
+        // Refresh and Close together can leave only one letter per line on a narrow phone.
+        actionOnNewLine = notice == OpenNotice.Changed || LocalDensity.current.fontScale > 1.3f,
         dismissAction = if (dismiss) null else ({
             IconButton(onClick = close) {
                 Icon(WpisnikIcons.Close, stringResource(R.string.new_post_close))
