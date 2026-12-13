@@ -132,6 +132,26 @@ class AppNavTest {
 
     private val items get() = app.container.outboxActions.items.value
 
+    @Test fun missingEditorSourceOffersRetryAndVisibleClose() {
+        assertTrue(app.container.siteStore.save(Site(ready.address.url, "main", workedExample)))
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitRoute("Home")
+            scenario.onActivity { ViewModelProvider(it)[NavHolder::class.java].nav!!.go(Route.Composer(revision = "a".repeat(64))) }
+            fun failed() {
+                rule.waitUntil(10_000) {
+                    rule.onAllNodes(hasText("Could not open this post.")).fetchSemanticsNodes().isNotEmpty()
+                }
+            }
+            failed()
+            rule.target("Retry").performClick()
+            failed()
+            rule.target("Close").performClick()
+            awaitRoute("Home")
+            assertEquals(listOf(Route.Home), scenario.nav().routes)
+            assertTrue(app.container.outbox.items.value.isEmpty())
+        }
+    }
+
     @Test fun newPostOpensComposer() {
         assertTrue(app.container.siteStore.save(Site(ready.address.url, "main", workedExample)))
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->

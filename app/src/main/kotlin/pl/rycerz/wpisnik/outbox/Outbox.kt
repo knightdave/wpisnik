@@ -284,6 +284,9 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     }
 
     @Synchronized
+    internal fun editRevision(id: String): String? = records[id]?.editing?.revision
+
+    @Synchronized
     internal fun loadEdit(id: String): PostEdit? {
         val record = records[id] ?: return null
         val editing = record.editing ?: return null

@@ -1,7 +1,11 @@
 package pl.rycerz.wpisnik.ui.composer
 
 import pl.rycerz.wpisnik.core.post.DraftPhoto
+import pl.rycerz.wpisnik.core.post.OpenedPost
 import pl.rycerz.wpisnik.core.post.PostDraft
+import pl.rycerz.wpisnik.core.post.PostEdit
+import pl.rycerz.wpisnik.outbox.Outbox
+import pl.rycerz.wpisnik.outbox.Revision
 import pl.rycerz.wpisnik.core.post.PostPhotos
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.outbox.OutboxActions
@@ -10,6 +14,9 @@ import pl.rycerz.wpisnik.outbox.SendOutcome
 
 /** The part of the outbox the composer uses. Every member blocks; the composer calls them only off the main thread. */
 interface ComposerOutbox {
+    val opened: OpenedPost? get() = null
+    fun savedEdit(id: String): PostEdit? = null
+    fun saveEdit(id: String?, edit: PostEdit): String? = null
     fun missing(photos: List<DraftPhoto>): Set<String> = emptySet()
     fun saveDraft(id: String?, draft: PostDraft): String?
     fun send(id: String, draft: PostDraft): SendOutcome
@@ -34,3 +41,14 @@ fun OutboxActions.asComposerOutbox(): ComposerOutbox = object : ComposerOutbox {
     override fun draft(id: String): PostDraft? =
         items.value.firstOrNull { it.id == id && it.state == OutboxState.Unfinished }?.draft
 }
+
+/** One opened source stays paired with its immutable base, including while offline. */
+internal fun OutboxActions.editComposer(box: Outbox, key: String, base: Revision): ComposerOutbox =
+    object : ComposerOutbox by asComposerOutbox() {
+        override val opened = base.post
+        override fun savedEdit(id: String): PostEdit? =
+            if (box.editRevision(id) == key && draft(id) != null) box.loadEdit(id) else null
+
+        override fun saveEdit(id: String?, edit: PostEdit) = box.saveEdit(id, key, edit)
+        override fun send(id: String, draft: PostDraft) = sendEdit(id)
+    }

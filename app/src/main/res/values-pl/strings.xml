@@ -33,6 +33,10 @@
     <string name="home_refresh_posts">Odśwież wpisy</string>
     <string name="home_refresh_failed">Nie udało się odświeżyć.</string>
     <string name="home_fix">Napraw</string>
+    <string name="home_open_reading">Otwieranie wpisu...</string>
+    <string name="home_open_failed">Nie udało się otworzyć wpisu.</string>
+    <string name="home_open_changed">Wpis się zmienił. Odśwież listę i spróbuj ponownie.</string>
+    <string name="home_open_pending">Zmiany tego wpisu już czekają na wysłanie.</string>
     <string name="home_retry">Ponów</string>
     <string name="home_on_phone">Na tym telefonie</string>
     <string name="home_unfinished">Niedokończony</string>
@@ -88,6 +92,12 @@
     <string name="composer_hide_fields">Ukryj tytuł i opis</string>
     <string name="composer_placeholder">Napisz wpis</string>
     <string name="composer_tags_used">Wcześniej używane tagi</string>
+    <string name="composer_update">Aktualizuj</string>
+    <string name="composer_unfinished_block">Zamknij blok kodu lub HTML przed zmianą tagów.</string>
+    <string name="composer_unsupported_update">Sprawdź format wpisu i odnośniki do zdjęć przed aktualizacją.</string>
+    <string name="composer_unavailable_photo">Zdjęcie niedostępne</string>
+    <string name="composer_empty_title">Pusty tytuł</string>
+    <string name="composer_literal_tags">W tym wpisie hasztagi pozostają w tekście.</string>
     <string name="composer_send">Wyślij</string>
     <string name="composer_send_draft">Wyślij jako szkic</string>
     <string name="composer_counter">%1$d / %2$d</string>

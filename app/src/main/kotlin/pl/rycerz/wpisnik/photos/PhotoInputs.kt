@@ -192,6 +192,8 @@ internal class PhotoInputs(
         files.read(photo)?.let { decode(it, edge)?.asImageBitmap() }
     }
 
+    internal fun originalPreview(bytes: ByteArray): ImageBitmap? = decode(bytes, 512)?.asImageBitmap()
+
     private fun decode(bytes: ByteArray, edge: Int): Bitmap? =
         try {
             ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, info, _ ->

@@ -32,6 +32,8 @@ internal class EditFields(private val folder: Folder, private val header: FrontM
     private val visibleTags = tags.orEmpty().mapNotNull(::visible).distinct()
     private val hashtagLine = visibleTags.joinToString(" ") { "#$it" }
 
+    fun acceptsTags(body: String) = tags != null && (visibleTags.isEmpty() || suffix(body).isNotEmpty())
+
     val fields = PostDraft("", folder.path, titleKey?.let { header?.scalar(it) },
         descriptionKey?.let { header?.scalar(it) }, language, hidden)
 
@@ -95,21 +97,29 @@ internal class EditFields(private val folder: Folder, private val header: FrontM
         return PostRules.Hashtags(prose, block.tags)
     }
 
+    /** A blank original is literal. Only clearing a changed field asks for an automatic value. */
+    fun automatic(draft: PostDraft, split: PostRules.Hashtags) = OpenedPost.Automatic(
+        title = if (draft.title != fields.title && draft.title.isNullOrBlank())
+            PostRules.autoTitle(split.body, folder.titleLimit ?: PostRules.DEFAULT_TITLE_LIMIT) else null,
+        description = if (draft.description != fields.description && draft.description.isNullOrBlank())
+            PostRules.autoDescription(split.body) else null,
+    )
+
     fun patch(draft: PostDraft, split: PostRules.Hashtags): String {
         if (header == null) {
             require(draft.title == null && draft.description == null && draft.language == null && !draft.draft)
             return ""
         }
         var result: FrontMatter = header
+        val generated = automatic(draft, split)
         if (draft.title != fields.title) {
             val limit = folder.titleLimit
-            val title = draft.title?.takeUnless { it.isBlank() } ?: PostRules.autoTitle(split.body,
-                limit ?: PostRules.DEFAULT_TITLE_LIMIT)
+            val title = generated.title ?: requireNotNull(draft.title)
             require(fields.title != null && title.isNotBlank() && (limit == null || title.length <= limit))
             result = result.with(requireNotNull(titleKey), title)
         }
         if (draft.description != fields.description) {
-            val description = draft.description?.takeUnless { it.isBlank() } ?: PostRules.autoDescription(split.body)
+            val description = generated.description ?: requireNotNull(draft.description)
             require(fields.description != null && description.isNotBlank())
             result = result.with(requireNotNull(descriptionKey), description)
         }

@@ -55,6 +55,8 @@ open class AppContainer(
     val outbox = Outbox(File(siteDir, "outbox"), SystemClock::elapsedRealtimeNanos)
     internal val photoInputs = PhotoInputs(context, outbox.photos) { prefs.photoSize.value }
 
+    internal val postReader = pl.rycerz.wpisnik.data.PostReader(siteStore, outbox, hostKeys, context.cacheDir, ::storedKeyAuth)
+
     // Both made on first use, so creating the container never touches WorkManager.
     val outboxScheduler: OutboxScheduler by lazy { createOutboxScheduler() }
     val outboxActions: OutboxActions by lazy {

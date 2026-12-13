@@ -19,6 +19,7 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.key as composeKey
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
@@ -32,6 +33,7 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyAncestor
@@ -71,6 +73,11 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -87,6 +94,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.core.post.DraftPhoto
+import pl.rycerz.wpisnik.core.post.StripPhoto
 import pl.rycerz.wpisnik.core.post.PhotoTarget
 import pl.rycerz.wpisnik.core.site.MediaRule
 import pl.rycerz.wpisnik.core.post.PostFile
@@ -204,6 +212,7 @@ class ComposerScreenTest {
         title: TextFieldState = noTitle,
         description: TextFieldState = noDescription,
         gate: InputTransformation = open,
+        originalPreview: OriginalPreview = { OriginalImage.Unavailable },
     ) {
         colors = MaterialTheme.colorScheme
         view = LocalView.current
@@ -222,6 +231,7 @@ class ComposerScreenTest {
             onRetrySave = { calls += "retry" },
             photoActions = PhotoActions(
                 choose = { calls += if (it) "camera" else "choose" },
+                describeOriginal = { i, caption -> calls += "original:$i:$caption" },
                 describe = { i, caption -> calls += "describe:$i:$caption" },
                 place = { i, caption -> calls += "place:$i:$caption" },
                 remove = { calls += "remove:$it" },
@@ -229,6 +239,7 @@ class ComposerScreenTest {
                 folders = { calls += "folders" },
             ),
             preview = { photo, modifier -> TestPhoto(photo, modifier) },
+            originalPreview = originalPreview,
         )
     }
 
@@ -278,6 +289,155 @@ class ComposerScreenTest {
     private val photos = List(4) { i -> DraftPhoto((i + 1).toString().repeat(64), "webp",
         if (i == 0) "Green hills above the bay" else "") }
     private val pictured = writing.copy(suggestions = emptyList(), photos = photos)
+
+    private val existing = base.copy(updating = true, folders = listOf(POST), canSend = true)
+
+    private val weather = "Weather at the pier"
+    private val coast = "Low tide just before six.\n\nThe boats were resting on the sand.\n\n#coast #morning"
+    private val withBoat = existing.copy(originals = listOf(StripPhoto(0, "Fishing boats at low tide")), originalCount = 1)
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun existingPhotoIsKeptWhenTheTileReturnsOffline() = kotlinx.coroutines.test.runTest {
+        val online = kotlinx.coroutines.flow.MutableStateFlow(true)
+        val picture = android.graphics.Bitmap.createBitmap(8, 8, android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap()
+        var attempts = 0
+        val images = originalImages(online) {
+            attempts++
+            picture.takeIf { online.value }
+        }.stateIn(backgroundScope, SharingStarted.WhileSubscribed(5_000), OriginalImage.Loading)
+        val first = backgroundScope.launch { images.collect {} }
+        runCurrent()
+        assertTrue(images.value is OriginalImage.Ready)
+        first.cancel()
+        advanceTimeBy(6_000)
+        online.value = false
+        val seen = mutableListOf<OriginalImage>()
+        backgroundScope.launch { images.collect { seen.add(it) } }
+        runCurrent()
+        assertEquals(1, attempts)
+        assertTrue(seen.single() is OriginalImage.Ready)
+    }
+
+    @Test fun existingPhotoWaitsForBytesAndRecoversOnReconnect() {
+        val online = kotlinx.coroutines.flow.MutableStateFlow(false)
+        val answer = CompletableDeferred<Unit>()
+        var attempts = 0
+        val picture = android.graphics.Bitmap.createBitmap(8, 8, android.graphics.Bitmap.Config.ARGB_8888)
+        val images = originalImages(online) {
+            attempts++
+            answer.await()
+            if (online.value) picture.asImageBitmap() else null
+        }
+        val text = field(coast)
+        val title = field(weather)
+        rule.setContent {
+            WpisnikTheme {
+                Screen(withBoat, text, title, originalPreview = { images.collectAsState(OriginalImage.Loading).value })
+            }
+        }
+        val tile = node("original-edit-0")
+        val start = tile.fetchSemanticsNode().boundsInRoot.width
+        node("original-loading-0").assertIsDisplayed()
+        rule.onNodeWithText("Photo unavailable", useUnmergedTree = true).assertDoesNotExist()
+        answer.complete(Unit)
+        rule.waitForIdle()
+        rule.onNodeWithText("Photo unavailable", useUnmergedTree = true).assertIsDisplayed()
+        assertEquals(1, attempts)
+        online.value = true
+        rule.waitForIdle()
+        node("original-loading-0").assertDoesNotExist()
+        assertEquals(start, tile.fetchSemanticsNode().boundsInRoot.width)
+        assertEquals(2, attempts)
+        online.value = false
+        rule.waitForIdle()
+        assertEquals(2, attempts)
+        assertEquals(coast, text.text.toString())
+    }
+
+    @Test fun goldenExistingPhoto() {
+        val picture = android.graphics.Bitmap.createBitmap(128, 128, android.graphics.Bitmap.Config.ARGB_8888)
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        with(android.graphics.Canvas(picture)) {
+            drawColor(0xff9db7c4.toInt())
+            paint.color = 0xff5e7f63.toInt()
+            rotate(-9f, 64f, 64f)
+            drawRect(-32f, 61f, 160f, 160f, paint)
+            paint.color = 0xff3f5a47.toInt()
+            drawRect(-32f, 91f, 160f, 160f, paint)
+        }
+        val bitmap = picture.asImageBitmap()
+        rule.shot("composer-existing-photo") { Screen(withBoat, field(coast), field(weather), originalPreview = { OriginalImage.Ready(bitmap) }) }
+        node("original-edit-0").assertIsDisplayed()
+        node("original-remove-0").assertIsDisplayed()
+        rule.assertTextsWhole()
+    }
+
+    @Test fun goldenExistingOffline() {
+        rule.shot("composer-existing-offline") { Screen(withBoat, field(coast), field(weather)) }
+        rule.onNodeWithText("Fishing boats at low tide", useUnmergedTree = true).assertIsDisplayed()
+        rule.assertTextsWhole()
+    }
+
+    @Test fun goldenExistingFieldsDark() = rule.shot("composer-existing-fields-dark", dark = true) {
+        Screen(existing.copy(fieldsOpen = true), field(coast), field(weather), field("A walk by the sea."))
+    }
+
+    @Test fun goldenExistingRaw() = rule.shot("composer-existing-raw") {
+        Screen(existing, field("Low tide just before six.\n\n<Map place=\"Pier\" />"), field(weather))
+    }
+
+    @Test @Config(qualifiers = "pl-w320dp-h560dp-xhdpi", fontScale = 2f)
+    fun goldenExistingErrorPolishLarge() {
+        rule.shot("composer-existing-error-pl-large") {
+            Screen(existing.copy(language = "pl", canSend = false, updateIssue = UpdateIssue.AmbiguousTags),
+                field("~~~\n#port"), field("Port"))
+        }
+        rule.target("Aktualizuj").assertIsDisplayed().assertIsNotEnabled()
+        rule.onNodeWithText("Zamknij blok kodu lub HTML przed zmianą tagów.").performScrollTo().assertIsDisplayed()
+        rule.assertTextsWhole()
+    }
+
+    @Test fun existingOpensForReadingAndKeepsTheFolderFixed() {
+        val body = field("Low tide")
+        setScreen(existing, body, field("Weather at the pier"))
+        val folder = rule.onNode(hasContentDescription("Folder: post"))
+        folder.assertIsDisplayed().assert(!hasClickAction())
+        node("composer-text").assertIsNotFocused().performClick().assertIsFocused().performTextReplacement("High tide")
+        assertEquals("High tide", body.text.toString())
+        rule.target("Update").assertIsEnabled().performClick()
+        assertEquals(listOf("send"), calls)
+    }
+
+    @Test fun existingRawSourceHasNoInventedTitleOrDescription() {
+        setScreen(existing.copy(hasTitle = false, hasDescription = false, languageShown = false, visibilityShown = false),
+            field("<Map />"))
+        node("composer-title-line").assertDoesNotExist()
+        node("composer-title").assertDoesNotExist()
+        node("composer-description").assertDoesNotExist()
+        node("composer-text").assertIsDisplayed()
+        rule.target("Update").assertIsEnabled()
+    }
+
+    @Test fun existingAmbiguousTagsExplainWhyUpdateIsDisabled() {
+        val reason = "Close the code or HTML block before editing the tags."
+        setScreen(existing.copy(canSend = false, updateIssue = UpdateIssue.AmbiguousTags), field("~~~\n#bay"), field("Pier"))
+        rule.onNodeWithText(reason).assertIsDisplayed()
+        val update = rule.target("Update").assertIsNotEnabled()
+        assertEquals(reason, update.fetchSemanticsNode().config[SemanticsProperties.StateDescription])
+    }
+
+    @Test fun existingDescriptionOpensEvenWhenThePhotoIsOffline() {
+        val offline = existing.copy(originals = listOf(StripPhoto(0, "Fishing boats")), originalCount = 1)
+        setScreen(offline, field("Low tide"), field("Weather at the pier"))
+        rule.onNodeWithText("Fishing boats", useUnmergedTree = true).assertIsDisplayed()
+        node("original-edit-0").performClick()
+        node("photo-description").assertIsFocused().performTextReplacement("A wooden boat")
+        rule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss))
+            .performSemanticsAction(SemanticsActions.Dismiss)
+        rule.waitForIdle()
+        node("photo-description").assertDoesNotExist()
+        assertEquals(listOf("original:0:A wooden boat"), calls)
+    }
 
     @Test fun dismissingTheDescriptionSheetKeepsTheWords() {
         setScreen(pictured, field(FERRY))

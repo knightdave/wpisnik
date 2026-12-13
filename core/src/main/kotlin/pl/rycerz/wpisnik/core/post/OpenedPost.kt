@@ -43,10 +43,17 @@ class OpenedPost private constructor(
     private val body = if (block != null) before.trimEnd('\n') else before
     private val originalGap = before.substring(body.length)
     private val tail = block?.let { source.substring(it.end) }.orEmpty()
+    val acceptsTags = fields.acceptsTags(body)
+    val titleLimit = folder.titleLimit
     val initial = PostEdit(fields.fields.copy(text = body + fields.suffix(body)),
         photos.mapIndexed { i, photo -> StripPhoto(i, photo.description) })
 
     data class Placed(val edit: PostEdit, val cursor: Int)
+
+    /** Null leaves this field as entered. A blank result means there is no prose to generate it from. */
+    data class Automatic(val title: String?, val description: String?)
+
+    fun automatic(draft: PostDraft): Automatic = fields.automatic(draft, fields.split(body, draft.text))
 
     private fun imageLine(item: StripPhoto): String {
         val photo = requireNotNull(photos.getOrNull(item.original))
@@ -72,6 +79,13 @@ class OpenedPost private constructor(
         require(after.tags == split.tags && PostPhotos.images(after.body).count { it == url } >
             PostPhotos.images(split.body).count { it == url })
         return Placed(PostEdit(edit.draft.copy(text = moved), strip), prefix.length)
+    }
+
+    /** Existing strip items that were moved into the prose still occupy a slot. */
+    fun photoCount(edit: PostEdit): Int {
+        val inStrip = edit.strip.mapTo(hashSetOf()) { it.original }
+        val inline = PostPhotos.images(edit.draft.text)
+        return photos.indices.count { it in inStrip || photos[it].url in inline } + edit.draft.photos.size
     }
 
     /** Return null for no change. Never regenerate a path or a date from edited content. */
