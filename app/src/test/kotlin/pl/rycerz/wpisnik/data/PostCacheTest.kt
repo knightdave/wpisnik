@@ -52,6 +52,59 @@ class PostCacheTest {
         "src/content/tag/t.md" to "---\ntitle: Travel\n---\n")
     private val pub = FakePublisher(files)
 
+    @Test fun publicLinksKeepTheSourceOffsetAndOverridesThroughAColdCache() {
+        val path = "src/content/post/a.md"
+        val file = File(tmp.root, "links.json")
+        val setup = profile.copy(siteUrl = "https://example.org/", permalink = "/{year}/{month}/{slug}/")
+        val cache = PostCache(file)
+        fun check(extra: String, link: String?) {
+            files[path] = post("Not the slug", "2026-01-01T00:01:00+14:00", extra)
+            val row = cache.update(pub, setup).single { it.path == path }
+            assertEquals(link, row.publicAddress(setup))
+            val saved = PostCache(file).posts().single { it.path == path }
+            assertEquals(link, saved.publicAddress(setup))
+        }
+        check("", "https://example.org/2026/01/a/")
+        check("slug: pier\n", "https://example.org/2026/01/pier/")
+        check("slug: pier\nurl: /water/\n", "https://example.org/water/")
+        check("permalink: /other/\n", "https://example.org/other/")
+        check("permalink: /other/\nurl: /different/\n", null)
+        check("slug: [bad]\n", null)
+        check("url: https://other.example/test\n", null)
+    }
+
+    @Test fun categorizedPostsDoNotGuessTheDefaultJekyllAddress() {
+        val file = File(tmp.root, "categories.json")
+        val setup = profile.copy(generator = "jekyll", siteUrl = "https://example.org/", permalink = "/{year}/{month}/{slug}/")
+        val path = "src/content/post/2026-02-01-bay.md"
+        for (field in listOf("category: coast", "categories: [sea, coast]")) {
+            files[path] = post("Ferry", "2026-02-01", field + "\n")
+            PostCache(file).update(pub, setup)
+            assertNull(PostCache(file).posts().single { it.path == path }.publicAddress(setup))
+            files[path] = post("Ferry", "2026-02-01", field + "\npermalink: /pier/\n")
+            assertEquals("https://example.org/pier/", PostCache(file).update(pub, setup)
+                .single { it.path == path }.publicAddress(setup))
+        }
+    }
+
+    @Test fun aCacheFromBeforePublicLinksRecoversTheSourceDateWithoutFetching() {
+        val path = "src/content/post/link.md"
+        val file = File(tmp.root, "old-cache.json")
+        val setup = profile.copy(siteUrl = "https://example.org/", permalink = "/{year}/{month}/{slug}/")
+        val one = FakePublisher(mutableMapOf(path to post("Arrival", "2026-01-01T00:01:00+14:00", "slug: ship\n")))
+        PostCache(file).update(one, setup)
+        val oldJson = file.readText().replace(Regex(""",\"link\":\{[^}]*}"""), "")
+        assertFalse(oldJson.contains("\"link\":"))
+        file.writeText(oldJson)
+        val old = PostCache(file)
+        assertNull(old.posts().single().publicAddress(setup))
+        val row = old.update(one, setup).single()
+        assertEquals(1, one.reads)
+        assertEquals("https://example.org/2026/01/ship/", row.publicAddress(setup))
+        assertNull(row.copy(draft = true).publicAddress(setup))
+        assertNull(row.copy(downloaded = false).publicAddress(setup))
+    }
+
     @Test fun onlyTheDeliveredPostAndImagePairKeepsAPreviewAfterRestart() {
         val disk = File(tmp.root, "local.json")
         val path = "src/content/post/a.md"

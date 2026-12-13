@@ -75,6 +75,15 @@ object PostDate {
         }
     }
 
+    /** The day written in the source, before converting the timestamp to an instant. */
+    fun localDate(text: String): LocalDate? {
+        val parsed = parse(text) ?: return null
+        return when (parsed.format) {
+            ISO_OFFSET, JEKYLL -> OffsetDateTime.parse(text, formatters.getValue(parsed.format)).toLocalDate()
+            else -> parsed.instant.atOffset(UTC).toLocalDate()
+        }
+    }
+
     fun format(time: OffsetDateTime, format: String): String {
         val formatter = requireNotNull(formatters[format]) { "Unknown post date format: $format" }
         val value = when (format) {
