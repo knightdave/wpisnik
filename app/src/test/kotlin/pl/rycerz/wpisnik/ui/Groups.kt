@@ -21,6 +21,7 @@ import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.junit4.ComposeTestRule
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -215,6 +216,9 @@ internal class TextFact(
  */
 internal class Preview(val node: SemanticsMatcher, val text: String, val lines: Int)
 
+/** A floating surface drawn over scrolling content. Text within either layer must still fit without overlaps. */
+internal class TextOverlay(val foreground: SemanticsMatcher, val background: SemanticsMatcher)
+
 /** Every text node of every window (the screen, a dialog, a menu), unmerged, in tree order. */
 internal fun ComposeTestRule.textFacts(): List<TextFact> {
     val texts = onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult), useUnmergedTree = true)
@@ -235,14 +239,14 @@ internal fun ComposeTestRule.textFacts(): List<TextFact> {
 
 /**
  * Every text of every window is whole: laid out to its last character with no line ellipsized, nothing cut by its height,
- * no line past its box, inside its parent, and no two texts of one window overlap. What is shown of a text is its whole
+ * no line past its box, inside its parent, and no two texts in the same layer overlap. What is shown of a text is its whole
  * box, or, inside scrolling containers, its box cut only by their viewports: the fold of a list is no fault, a crop inside
  * the viewport is.
  * [previews] name the owner's words the screen may cut on purpose (the composer's collapsed title line, an automatic
  * value): each is one measured node with its expected text and its declared line limit; shown whole it may take fewer
  * lines, and when it is cut only its declared last line may end in the ellipsis that stands for the rest.
  */
-internal fun ComposeTestRule.assertTextsWhole(vararg previews: Preview) {
+internal fun ComposeTestRule.assertTextsWhole(vararg previews: Preview, overlay: TextOverlay? = null) {
     val problems = mutableListOf<String>()
     val byNode = mutableMapOf<Int, Preview>()
     for (preview in previews) {
@@ -259,6 +263,9 @@ internal fun ComposeTestRule.assertTextsWhole(vararg previews: Preview) {
         if (facts.none { it.node.id == id }) problems += "the preview ${preview.node.description} has no measured text"
     }
     fun scrolls(node: SemanticsNode) = SemanticsActions.ScrollBy in node.config
+    fun floatsOver(front: TextFact, back: TextFact) = overlay != null &&
+        overlay.foreground.matches(front.node) && overlay.background.matches(back.node) &&
+        generateSequence(back.node.parent) { it.parent }.any(::scrolls)
     for (fact in facts) {
         val node = fact.node
         val layout = fact.layout
@@ -277,9 +284,16 @@ internal fun ComposeTestRule.assertTextsWhole(vararg previews: Preview) {
                 (layout.lineCount > 0 && layout.getLineEnd(last) < fact.text.length)
             if (cut && !cutOnPurpose) problems += "$what is cut, but not at the ellipsis of its line ${preview.lines}"
         }
+        // A centered wrap-content node can be narrower than the paragraph used for the semantics line positions.
+        // Express both edges in the node's coordinates before checking them.
+        val inset = if (layout.layoutInput.style.textAlign == TextAlign.Center) {
+            ((layout.multiParagraph.width - layout.size.width) / 2f).coerceAtLeast(0f)
+        } else 0f
         for (line in 0 until layout.lineCount) {
             if (layout.isLineEllipsized(line) && !(cutOnPurpose && line == last)) problems += "$what: line $line is ellipsized"
-            val right = layout.getLineRight(line)
+            val left = layout.getLineLeft(line) - inset
+            val right = layout.getLineRight(line) - inset
+            if (inset > 0f && left < -0.5f) problems += "$what: line $line starts at $left, before its box"
             if (right > layout.size.width + 0.5f) problems += "$what: line $line ends at $right, past its layout ${layout.size.width}"
             if (!editable && right > node.size.width + 0.5f) problems += "$what: line $line ends at $right, past its box ${node.size.width}"
         }
@@ -326,7 +340,9 @@ internal fun ComposeTestRule.assertTextsWhole(vararg previews: Preview) {
             val related = generateSequence(a.node.parent) { it.parent }.any { it.id == b.node.id } ||
                 generateSequence(b.node.parent) { it.parent }.any { it.id == a.node.id }
             val overlap = a.shown.intersect(b.shown)
-            if (!related && overlap.width > 0.5f && overlap.height > 0.5f) problems += "\"${a.text}\" ${a.shown} overlaps \"${b.text}\" ${b.shown}"
+            if (!related && overlap.width > 0.5f && overlap.height > 0.5f && !floatsOver(a, b) && !floatsOver(b, a)) {
+                problems += "\"${a.text}\" ${a.shown} overlaps \"${b.text}\" ${b.shown}"
+            }
         }
     }
     assertTrue(problems.joinToString("\n"), problems.isEmpty())
