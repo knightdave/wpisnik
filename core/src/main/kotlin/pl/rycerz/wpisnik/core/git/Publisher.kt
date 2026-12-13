@@ -19,6 +19,7 @@ data class HostKeyOffer(val host: String, val port: Int, val keyType: String, va
 
 @Serializable
 data class Identity(val name: String, val email: String)
+@Serializable
 data class TreeEntry(val path: String, val blobId: String, val mode: Int)     // mode as git stores it, 0o160000 is a submodule link
 data class CheckResult(val headBranch: String, val branches: List<String>, val canPush: Boolean, val filterSupported: Boolean)
 data class SyncProgress(val receivedBytes: Long)                             // response bytes this sync call has consumed, counted where JGit reads the connection streams

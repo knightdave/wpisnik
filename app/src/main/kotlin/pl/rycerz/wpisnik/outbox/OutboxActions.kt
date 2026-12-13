@@ -69,6 +69,21 @@ class OutboxActions(
             }
             outbox.queue(id, draft, prepared, time, Destination(site.address, branch), taken)
         }
+        return afterQueue(id, queued)
+    }
+
+    /** Freeze the saved version of an existing post. The outbox binds it to the original branch and path. */
+    internal fun sendEdit(id: String, delete: Boolean = false): SendOutcome {
+        val site = sites.load() ?: return SendOutcome.NoSite
+        val branch = site.branch ?: site.resolvedBranch ?: return SendOutcome.NoSite
+        if (site.author == null) return SendOutcome.NoAuthor
+        if (!scheduler.afterSend(Outbox.UNDO_WINDOW)) return SendOutcome.NotScheduled
+        val taken = if (delete) emptySet() else postCache(site).knownPaths().toSet()
+        val queued = outbox.queueEdit(id, clock(), Destination(site.address, branch), delete, taken)
+        return afterQueue(id, queued)
+    }
+
+    private fun afterQueue(id: String, queued: QueueResult): SendOutcome {
         return when (queued) {
             is QueueResult.Queued -> {
                 runAfterTheWrite()
