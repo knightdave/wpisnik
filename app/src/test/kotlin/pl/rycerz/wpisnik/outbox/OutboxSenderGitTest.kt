@@ -537,6 +537,104 @@ class OutboxSenderGitTest {
         assertArrayEquals(picture.bytes, serverBytes(savedImage))
     }
 
+    @Test fun existingKeepAsNewUsesFreshMetadataAndChecksSharedSourcesAtThePush() {
+        val app = App()
+        val source = originalBytes.decodeToString().replace("tags: ", "id: site-id\nslug: unique\ntags: ").encodeToByteArray()
+        val id = app.existingPost(delete = false, source = source)
+        val foreign = post("Upstream")
+        val old = server.commitDirect("site", rain, foreign)
+        now += 5 * second
+        assertEquals(SendRun.Finished, app.sender.run())
+        val warned = (app.state(id) as NeedsAttention).reason as Attention.Stale
+        val later = sentAt.plusDays(2)
+        val destination = Destination(site.address, "main")
+        val result = app.outbox.keepAsNew(id, warned, later, destination, setOf(rain, savedImage)) {
+            error("A shared photo should not need downloading")
+        } as QueueResult.Queued
+        assertTrue(result.path != rain)
+        val env = mapOf("GIT_INDEX_FILE" to File(tmp.root, "link-index").path)
+        fun git(vararg args: String) = GitProcess.text(repo.dir, *args, env = env)
+        git("read-tree", old)
+        git("update-index", "--cacheinfo", "120000,${Publishers.blobId(picture.bytes)},$savedImage")
+        val tip = git("-c", "commit.gpgsign=false", "commit-tree", git("write-tree"), "-p", old, "-m", "Replace with a link")
+        git("update-ref", "refs/heads/main", tip, old)
+        val restarted = App()
+        now += 5 * second
+        assertEquals(SendRun.Finished, restarted.sender.run())
+        assertEquals(tip, main())
+        val blocked = (restarted.state(id) as NeedsAttention).reason as Attention.Stale
+        assertEquals(savedImage, blocked.path)
+        assertTrue(!restarted.outbox.overwrite(id, blocked))
+        assertEquals("", server.git("site", "ls-tree", "main", result.path))
+        // Restore the exact regular file, then explicitly confirm another copy.
+        server.commitDirect("site", savedImage, picture.bytes)
+        val path = (restarted.outbox.keepAsNew(id, blocked, later, destination, setOf(rain, savedImage)) {
+            error("A shared photo should stay where it is")
+        } as QueueResult.Queued).path
+        now += 5 * second
+        assertEquals(SendRun.Finished, restarted.sender.run())
+        assertTrue(restarted.outbox.items.value.isEmpty())
+        assertArrayEquals(foreign, serverBytes(rain))
+        val copy = serverBytes(path).decodeToString()
+        assertTrue(copy, "2026-12-04" in copy && "2026-12-02" !in copy)
+        assertTrue(copy, "site-id" !in copy && "unique" !in copy && "The pier" in copy)
+        assertTrue(copy, "![Dock](/media/original.webp)" in copy)
+        assertEquals(path, server.git("site", "diff", "--name-only", "main~1", "main"))
+    }
+
+    @Test fun existingKeepAsNewCopiesAnOpenedBundleBeforeReleasingItsConflict() {
+        val app = App()
+        val path = layout.folder + "/bridge/index.md"
+        val image = layout.folder + "/bridge/photo.jpg"
+        val bytes = post("Bridge") + "\n![Dock](./photo.jpg)\n".encodeToByteArray()
+        val original = ByteArray(140000) { (it % 239).toByte() }
+        server.commitDirect("site", image, original)
+        server.commitDirect("site", path, bytes)
+        val profile = site.profile.copy(media = MediaRule("", "", "beside-post"), folders = site.profile.folders.map {
+            if (it.path == layout.folder) it.copy(bundle = true, fileName = "{slug}/index.md") else it
+        })
+        val target = Destination(site.address, "main")
+        val key = app.sites.open(site, auth(), keys()).use { publisher ->
+            publisher.sync()
+            val tree = publisher.list()
+            app.outbox.revisions.capture(target, profile, tree.single { it.path == path }, bytes, tree)!!
+        }
+        val opened = app.outbox.revisions.open(key)!!.post.initial
+        val edit = opened.copy(strip = listOf(opened.strip.single().copy(description = "New description")))
+        val id = app.outbox.saveEdit(null, key, edit)!!
+        assertEquals(QueueResult.Queued(path), app.outbox.queueEdit(id, sentAt, target))
+        val replacement = post("Another post")
+        val tip = server.commitDirect("site", path, replacement)
+        now += 5 * second
+        assertEquals(SendRun.Finished, app.sender.run())
+        val warned = (app.state(id) as NeedsAttention).reason as Attention.Stale
+        val taken = setOf(path, image)
+        for (bad in listOf(null, byteArrayOf(1, 2))) {
+            assertEquals(QueueResult.WriteFailed, app.outbox.keepAsNew(id, warned, sentAt, target, taken) { bad })
+            assertEquals(NeedsAttention(warned), app.state(id))
+            assertEquals(edit, app.outbox.loadEdit(id))
+            assertEquals(tip, main())
+        }
+        val copy = app.sites.open(site, auth(), keys()).use { publisher ->
+            app.outbox.keepAsNew(id, warned, sentAt, target, taken) { entry ->
+                assertTrue(!Thread.holdsLock(app.outbox))
+                assertEquals(image, entry.path)
+                publisher.fetchBlob(entry, 1 shl 20)
+            }
+        } as QueueResult.Queued
+        assertTrue(copy.path != path && copy.path.endsWith("/index.md"))
+        val restarted = App()
+        now += 5 * second
+        assertEquals(SendRun.Finished, restarted.sender.run())
+        assertTrue(restarted.outbox.items.value.isEmpty())
+        val targetImage = copy.path.substringBeforeLast('/') + "/photo.jpg"
+        assertArrayEquals(original, serverBytes(targetImage))
+        assertArrayEquals(original, serverBytes(image))
+        assertArrayEquals(replacement, serverBytes(path))
+        assertTrue("![New description](./photo.jpg)" in serverBytes(copy.path).decodeToString())
+        assertEquals(setOf(copy.path, targetImage), server.git("site", "diff", "--name-only", tip, "main").lines().toSet())
+    }
+
     @Test fun existingInterruptedDeleteNeedsEveryMarkedAbsence() {
         val app = App(dying)
         val id = app.existingPost(delete = true)

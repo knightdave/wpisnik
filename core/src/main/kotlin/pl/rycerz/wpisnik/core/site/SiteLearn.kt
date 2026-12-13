@@ -195,9 +195,11 @@ object SiteLearn {
         else -> null
     }
 
+    internal fun isIdentifier(key: String) = key.lowercase() in identifiers ||
+        identifierSuffix.containsMatchIn(key) || camelIdentifierSuffix.containsMatchIn(key)
+
     private fun constantField(key: String, voters: List<FrontMatter>, sampleSize: Int): Field? {
-        if (sampleSize < 3 || voters.size != sampleSize || key.lowercase() in identifiers ||
-            identifierSuffix.containsMatchIn(key) || camelIdentifierSuffix.containsMatchIn(key)) return null
+        if (sampleSize < 3 || voters.size != sampleSize || isIdentifier(key)) return null
         val first = voters.first().literal(key) ?: return null
         return if (voters.all { it.literal(key) == first }) Field(key, "constant", first.style, first.value) else null
     }

@@ -8,12 +8,14 @@ import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import pl.rycerz.wpisnik.core.git.GitError
 import pl.rycerz.wpisnik.core.git.Publishers
 import pl.rycerz.wpisnik.core.git.TreeEntry
 import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.core.post.PostEdit
 import pl.rycerz.wpisnik.core.post.PostFile
 import pl.rycerz.wpisnik.core.post.PostPhotos
+import pl.rycerz.wpisnik.core.post.prepareCopy
 import pl.rycerz.wpisnik.core.site.DraftRule
 import pl.rycerz.wpisnik.core.site.PostFiles
 import pl.rycerz.wpisnik.data.atomicWrite
@@ -324,7 +326,8 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     }
 
     private fun enqueue(current: OutboxRecord, draft: PostDraft, prepared: PostFile.Prepared, sentAt: OffsetDateTime,
-        destination: Destination, path: String, change: PostChange? = null): QueueResult {
+        destination: Destination, path: String, change: PostChange? = null,
+        bundle: Map<TreeEntry, ByteArray> = emptyMap()): QueueResult {
         val id = current.id
         val content = linkedMapOf<String, ByteArray>()
         val entries = mutableListOf<FileRecord>()
@@ -346,6 +349,17 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         if (entries.mapNotNull { it.photo?.sha256 }.toSet() != referenced.keys.map { it.first }.toSet()) {
             return QueueResult.WriteFailed
         }
+        for ((entry, bytes) in bundle) {
+            val relative = relocated(entry, change?.original ?: return QueueResult.WriteFailed)
+                ?: return QueueResult.WriteFailed
+            val target = PostFiles.join(path.substringBeforeLast('/', ""), relative)
+            val digest = MessageDigest.getInstance("SHA-256").digest(bytes).toHexString()
+            val old = content.putIfAbsent(entry.blobId, bytes)
+            if (old != null && !old.contentEquals(bytes)) return QueueResult.WriteFailed
+            entries += FileRecord(target, entry.blobId, PhotoRecord(digest, relative))
+        }
+        if (entries.drop(1).sumOf { content.getValue(it.blob).size.toLong() } > DraftPhotos.MAX_TOTAL)
+            return QueueResult.WriteFailed
         val queued = QueuedRecord(prepared.title, prepared.layout, prepared.renderedPath, path, ISO_OFFSET_DATE_TIME.format(sentAt),
             prepared.message, destination, prepared.draftRule, entries, attempt = null, failures = 0, change = change)
         val record = current.copy(seq = nextSeq(except = id), draft = draft, queued = queued, attention = null)
@@ -477,10 +491,63 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         val record = conflict(id, expected) ?: return false
         val queued = record.queued ?: return false
         val change = queued.change ?: return false
-        if (change.delete || expected.path != queued.path || !validRevision(record)) return false
+        if (change.delete || change.asNew || expected.path != queued.path || !validRevision(record)) return false
         val target = TreeEntry(expected.path, expected.actualBlobId ?: return false, expected.actualMode ?: return false)
         val approved = change.copy(overwrite = target, removals = emptyList())
         return rewrite(record.copy(queued = queued.copy(change = approved, failures = 0), attention = null))
+    }
+
+    /** Download only original bundle bytes, without locking the queue. A concurrent decision wins. */
+    internal fun keepAsNew(id: String, expected: Attention.Stale, sentAt: OffsetDateTime,
+        destination: Destination, taken: Set<String>, fetch: (TreeEntry) -> ByteArray?): QueueResult {
+        val record = synchronized(this) { conflict(id, expected) } ?: return QueueResult.NotADraft
+        val editing = record.editing ?: return QueueResult.NotADraft
+        val change = record.queued?.change ?: return QueueResult.NotADraft
+        if (change.delete || editing.destination != destination || change.required.isNotEmpty())
+            return QueueResult.WriteFailed
+        val base = revisions.open(editing.revision) ?: return QueueResult.WriteFailed
+        if (!editing.matches(base)) return QueueResult.WriteFailed
+        val sources = change.retained + change.copied
+        if (!base.images.containsAll(sources)) return QueueResult.WriteFailed
+        val copying = base.profile.media.naming == "beside-post" && base.profile.folders.singleOrNull {
+            it.path == record.draft.folder
+        }?.bundle == true
+        val bundle = linkedMapOf<TreeEntry, ByteArray>()
+        val edit = PostEdit(record.draft, editing.strip)
+        val used = photoReservations(id)
+        val prepared = try {
+            val result = base.post.prepareCopy(base.profile, edit, sentAt, used + taken, sources.mapTo(hashSetOf()) { it.path })
+            if (copying) {
+                if (sources.size + result.photos.size > PostPhotos.LIMIT) return QueueResult.WriteFailed
+                var remaining = DraftPhotos.MAX_TOTAL
+                for (entry in sources) {
+                    if (entry.mode != 0x81a4 || relocated(entry, editing.original) == null) return QueueResult.WriteFailed
+                    val bytes = fetch(entry) ?: return QueueResult.WriteFailed
+                    if (bytes.size !in 1..minOf(remaining, PhotoImport.MAX_PHOTO) ||
+                        Publishers.blobId(bytes) != entry.blobId) return QueueResult.WriteFailed
+                    remaining -= bytes.size
+                    bundle[entry] = bytes
+                }
+            }
+            result
+        } catch (_: GitError) {
+            return QueueResult.WriteFailed
+        } catch (_: IOException) {
+            return QueueResult.WriteFailed
+        } catch (_: IllegalArgumentException) {
+            return QueueResult.WriteFailed
+        }
+        synchronized(this) {
+            if (conflict(id, expected) !== record || used != photoReservations(id)) return QueueResult.NotADraft
+            val path = PostFile.freePath(prepared.layout, prepared.renderedPath,
+                taken + editing.original.path + reservedPaths(id)) ?: return QueueResult.NoFreeName
+            if (base.profile.media.naming == "beside-post" && !copying && sources.isNotEmpty() &&
+                path.substringBeforeLast('/', "") != editing.original.path.substringBeforeLast('/', ""))
+                return QueueResult.WriteFailed
+            val copy = PostChange(editing.original, delete = false, if (copying) emptyList() else sources,
+                removals = emptyList(), required = emptyList(), asNew = true, copied = bundle.keys.toList())
+            return enqueue(record, record.draft, prepared, sentAt, destination, path, copy, bundle)
+        }
     }
 
     /** For Uncertain only: clears the attempt mark and the attention, so the item is sent as new. */
@@ -846,7 +913,8 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         val change = record.queued?.change ?: return false
         if (!editing.matches(base) || record.draft.folder != base.post.initial.draft.folder) return false
         val originals = base.images.toSet()
-        return originals.containsAll(change.retained) && originals.containsAll(change.removals)
+        return originals.containsAll(change.retained) && originals.containsAll(change.removals) &&
+            originals.containsAll(change.copied)
     }
 
     /** The total length of the item's payload files; null when one is missing. */
@@ -1156,18 +1224,24 @@ private fun OutboxRecord.isReadable(): Boolean {
     } else {
         val change = q.change ?: return false
         if (editing.destination != q.destination || editing.original != change.original ||
-            q.path != editing.original.path || q.path != q.renderedPath || !change.valid(q.files)) return false
+            !change.asNew && (q.path != editing.original.path || q.path != q.renderedPath) || !change.valid(q.files)) return false
     }
     if (q.change?.delete != true &&
         (q.files.size !in 1..PostPhotos.LIMIT + 1 || q.files[0].path != q.path || q.files[0].photo != null)) return false
     if (q.files.map { it.path }.distinct().size != q.files.size) return false
+    val copies = q.change?.copied.orEmpty().toMutableList()
     for (entry in q.files.drop(1)) {
         val photo = entry.photo ?: return false
-        if (draft.photos.none { it.sha256 == photo.sha256 }) return false
-        if (photo.beside && ('/' in photo.url || entry.path != PostFiles.join(q.path.substringBeforeLast('/', ""), photo.url))) {
-            return false
+        val copied = copies.firstOrNull {
+            it.blobId == entry.blob && relocated(it, requireNotNull(q.change).original) == photo.url
         }
+        if (copied != null) {
+            if (!photo.beside) return false
+            copies.remove(copied)
+        } else if (draft.photos.none { it.sha256 == photo.sha256 } || photo.beside && '/' in photo.url) return false
+        if (photo.beside && entry.path != PostFiles.join(q.path.substringBeforeLast('/', ""), photo.url)) return false
     }
+    if (copies.isNotEmpty()) return false
     if (q.files.any { !blobPattern.matches(it.blob) }) return false
     if (q.attempt != null && !q.attempt.fits(q)) return false
     val paths = listOf(q.path, q.renderedPath) + q.files.map { it.path }
@@ -1180,6 +1254,12 @@ private fun OutboxRecord.isReadable(): Boolean {
     } catch (_: DateTimeException) {
         false
     }
+}
+
+private fun relocated(image: TreeEntry, original: TreeEntry): String? {
+    val directory = PostFiles.prefix(original.path.substringBeforeLast('/', ""))
+    if (!image.path.startsWith(directory)) return null
+    return image.path.removePrefix(directory).takeIf { isSafePath(it) }
 }
 
 // The files are ordered and safe paths cannot contain NUL. Keep the legacy mark for a text-only post.
@@ -1201,6 +1281,11 @@ private fun manifest(files: List<FileRecord>, change: PostChange?, removals: Lis
         field("edit-v2")
         field(if (change.delete) "delete" else "update")
         identity(change.original)
+        if (change.asNew) {
+            field("copy")
+            field(change.copied.size.toString())
+            change.copied.forEach(::identity)
+        }
         change.overwrite?.let {
             field("overwrite")
             identity(it)

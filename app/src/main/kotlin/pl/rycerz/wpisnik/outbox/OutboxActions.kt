@@ -1,6 +1,7 @@
 package pl.rycerz.wpisnik.outbox
 
 import kotlinx.coroutines.flow.StateFlow
+import pl.rycerz.wpisnik.core.git.TreeEntry
 import pl.rycerz.wpisnik.core.post.DraftPhoto
 import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.core.post.PostFile
@@ -116,6 +117,16 @@ class OutboxActions(
 
     internal fun overwrite(id: String, expected: Attention.Stale): Boolean =
         alone(id) { scheduled { outbox.overwrite(id, expected) } }
+
+    internal fun keepAsNew(id: String, expected: Attention.Stale, fetch: (Site, TreeEntry) -> ByteArray?): SendOutcome {
+        val site = sites.load() ?: return SendOutcome.NoSite
+        val branch = site.branch ?: site.resolvedBranch ?: return SendOutcome.NoSite
+        if (site.author == null) return SendOutcome.NoAuthor
+        if (!scheduler.afterSend(Outbox.UNDO_WINDOW)) return SendOutcome.NotScheduled
+        val paths = postCache(site).knownPaths().toSet()
+        val result = outbox.keepAsNew(id, expected, clock(), Destination(site.address, branch), paths) { fetch(site, it) }
+        return afterQueue(id, result)
+    }
 
     internal fun dropMine(id: String, expected: Attention.Stale): Boolean =
         alone(id) { outbox.dropMine(id, expected) }
