@@ -9,6 +9,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import pl.rycerz.wpisnik.core.git.Publishers
+import pl.rycerz.wpisnik.core.git.TreeEntry
 import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.core.post.PostEdit
 import pl.rycerz.wpisnik.core.post.PostFile
@@ -300,9 +301,18 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         } catch (_: IllegalArgumentException) {
             null
         } ?: return QueueResult.WriteFailed
+        // A reservation in another draft is not proof of a file. Count only known paths
+        // and actual photo writes already queued for this destination. Recheck on the live tip at send.
+        if (change.required.isNotEmpty()) {
+            val additions = records.values.asSequence().mapNotNull { it.queued }
+                .filter { it.destination == destination }.flatMap { it.files.asSequence() }
+                .filter { it.photo != null }.map { it.path }.toHashSet()
+            if (change.required.any { it !in used && it !in additions }) return QueueResult.WriteFailed
+        }
         val path = editing.original.path
         val layout = PostFile.Layout(folder.path, folder.fileName, folder.bundle)
-        val title = draft.title?.takeUnless { it.isBlank() } ?: path.substringAfterLast('/')
+        val named = if (delete) base.post.initial.draft else draft
+        val title = named.title?.takeUnless { it.isBlank() } ?: path.substringAfterLast('/')
         val message = PostFile.message(if (delete) "delete" else "edit", title, layout, path)
         val prepared = PostFile.Prepared(layout, path, update?.bytes ?: byteArrayOf(), message, title,
             if (draft.draft && !delete) folder.draft else null, update?.photos.orEmpty())
@@ -912,6 +922,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         }
         if (coldStart && complete && unreadableEntries == 0) {
             photos.prune(found.values.flatMapTo(HashSet()) { it.draft.photos.map { photo -> photo.sha256 } })
+            revisions.prune(found.values.mapNotNullTo(HashSet()) { it.editing?.revision })
         }
         records.clear()
         records.putAll(found)
@@ -1149,10 +1160,29 @@ private fun manifest(files: List<FileRecord>, change: PostChange?, removals: Lis
     if (files.size == 1 && change == null) return null
     val digest = MessageDigest.getInstance("SHA-256")
     if (change != null) {
-        digest.update(json.encodeToString(change).encodeToByteArray())
-        digest.update(0)
-        digest.update(json.encodeToString(removals).encodeToByteArray())
-        digest.update(0)
+        // The edit-v2 wire format must survive added fields and serializer changes.
+        // NUL-terminated UTF-8 fields, decimal counts, modes and indices. Keep the legacy files below.
+        fun field(value: String) {
+            digest.update(value.encodeToByteArray())
+            digest.update(0)
+        }
+        fun identity(entry: TreeEntry) {
+            field(entry.path)
+            field(entry.blobId)
+            field(entry.mode.toString())
+        }
+        field("edit-v2")
+        field(if (change.delete) "delete" else "update")
+        identity(change.original)
+        field(change.retained.size.toString())
+        change.retained.forEach(::identity)
+        field(change.removals.size.toString())
+        change.removals.forEach(::identity)
+        field(change.required.size.toString())
+        change.required.forEach(::field)
+        field(removals.size.toString())
+        removals.forEach { field(it.toString()) }
+        field(files.size.toString())
     }
     for (file in files) {
         digest.update(file.path.encodeToByteArray())

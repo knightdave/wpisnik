@@ -64,9 +64,10 @@ class OutboxEditTest {
         val restart = store()
         val run = restart.beginRun()!!
         val held = restart.claim(run, 1, 2000).single()
-        assertEquals(post, held.change!!.original)
-        assertEquals(listOf(image), held.change!!.retained)
-        assertFalse(held.change!!.delete)
+        val change = requireNotNull(held.change)
+        assertEquals(post, change.original)
+        assertEquals(listOf(image), change.retained)
+        assertFalse(change.delete)
         assertThrows(IllegalStateException::class.java) { restart.repath(run, id, "other.md") }
         val payload = restart.payload(run, held)!!.single()
         assertEquals(post.path, payload.path)
@@ -82,14 +83,17 @@ class OutboxEditTest {
         val cold = store()
         val run = cold.beginRun()!!
         val claim = cold.claim(run, 1, 10).single()
-        assertTrue(claim.change!!.delete)
-        assertEquals(listOf(image), claim.change!!.removals)
+        val change = requireNotNull(claim.change)
+        assertTrue(change.delete)
+        assertEquals(listOf(image), change.removals)
         assertTrue(claim.files.isEmpty())
         assertEquals(0L, claim.size)
         assertTrue(cold.payload(run, claim)!!.isEmpty())
         val tip = "b".repeat(40)
         assertThrows(IllegalArgumentException::class.java) { claim.attemptOn(tip, setOf("unrelated.png")) }
         val attempt = claim.attemptOn(tip, setOf(image.path))
+        // Pin the persisted format independently of serializer defaults.
+        assertEquals("be3a3473c1e2fcaca0f892b14edce68cd737eb829aab749df00072fcc516708b", attempt.manifest)
         assertNotEquals(attempt, claim.attemptOn(tip))
         assertNotNull(cold.markAttempt(run, id, attempt))
         cold.endRun(run)
@@ -100,8 +104,10 @@ class OutboxEditTest {
         assertEquals(setOf(post.path, image.path), held.absent)
         assertTrue(again.sent(next, id))
         again.endRun(next)
-        assertTrue(store().sent.value.isEmpty())
-        assertTrue(store().items.value.isEmpty())
+        val finished = store()
+        assertTrue(finished.sent.value.isEmpty())
+        assertTrue(finished.items.value.isEmpty())
+        assertFalse(File(dir, "revisions/$base").exists())
     }
 
     @Test fun alteredRemovalCandidatesCannotAuthorizeDeletingAnotherImage() {
@@ -157,13 +163,36 @@ class OutboxEditTest {
         val revision = box.revisions.capture(target, workedExample, post, raw, listOf(post))!!
         val value = edit.copy(draft = edit.draft.copy(text = "\nA ![view](/media/other.webp)."))
         val id = box.saveEdit(null, revision, value)!!
-        assertEquals(QueueResult.Queued(post.path), box.queueEdit(id, time, target))
+        assertEquals(QueueResult.WriteFailed, box.queueEdit(id, time, target))
+        assertEquals(value, box.loadEdit(id))
+        assertEquals(QueueResult.Queued(post.path), box.queueEdit(id, time, target,
+            used = setOf("public/media/other.webp")))
         val cold = store()
         val held = cold.claim(cold.beginRun()!!, 1, 2000).single()
         val change = held.change!!
         assertTrue(change.retained.isEmpty())
         assertTrue(change.removals.isEmpty())
         assertEquals(listOf("public/media/other.webp"), change.required)
+    }
+
+    @Test fun onlyAnActualPhotoWriteForTheSameDestinationCountsAsANewImage() {
+        val imported = box.photos.save(ImportedPhoto(byteArrayOf(21, 22, 23), "webp"))!!
+        val draft = original.draft.copy(photos = listOf(imported))
+        val first = box.saveDraft(null, draft)!!
+        val prepared = PostFile.prepare(workedExample, draft, time)
+        val photo = prepared.photos.single()
+        val body = "View ![bay](${photo.url})."
+        val id = box.saved(edit.copy(draft = edit.draft.copy(text = body)))
+        assertEquals(QueueResult.WriteFailed, box.queueEdit(id, time, target))
+        assertTrue(box.queue(first, draft, prepared, time, target.copy(branch = "other"), emptyList()) is QueueResult.Queued)
+        assertEquals(QueueResult.WriteFailed, box.queueEdit(id, time, target))
+        assertEquals(draft, box.undo(first))
+        assertTrue(box.queue(first, draft, prepared, time, target, emptyList()) is QueueResult.Queued)
+        assertEquals(QueueResult.Queued(post.path), box.queueEdit(id, time, target))
+        val cold = store()
+        val held = cold.claim(cold.beginRun()!!, 2, 20000)
+        assertEquals(listOf(first, id), held.map { it.id })
+        assertEquals(listOf(held.first().files.last().path), held.last().change!!.required)
     }
 
     @Test fun noOpAndAnOversizedSaveKeepTheExistingRecord() {
@@ -271,5 +300,48 @@ class OutboxEditTest {
         assertEquals(edit.draft, restored.items.value.single().draft)
         assertNull(restored.loadEdit(id))
         assertEquals(id, restored.editId(target, post.path))
+        val wrong = restored.revisions.capture(target.copy(branch = "next"), workedExample, post, raw, listOf(post, image))
+        assertNotEquals(base, wrong)
+        assertNull(restored.loadEdit(id))
+        assertEquals(base, restored.revisions.capture(target, workedExample, post, raw, listOf(post, image)))
+        assertEquals(edit, restored.loadEdit(id))
+        assertEquals(QueueResult.Queued(post.path), restored.queueEdit(id, time, target))
+    }
+
+    @Test fun deleteNamesThePublishedPostAndUndoRestoresTheChangedTitle() {
+        val changed = edit.copy(draft = edit.draft.copy(title = "Lake"))
+        val id = box.saved(changed)
+        assertEquals(QueueResult.Queued(post.path), box.queueEdit(id, time, target, delete = true))
+        val queued = box.items.value.single().queued!!
+        assertEquals("Fog", queued.title)
+        assertEquals("delete: Fog", queued.message)
+        assertEquals(changed.draft, box.undo(id))
+        assertEquals(changed, box.loadEdit(id))
+    }
+
+    @Test fun aColdInventoryKeepsLiveSourcesAndSweepsOnlyUnownedRegularCopiesAndStages() {
+        val id = box.saved()
+        val root = File(dir, "revisions")
+        val kept = File(root, base)
+        val unused = box.revisions.capture(target.copy(branch = "other"), workedExample, post, raw, listOf(post, image))!!
+        val orphan = File(root, unused)
+        val stage = File(root, "$base.tmp").apply { writeText("partial") }
+        val unrelated = File(root, "notes").apply { writeText("keep") }
+        val damaged = File(dir, "0123456789abcdef.json").apply { writeText("damaged") }
+        assertEquals(1, store().unreadable.value)
+        assertTrue(orphan.exists())
+        assertTrue(damaged.delete())
+        val cold = store()
+        assertFalse(orphan.exists())
+        assertFalse(stage.exists())
+        assertTrue(unrelated.exists())
+        assertTrue(kept.exists())
+        assertEquals(edit, cold.loadEdit(id))
+        assertEquals(QueueResult.Queued(post.path), cold.queueEdit(id, time, target))
+        val next = store()
+        assertEquals(edit, next.loadEdit(id))
+        assertTrue(next.discard(id))
+        store()
+        assertFalse(kept.exists())
     }
 }

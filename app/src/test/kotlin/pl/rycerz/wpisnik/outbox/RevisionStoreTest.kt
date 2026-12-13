@@ -58,19 +58,25 @@ class RevisionStoreTest {
         }
     }
 
-    @Test fun corruptOrRedirectedPrivateFilesAreNeverAcceptedOrOverwritten() {
+    @Test fun recaptureRepairsOnlyTheMatchingRegularFileAndNeverFollowsALink() {
         val key = requireNotNull(save())
         val path = dir.resolve(key)
         val other = temp.newFile("outside").toPath()
         Files.copy(path, other, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
         Files.write(path, "damaged".encodeToByteArray())
         assertNull(store().open(key))
-        assertNull(save())
+        assertNull(save(store(object : OutboxFiles by DiskFiles {
+            override fun write(file: File, bytes: ByteArray) = false
+        })))
         assertEquals("damaged", Files.readString(path))
+        assertEquals(key, save())
+        assertArrayEquals(Files.readAllBytes(other), Files.readAllBytes(path))
+        assertEquals(post, store().open(key)!!.post.entry)
         Files.delete(path)
         Files.createSymbolicLink(path, other)
         assertNull(store().open(key))
         assertNull(save())
+        assertTrue(Files.isSymbolicLink(path))
         assertNull(store().open("../outside"))
     }
 }

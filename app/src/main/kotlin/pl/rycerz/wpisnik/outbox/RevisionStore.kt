@@ -58,8 +58,14 @@ internal class RevisionStore(private val dir: Path, private val files: OutboxFil
         if (Files.notExists(dir, NOFOLLOW_LINKS)) Files.createDirectory(dir)
         if (!Files.isDirectory(dir, NOFOLLOW_LINKS)) return null
         val path = dir.resolve(id)
-        if (Files.notExists(path, NOFOLLOW_LINKS) && !files.write(path.toFile(), encoded)) return null
-        if (!files.sync(dir.toFile()) || open(id) == null) return null
+        // The freshly verified bytes determine the name. A damaged regular copy may be
+        // replaced atomically, but a directory, link or inaccessible path must stay untouched.
+        val missing = Files.notExists(path, NOFOLLOW_LINKS)
+        if (!missing && !Files.isRegularFile(path, NOFOLLOW_LINKS)) return null
+        if (missing || open(id) == null) {
+            if (!files.write(path.toFile(), encoded) || open(id) == null) return null
+        }
+        if (!files.sync(dir.toFile())) return null
         id
     }
 
@@ -82,6 +88,18 @@ internal class RevisionStore(private val dir: Path, private val files: OutboxFil
         require(saved.images.all { it.path in post.references && it.regular() })
         require(saved.images.distinctBy { it.path }.size == saved.images.size)
         Revision(saved.destination, saved.profile, post, saved.images)
+    }
+
+    /** Only the first complete inventory can prove that no draft, queue entry or live editor owns a base. */
+    fun prune(keep: Set<String>) {
+        if (!Files.isDirectory(dir, NOFOLLOW_LINKS)) return
+        val entries = safely { files.list(dir) } ?: return
+        for (path in entries) {
+            val name = path.fileName.toString()
+            if (name !in keep && validId(name.removeSuffix(".tmp")) && Files.isRegularFile(path, NOFOLLOW_LINKS)) {
+                files.delete(path)
+            }
+        }
     }
 
     private fun TreeEntry.regular() = mode in listOf(0x81a4, 0x81ed) && objectId.matches(blobId)
