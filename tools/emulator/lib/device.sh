@@ -960,7 +960,9 @@ _scenario_steps() {
         printf '%s-scenario-%s %s\n' "$IMAGE" "$step" "$result" >>"$OUT/summary.txt" ||
             { _gate_harness evidence; return; }
         if (( rc > worst )); then worst=$rc; fi
-        if (( rc == 2 )); then break; fi
+        # Edits depend on an unbroken chain of verified server commits. A failed
+        # phase cannot supply the parent required by the next one.
+        if (( rc == 2 )) || [[ ${edit_fixture:-no} == yes && $rc != 0 ]]; then break; fi
     done
     return "$worst"
 }
@@ -1149,7 +1151,15 @@ _write_send_send() {
     if (( rc == 0 )); then
         answer=$(_gate_server_post "$start" "$start" 1 "$ferry" 'post: Ferry at dawn' \
             'Ferry at dawn. The harbour was quiet.' "$scenario_dir/verified") || rc=$?
-        if (( rc != 0 )); then result=$answer; fi
+        if (( rc != 0 )); then
+            result=$answer
+        elif [[ ${edit_fixture:-no} == yes ]]; then
+            local seed verified
+            seed=$(_write_send_saved seed) && verified=$(_write_send_saved verified) ||
+                { _gate_harness edit-parent; return; }
+            [[ $seed == "$start" ]] || { _gate_check_failed edit-premature; return; }
+            _edit_history posted "$start" "$verified" send || return
+        fi
     fi
     printf '%s\n' "$result" || return 2
     return "$rc"
@@ -1373,6 +1383,15 @@ _share_photo_published() {
     return "$rc"
 }
 
+# Save both the transition and the identity and mode of each changed file.
+_edit_history() {
+    local operation=$1 parent=$2 tip=$3 step=$4
+    {
+        printf '%s %s %s\n' "$operation" "$parent" "$tip" &&
+            _gate_server_git diff-tree -r --no-renames --no-commit-id --no-abbrev --raw "$parent" "$tip"
+    } >"$OUT/$IMAGE-scenario-$step-server.txt" || { _gate_harness evidence; return; }
+}
+
 # Only the disposable fixture is changed. Each successful phase leaves its verified tip
 # for the next one. Distinguish invalid application history from a broken fixture.
 _edit_server() {
@@ -1380,9 +1399,8 @@ _edit_server() {
     answer=$(bounded 40 python3 -IB "$HERE/edit-fixture.py" "$operation" "$SRV/site.git" "$parent") || status=$?
     if (( status == 1 )) && [[ $answer =~ ^edit-[a-z]+$ ]]; then _gate_check_failed "$answer"; return; fi
     if (( status != 0 )) || ! _gate_server_oid "$answer"; then _gate_harness edit-fixture; return; fi
-    printf '%s\n' "$answer" >"$scenario_dir/$step" &&
-        printf '%s %s %s\n' "$operation" "$parent" "$answer" >"$OUT/$IMAGE-scenario-$step-server.txt" ||
-        { _gate_harness evidence; return; }
+    printf '%s\n' "$answer" >"$scenario_dir/$step" || { _gate_harness evidence; return; }
+    _edit_history "$operation" "$parent" "$answer" "$step"
 }
 
 _edit_post_phase() {
@@ -1397,7 +1415,7 @@ _edit_post_phase() {
         reopen|conflict|overwrite|delete)
             case $phase in
                 reopen) previous=edit operation=advance ;;
-                conflict) previous=reopen operation=unchanged ;;
+                conflict) previous=reopen operation=unrelated ;;
                 overwrite) previous=conflict operation=updated ;;
                 delete) previous=overwrite operation=deleted ;;
             esac
@@ -1415,11 +1433,9 @@ _edit_post_phase() {
         if [[ $phase == edit || $phase == reopen ]]; then
             _write_send_network none || { _gate_harness offline; return; }
         fi
+        if [[ $phase == delete ]]; then _scenario_unreverse || return; fi
         _edit_server "$operation" "$parent" "$phase" || return
-    fi
-    if [[ $phase == delete ]] && (( rc < 2 )); then
-        _scenario_unreverse || return
-        compile_speed scenario 2 pl.rycerz.wpisnik || return
+        if [[ $phase == delete ]]; then compile_speed scenario 2 pl.rycerz.wpisnik || return; fi
     fi
     printf '%s\n' "$result" || return 2
     return "$rc"

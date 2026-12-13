@@ -17,6 +17,8 @@ IMAGES = b"\n![Waves](/media/tide-shared.png)\n\n![Pier](/media/tide-local.png)\
 ORIGINAL = b'title: "Post 12"'
 REMOTE = b'title: "High water"'
 EDITED = b'title: "Low tide"'
+DESCRIPTION = b'description: "Entry 12"'
+OTHER_DESCRIPTION = b'description: "Remote entry"'
 
 
 class Mismatch(Exception):
@@ -82,9 +84,10 @@ class Site:
 
     def advance(self, parent):
         source = self.blob(parent, POST)
-        if source.count(ORIGINAL) != 1 or not source.endswith(IMAGES):
+        if source.count(ORIGINAL) != 1 or source.count(DESCRIPTION) != 1 or not source.endswith(IMAGES):
             raise ValueError("unexpected post before concurrent edit")
-        return self.commit(parent, "Change the title from another client", {POST: source.replace(ORIGINAL, REMOTE)})
+        changed = source.replace(ORIGINAL, REMOTE).replace(DESCRIPTION, OTHER_DESCRIPTION)
+        return self.commit(parent, "Change title and description from another client", {POST: changed})
 
     def check(self, phase, parent):
         tip = self.tip()
@@ -99,8 +102,10 @@ class Site:
                 b"![Shared](/media/tide-shared.png)" in self.blob(tip, NEIGHBOUR), "edit-shared")
         if not deleting:
             before = self.blob(parent, POST)
-            require(before.count(REMOTE) == 1 and before.endswith(IMAGES), "edit-conflict")
-            require(self.blob(tip, POST) == before.replace(REMOTE, EDITED), "edit-bytes")
+            if before.count(REMOTE) != 1 or before.count(OTHER_DESCRIPTION) != 1 or not before.endswith(IMAGES):
+                raise ValueError("unexpected competing version")
+            expected = before.replace(REMOTE, EDITED).replace(OTHER_DESCRIPTION, DESCRIPTION)
+            require(self.blob(tip, POST) == expected, "edit-bytes")
             require(self.git("ls-tree", tip, POST).startswith(b"100644 blob "), "edit-mode")
         return tip
 
@@ -110,10 +115,14 @@ def main(phase, repo, parent):
         raise ValueError("expected pinned fixture commit")
     with tempfile.TemporaryDirectory() as scratch:
         site = Site(Path(repo), scratch)
-        if phase in ("seed", "advance", "unchanged"):
+        if phase == "seed":
+            if site.tip() != parent:
+                raise ValueError("unexpected initial tip")
+            return site.seed(parent)
+        if phase in ("advance", "unrelated", "unchanged"):
             require(site.tip() == parent, "edit-premature")
-            if phase == "seed":
-                return site.seed(parent)
+            if phase == "unrelated":
+                return site.commit(parent, "Add an independent note", {"note.txt": b"Elsewhere.\n"})
             if phase == "advance":
                 return site.advance(parent)
             return parent

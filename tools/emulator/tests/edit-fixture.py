@@ -47,9 +47,13 @@ with tempfile.TemporaryDirectory() as work:
     changed = expect("advance", opened)
     expect("unchanged", opened, "edit-premature")
     expect("advance", opened, "edit-premature")
+    changed = expect("unrelated", changed)
     source = site.blob(opened, post)
     edited = source.replace(b'"Post 12"', b'"Low tide"')
     update, delete = "edit: Low tide", "delete: Low tide"
+    merged = site.blob(changed, post).replace(b'"High water"', b'"Low tide"')
+    simulate(changed, update, merged)
+    expect("updated", changed, "edit-bytes")
     simulate(changed, update, edited.replace(b"Entry 12", b"Entry 13"))
     expect("updated", changed, "edit-bytes")
     simulate(changed, update, edited, mode="100755")

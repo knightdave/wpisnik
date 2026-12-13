@@ -31,6 +31,7 @@ class EditPostsScenario {
     private fun fields(title: String) {
         ui.waitText("Update")
         require(ui.waitResText("composer-text").contains("This is a fixture post."))
+        await { ui.hasRes("original-edit-0") && ui.hasRes("original-edit-1") }
         if (!ui.hasRes("composer-title")) ui.tapEnabled("composer-title-line")
         assertEquals(title, ui.waitResText("composer-title"))
         assertEquals("Entry 12", ui.waitResText("composer-description"))
@@ -41,7 +42,11 @@ class EditPostsScenario {
             ui.launch()
             ui.tap("Post 12")
             fields("Post 12")
-            "original title, description and body opened offline"
+            ui.tapDesc("Close")
+            await { "Post 12" in ui.rowTitles() && !ui.hasText("On this phone") }
+            ui.tap("Post 12")
+            fields("Post 12")
+            "opened both photos offline and closed without leaving a draft"
         }
         check(2, "saved-edit") {
             ui.typeInto("composer-title", TITLE)

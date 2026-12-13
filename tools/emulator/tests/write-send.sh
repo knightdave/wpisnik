@@ -369,7 +369,7 @@ for variant in orientation metadata executable absent extra body parent; do
 done
 
 # Exercise branch movement, exact post bytes, duplicate commits and photo retention.
-python3 -IB "$repo/tools/emulator/tests/edit-fixture.py" || fail_case 'edit fixture controls'
+python3 -IB "$here/tests/edit-fixture.py" || fail_case 'edit fixture controls'
 
 # The scanner checks each scenario phase and refuses unexpected key records.
 for phase in send queued delivered photos restart published edit reopen conflict overwrite delete; do

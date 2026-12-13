@@ -288,18 +288,21 @@ bundle_ok "$evidence" newest "$sha" \
 
 Use a fresh disposable test site for each image. The scenario prepares two
 photos on Post 12. Post 11 uses one of them too. After the first text post,
-the test opens Post 12 offline, inspects its title, description and body,
-changes the title, restarts offline and queues the saved edit.
+the test opens Post 12 offline, checks its fields and photos, then closes it
+without leaving a draft. It changes the title, restarts offline and queues
+the saved edit.
 
-The fixture changes the same post before the network returns. The test
+The fixture changes the title and description before the network returns. The test
 checks all three choices and stops the app with the conflict unresolved.
-The site must still have the competing version. After an explicit overwrite,
+The site must still have the competing version. The fixture then adds an
+unrelated file. After an explicit overwrite,
 the test checks the Sent row and confirms deletion by title.
 
 The branch must advance once for the edit and once for the deletion. The
-first commit may only replace the title. The second must remove the post
+first commit must use the chosen title and restore the original description. The second must remove the post
 and its unused photo while keeping the shared photo and the other posts.
-The evidence includes the parent and resulting commit for each server check.
+The evidence includes the parent and resulting commit for each server check,
+plus the paths, modes and file identities of every change.
 
 ```bash
 tools/emulator/run-device-gate.sh --image newest --scenario edit-posts --commit "$sha"
