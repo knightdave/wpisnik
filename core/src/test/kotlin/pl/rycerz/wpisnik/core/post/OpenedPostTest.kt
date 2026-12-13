@@ -84,6 +84,71 @@ class OpenedPostTest {
             source.replace("Rozbiliśmy", "Zatrzymaliśmy"))
     }
 
+    @Test fun doNotPutTheEditableTagParagraphInsideAnUnclosedBlock() {
+        for (start in listOf("~~~", "```", "<pre>", "<!--", "<script>")) {
+            val body = "Typo\n\n$start\ncode"
+            val source = open(header + body)
+            assertEquals(body, source.initial.draft.text)
+            assertEquals(header + body.replace("Typo", "Typos"), source.replace("Typo", "Typos"))
+            val edit = source.initial.draft.copy(text = "$body\n\n#lake")
+            assertEquals(header + edit.text, source.update(edit).bytes.decodeToString())
+        }
+    }
+
+    @Test fun deletingWhitespaceBeforeATrailingPhotoKeepsItInTheStrip() {
+        val raw = fixture("imported-note")
+        val source = open(raw)
+        val before = source.initial.draft
+        val draft = before.copy(text = before.text.substringBefore("#vanlife").trimEnd() + "\n\n#vanlife #microblog")
+        val result = source.update(draft).bytes.decodeToString()
+        assertTrue(result.contains("przeganiał.\n\n![Zatoka"))
+        assertEquals(source.photos, open(result).photos)
+    }
+
+    @Test fun newTagsKeepExistingSpellingAndDoNotDuplicateTheNewLanguage() {
+        val raw = header.replace("Bay, BAY, pl", "Bay, 'two words', pl, BAY, en") + "Body"
+        val source = open(raw)
+        val withTag = source.replace("#bay", "#bay #lake")
+        assertEquals(listOf("Bay", "two words", "pl", "BAY", "lake", "en"),
+            FrontMatter.parse(withTag)!!.frontMatter.list("tags"))
+        val changed = source.update(source.initial.draft.copy(language = "en"))
+        assertEquals(listOf("Bay", "two words", "BAY", "en"),
+            FrontMatter.parse(changed.bytes.decodeToString())!!.frontMatter.list("tags"))
+    }
+
+    @Test fun rebuildingARealPostTouchesOnlyTheRequestedFieldOrLine() {
+        for ((name, word) in mapOf(
+            "hugo-toml" to "crossing", "hugo-yaml" to "crossing", "zola-taxonomies" to "sleepers",
+            "comment-and-map" to "Body", "imported-note" to "przeganiał", "hugo-bundle-index" to "deck.webp",
+            "handwritten-post" to "clutch went", "no-front-matter" to "paragraph", "jekyll-post" to "path",
+            "date-iso" to "Text", "date-long" to "Text", "date-plain" to "Text", "date-short" to "Text",
+        )) {
+            val raw = fixture(name)
+            val base = if (name == "imported-note") raw.substringBefore("\n\n[#") + "\n" else raw
+            val source = open(raw)
+            assertEquals(name, base.replace(word, "revised"), source.replace(word, "revised"))
+            val title = source.initial.draft.title ?: continue
+            assertEquals(name, base.replaceFirst(title, "Dawn"),
+                source.update(source.initial.draft.copy(title = "Dawn")).bytes.decodeToString())
+        }
+    }
+
+    @Test fun preserveCarriageReturnsAndUnchangedMixedLinesAcrossInsertionsAndDeletions() {
+        val cr = "One\rTwo\rThree\r"
+        assertEquals("One\rLake\rThree\r", open(cr).replace("Two", "Lake"))
+        val mixed = header + "One\r\nTwo\nThree\rFour\r\nFive"
+        val source = open(mixed)
+        assertEquals(header + "One\r\nLake\r\nTwo\nThree\rFour\r\nFive", source.replace("Two", "Lake\nTwo"))
+        assertEquals(header + "One\r\nThree\rFour\r\nFive", source.replace("Two\n", ""))
+    }
+
+    @Test fun addedPhotosUseTheShardedPathOnAnExistingPost() {
+        val source = open(header + "Before\n")
+        val result = source.update(source.initial.draft.copy(photos = listOf(photo)))
+        assertEquals("public/media/aa/bb/cc/$hash.webp", result.photos.single().path)
+        assertEquals(header + "Before\n\n![Shore](/media/aa/bb/cc/$hash.webp)\n", result.bytes.decodeToString())
+    }
+
     @Test fun anEditRetainsModeAndIdentityWithMixedEndingsAndNoFinalNewline() {
         val raw = "\uFEFF" + header.replace("\n", "\r\n") + "\r\nOne  \nTwo\r\nThree\nFour"
         val source = open(raw, mode = FileMode.EXECUTABLE_FILE.bits)
@@ -256,7 +321,7 @@ class OpenedPostTest {
             val text = before.text.replace("#bay", "#lake #bay")
             val after = FrontMatter.parse(source.update(before.copy(text = text)).bytes.decodeToString())!!
             assertEquals(body, after.body)
-            assertEquals(listOf("lake", "bay", "pl"), after.frontMatter.list("tags"))
+            assertEquals(listOf("lake", "Bay", "BAY", "pl"), after.frontMatter.list("tags"))
         }
     }
 

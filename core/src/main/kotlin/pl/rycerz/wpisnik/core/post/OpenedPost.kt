@@ -125,7 +125,15 @@ class OpenedPost private constructor(
             if (block == null || prose.isEmpty()) return prose
             return prose + tail
         }
-        val gap = if (block != null && (body.isEmpty() == prose.isEmpty())) originalGap else PostPhotos.gap(prose)
+        val gap = when {
+            block == null -> PostPhotos.gap(prose)
+            prose == body -> originalGap
+            prose.isEmpty() -> ""
+            // A blank line containing spaces may have been part of the prose. If it
+            // was erased, one remaining newline would join the image to a paragraph.
+            originalGap.isNotEmpty() && (prose + originalGap).dropLast(1).substringAfterLast('\n').isBlank() -> originalGap
+            else -> PostPhotos.gap(prose)
+        }
         val after = if (block == null) "\n" else tail
         return prose + gap + images.joinToString("\n") + after
     }

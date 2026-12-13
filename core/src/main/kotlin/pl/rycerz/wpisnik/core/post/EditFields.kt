@@ -43,12 +43,19 @@ internal class EditFields(private val folder: Folder, private val header: FrontM
         return body.take(start).removeSuffix("\n")
     }
 
-    fun suffix(body: String): String = if (hashtagLine.isEmpty()) "" else PostPhotos.gap(body) + hashtagLine
+    fun suffix(body: String): String {
+        if (hashtagLine.isEmpty()) return ""
+        val suffix = PostPhotos.gap(body) + hashtagLine
+        // An unclosed fence or HTML block owns the end of the document. Never put
+        // generated text there, even if its spelling happens to look like a tag.
+        return if (PostRules.splitHashtags(body + suffix).tags == visibleTags) suffix else ""
+    }
 
     /** Do not claim a literal hashtag paragraph in the original body when the generated line is deleted. */
     fun split(body: String, text: String): PostRules.Hashtags {
         if (tags == null) return PostRules.Hashtags(text, emptyList())
         val suffix = suffix(body)
+        if (suffix.isEmpty() && visibleTags.isNotEmpty()) return PostRules.Hashtags(text, visibleTags)
         if (text == body + suffix) return PostRules.Hashtags(body, visibleTags)
         if (text == body || text.trimEnd('\n') == body.trimEnd('\n') && suffix.isNotEmpty())
             return PostRules.Hashtags(body, emptyList())
@@ -106,16 +113,48 @@ internal class EditFields(private val folder: Folder, private val header: FrontM
             result = result.withBoolean(rule.key, if (draft.draft) rule.hiddenValue else rule.visibleValue)
         }
         if (tags != null && (split.tags != visibleTags || language != draft.language && tags.any(::isLanguage))) {
-            val keep = if (split.tags == visibleTags) {
-                tags.map { if (isLanguage(it)) requireNotNull(draft.language) else it }
-            } else {
-                val newTags = split.tags + tags.filter { visible(it) == null && !isLanguage(it) }
-                if (folder.languageAsTag && draft.language != null && newTags.none { it.equals(draft.language, true) })
-                    newTags + draft.language else newTags
-            }
-            result = result.withList(requireNotNull(tagKey), keep)
+            val updated = editedTags(tags, split.tags, draft.language)
+            if (updated != tags) result = result.withList(requireNotNull(tagKey), updated)
         }
         return result.text
+    }
+
+    /** Keep every spelling of a retained tag, including duplicates. The editor shows each
+     * lower-case name once. Unsupported tags and language markers keep their source slots. */
+    private fun editedTags(original: List<String>, requested: List<String>, newLanguage: String?): List<String> {
+        val wanted = requested.toSet()
+        val slots = original.map(::visible)
+        val spellings = original.groupBy(::visible)
+        val last = slots.indexOfLast { it != null }
+        val result = mutableListOf<String>()
+        val pending = ArrayDeque(requested)
+        val keepOrder = visibleTags.filter { it in wanted } == requested.filter { it in spellings }
+        val seen = mutableSetOf<String>()
+        fun emit(key: String) {
+            result.addAll(spellings[key] ?: listOf(key))
+        }
+        for ((i, tag) in original.withIndex()) {
+            val key = slots[i]
+            when {
+                key == null -> {
+                    if (!isLanguage(tag) || language == newLanguage) result.add(tag)
+                    else if (wanted.none { it.equals(newLanguage, true) } && result.none { it.equals(newLanguage, true) })
+                        result.add(requireNotNull(newLanguage))
+                }
+                key !in wanted -> Unit
+                keepOrder -> {
+                    if (seen.add(key)) {
+                        while (pending.first() != key) emit(pending.removeFirst())
+                        pending.removeFirst()
+                    }
+                    result.add(tag)
+                }
+                seen.add(key) -> emit(pending.removeFirst())
+            }
+            if (i == last) while (pending.isNotEmpty()) emit(pending.removeFirst())
+        }
+        if (last == -1) result.addAll(requested)
+        return result
     }
 
     private companion object {
