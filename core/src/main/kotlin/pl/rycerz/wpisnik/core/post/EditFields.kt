@@ -71,11 +71,9 @@ internal class EditFields(private val folder: Folder, private val header: FrontM
             // original line can be separated safely. Leave an ambiguous edit on the phone.
             if (suffix.isNotEmpty() && (document.lastChild is FencedCodeBlock || document.lastChild is HtmlBlock)) {
                 val end = text.trimEnd()
-                val line = end.substringAfterLast('\n')
-                val tail = end.substringAfterLast("\n\n")
-                if (line == hashtagLine && text.endsWith(suffix) &&
-                    (tail == line || PostRules.splitHashtags(tail).tags.isEmpty()))
-                    return PostRules.Hashtags(text.removeSuffix(suffix), visibleTags)
+                if (end.endsWith("\n\n$hashtagLine"))
+                    return PostRules.Hashtags(end.removeSuffix(suffix), visibleTags)
+                val line = end.substringAfterLast('\n').trimStart()
                 if (PostRules.splitHashtags(line).tags.isNotEmpty()) throw AmbiguousEditTags()
             }
             return PostRules.Hashtags(text, emptyList())

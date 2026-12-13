@@ -115,6 +115,36 @@ class OpenedPostTest {
         }
     }
 
+    @Test fun requireASeparateParagraphEvenWhenTheSourceAlreadyEndsInANewline() {
+        for (end in listOf("", "\n", "\n\n")) {
+            val source = open(header + "Body" + end)
+            for (separator in listOf("code", "#lake", "  #lake", "#lake #bay")) {
+                val text = "Body\n\n```\ncode\n$separator\n#bay"
+                assertThrows(AmbiguousEditTags::class.java) {
+                    source.update(source.initial.draft.copy(text = text))
+                }
+            }
+        }
+    }
+
+    @Test fun allowANewlineAfterTheUnchangedGeneratedParagraphInAnOpenBlock() {
+        for (end in listOf("", "\n", "\n\n")) {
+            val source = open(header + "Body" + end)
+            val text = "Body\n\n```\ncode\n\n#bay\n"
+            val update = source.update(source.initial.draft.copy(text = text))
+            assertEquals(header + "Body\n\n```\ncode" + end, update.bytes.decodeToString())
+        }
+    }
+
+    @Test fun neverGuessWhetherAnUnterminatedDirectiveIsAnEditedTag() {
+        val source = open(header + "Body")
+        val text = "Body\n\n```\n#endif"
+        assertThrows(AmbiguousEditTags::class.java) { source.update(source.initial.draft.copy(text = text)) }
+        val closed = "$text\n```"
+        val update = source.update(source.initial.draft.copy(text = closed))
+        assertEquals(closed, FrontMatter.parse(update.bytes.decodeToString())!!.body)
+    }
+
     @Test fun typingTheCurrentLanguageTagDoesNotDuplicateItsMarker() {
         for (tags in listOf("Bay, BAY, pl", "pl, Bay, BAY", "Bay, PL, BAY")) {
             val text = header.replace("Bay, BAY, pl", tags) + "Body"
