@@ -17,4 +17,8 @@ data class PostDraft(
     @OptIn(ExperimentalSerializationApi::class)
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val photos: List<DraftPhoto> = emptyList(),
+    // A share received before setup has no folder yet. The empty path could itself be a valid choice.
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val awaitingSetup: Boolean = false,
 )

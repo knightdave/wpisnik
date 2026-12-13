@@ -58,6 +58,7 @@ import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteStore
 import pl.rycerz.wpisnik.outbox.Destination
 import pl.rycerz.wpisnik.outbox.retryCured
+import pl.rycerz.wpisnik.photos.ShareInbox
 import pl.rycerz.wpisnik.ui.composer.ComposerScreen
 import pl.rycerz.wpisnik.ui.composer.ComposerViewModel
 import pl.rycerz.wpisnik.ui.composer.HandlePhotoResult
@@ -200,6 +201,20 @@ fun AppNav(container: AppContainer) {
     val route = nav.top
     val owner = nav.topOwner
     val allowed = guard(route, hasSite)
+    val inbox = (LocalContext.current.applicationContext as WpisnikApp).shares
+    val shares by inbox.results.collectAsState()
+    val incoming = shares.firstOrNull { it.draftId != null }
+    val failure = shares.firstOrNull { it.draftId == null }
+    // Setup can take longer than the read grant. The processed draft is already on disk.
+    // Wait for adoption and avoid stacking two editors, including while editing folder settings.
+    LaunchedEffect(incoming, owner, hasSite) {
+        val id = incoming?.draftId ?: return@LaunchedEffect
+        if (hasSite && nav.isTop(owner) && route != Route.AddSite && route !is Route.Folders &&
+            nav.routes.none { it is Route.Composer }) {
+            inbox.consume(incoming)
+            nav.go(Route.Composer(id))
+        }
+    }
     LaunchedEffect(nav, owner, allowed) {
         if (allowed != route && nav.isTop(owner)) nav.replaceAll(allowed)
     }
@@ -209,6 +224,7 @@ fun AppNav(container: AppContainer) {
     Scaffold(
         modifier = Modifier.fillMaxSize().semantics { testTagsAsResourceId = true },
         contentWindowInsets = WindowInsets.safeDrawing,
+        snackbarHost = { if (failure != null) ShareFailure(failure) { inbox.consume(failure) } },
     ) { padding ->
         if (allowed == route) {
             key(owner) {
@@ -220,7 +236,7 @@ fun AppNav(container: AppContainer) {
                         when (route) {
                             Route.AddSite, Route.Repair -> SetupRoute(container, nav, owner, repair = route == Route.Repair)
                             Route.Home -> HomeRoute(container, nav, owner)
-                            is Route.Composer -> ComposerRoute(container, nav, owner, route.id, picker)
+                            is Route.Composer -> ComposerRoute(container, nav, owner, route.id, picker, inbox, incoming)
                             Route.Settings -> SettingsRoute(container, nav, owner)
                             is Route.Folders -> FoldersRoute(container, nav, owner, route.ready)
                         }
@@ -533,6 +549,7 @@ private fun FoldersRoute(container: AppContainer, nav: NavState, owner: ViewMode
  * Null until they are read.
  */
 private class UsedTags(container: AppContainer) : ViewModel() {
+    var nextDraft: String? = null
     private val read = MutableStateFlow<List<String>?>(null)
     val tags: StateFlow<List<String>?> = read.asStateFlow()
 
@@ -552,7 +569,10 @@ private class UsedTags(container: AppContainer) : ViewModel() {
  * opened), and only while it is on top. Going to the background saves the newest edits.
  */
 @Composable
-private fun ComposerRoute(container: AppContainer, nav: NavState, owner: ViewModelStoreOwner, id: String?, picker: PhotoPicker) {
+private fun ComposerRoute(
+    container: AppContainer, nav: NavState, owner: ViewModelStoreOwner, id: String?, picker: PhotoPicker,
+    inbox: ShareInbox, incoming: ShareInbox.Result?,
+) {
     val entry = viewModel { UsedTags(container) }
     val used = entry.tags.collectAsState().value
     if (used == null) {
@@ -579,7 +599,30 @@ private fun ComposerRoute(container: AppContainer, nav: NavState, owner: ViewMod
         if (nav.consumeReturn(owner)) model.reloadFolders()
     }
     LaunchedEffect(nav, owner, state.closed) {
-        if (state.closed && nav.isTop(owner) && !nav.back()) nav.replaceAll(Route.Home)
+        if (state.closed && nav.isTop(owner)) {
+            val next = entry.nextDraft
+            if (!nav.back()) nav.replaceAll(Route.Home)
+            if (next != null) nav.go(Route.Composer(next))
+        }
+    }
+    // Save the current post through the same writer and failure UI as Close. The incoming draft is
+    // independent, so either choice leaves it accessible from Home.
+    if (incoming != null && state.loaded && !state.closed && state.busy == null && !state.importing &&
+        state.author == null && state.picker == null && !picker.state.waiting && entry.nextDraft == null) {
+        if (incoming.draftId == id) {
+            LaunchedEffect(incoming) { inbox.consume(incoming) }
+        } else {
+            SharePrompt(
+                keep = { inbox.consume(incoming) },
+                open = {
+                    if (nav.isTop(owner)) {
+                        inbox.consume(incoming)
+                        entry.nextDraft = incoming.draftId
+                        model.close()
+                    }
+                },
+            )
+        }
     }
     ComposerScreen(
         state = state,

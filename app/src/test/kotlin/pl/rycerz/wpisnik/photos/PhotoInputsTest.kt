@@ -13,6 +13,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import pl.rycerz.wpisnik.TestWpisnikApp
@@ -41,6 +42,23 @@ class PhotoInputsTest {
         assertFalse(info.exported)
         assertTrue(info.grantUriPermissions)
         CameraProvider().attachInfo(app, info)
+    }
+
+    @Test fun thePhotoGroupIsRefusedTogetherWhenOnlyTheFirstFitsInTheRemainingBytes() = runBlocking {
+        val files = app.container.outbox.photos
+        val size = requireNotNull(PhotoImport.read { picture.inputStream() }).bytes.size
+        val max = 8 shl 20
+        val full = requireNotNull(files.save(ImportedPhoto(ByteArray(max), "gif")))
+        val part = requireNotNull(files.save(ImportedPhoto(ByteArray(max - size), "gif")))
+        val earlier = listOf(full, full, full, part)
+        val one = Uri.parse("content://pictures/1")
+        val two = Uri.parse("content://pictures/2")
+        fun supply(uri: Uri) = shadowOf(app.contentResolver).registerInputStream(uri, picture.inputStream())
+        supply(one)
+        assertEquals(1, inputs.picked(listOf(one), earlier)?.size)
+        supply(one)
+        supply(two)
+        assertNull(inputs.picked(listOf(one, two), earlier))
     }
 
     @Test fun aFailedLaunchIsNotReportedAsACancelledCapture() {
@@ -101,6 +119,18 @@ class PhotoInputsTest {
         val cached = File(app.cacheDir, "post-previews/" + photo.sha256)
         assertTrue(cached.delete())
         assertNull(reopened.homePreview(photo))
+    }
+
+    @Test fun startingWithoutACachedListingRemovesOrphanedPreviewsOnly() {
+        val previews = File(app.cacheDir, "post-previews").apply { mkdirs() }
+        val unused = File(previews, "a".repeat(64)).apply { writeBytes(picture) }
+        val other = File(previews, "other").apply { writeText("keep") }
+        val link = File(previews, "b".repeat(64)).toPath()
+        java.nio.file.Files.createSymbolicLink(link, other.toPath())
+        pl.rycerz.wpisnik.AppContainer(app)
+        assertFalse(unused.exists())
+        assertEquals("keep", other.readText())
+        assertTrue(java.nio.file.Files.isSymbolicLink(link))
     }
 
     @Test fun clearingTheSiteAlsoErasesTheDeliveredThumbnail() = runBlocking {

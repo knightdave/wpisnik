@@ -252,3 +252,31 @@ bundle_ok "$evidence" newest "$sha" \
 
 The bundle needs the six frame files, each nonempty and starting with the PNG
 signature, besides the logs of every phase. Repeat with `min`.
+
+## Sharing photos
+
+Run the photo scenario on each image using a clean commit. It uses the setup
+and reading checks and sends the first text post before taking the device
+offline. The sender is the debug test app. It grants the installed release
+app temporary read access to a rotated JPEG with synthetic location data,
+a HEIC, an AVIF and a 50 megapixel interlaced PNG.
+
+The test opens a single photo in a new draft and then shares the group with
+that draft still open. It deletes the original files, adds a description and
+queues the group. The first draft must remain unfinished and the second must
+remain queued after an offline restart. The server tip must stay unchanged.
+After reconnection the test checks the Sent row and opens the retained draft.
+
+The server must receive exactly one new commit with the expected Markdown and
+four regular WebP files. The check verifies frame dimensions in order and
+rejects extra metadata chunks. The evidence includes the dimensions and SHA-256
+of each WebP. This scenario uses the Android share interface. It does not drive
+the system camera or picker.
+
+```bash
+tools/emulator/run-device-gate.sh --image newest --scenario share-photos --commit "$sha"
+WPISNIK_GATE_LIB=1 source tools/emulator/run-device-gate.sh
+bundle_ok "$evidence" newest "$sha" \
+    "scenario-install scenario-compile scenario-key scenario-read scenario-send scenario-photos scenario-restart scenario-published" \
+    "app devicetest instr"
+```

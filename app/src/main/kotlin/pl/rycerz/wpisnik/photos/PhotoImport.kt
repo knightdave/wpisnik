@@ -92,7 +92,7 @@ internal object PhotoImport {
             require(maxOf(bitmap.width, bitmap.height) <= edge)
             val out = ByteArrayOutputStream()
             require(bitmap.compress(Bitmap.CompressFormat.WEBP_LOSSY, 80, out))
-            return ImportedPhoto(out.toByteArray(), "webp")
+            return ImportedPhoto(out.toByteArray().withoutStillMetadata(), "webp")
         } finally {
             bitmap.recycle()
         }

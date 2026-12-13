@@ -19,6 +19,9 @@ write_send_log() {
         send) phase_names=(composer-open author-asked queued-with-undo sent-row) ;;
         queued) phase_names=(composer-offline waiting-snackbar waiting-chip) ;;
         delivered) phase_names=(sent-after-reconnect both-rows) ;;
+        photos) phase_names=(cold-photo share-group photo-description queued-photos) ;;
+        restart) phase_names=(offline-restart) ;;
+        published) phase_names=(sent-photos other-draft) ;;
     esac
     record 'process starting' AndroidRuntime 4300
     start "scenario-$phase" 4242 "$phase_nonce"

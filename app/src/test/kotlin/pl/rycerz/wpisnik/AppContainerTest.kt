@@ -24,6 +24,7 @@ import pl.rycerz.wpisnik.data.AppPrefs
 import pl.rycerz.wpisnik.data.ConnectOutcome
 import pl.rycerz.wpisnik.data.CredentialsUnreadable
 import pl.rycerz.wpisnik.data.HostKeyStore
+import pl.rycerz.wpisnik.data.LocalPhotoRef
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteSetup
 import pl.rycerz.wpisnik.data.open
@@ -141,6 +142,32 @@ class AppContainerTest {
         File(stale, "repo").mkdirs()
         container() // The next process constructs its container.
         assertTrue(keep.isDirectory)
+        assertFalse(stale.exists())
+    }
+
+    @Test fun startupKeepsTheDeliveredPreviewButRemovesAbandonedWritesAndOtherPreviews() {
+        val c = container()
+        val saved = site.copy(generation = c.siteStore.newGeneration().name)
+        assertTrue(c.siteStore.save(saved))
+        val post = "src/content/post/bay.md"
+        val image = "public/media/bay.webp"
+        val blob = "---\ntitle: Bay\n---\n\n![Water](/media/bay.webp)\n".toByteArray()
+        val id = Publishers.blobId(blob)
+        val ref = LocalPhotoRef(image, Publishers.blobId("picture".toByteArray()), "a".repeat(64))
+        val publisher = object : Publisher by OfflinePublisher {
+            override fun list(prefix: String) = listOf(TreeEntry(post, id, 0x81a4), TreeEntry(image, ref.blob, 0x81a4))
+                .filter { it.path.startsWith(prefix) }
+            override fun read(path: String) = blob
+        }
+        val rows = c.postCache(saved).update(publisher, saved.profile, mapOf((post to id) to ref))
+        assertEquals(ref, rows.single().thumbnail)
+        val dir = File(app.cacheDir, "post-previews").apply { mkdirs() }
+        val keep = File(dir, ref.sha256).apply { writeText("delivered") }
+        val partial = File(dir, ref.sha256 + ".tmp").apply { writeText("unfinished") }
+        val stale = File(dir, "b".repeat(64)).apply { writeText("stale") }
+        assertEquals(ref, container().postCache(saved).posts().single().thumbnail)
+        assertEquals("delivered", keep.readText())
+        assertFalse(partial.exists())
         assertFalse(stale.exists())
     }
 
