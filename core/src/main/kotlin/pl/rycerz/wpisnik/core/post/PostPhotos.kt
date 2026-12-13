@@ -85,16 +85,19 @@ object PostPhotos {
     }
 
     internal fun render(profile: SiteProfile, draft: PostDraft, post: PostFile.NewPost, path: String,
+        used: Set<String>): Content = render(profile, draft, post.body, post.title, path, used)
+
+    internal fun render(profile: SiteProfile, draft: PostDraft, body: String, title: String, path: String,
         used: Set<String>): Content {
         if (draft.photos.isEmpty()) return Content("", emptyList())
         require(draft.photos.size <= LIMIT)
         val reserved = draft.photos.mapNotNullTo(mutableListOf()) { it.placement }
-        val inline = images(post.body)
+        val inline = images(body)
         val files = linkedMapOf<String, PreparedPhoto>()
         val publicFiles = mutableMapOf<String, String>()
         val strip = mutableListOf<String>()
         val destinations = mutableListOf<String>()
-        val slug = PostRules.slug(post.title)
+        val slug = PostRules.slug(title)
         for (photo in draft.photos) {
             require(valid(photo))
             val placed = photo.placement
@@ -118,19 +121,19 @@ object PostPhotos {
             require(previous == null || previous == resolved)
         }
         if (strip.isEmpty()) return Content("", files.values.toList())
-        val suffix = gap(post.body) + strip.joinToString("\n") + "\n"
+        val suffix = gap(body) + strip.joinToString("\n") + "\n"
         // Do not accidentally append photos inside an unclosed code fence or HTML block.
-        require(images(post.body + suffix) == inline + destinations)
+        require(images(body + suffix) == inline + destinations)
         return Content(suffix, files.values.toList())
     }
 
-    private fun images(body: String): List<String> = buildList {
+    internal fun images(body: String): List<String> = buildList {
         parser.parse(body).accept(object : AbstractVisitor() {
             override fun visit(image: Image) { add(image.destination) }
         })
     }
 
-    private fun gap(text: String, before: Boolean = false): String {
+    internal fun gap(text: String, before: Boolean = false): String {
         if (text.isEmpty()) return ""
         val boundary = if (before) text.take(4) else text.takeLast(4)
         val normalized = boundary.replace("\r\n", "\n").replace('\r', '\n')
@@ -138,16 +141,18 @@ object PostPhotos {
         return "\n".repeat(2 - adjacent.length.coerceAtMost(2))
     }
 
-    private fun image(photo: DraftPhoto, target: PhotoTarget): String {
-        require(Charsets.UTF_8.newEncoder().canEncode(photo.description))
-        val description = breaks.replace(photo.description, " ")
+    private fun image(photo: DraftPhoto, target: PhotoTarget) = image(photo.description, target.url())
+
+    internal fun image(caption: String, url: String): String {
+        require(Charsets.UTF_8.newEncoder().canEncode(caption))
+        val description = breaks.replace(caption, " ")
         val alt = buildString {
             for (char in description) {
                 if (char in '!'..'~' && !char.isLetterOrDigit()) append('\\')
                 append(char)
             }
         }
-        return "![$alt](" + target.url() + ")"
+        return "![$alt]($url)"
     }
 
     private fun valid(photo: DraftPhoto) =
