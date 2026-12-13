@@ -121,23 +121,23 @@ class WriteAndSendScenario {
             require(WAITING in ui.cardRowWords(RAIN) && !ui.hasText(UNDO)) {
                 "card row ${ui.cardRowWords(RAIN)}; ${onScreen()}"
             }
-            checkWaitingAfterUnlock()
-            "card row waiting for connection, no Undo, both before and after locking and unlocking"
+            checkWaitingAfterWake()
+            "card row waiting for connection, no Undo, before and after the screen turned off and on"
         }
     }
 
-    /** Locks and unlocks the screen, then reads the card row again: the pending post is still shown as waiting. */
-    private fun checkWaitingAfterUnlock() {
+    /** Check the pending row across sleep and wake. An emulator may wake without showing a lock screen. */
+    private fun checkWaitingAfterWake() {
         ui.sh("input keyevent KEYCODE_SLEEP")
         require(ui.await(10_000) { "mWakefulness=Asleep" in ui.sh("dumpsys power") }) {
-            "screen did not lock; ${onScreen()}"
+            "screen did not turn off; ${onScreen()}"
         }
         ui.sh("input keyevent KEYCODE_WAKEUP && wm dismiss-keyguard")
         require(ui.await(10_000) { "mWakefulness=Awake" in ui.sh("dumpsys power") }) {
             "screen did not wake; ${onScreen()}"
         }
         require(ui.await(10_000) { WAITING in ui.cardRowWords(RAIN) && !ui.hasText(UNDO) }) {
-            "expected the waiting post without Undo after unlock; ${onScreen()}"
+            "expected the waiting post without Undo after wake; ${onScreen()}"
         }
     }
 
