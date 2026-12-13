@@ -339,6 +339,47 @@ class ComposerViewModelTest {
         assertTrue(m.now.canSend)
     }
 
+    @Test fun anOversizedPickerResultShowsTheLimitBeforeOpeningAnyStream() = composerTest {
+        val m = vm(FakeOutbox())
+        checked()
+        m.importPhotos { listOf(shore, bay) }
+        checked()
+        m.importPhotos(selected = 9) { error("The selection is already too large") }
+        checked()
+        assertEquals(PhotoIssue.Limit, m.now.photoIssue)
+        assertEquals(listOf(shore, bay), m.now.photos)
+        assertFalse(m.now.importing)
+    }
+
+    @Test fun deletingAnImageLineAllowsFreeingItsSlotAndUndoRestoresTheReservation() = composerTest {
+        val fake = FakeOutbox()
+        val m = vm(fake)
+        type(m.text, "Hills")
+        m.importPhotos { List(10) { shore } }
+        runCurrent()
+        m.placePhoto(0, "Green hills")
+        checked()
+        val placed = m.text.text.toString()
+        assertTrue("A real Markdown line was placed", placed.contains("![Green hills]"))
+        Snapshot.sendApplyNotifications()
+        runCurrent()
+        type(m.text, "Hills")
+        checked()
+        assertEquals(setOf(0), m.now.unusedPhotos)
+        m.removePhoto(0)
+        checked()
+        assertEquals(9, m.now.photos.size)
+        assertEquals(9, fake.drafts.values.single().photos.size)
+        m.undoRemoval()
+        checked()
+        assertEquals(10, m.now.photos.size)
+        type(m.text, placed)
+        // A late tap must not remove the photo after its Markdown was restored.
+        m.removePhoto(0)
+        checked()
+        assertEquals(10, m.now.photos.size)
+    }
+
     @Test fun placeUsesTheCurrentDescriptionAndTheCursorAndKeepsTheFileAfterReload() = composerTest {
         val fake = FakeOutbox()
         val m = vm(fake)

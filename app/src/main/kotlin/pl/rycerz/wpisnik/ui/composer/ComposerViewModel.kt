@@ -88,6 +88,7 @@ data class ComposerState(
     val photos: List<DraftPhoto> = emptyList(),
     val missingPhoto: Int? = null,
     val missingInText: Boolean = false,
+    val unusedPhotos: Set<Int> = emptySet(),
     val importing: Boolean = false,
     val photoIssue: PhotoIssue? = null,
     val picker: PickerRequest? = null,
@@ -164,6 +165,7 @@ class ComposerViewModel(
         val bodyBlank: Boolean,
         val languageGone: Boolean,          // the folder shows a language and no longer offers the stored one
         val missingInText: Boolean,
+        val unusedPhotos: Set<Int> = emptySet(),
     )
 
     // Main thread only.
@@ -239,8 +241,13 @@ class ComposerViewModel(
     internal fun ownsPicker(draftId: String?) = session.id == draftId && canChangePhotos()
 
     /** One batch is installed together. While copying, only the text and posting choices can change. */
-    internal fun importPhotos(read: suspend (List<DraftPhoto>) -> List<DraftPhoto>?) {
+    internal fun importPhotos(selected: Int = 0, read: suspend (List<DraftPhoto>) -> List<DraftPhoto>?) {
         if (!canChangePhotos() || missingPhoto != null) return
+        if (selected > PostPhotos.LIMIT - photos.size) {
+            photoIssue = PhotoIssue.Limit
+            publish()
+            return
+        }
         importing = true
         photoIssue = null
         removed = null
@@ -292,7 +299,12 @@ class ComposerViewModel(
             missing = missing.intersect(photos.map { it.sha256 }.toSet())
             return
         }
-        if (!canEditPhoto(index)) return
+        if (!canEditPhoto(index)) {
+            if (!canChangePhotos() || index !in photos.indices || photos[index].sha256 in missing) return
+            // The image line might have been restored since the user saw the Remove button.
+            session.take()
+            if (index !in unusedPhotos()) return
+        }
         removed = index to photos[index]
         removalId++
         updatePhotos(photos.toMutableList().apply { removeAt(index) })
@@ -343,6 +355,8 @@ class ComposerViewModel(
 
     private fun canEditPhoto(index: Int) =
         canChangePhotos() && index in photos.indices && photos[index].placement == null && photos[index].sha256 !in missing
+
+    private fun unusedPhotos() = check?.takeIf { it.revision == session.revision }?.unusedPhotos.orEmpty()
 
     private fun updatePhotos(next: List<DraftPhoto>) {
         photos = next
@@ -638,7 +652,8 @@ class ComposerViewModel(
     private fun mark(marks: Map<ComposerField, FieldError>) {
         val current = check
         check = Check(session.revision, marks, current?.autoTitle.orEmpty(), current?.autoDescription.orEmpty(),
-            bodyBlank = false, languageGone = current?.languageGone == true, missingInText = current?.missingInText == true)
+            bodyBlank = false, languageGone = current?.languageGone == true, missingInText = current?.missingInText == true,
+            unusedPhotos = unusedPhotos())
         if (blocksMarked()) fieldsOpen = true
     }
 
@@ -733,6 +748,7 @@ class ComposerViewModel(
             messageId = messageId,
             photos = photos,
             missingPhoto = missingPhoto,
+            unusedPhotos = unusedPhotos(),
             missingInText = missingPhoto?.let { photos[it].placement != null } == true &&
                 (check?.revision != session.revision || check?.missingInText != false),
             importing = importing,
@@ -762,8 +778,10 @@ class ComposerViewModel(
             languageGone -> fieldErrors(problems) + (ComposerField.Language to FieldError.Required)
             else -> fieldErrors(problems)
         }
+        val used = PostPhotos.referenced(draft)
+        val unused = draft.photos.indices.filterTo(mutableSetOf()) { draft.photos[it] !in used }
         return Check(revision, errors, auto?.title.orEmpty(), auto?.description.orEmpty(), bodyBlank, languageGone,
-            absent != null && absent in PostPhotos.referenced(draft))
+            absent != null && absent in used, unused)
     }
 }
 

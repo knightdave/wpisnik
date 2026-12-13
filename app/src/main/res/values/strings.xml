@@ -228,4 +228,5 @@
     <string name="photo_missing">Photo %1$d is no longer on this phone.</string>
     <string name="photo_missing_line">Remove the image line containing %1$s from the text first.</string>
     <string name="photo_remove_missing">Remove missing photo</string>
+    <string name="photo_unused">Photo %1$d is no longer in the text.</string>
 </resources>

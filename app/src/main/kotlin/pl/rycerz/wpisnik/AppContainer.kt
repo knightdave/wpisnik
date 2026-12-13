@@ -67,6 +67,11 @@ open class AppContainer(
     init {
         siteStore.sweep()
         photoInputs.sweep()
+        photoInputs.prunePreviews {
+            siteStore.load()?.let { site ->
+                postCache(site).posts().mapNotNullTo(HashSet()) { it.thumbnail?.sha256 }
+            }.orEmpty()
+        }
     }
 
     /** One shared instance per generation, kept until adoption or clear retires that generation. */
@@ -80,6 +85,7 @@ open class AppContainer(
         synchronized(postCaches) {
             if (generation == null) postCaches.clear() else postCaches.remove(generation)
         }
+        if (generation == null) photoInputs.prunePreviews { emptySet() }
     }
 
     // Registered first: from then on the callback reports every change of the default network. The read that follows

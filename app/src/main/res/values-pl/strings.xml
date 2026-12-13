@@ -244,4 +244,5 @@
     <string name="photo_missing">Na tym telefonie nie ma już zdjęcia nr %1$d.</string>
     <string name="photo_missing_line">Najpierw usuń z tekstu wiersz zdjęcia z nazwą %1$s.</string>
     <string name="photo_remove_missing">Usuń brakujące zdjęcie</string>
+    <string name="photo_unused">Zdjęcia nr %1$d nie ma już w tekście.</string>
 </resources>

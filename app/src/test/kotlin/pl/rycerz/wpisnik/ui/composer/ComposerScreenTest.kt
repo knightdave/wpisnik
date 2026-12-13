@@ -351,6 +351,75 @@ class ComposerScreenTest {
         assertEquals(listOf("describe:0:$caption"), calls)
     }
 
+    @Test fun goldenUnusedPhotoCanBeRemovedExplicitly() {
+        val target = PhotoTarget(MediaRule("public/media", "/media", "slug-n"), "ferry-1.webp")
+        val placed = photos.first().copy(placement = target)
+        val state = pictured.copy(photos = listOf(placed, photos[1]), unusedPhotos = setOf(0))
+        val body = field(FERRY)
+        rule.shot("composer-photo-unused") { Screen(state, body) }
+        rule.target("Remove photo 1").assertTarget48().assertIsDisplayed().performClick()
+        assertEquals(listOf("remove:0"), calls)
+        assertEquals(FERRY, body.text.toString())
+    }
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun goldenPhotoStripPolish() {
+        setScreen(polish.copy(photos = photos), field(FERRY))
+        node("photo-edit-0").assertIsDisplayed()
+        rule.captureWindows("composer-photos-pl")
+        rule.target("Usuń zdjęcie 2").assertTarget48().performClick()
+        assertEquals(listOf("remove:1"), calls)
+    }
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun goldenPhotoSourcesPolish() {
+        setScreen(polish, field(FERRY))
+        rule.target("Dodaj zdjęcia").performSemanticsAction(SemanticsActions.OnClick)
+        rule.target("Wybierz zdjęcia").assertTarget48().assertIsDisplayed()
+        rule.target("Zrób zdjęcie").assertTarget48().assertIsDisplayed()
+        rule.captureWindows("composer-photo-sources-pl")
+    }
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun goldenPhotoFailurePolish() {
+        setScreen(polish.copy(photos = photos, photoIssue = PhotoIssue.Read), field(FERRY))
+        rule.target("Wybierz zdjęcia").assertIsDisplayed()
+        rule.captureWindows("composer-photo-failed-pl")
+    }
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun goldenPhotoLimitPolish() {
+        val full = polish.copy(photos = List(10) { photos[it % photos.size] }, photoIssue = PhotoIssue.Limit)
+        val body = field(FERRY)
+        rule.shot("composer-photo-limit-pl") { Screen(full, body) }
+        rule.onNodeWithText("Do wpisu możesz dodać do 10 zdjęć.").assertIsDisplayed()
+    }
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun goldenPhotoFolderPolish() {
+        setScreen(polish.copy(photoIssue = PhotoIssue.Folder), field(FERRY))
+        rule.onNodeWithText("Najpierw wybierz miejsce na zdjęcia.").assertIsDisplayed()
+        rule.captureWindows("composer-photo-folder-pl")
+    }
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun goldenPhotoRemovedPolish() {
+        setScreen(polish.copy(photos = photos, removalId = 1), field(FERRY))
+        rule.target("Cofnij").assertIsDisplayed()
+        rule.captureWindows("composer-photo-removed-pl")
+        rule.target("Cofnij").performClick()
+        assertEquals(listOf("undo"), calls)
+    }
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun goldenPhotoMissingPolish() {
+        setScreen(polish.copy(photos = photos, missingPhoto = 1, canSend = false), field(FERRY))
+        rule.onNodeWithText("Na tym telefonie nie ma już zdjęcia nr 2.").assertIsDisplayed()
+        rule.target("Usuń zdjęcie 3").assertIsDisplayed()
+        rule.onNode(hasContentDescription("Usuń zdjęcie 2")).assertDoesNotExist()
+        rule.captureWindows("composer-photo-missing-pl")
+    }
+
     @Test fun goldenPhotoRemoved() {
         setScreen(pictured.copy(removalId = 1), field(FERRY))
         rule.target("Undo").assertIsDisplayed()

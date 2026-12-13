@@ -109,6 +109,19 @@ internal class PhotoInputs(
 
     private val previews = File(context.cacheDir, "post-previews")
 
+    /** Cached previews belong only to the current listing. Never touch full draft photos here. */
+    fun prunePreviews(retain: () -> Set<String>) {
+        if (!Files.isDirectory(previews.toPath(), NOFOLLOW_LINKS)) return
+        val cached = previews.listFiles()?.takeIf { it.isNotEmpty() } ?: return
+        val keep = retain()
+        val name = Regex("[0-9a-f]{64}(\\.tmp)?")
+        for (file in cached) {
+            if (file.name !in keep && name.matches(file.name) && Files.isRegularFile(file.toPath(), NOFOLLOW_LINKS)) {
+                file.delete()
+            }
+        }
+    }
+
     /** After delivery only. The draft's full image may go away on the next cold start. */
     @Synchronized
     fun keepPreview(photo: DraftPhoto) {

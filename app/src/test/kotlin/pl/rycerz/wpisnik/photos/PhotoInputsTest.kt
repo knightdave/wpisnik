@@ -103,6 +103,18 @@ class PhotoInputsTest {
         assertNull(reopened.homePreview(photo))
     }
 
+    @Test fun clearingTheSiteAlsoErasesTheDeliveredThumbnail() = runBlocking {
+        assertNotNull(inputs.cameraUri(id))
+        raw.writeBytes(picture)
+        val photo = inputs.cameraResult(id, true, emptyList())!!.single()
+        inputs.keepPreview(photo)
+        val cached = File(app.cacheDir, "post-previews/" + photo.sha256)
+        assertTrue(cached.isFile)
+        app.container.siteStore.clear()
+        assertFalse(cached.exists())
+        assertNotNull(app.container.outbox.photos.read(photo))
+    }
+
     @Test fun cancelAndInvalidInputBothEraseTheOriginal() = runBlocking {
         assertNotNull(inputs.cameraUri(id))
         raw.writeBytes(picture)

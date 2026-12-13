@@ -34,6 +34,21 @@ class DraftPhotosTest {
         assertFalse(file(photo).exists())
     }
 
+    @Test fun undoOfAReadablePhotoStillLetsTheWriterSaveWithAnotherFileMissing() {
+        val box = open()
+        val absent = box.photos.save(input)!!
+        val good = box.photos.save(ImportedPhoto(byteArrayOf(4, 5), "webp"))!!
+        val id = box.saveDraft(null, draft(absent, good))!!
+        assertTrue(file(absent).delete())
+        assertEquals(id, box.saveDraft(id, draft(absent)))
+        val restored = draft(absent, good).copy(text = "Keep this change too")
+        assertEquals(id, box.saveDraft(id, restored))
+        assertEquals(restored, open().items.value.single().draft)
+        assertArrayEquals(byteArrayOf(4, 5), open().photos.read(good))
+        assertNull(box.saveDraft(id, draft(absent, absent, good)))
+        assertFalse(box.photos.fits(restored.photos))
+    }
+
     @Test fun aMissingFileCannotPreventFurtherWritingOrAdmitANewMissingFile() {
         val box = open()
         val photo = box.photos.save(input)!!

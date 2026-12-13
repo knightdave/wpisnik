@@ -108,7 +108,7 @@ internal fun HandlePhotoResult(model: ComposerViewModel, state: ComposerState, p
             if (camera != null) inputs.discard(camera)
             return@LaunchedEffect
         }
-        model.importPhotos { existing ->
+        model.importPhotos(selected = returned.images?.size ?: 0) { existing ->
             when {
                 camera != null -> inputs.cameraResult(camera, returned.ok, existing)
                 returned.images != null -> inputs.picked(returned.images, existing)

@@ -1638,16 +1638,39 @@ class HomeScreenTest {
 
     @Test fun goldenSent() = rule.shot("home-sent") { Screen(sentListing()) }
 
-    @Test fun goldenPhotoPreviewsAreOnlyOnLocalRows() {
+    private fun photoListing(): HomeState {
         val pending = item(1, OutboxState.Waiting(null), "The ferry came in.", language = "en")
         val pictures = listOf(DraftPhoto("1".repeat(64), "webp"), DraftPhoto("3".repeat(64), "gif"))
         val rows = cardRows(pending.copy(draft = pending.draft.copy(photos = pictures)))
         val image = LocalPhotoRef("photos/sand.webp", "a".repeat(40), "2".repeat(64))
         val listing = listOf(posts[0].copy(thumbnail = image), posts[2], posts[3])
-        rule.shot("home-photos") { CardScreen(home.copy(posts = listing, outbox = rows)) }
+        return home.copy(posts = listing, outbox = rows)
+    }
+
+    @Test fun goldenPhotoPreviewsAreOnlyOnLocalRows() {
+        rule.shot("home-photos") { CardScreen(photoListing()) }
         rule.onAllNodesWithTag("home-thumbnail", useUnmergedTree = true).assertCountEquals(2)
         rule.onNodeWithText("2 photos", useUnmergedTree = true).assertIsDisplayed()
         rule.onNodeWithText("4 photos", useUnmergedTree = true).assertIsDisplayed()
+    }
+
+    @Test fun goldenPhotoPreviewsDark() {
+        rule.shot("home-photos-dark", dark = true) { CardScreen(photoListing()) }
+        rule.onAllNodesWithTag("home-thumbnail", useUnmergedTree = true).assertCountEquals(2)
+    }
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun goldenPhotoPreviewsPolish() {
+        rule.shot("home-photos-pl") { CardScreen(photoListing()) }
+        rule.onNodeWithText("2 zdjęcia", useUnmergedTree = true).assertIsDisplayed()
+    }
+
+    @Test @Config(qualifiers = "pl-w320dp-h560dp-xhdpi")
+    fun goldenPhotoPreviewsLarge() {
+        RuntimeEnvironment.setFontScale(2f)
+        rule.shot("home-photos-pl-large") { CardScreen(photoListing()) }
+        rule.onNodeWithTag("outbox-card").assertIsDisplayed()
+        rule.onNodeWithText("2 zdjęcia", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
     }
 
     @Test fun photoOnlyDraftHasOneSpokenCountAndOpensForEditing() {
@@ -1675,6 +1698,25 @@ class HomeScreenTest {
         rule.shot("home-uncertain-pl-large") { CardScreen(home.copy(outbox = rows)) }
         rule.target("Wyślij ponownie").performScrollTo().assertTarget48().assertIsDisplayed()
         rule.onNodeWithText("Nie wiadomo, czy wysłano", useUnmergedTree = true).assertExists()
+    }
+
+    @Test fun goldenUncertainAndDiscardOnlyMenu() {
+        val rows = cardRows(failed(1, Attention.Uncertain("post.md"), "Fog on the bay"))
+        val state = home.copy(outbox = rows)
+        rule.shot("home-uncertain") { CardScreen(state) }
+        rule.target("Send again").assertIsDisplayed()
+        rule.target("More options").performSemanticsAction(SemanticsActions.OnClick)
+        rule.target("Discard").assertIsDisplayed()
+        rule.target("Edit").assertDoesNotExist()
+        rule.captureWindows("home-uncertain-menu")
+    }
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun goldenMissingServerPhotoPolish() {
+        val problem = Attention.Stale("photos/hills-1.webp", null, photo = true, missingFromPost = true)
+        val rows = cardRows(failed(1, problem, "Zielone wzgórza nad zatoką", language = "pl"))
+        rule.shot("home-photo-missing-pl") { CardScreen(home.copy(outbox = rows)) }
+        rule.onNodeWithText("Brak zdjęcia na stronie", useUnmergedTree = true).assertIsDisplayed()
     }
 
     @Test fun goldenMissingServerPhoto() {

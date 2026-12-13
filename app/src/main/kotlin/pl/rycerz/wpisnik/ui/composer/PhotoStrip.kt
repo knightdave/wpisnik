@@ -102,6 +102,17 @@ internal fun PhotoStrip(state: ComposerState, enabled: Boolean, actions: PhotoAc
             }
         }
     }
+    if (state.missingPhoto == null) for (index in state.unusedPhotos) {
+        val photo = state.photos[index]
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+            Text(stringResource(R.string.photo_unused, index + 1), style = MaterialTheme.typography.bodyMedium)
+            if (photo.description.isNotBlank()) Text(photo.description, style = MaterialTheme.typography.bodySmall)
+            TextButton(onClick = { actions.remove(index) }, enabled = enabled,
+                modifier = Modifier.testTag("photo-unused-$index")) {
+                Text(stringResource(R.string.photo_remove, index + 1))
+            }
+        }
+    }
     if (strip.isNotEmpty()) {
         val scroll = rememberScrollState()
         var previousSize by remember { mutableIntStateOf(strip.size) }
@@ -113,9 +124,8 @@ internal fun PhotoStrip(state: ComposerState, enabled: Boolean, actions: PhotoAc
             Modifier.fillMaxWidth().horizontalScroll(scroll).padding(horizontal = 16.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            for ((position, entry) in strip.withIndex()) {
-                val (index, photo) = entry
-                val edit = stringResource(R.string.photo_description, position + 1)
+            for ((index, photo) in strip) {
+                val edit = stringResource(R.string.photo_description, index + 1)
                 val label = listOf(edit, photo.description).filter { it.isNotBlank() }.joinToString(". ")
                 Box(Modifier.size(84.dp)) {
                     Box(
@@ -142,7 +152,7 @@ internal fun PhotoStrip(state: ComposerState, enabled: Boolean, actions: PhotoAc
                         enabled = enabled,
                         modifier = Modifier.align(Alignment.TopEnd).testTag("photo-remove-$index"),
                     ) {
-                        Icon(WpisnikIcons.Close, stringResource(R.string.photo_remove, position + 1),
+                        Icon(WpisnikIcons.Close, stringResource(R.string.photo_remove, index + 1),
                             Modifier.size(24.dp).background(badge, CircleShape).padding(4.dp), tint = Color.White)
                     }
                 }

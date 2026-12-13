@@ -35,6 +35,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -742,11 +743,12 @@ private fun BottomRow(state: ComposerState, hairline: Boolean, onSend: () -> Uni
             ) {
                 IconButton(
                     onClick = onPhotos,
+                    colors = IconButtonDefaults.iconButtonColors(contentColor = colors.primary),
                     enabled = state.loaded && !state.closed && state.busy == null && !state.importing &&
                         state.author == null && state.missingPhoto == null,
                     modifier = Modifier.testTag("composer-add-photo"),
                 ) {
-                    Icon(WpisnikIcons.Image, stringResource(R.string.photo_add), tint = colors.primary)
+                    Icon(WpisnikIcons.Image, stringResource(R.string.photo_add))
                 }
                 Spacer(Modifier.weight(1f))
                 SendButton(state, onSend)
