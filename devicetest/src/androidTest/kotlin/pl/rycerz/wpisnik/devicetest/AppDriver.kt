@@ -126,14 +126,21 @@ internal class AppDriver(private val device: UiDevice) {
         .map { it.text?.toString().orEmpty() }
         .toList()
 
-    fun typeInto(tag: String, text: String) {
+    fun typeInto(tag: String, text: String) = typeInto(text, tag) { it.viewIdResourceName == tag }
+
+    // The modal photo sheet has its own window, outside the activity's test-tag semantics.
+    fun describePhoto(text: String) = typeInto(text, "photo description") {
+        it.isEditable && it.viewIdResourceName != "composer-text"
+    }
+
+    private fun typeInto(text: String, label: String, matches: (AccessibilityNodeInfo) -> Boolean) {
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
         check(await(10_000) {
-            nodes().firstOrNull { it.viewIdResourceName == tag }
+            nodes().firstOrNull(matches)
                 ?.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args) == true
-        }) { "missing editable field: $tag" }
+        }) { "missing editable field: $label" }
     }
 
     private fun click(node: AccessibilityNodeInfo) {

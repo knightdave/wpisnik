@@ -13,6 +13,9 @@ scan_scenario_names() {
         scenario-send) printf '%s\n' 'composer-open author-asked queued-with-undo sent-row' ;;
         scenario-queued) printf '%s\n' 'composer-offline waiting-snackbar waiting-chip' ;;
         scenario-delivered) printf '%s\n' 'sent-after-reconnect both-rows' ;;
+        scenario-photos) printf '%s\n' 'cold-photo share-group photo-description queued-photos' ;;
+        scenario-restart) printf '%s\n' 'offline-restart' ;;
+        scenario-published) printf '%s\n' 'sent-photos other-draft' ;;
         *) return 2 ;;
     esac
 }
@@ -200,8 +203,7 @@ scan_log() {
         case $2 in
             keygen) names=keygen ;;
             run) names=$(scan_run_names) ;;
-            scenario-key|scenario-read|scenario-offline|scenario-send|scenario-queued|scenario-delivered)
-                names=$(scan_scenario_names "$2") ;;
+            scenario-*) names=$(scan_scenario_names "$2") || names='' ;;
         esac
     fi
     if [[ -z $names ]]; then

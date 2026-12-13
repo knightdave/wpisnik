@@ -410,6 +410,11 @@ bundle_ok() (
             scenario-send) phase_count=4 ;;
             scenario-queued) phase_count=3 ;;
             scenario-delivered) phase_count=2 ;;
+            scenario-photos) phase_count=4 ;;
+            scenario-restart) phase_count=1 ;;
+            scenario-published)
+                phase_count=2
+                required+=("$img-scenario-photos-server.txt") ;;
             scenario-frame)
                 for n in 1 2 3 4 5 6; do
                     file=$img-scenario-frame-$n.png

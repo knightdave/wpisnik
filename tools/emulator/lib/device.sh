@@ -831,7 +831,7 @@ setup_read_phase() {
     local app=pl.rycerz.wpisnik tester=pl.rycerz.wpisnik.devicetest
     local epoch t0 listing app_uid tester_uid result scan_rc=0 instrument_rc=0
     case $class in
-        SetupAndReadScenario|WriteAndSendScenario) ;;
+        SetupAndReadScenario|WriteAndSendScenario|SharePhotosScenario) ;;
         *) _gate_harness scenario-class; return ;;
     esac
     # A freshly booted emulator can draw the activity behind its lock screen.
@@ -1047,6 +1047,9 @@ _write_send_header() {
                 'publishDate: <date>' 'tags: []' '---' '' ;;
         src/content/post/rain-on-the-pier.md)
             printf '%s\n' '---' 'title: "Rain on the pier"' 'description: "Rain on the pier. Nobody fished."' \
+                'publishDate: <date>' 'tags: []' '---' '' ;;
+        src/content/post/quiet-bay.md)
+            printf '%s\n' '---' 'title: "Quiet bay"' 'description: "Quiet bay. Two small boats."' \
                 'publishDate: <date>' 'tags: []' '---' '' ;;
         *) return 1 ;;
     esac
@@ -1295,6 +1298,81 @@ _write_send_frame() {
     printf 'PASS\n'
 }
 
+# Both offline phases must see exactly the tip verified after the first text post.
+_share_photo_offline() {
+    local phase=$1 tip result rc=0
+    [[ $scenario_send == passed ]] || { _gate_harness server-start; return; }
+    if [[ $phase == photos ]]; then
+        : >"$scenario_dir/airplane" || { _gate_harness evidence; return; }
+        dadb shell 'cmd connectivity airplane-mode enable' >/dev/null || { _gate_harness offline; return; }
+    fi
+    _write_send_network none || { _gate_harness offline; return; }
+    result=$(setup_read_phase "$phase" SharePhotosScenario) || rc=$?
+    if (( rc == 0 )); then
+        _write_send_network none || { _gate_harness offline; return; }
+        tip=$(_gate_server_tip) || { _gate_harness server-read; return; }
+        [[ $tip == "$scenario_pin" ]] || { _gate_check_failed sent-offline; return; }
+    fi
+    printf '%s\n' "$result" || return 2
+    return "$rc"
+}
+
+# The fixture uses the Astro preset's numbered public/images paths. Only five
+# regular files may have been added, in one commit directly on the pinned tip.
+_gate_server_photos() {
+    local base=$1 tip answer path index status=0 body='Quiet bay. Two small boats.' alt='A blue tile'
+    local post=src/content/post/quiet-bay.md
+    local -a paths=() additions=()
+    tip=$(_gate_server_tip) || { _gate_harness server-read; return; }
+    answer=$(_gate_server_git rev-list --parents -n 1 "$tip") || { _gate_harness server-read; return; }
+    [[ $answer == "$tip $base" ]] || { _gate_check_failed photo-parent; return; }
+    _gate_server_git cat-file commit "$tip" >"$scenario_dir/commit" || { _gate_harness server-read; return; }
+    _gate_server_subject "$scenario_dir/commit" 'post: Quiet bay' || { _gate_check_failed photo-subject; return; }
+    body+=$'\n'
+    for index in 1 2 3 4; do
+        path="images/quiet-bay-$index.webp"
+        paths+=("public/$path")
+        body+=$'\n'"![$alt](/$path)"
+        alt=''
+    done
+    body+=$'\n'
+    paths+=("$post")
+    for path in "${paths[@]}"; do additions+=($'A\t'"$path"); done
+    answer=$(_gate_server_git diff-tree -r --no-renames --name-status "$base" "$tip") ||
+        { _gate_harness server-read; return; }
+    [[ $answer == "$(printf '%s\n' "${additions[@]}")" ]] || { _gate_check_failed photo-paths; return; }
+    for path in "${paths[@]}"; do
+        answer=$(_gate_server_git ls-tree "$tip" "$path") || { _gate_harness server-read; return; }
+        [[ $answer == "100644 blob "*$'\t'"$path" ]] || { _gate_check_failed photo-mode; return; }
+        _gate_server_git cat-file blob "$tip:$path" >"$scenario_dir/${path##*/}" ||
+            { _gate_harness server-read; return; }
+    done
+    _gate_server_body "$scenario_dir/quiet-bay.md" "$post" "$body" || { _gate_check_failed photo-body; return; }
+    bounded 10 python3 -IB "$HERE/check-photos.py" "$scenario_dir" >"$OUT/$IMAGE-scenario-photos-server.txt" || status=$?
+    case $status in
+        0) return 0 ;;
+        1) _gate_check_failed photo-bytes ;;
+        *) _gate_harness photo-check ;;
+    esac
+}
+
+_share_photo_published() {
+    local result rc=0
+    if ! dadb shell 'cmd connectivity airplane-mode disable' >/dev/null || ! _write_send_network online; then
+        _gate_harness online
+        return
+    fi
+    rm -f -- "$scenario_dir/airplane" || { _gate_harness evidence; return; }
+    result=$(setup_read_phase published SharePhotosScenario) || rc=$?
+    if (( rc == 0 )); then _gate_server_photos "$scenario_pin" || return; fi
+    if (( rc < 2 )); then
+        _scenario_unreverse || return
+        compile_speed scenario 2 pl.rycerz.wpisnik || return
+    fi
+    printf '%s\n' "$result" || return 2
+    return "$rc"
+}
+
 _write_send_step() {
     case $1 in
         install) _setup_read_install ;;
@@ -1306,6 +1384,8 @@ _write_send_step() {
         send) _write_send_send ;;
         queued) _write_send_queued ;;
         delivered) _write_send_delivered ;;
+        photos|restart) _share_photo_offline "$1" ;;
+        published) _share_photo_published ;;
         *) _gate_harness step ;;
     esac
 }
@@ -1361,7 +1441,10 @@ _write_send_leave() {
 # The scenario's scratch files (the start, the verified commit, the pin, Git
 # objects read back) live in its own directory, not with the evidence.
 # A subshell: its traps and scenario_dir stay inside, and the exit trap sees both.
-write_send_steps() (
+write_send_steps() { _posting_steps install compile frame key read send queued delivered; }
+share_photo_steps() { _posting_steps install compile key read send photos restart published; }
+
+_posting_steps() (
     rc=0 scenario_dir='' scenario_start='' scenario_send='' scenario_pin=''
     # Guarded before the directory exists: the cleanup skips what is not there yet.
     trap "trap '' HUP INT TERM; _write_send_leave" EXIT
@@ -1372,6 +1455,6 @@ write_send_steps() (
         _gate_harness scratch
         exit 2
     fi
-    _scenario_steps _write_send_step _write_send_after install compile frame key read send queued delivered || rc=$?
+    _scenario_steps _write_send_step _write_send_after "$@" || rc=$?
     exit "$rc"
 )
