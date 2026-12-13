@@ -141,7 +141,7 @@ private fun Screen(state: HomeState, calls: MutableList<String> = mutableListOf(
 }
 
 // Use a fresh process with a landscape window from the start. In the portrait
-// suite we sometimes captured only the window background after rotating.
+// suite the same test occasionally captured only the background. The cause is unknown.
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [37], qualifiers = "w760dp-h360dp-land-xhdpi")
@@ -938,7 +938,7 @@ class HomeScreenTest {
     private fun menuShot(name: String, dark: Boolean, polish: Boolean = false) {
         showRefusal(dark)
         rule.target(if (polish) "Więcej opcji" else "More options").performSemanticsAction(SemanticsActions.OnClick)
-        rule.target(if (polish) "Odrzuć" else "Discard").assertIsDisplayed()
+        rule.target(if (polish) "Usuń z telefonu" else "Discard").assertIsDisplayed()
         rule.captureWindows(name)
         if (polish) assertHomeTextsWhole()
         closeCard()
@@ -946,15 +946,15 @@ class HomeScreenTest {
 
     private fun discardShot(name: String, dark: Boolean, polish: Boolean = false) {
         val colors = showRefusal(dark)
-        if (polish) askDiscard("Więcej opcji", "Odrzuć") else askDiscard()
-        val title = if (polish) "Odrzucić ten wpis?" else discardTitle
+        if (polish) askDiscard("Więcej opcji", "Usuń z telefonu") else askDiscard()
+        val title = if (polish) "Usunąć ten wpis z telefonu?" else discardTitle
         rule.onNode(hasText(title) and hasAnyAncestor(isDialog())).assertIsDisplayed()
         rule.captureWindows(name)
         if (polish) {
             rule.assertNamedDialog(title)
             rule.assertDialogTitleWhole(title)
             assertEquals(320f, rule.assertSharedDialog(colors.surfaceContainerLowest), 0.5f)
-            for (button in listOf("Anuluj", "Odrzuć")) rule.assertInsidePanel(button)
+            for (button in listOf("Anuluj", "Usuń z telefonu")) rule.assertInsidePanel(button)
             assertHomeTextsWhole()
         }
         closeCard()

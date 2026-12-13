@@ -103,9 +103,9 @@ class PartsScreenshotTest {
 
     @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
     fun menuDarkPolish() {
-        rule.windowShot("parts-menu-dark-pl", hasText("Odrzuć"), dark = true) { MenuOverCard() }
+        rule.windowShot("parts-menu-dark-pl", hasText("Usuń z telefonu"), dark = true) { MenuOverCard() }
         rule.onNode(hasText("Edytuj") and hasClickAction()).assertTarget48()
-        rule.onNode(hasText("Odrzuć") and hasClickAction()).assertTarget48()
+        rule.onNode(hasText("Usuń z telefonu") and hasClickAction()).assertTarget48()
         rule.assertTextsWhole()
     }
 

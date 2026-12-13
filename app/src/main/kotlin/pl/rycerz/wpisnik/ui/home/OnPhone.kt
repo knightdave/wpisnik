@@ -19,7 +19,7 @@ enum class RowTap { OpenDraft, Edit, None }
 enum class RowMenu { EditDiscard, DiscardOnly, None }
 
 /** The one action on the state line of a failed item (E.3). */
-enum class RowAction { Fix, Settings, Author, Retry, SendAgain, Edit, SavePhoto }
+enum class RowAction { Fix, Settings, Author, Retry, SendAgain, Edit, SavePhoto, Resolve }
 
 /** One row of the card "On this phone" (D.4), ready to draw: every text is still a resource. */
 data class OnPhoneRow(
@@ -30,6 +30,9 @@ data class OnPhoneRow(
     val reason: Attention? = null,   // a stopped item's attention, the one this row shows: its Retry acts on it
     val photoCount: Int = 0,
     val thumbnail: DraftPhoto? = null,
+    val deleting: Boolean = false,
+    val editing: Boolean = false,
+    val canOverwrite: Boolean = false,
 )
 
 /**
@@ -51,7 +54,7 @@ fun onPhoneRows(items: List<OutboxItem>, online: Boolean, problem: HomeProblem?,
         val reason = (item.state as? OutboxState.NeedsAttention)?.reason ?: return@map row
         val first = spoken.add(Cause(reason, row.sentence, row.server, row.action))
         when {
-            row.action == RowAction.SavePhoto -> row
+            row.action == RowAction.SavePhoto || row.action == RowAction.Resolve -> row
             !first -> row.copy(sentence = null, server = null, action = null)
             bannerCures(problem, reason, row.action) -> row.copy(action = null)
             else -> row
@@ -65,15 +68,19 @@ private data class Cause(val reason: Attention, val sentence: UiText?, val serve
 private fun rowOf(item: OutboxItem, online: Boolean, hasMismatch: (String, Int) -> Boolean, elapsedNow: Long): OnPhoneRow {
     val draft = item.draft
     val photos = PostPhotos.referenced(draft)
-    val title = draft.title?.trim().orEmpty()
+    val deleting = item.queued?.deleting == true
+    val title = if (deleting) item.queued.title else draft.title?.trim().orEmpty()
     val titled = title.isNotEmpty()
     val text = (if (titled) title else draft.text.trim().ifEmpty { draft.description?.trim().orEmpty() }).shortened()
     val attempted = item.queued?.attempted == true
-    val waitingChip = if (online) ChipKind.Sending to R.string.home_sending else ChipKind.Waiting to R.string.home_waiting
+    val sending = if (deleting) R.string.home_deleting else R.string.home_sending
+    val waiting = if (deleting) R.string.home_waiting_delete else R.string.home_waiting
+    val waitingChip = if (online) ChipKind.Sending to sending else ChipKind.Waiting to waiting
     val base = OnPhoneRow(
         item.id, text, titled, ChipKind.Outline, R.string.home_unfinished, draft.draft,
         draft.language?.takeIf { it.isNotBlank() }, sentence = null, server = null, action = null, tap = RowTap.None,
-        menu = RowMenu.None, phoneOnlyDiscard = attempted,
+        menu = RowMenu.None, phoneOnlyDiscard = attempted || deleting || item.editing,
+        deleting = deleting, editing = item.editing || deleting,
         photoCount = photos.size, thumbnail = photos.firstOrNull(),
     )
     return when (val state = item.state) {
@@ -83,22 +90,30 @@ private fun rowOf(item: OutboxItem, online: Boolean, hasMismatch: (String, Int) 
             val undoOffered = state.undoUntil?.let { it - elapsedNow > 0 } == true
             when {
                 undoOffered -> chip
+                deleting -> chip.copy(menu = RowMenu.DiscardOnly)
                 attempted -> chip.copy(menu = RowMenu.DiscardOnly, sentence = says(R.string.home_att_attempt_help))
                 else -> chip.copy(tap = RowTap.Edit, menu = RowMenu.EditDiscard)
             }
         }
-        OutboxState.Sending -> base.copy(chip = ChipKind.Sending, chipLabel = R.string.home_sending)
+        OutboxState.Sending -> base.copy(chip = ChipKind.Sending, chipLabel = sending)
         is OutboxState.NeedsAttention -> {
+            val stale = state.reason as? Attention.Stale
+            if (stale?.existing == true && !attempted) {
+                val overwrite = !deleting && item.queued?.copying == false && stale.path == item.queued.path &&
+                    stale.actualBlobId != null && (stale.actualMode == 0x81a4 || stale.actualMode == 0x81ed)
+                return base.copy(chip = ChipKind.Failed, chipLabel = R.string.home_changed_site, reason = stale,
+                    action = RowAction.Resolve, canOverwrite = overwrite, phoneOnlyDiscard = true)
+            }
             val reason = reasonOf(state.reason, hasMismatch)
             val locked = attempted || state.reason is Attention.Uncertain ||
                 (state.reason as? Attention.Stale)?.missingFromPost == true
             val row = base.copy(chip = ChipKind.Failed, chipLabel = reason.label, sentence = reason.sentence,
-                server = reason.server, action = reason.action, phoneOnlyDiscard = locked, reason = state.reason)
+                server = reason.server, action = reason.action, phoneOnlyDiscard = base.phoneOnlyDiscard || locked, reason = state.reason)
             when {
                 // Edit would be refused: the post may be on the site it was queued for. Look there, then discard.
                 attempted && reason.action == RowAction.Edit ->
                     row.copy(sentence = says(R.string.home_att_attempt_help), action = null, menu = RowMenu.DiscardOnly)
-                locked -> row.copy(menu = RowMenu.DiscardOnly)
+                locked || deleting -> row.copy(menu = RowMenu.DiscardOnly)
                 else -> row.copy(tap = RowTap.Edit, menu = RowMenu.EditDiscard)
             }
         }

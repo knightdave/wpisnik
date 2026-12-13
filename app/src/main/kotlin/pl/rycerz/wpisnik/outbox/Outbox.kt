@@ -72,11 +72,12 @@ sealed interface EditResult {
     data object WriteFailed : EditResult                    // nothing changed
 }
 
-data class OutboxItem(val id: String, val seq: Long, val draft: PostDraft, val queued: Queued?, val state: OutboxState)
+data class OutboxItem(val id: String, val seq: Long, val draft: PostDraft, val queued: Queued?, val state: OutboxState,
+    val editing: Boolean = false)
 
 /** [attempted] is true while the record holds an attempt mark: a push of this item may have left the phone. */
 data class Queued(val title: String, val path: String, val sentAt: OffsetDateTime, val message: String,
-    val destination: Destination, val attempted: Boolean, val deleting: Boolean = false)
+    val destination: Destination, val attempted: Boolean, val deleting: Boolean = false, val copying: Boolean = false)
 
 sealed interface OutboxState {
     data object Unfinished : OutboxState
@@ -933,8 +934,8 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
             }
             OutboxItem(record.id, record.seq, record.draft, queued?.let {
                 Queued(it.title, it.path, parseSentAt(it.sentAt), it.message, it.destination, attempted = it.attempt != null,
-                    deleting = it.change?.delete == true)
-            }, state)
+                    deleting = it.change?.delete == true, copying = it.change?.asNew == true)
+            }, state, editing = record.editing != null)
         }
     }
 

@@ -354,6 +354,7 @@ private fun RowAction.label(): Int = when (this) {
     RowAction.SendAgain -> R.string.home_send_again
     RowAction.Edit -> R.string.home_edit
     RowAction.SavePhoto -> R.string.home_photo_save
+    RowAction.Resolve -> R.string.home_resolve
 }
 
 /**
@@ -363,16 +364,20 @@ private fun RowAction.label(): Int = when (this) {
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun DiscardDialog(text: String, phoneOnly: Boolean, onCancel: () -> Unit, onDiscard: () -> Unit) {
+internal fun DiscardDialog(text: String, phoneOnly: Boolean, onCancel: () -> Unit, onDiscard: () -> Unit, editing: Boolean = false) {
     val colors = MaterialTheme.colorScheme
-    val title = stringResource(R.string.home_discard_title)
+    val title = stringResource(if (editing) R.string.home_discard_edit_title else R.string.home_discard_title)
     WpisnikDialog(onCancel) {
         // Named by its title for accessibility services, as a stock AlertDialog names itself; 12 dp as WpisnikDialog's column.
         Column(Modifier.semantics { paneTitle = title }, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(title, modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
             Text(text, color = colors.onSurface, style = PostType.note, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(
-                stringResource(if (phoneOnly) R.string.home_discard_text_phone else R.string.home_discard_text),
+                stringResource(when {
+                    editing -> R.string.home_discard_edit_text
+                    phoneOnly -> R.string.home_discard_text_phone
+                    else -> R.string.home_discard_text
+                }),
                 color = colors.onSurfaceVariant,
                 style = MaterialTheme.typography.bodyMedium,
             )

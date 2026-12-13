@@ -134,6 +134,10 @@ fun HomeScreen(
     onUndo: (UndoOffer) -> Unit, // the snackbar's Undo, with the offer it was shown for
     preview: PhotoPreview = { _, _ -> },
     onPost: (PostMeta) -> Unit = {},
+    address: (PostMeta) -> String? = { null },
+    onVisit: (String) -> Unit = {},
+    onDelete: (PostMeta) -> Unit = {},
+    onResolve: (OnPhoneRow, Resolution) -> Unit = { _, _ -> },
     postNotice: @Composable () -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
@@ -161,6 +165,12 @@ fun HomeScreen(
     var discarding by rememberSaveable { mutableStateOf<String?>(null) }
     val asked = discarding?.let { id -> state.outbox.firstOrNull { it.id == id && it.menu != RowMenu.None } }
     LaunchedEffect(asked == null) { if (asked == null) discarding = null }
+    var deleting by rememberSaveable { mutableStateOf<List<String>?>(null) }
+    var resolving by rememberSaveable { mutableStateOf<List<String>?>(null) }
+    val delete = deleting?.let { key -> state.posts.firstOrNull { it.question() == key && it.deleteKey() !in state.working } }
+    val conflict = resolving?.let { key -> state.outbox.firstOrNull { it.question() == key && it.id !in state.working } }
+    LaunchedEffect(delete == null, deleting) { if (delete == null) deleting = null }
+    LaunchedEffect(conflict == null, resolving) { if (conflict == null) resolving = null }
     val homeList = rememberLazyListState()
     val searchList = rememberLazyListState()
     // A keyed list keeps the first visible row in place. At the top, show a new card or leading post instead:
@@ -253,7 +263,9 @@ fun HomeScreen(
                                 working = state.working,
                                 underBanner = state.problem != null,
                                 onTap = onOutboxTap,
-                                onAction = onOutboxAction,
+                                onAction = { row ->
+                                    if (row.action == RowAction.Resolve) resolving = row.question() else onOutboxAction(row)
+                                },
                                 onEdit = onOutboxEdit,
                                 onDiscard = { discarding = it },
                             )
@@ -278,7 +290,15 @@ fun HomeScreen(
                         }
                         val date = post.date?.let { Instant.ofEpochMilli(it).atOffset(ZoneOffset.UTC).toLocalDate() }
                         val shown = date?.format(if (date.year == today.year) shortDate else longDate)
-                        PostRow(post, shown, sent = post.path in state.sentPaths, refreshSemantics, preview, onPost)
+                        val working = post.deleteKey() in state.working
+                        val visit = if (post.draft || !post.downloaded || working) null
+                            else address(post)?.let { url -> { onVisit(url) } }
+                        Box(Modifier.fillMaxWidth()) {
+                            PostRow(post, shown, post.path in state.sentPaths, refreshSemantics, preview, onPost, visit, working)
+                            Box(Modifier.align(Alignment.TopEnd)) {
+                                PostMenu(post, working, { onPost(post) }, visit) { deleting = post.question() }
+                            }
+                        }
                     }
                 }
             }
@@ -298,10 +318,23 @@ fun HomeScreen(
             onSave = { name, email -> onAuthorSave(ask.editId, name, email) },
         )
     }
+    if (delete != null) DeleteQuestion(delete, { deleting = null }) {
+        if (deleting == delete.question()) {
+            deleting = null
+            onDelete(delete)
+        }
+    }
+    if (conflict != null) ResolveQuestion(conflict, { resolving = null }) { choice ->
+        if (resolving != null && resolving == conflict.question()) {
+            resolving = null
+            onResolve(conflict, choice)
+        }
+    }
     if (asked != null) {
         DiscardDialog(
             text = asked.text,
             phoneOnly = asked.phoneOnlyDiscard,
+            editing = asked.editing,
             onCancel = { discarding = null },
             onDiscard = {
                 // Once: a second tap before the dialog is gone finds the question answered.
@@ -351,7 +384,13 @@ private fun UndoBar(offer: UndoOffer, online: Boolean, working: Boolean, onUndo:
                 }
             }
         },
-    ) { Text(stringResource(if (online) R.string.home_sending else R.string.home_will_send)) }
+    ) {
+        Text(stringResource(when {
+            offer.deleting -> if (online) R.string.home_deleting else R.string.home_will_delete
+            online -> R.string.home_sending
+            else -> R.string.home_will_send
+        }))
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -487,6 +526,7 @@ private fun EmptyHome(state: HomeState, modifier: Modifier, refreshSemantics: Mo
 @Composable
 private fun PostRow(
     post: PostMeta, date: String?, sent: Boolean, refreshSemantics: Modifier, preview: PhotoPreview, onPost: (PostMeta) -> Unit,
+    visit: (() -> Unit)?, working: Boolean,
 ) {
     val colors = MaterialTheme.colorScheme
     val note = post.downloaded && post.isNote()
@@ -513,13 +553,13 @@ private fun PostRow(
     val edit = stringResource(R.string.home_edit)
     WithThumbnail(
         Modifier.fillMaxWidth().heightIn(min = 72.dp).testTag("site-row")
-            .pointerInput(post, onPost) { detectTapGestures { onPost(post) } }
-            .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 12.dp),
+            .pointerInput(post, onPost, working) { if (!working) detectTapGestures { onPost(post) } }
+            .padding(start = 16.dp, end = 52.dp, top = 14.dp, bottom = 12.dp),
         post.thumbnail?.photo(), preview,
     ) {
         Text(
             text,
-            modifier = refreshSemantics.testTag("post-row").clickable(onClickLabel = edit) { onPost(post) }
+            modifier = refreshSemantics.testTag("post-row").clickable(enabled = !working, onClickLabel = edit) { onPost(post) }
                 .semantics { contentDescription = spoken },
             style = when {
                 !post.downloaded -> PostType.code
@@ -560,6 +600,7 @@ private fun PostRow(
                 }
                 sentLabel?.let { SentMark(it) }
                 meta.forEach { RowMeta(it) }
+                if (sent && visit != null) SentLink(visit)
             }
         }
     }
@@ -663,7 +704,7 @@ private fun ProblemBanner(problem: HomeProblem, onRefresh: () -> Unit, onSetting
 }
 
 // Outline icons of the Home bar that the shared set does not have.
-private fun homeIcon(name: String, path: String, autoMirror: Boolean = false): ImageVector =
+internal fun homeIcon(name: String, path: String, autoMirror: Boolean = false): ImageVector =
     ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f, autoMirror = autoMirror).addPath(
         pathData = PathParser().parsePathString(path).toNodes(),
         stroke = SolidColor(Color.Black),

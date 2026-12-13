@@ -1,0 +1,191 @@
+package pl.rycerz.wpisnik.ui.home
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
+import java.time.OffsetDateTime
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import pl.rycerz.wpisnik.core.post.PostDraft
+import pl.rycerz.wpisnik.data.PostMeta
+import pl.rycerz.wpisnik.outbox.Attention
+import pl.rycerz.wpisnik.outbox.Destination
+import pl.rycerz.wpisnik.outbox.OutboxItem
+import pl.rycerz.wpisnik.outbox.OutboxState
+import pl.rycerz.wpisnik.outbox.Queued
+import pl.rycerz.wpisnik.ui.assertNamedDialog
+import pl.rycerz.wpisnik.ui.assertTarget48
+import pl.rycerz.wpisnik.ui.captureWindows
+import pl.rycerz.wpisnik.ui.shot
+import pl.rycerz.wpisnik.ui.target
+import pl.rycerz.wpisnik.ui.theme.WpisnikTheme
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [37], qualifiers = "w360dp-h760dp-xhdpi")
+class SiteActionsTest {
+    @get:Rule val rule = createComposeRule()
+    private val whenWritten = OffsetDateTime.parse("2026-12-13T10:00:00Z")
+    private val title = "Weather at the pier"
+    private val address = "https://blog.example.org/notes/weather/"
+    private val post = PostMeta("posts/weather.md", "1".repeat(40), title, "Low tide just before six.",
+        whenWritten.toInstant().toEpochMilli(), "en", emptyList(), 0, false)
+    private val home = HomeState("blog.example.org", listOf(post))
+    private val calls = mutableListOf<String>()
+    private var visible by mutableStateOf(true)
+
+    private fun conflict(delete: Boolean = false, blob: String = "2".repeat(40), waiting: Boolean = false): HomeState {
+        val stale = Attention.Stale(post.path, blob, existing = true, actualMode = 0x81a4)
+        val state = if (waiting) OutboxState.Waiting(10_000) else OutboxState.NeedsAttention(stale)
+        val queued = Queued(title, post.path, whenWritten, "edit", Destination("git@git.example.org:sample/blog.git", "main"),
+            attempted = false, deleting = delete)
+        val item = OutboxItem("local", 1, PostDraft(post.text, "posts", title = title, language = "en"),
+            queued, state, editing = true)
+        val rows = onPhoneRows(listOf(item), false, null, { _, _ -> false }, 0L)
+        return home.copy(outbox = rows, online = false, undo = if (waiting) UndoOffer(item.id, 10_000, delete) else null)
+    }
+
+    @Composable private fun Page(state: HomeState) {
+        if (!visible) return
+        HomeScreen(
+            state, {}, {}, {}, {}, {}, {}, {}, whenWritten.toLocalDate(),
+            onOutboxTap = {}, onOutboxAction = {}, onOutboxEdit = {}, onOutboxDiscard = {},
+            onAuthorSave = { _, _, _ -> }, onAuthorDismiss = {}, onUndo = { calls += "Undo" },
+            onPost = { calls += "Edit" }, address = { address }, onVisit = { calls += it },
+            onDelete = { calls += "Delete" }, onResolve = { _, result -> calls += result.name },
+        )
+    }
+
+    private fun show(state: HomeState, dark: Boolean = false) {
+        rule.setContent { WpisnikTheme(dark = dark, dynamicColor = false) { Page(state) } }
+    }
+
+    private fun menu() = rule.onNodeWithTag("post-menu").assertTarget48().performSemanticsAction(SemanticsActions.OnClick)
+    private fun tap(text: String) = rule.target(text).assertTarget48().performSemanticsAction(SemanticsActions.OnClick)
+    private fun capture(name: String) {
+        rule.captureWindows(name)
+        visible = false
+        rule.waitForIdle()
+    }
+
+    @Test fun siteMenuAndLinkAreExplicit() {
+        show(home)
+        menu()
+        rule.target("Edit").assertIsDisplayed().assertTarget48()
+        rule.target("Delete").assertIsDisplayed().assertTarget48()
+        rule.target("Open on site").assertIsDisplayed().assertTarget48()
+        assertTrue(calls.isEmpty())
+        rule.captureWindows("home-site-menu")
+        tap("Open on site")
+        assertEquals(listOf(address), calls)
+        menu()
+        tap("Edit")
+        assertEquals(listOf(address, "Edit"), calls)
+    }
+
+    @Test fun draftsDoNotOfferAPublicLinkEvenWhenMarkedSent() {
+        show(home.copy(posts = listOf(post.copy(draft = true)), sentPaths = setOf(post.path)), dark = true)
+        rule.onNodeWithText("Open on site").assertDoesNotExist()
+        menu()
+        rule.onNodeWithText("Open on site").assertDoesNotExist()
+        rule.target("Edit").assertIsDisplayed()
+        rule.target("Delete").assertIsDisplayed()
+        capture("home-site-draft-menu-dark")
+    }
+
+    @Test fun sentLinkActsWithoutOpeningTheEditor() {
+        rule.shot("home-site-sent") { Page(home.copy(sentPaths = setOf(post.path))) }
+        assertTrue(calls.isEmpty())
+        rule.target("Open on site").assertTarget48().performClick()
+        assertEquals(listOf(address), calls)
+    }
+
+    @Test fun deleteTracksTheNamedVersion() {
+        var current by mutableStateOf(home)
+        rule.setContent { WpisnikTheme(dark = false, dynamicColor = false) { Page(current) } }
+        menu()
+        tap("Delete")
+        rule.assertNamedDialog("Delete this post?")
+        rule.target("Cancel").assertTarget48()
+        rule.target("Delete").assertTarget48()
+        rule.captureWindows("home-site-delete")
+        current = home.copy(posts = listOf(post.copy(blobId = "3".repeat(40))))
+        rule.onNode(isDialog()).assertDoesNotExist()
+        assertTrue(calls.isEmpty())
+    }
+
+    @Test fun undoAfterChoosingDelete() {
+        rule.shot("home-site-delete-undo") { Page(conflict(delete = true, waiting = true)) }
+        rule.onNodeWithText("Will delete when online").assertIsDisplayed()
+        rule.target("Undo").assertTarget48().performClick()
+        assertEquals(listOf("Undo"), calls)
+    }
+
+    @Test fun changedDeletionCanOnlyBeCancelled() {
+        show(conflict(delete = true))
+        tap("Resolve")
+        rule.onNodeWithText("Keep as a new post").assertDoesNotExist()
+        rule.onNodeWithText("Overwrite the site version").assertDoesNotExist()
+        rule.captureWindows("home-site-changed-delete")
+        tap("Cancel deletion")
+        assertEquals(listOf("DropMine"), calls)
+    }
+
+    @Test fun decisionOnlyAppliesToTheVersionThatPromptedIt() {
+        var current by mutableStateOf(conflict())
+        rule.setContent { WpisnikTheme(dark = false, dynamicColor = false) { Page(current) } }
+        rule.captureWindows("home-site-conflict")
+        tap("Resolve")
+        rule.assertNamedDialog("Post changed on the site")
+        for (text in listOf("Keep as a new post", "Drop my changes", "Overwrite the site version")) {
+            rule.target(text).assertIsDisplayed().assertTarget48()
+        }
+        rule.captureWindows("home-site-resolve")
+        current = conflict(blob = "3".repeat(40))
+        rule.onNode(isDialog()).assertDoesNotExist()
+        assertTrue(calls.isEmpty())
+        tap("Resolve")
+        val click = requireNotNull(rule.target("Overwrite the site version").fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        rule.runOnUiThread { click(); click() }
+        assertEquals(listOf("Overwrite"), calls)
+    }
+
+    @Test fun busyActionsIgnoreAnotherTap() {
+        show(conflict().copy(working = setOf("local", post.deleteKey())))
+        rule.onNodeWithTag("post-menu").assertIsNotEnabled().performClick()
+        rule.target("Resolve").assertIsNotEnabled().performClick()
+        rule.onNode(isDialog()).assertDoesNotExist()
+        assertTrue(calls.isEmpty())
+    }
+
+    @Test @Config(qualifiers = "pl-w320dp-h560dp-xhdpi")
+    fun conflictChoicesRemainReachableAtLargeText() {
+        RuntimeEnvironment.setFontScale(2f)
+        show(conflict(), dark = true)
+        rule.target("Rozwiąż").performScrollTo().performClick()
+        rule.assertNamedDialog("Wpis zmienił się na stronie")
+        rule.captureWindows("home-site-resolve-pl-large-dark")
+        for (text in listOf("Zachowaj jako nowy wpis", "Odrzuć moje zmiany", "Nadpisz wersję na stronie")) {
+            rule.target(text).performScrollTo().assertIsDisplayed().assertTarget48()
+        }
+        capture("home-site-resolve-pl-large-dark-end")
+    }
+}
