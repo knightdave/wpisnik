@@ -76,7 +76,7 @@ data class OutboxItem(val id: String, val seq: Long, val draft: PostDraft, val q
 
 /** [attempted] is true while the record holds an attempt mark: a push of this item may have left the phone. */
 data class Queued(val title: String, val path: String, val sentAt: OffsetDateTime, val message: String,
-    val destination: Destination, val attempted: Boolean)
+    val destination: Destination, val attempted: Boolean, val deleting: Boolean = false)
 
 sealed interface OutboxState {
     data object Unfinished : OutboxState
@@ -300,6 +300,28 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         val current = records[id]?.takeIf { it.queued == null } ?: return QueueResult.NotADraft
         val editing = current.editing ?: return QueueResult.NotADraft
         val base = revisions.open(editing.revision) ?: return QueueResult.WriteFailed
+        return enqueueEdit(current, base, sentAt, destination, delete, used)
+    }
+
+    /** A site row has no draft yet. Write the confirmed deletion in one step, without
+     * replacing an unfinished edit or leaving a new one behind if the write fails. */
+    @Synchronized
+    internal fun queueDelete(revision: String, sentAt: OffsetDateTime, destination: Destination): QueueResult {
+        if (!ensureListed()) return QueueResult.WriteFailed
+        val base = revisions.open(revision) ?: return QueueResult.WriteFailed
+        if (destination != base.destination) return QueueResult.WriteFailed
+        if (editId(destination, base.post.entry.path) != null) return QueueResult.NotADraft
+        val original = base.post.initial
+        val editing = Editing(revision, destination, base.post.entry, original.strip)
+        val current = OutboxRecord(EDIT_VERSION, drawId() ?: return QueueResult.WriteFailed, nextSeq(null),
+            original.draft, null, null, editing)
+        return enqueueEdit(current, base, sentAt, destination, delete = true, used = emptySet())
+    }
+
+    private fun enqueueEdit(current: OutboxRecord, base: Revision, sentAt: OffsetDateTime, destination: Destination,
+        delete: Boolean, used: Set<String>): QueueResult {
+        val id = current.id
+        val editing = current.editing ?: return QueueResult.NotADraft
         if (destination != editing.destination || !editing.matches(base)) return QueueResult.WriteFailed
         val draft = current.draft
         val folder = base.profile.folders.singleOrNull { it.path == draft.folder } ?: return QueueResult.WriteFailed
@@ -403,7 +425,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
             false
         }
         if (!stored) {
-            // The record still says Unfinished. Remove only what this attempt created; the next open prunes the rest.
+            // No change was saved. Remove only what this attempt created. The next open prunes the rest.
             for (file in created) files.delete(file)
             if (madeDir) files.delete(payloadDir)
             return QueueResult.WriteFailed
@@ -910,7 +932,8 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
                 else -> OutboxState.Waiting(deadlines[record.id])
             }
             OutboxItem(record.id, record.seq, record.draft, queued?.let {
-                Queued(it.title, it.path, parseSentAt(it.sentAt), it.message, it.destination, attempted = it.attempt != null)
+                Queued(it.title, it.path, parseSentAt(it.sentAt), it.message, it.destination, attempted = it.attempt != null,
+                    deleting = it.change?.delete == true)
             }, state)
         }
     }
