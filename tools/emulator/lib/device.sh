@@ -1348,7 +1348,7 @@ _gate_server_photos() {
             { _gate_harness server-read; return; }
     done
     _gate_server_body "$scenario_dir/quiet-bay.md" "$post" "$body" || { _gate_check_failed photo-body; return; }
-    bounded 10 python3 -IB "$HERE/check-photos.py" "$scenario_dir" >"$OUT/$IMAGE-scenario-photos-server.txt" || status=$?
+    bounded 10 python3 -IB "$HERE/check-photos.py" "$scenario_dir" >"$OUT/$IMAGE-scenario-photos-server.txt" 2>&1 || status=$?
     case $status in
         0) return 0 ;;
         1) _gate_check_failed photo-bytes ;;

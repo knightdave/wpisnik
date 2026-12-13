@@ -24,7 +24,12 @@ def check(directory):
     for index, expected in enumerate([(400, 800), (96, 64), (128, 80), (2048, 1024)], 1):
         name = f"quiet-bay-{index}.webp"
         data = (directory / name).read_bytes()
-        width, height = dimensions(data)
+        try:
+            width, height = dimensions(data)
+        except ValueError as error:
+            # Report only container structure for these synthetic files.
+            tag = data[12:16].hex()
+            raise ValueError(f"{name} {len(data)} bytes, first chunk {tag}: {error}") from error
         if (width, height) != expected:
             raise ValueError(f"{name} has size {width}x{height}, expected {expected}")
         print(f"{name} {width}x{height} {hashlib.sha256(data).hexdigest()}")
@@ -36,6 +41,6 @@ if __name__ == "__main__":
     except ValueError as error:
         print(error, file=sys.stderr)
         sys.exit(1)
-    except OSError as error:
-        print(error, file=sys.stderr)
+    except OSError:
+        print("could not read photo evidence", file=sys.stderr)
         sys.exit(2)
