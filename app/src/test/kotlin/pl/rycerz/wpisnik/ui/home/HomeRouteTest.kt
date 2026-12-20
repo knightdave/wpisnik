@@ -1514,6 +1514,55 @@ class HomeRouteTest {
 
     private val undo = hasText("Undo") and hasClickAction()
 
+    @Test @Config(qualifiers = PHONE) fun formattingPreferenceOpensOneEditorAndRotationKeepsItsModeAndSelection() {
+        assertTrue(c.prefs.setStartFormatted(true))
+        launchHome().use { scenario ->
+            waitFor(hasContentDescription("New post"))
+            rule.target("New post").performClick()
+            awaitComposer()
+            rule.target("Bold").assertIsDisplayed()
+            assertTrue(items().isEmpty())
+            val body = rule.onNodeWithTag("composer-text")
+            body.performTextInput("At the pier.")
+            val select = requireNotNull(body.fetchSemanticsNode().config[SemanticsActions.SetSelection].action)
+            rule.runOnIdle { assertTrue(select(11, 7, true)) }
+            assertEquals("before bold", TextRange(11, 7), body.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
+            rule.target("Bold").performClick()
+            assertEquals("At the **pier**.", composerText())
+            assertEquals("after bold", TextRange(13, 9), body.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
+            rule.onNodeWithTag("composer-format").performClick()
+            rule.target("Bold").assertDoesNotExist()
+            assertEquals("before rotation", TextRange(13, 9), body.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
+            scenario.recreate()
+            awaitComposer()
+            rule.target("Bold").assertDoesNotExist()
+            assertEquals(TextRange(13, 9), body.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
+            rule.onNodeWithTag("composer-format").performClick()
+            rule.target("Bold").performClick()
+            assertEquals("At the pier.", composerText())
+
+            // Let the draft finish saving before the activity and its main looper go away.
+            rule.target("Close").performClick()
+            waitFor(hasTestTag("route-Home"))
+            waitFor(row("At the pier."))
+            assertEquals(OutboxState.Unfinished, items().single().state)
+        }
+    }
+
+    @Test @Config(qualifiers = PHONE) fun formattingControlsDoNotMakeAnUnfinishedPost() {
+        launchHome().use {
+            waitFor(hasContentDescription("New post"))
+            rule.target("New post").performClick()
+            awaitComposer()
+            rule.target("Bold").assertDoesNotExist()
+            rule.onNodeWithTag("composer-format").performClick()
+            rule.target("Quote").assertIsDisplayed()
+            rule.target("Close").performClick()
+            waitFor(hasTestTag("route-Home"))
+            assertTrue(items().isEmpty())
+        }
+    }
+
     @Test @Config(qualifiers = PHONE) fun closingWhileSavingDoesNotPromiseToCancelTheSend() {
         val saving = CountDownLatch(1)
         val finish = CountDownLatch(1)
@@ -1580,7 +1629,7 @@ class HomeRouteTest {
             rule.target("Close").performClick()
             rule.onNodeWithText("Remove time and close?").assertIsDisplayed()
             scenario.recreate()
-            // The dialog has its own window, which can attach after the activity resumes.
+            // The new activity composes its route after loading the app container.
             waitFor(row("Keep editing") and isEnabled())
             rule.assertNamedDialog("Remove time and close?")
             rule.target("Keep editing").assertIsDisplayed().performClick()

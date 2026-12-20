@@ -166,6 +166,18 @@
     <string name="send_leave">Remove time and close</string>
     <string name="send_stay">Keep editing</string>
     <string name="send_change">Change time</string>
+    <string name="formatting">Formatting</string>
+    <string name="format_bold">Bold</string>
+    <string name="format_italic">Italic</string>
+    <string name="format_heading">Heading</string>
+    <string name="format_link">Link</string>
+    <string name="format_list">List</string>
+    <string name="format_quote">Quote</string>
+    <string name="format_selection">Choose a different selection to apply this formatting.</string>
+    <string name="format_word">Select a word or start typing first.</string>
+    <string name="format_protected">Formatting is unavailable in this block.</string>
+    <string name="format_mdx">Formatting is unavailable for MDX posts.</string>
+    <string name="format_focus">Tap the post text to start formatting.</string>
     <string name="composer_invalid_time">Choose a time at least a minute from now.</string>
     <string name="composer_cannot_send_here">This post cannot be sent to this folder. Check Where posts go in Settings.</string>
 

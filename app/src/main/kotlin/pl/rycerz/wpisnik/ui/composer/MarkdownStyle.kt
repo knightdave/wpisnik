@@ -4,9 +4,10 @@ import androidx.compose.foundation.text.input.OutputTransformation
 import androidx.compose.foundation.text.input.TextFieldBuffer
 import androidx.compose.material3.ColorScheme
 import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import org.commonmark.node.BlockQuote
 import org.commonmark.node.Code
 import org.commonmark.node.Delimited
@@ -45,7 +46,11 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 fun markdownStyle(scheme: ColorScheme): OutputTransformation = MarkdownStyle(scheme)
 
-private class MarkdownStyle(private val scheme: ColorScheme) : OutputTransformation {
+// Keep every source offset stable for keyboards that compose a replacement over a styled word.
+internal fun formattedStyle(scheme: ColorScheme): OutputTransformation = MarkdownStyle(scheme, formatted = true)
+
+private data class MarkdownStyle(val scheme: ColorScheme, val formatted: Boolean = false) : OutputTransformation {
+    private val link = SpanStyle(color = scheme.primary, textDecoration = TextDecoration.Underline)
     private val mark = SpanStyle(color = scheme.onSurfaceVariant)
     private val strong = SpanStyle(fontWeight = FontWeight.Bold)
     private val emphasis = SpanStyle(fontStyle = FontStyle.Italic)
@@ -55,7 +60,8 @@ private class MarkdownStyle(private val scheme: ColorScheme) : OutputTransformat
     private val tags = SpanStyle(color = scheme.primary)
 
     override fun TextFieldBuffer.transformOutput() {
-        for (span in analysis(toString()).spans) {
+        val parsed = analysis(toString())
+        for (span in parsed.spans) {
             val style = when (span.role) {
                 MarkdownRole.Mark -> mark
                 MarkdownRole.Strong -> strong
@@ -65,11 +71,10 @@ private class MarkdownStyle(private val scheme: ColorScheme) : OutputTransformat
             }
             addStyle(style, span.start, span.end)
         }
+        if (formatted) for (span in parsed.formats) {
+            if (span.kind == Format.Link) addStyle(link, span.content.start, span.content.end)
+        }
     }
-
-    override fun equals(other: Any?) = other is MarkdownStyle && other.scheme == scheme
-
-    override fun hashCode() = scheme.hashCode()
 }
 
 internal enum class MarkdownRole { Mark, Strong, Emphasis, Heading, Tags }
@@ -81,6 +86,9 @@ internal data class MarkdownSpan(val role: MarkdownRole, val start: Int, val end
 internal data class ParagraphLine(
     val offset: Int, val containers: List<Int?>, val heading: Boolean, val continuation: Boolean,
 )
+
+/** A block outside a line edit must keep its type, indentation and enclosing items. */
+internal data class BlockShape(val type: Class<*>, val column: Int, val containers: List<Int?>)
 
 /** One parse of the composer's text and what the editor reads from it: the styles and the hashtag block. */
 internal class PostAnalysis(
@@ -94,7 +102,13 @@ internal class PostAnalysis(
     val paragraphs: List<TextRange> = emptyList(),
     val paragraphStarts: Map<Int, Int> = emptyMap(),
     val blocks: Map<Int, ParagraphLine> = emptyMap(),
-)
+    val protectedShapes: Map<Int, BlockShape> = emptyMap(),
+    private val lineStarts: IntArray = intArrayOf(),
+) {
+    // Empty list items have no paragraph, but still open on a source line.
+    fun startsIn(line: Int, lines: TextRange): Boolean =
+        line in lineStarts.indices && lineStarts[line] in lines.start..lines.end
+}
 
 private val styleParser = Parser.builder().includeSourceSpans(IncludeSourceSpans.BLOCKS_AND_INLINES).build()
 
@@ -133,7 +147,7 @@ private fun analyze(text: String): PostAnalysis = try {
     val tags = PostRules.tagBlock(text, document)
     val finder = SpanFinder(text)
     PostAnalysis(text, finder.find(document, tags), tags, finder.formats, finder.protectedRanges,
-        finder.protectedBlocks, finder.prefixes, finder.paragraphs, finder.paragraphStarts, finder.blocks)
+        finder.protectedBlocks, finder.prefixes, finder.paragraphs, finder.paragraphStarts, finder.blocks, finder.protectedShapes, finder.lineStarts)
 } catch (_: RuntimeException) {
     PostAnalysis(text, emptyList(), PostRules.TagBlock(null, text.length, emptyList()))
 } catch (_: StackOverflowError) {
@@ -153,6 +167,7 @@ private class SpanFinder(private val text: String) {
     val paragraphs = ArrayList<TextRange>()
     val paragraphStarts = HashMap<Int, Int>()
     val blocks = HashMap<Int, ParagraphLine>()
+    val protectedShapes = HashMap<Int, BlockShape>()
     private val quoteLines = ArrayList<SourceSpan>()
     private var protectedUntil = 0
 
@@ -160,10 +175,16 @@ private class SpanFinder(private val text: String) {
     private fun protect(node: Node, block: Boolean = false) {
         val lines = wholeRanges(node) ?: return
         val range = TextRange(lines.first().first, lines.last().second)
-        if (block) protectedBlocks.add(range) else protectedRanges.add(range)
+        if (block) {
+            protectedBlocks.add(range)
+            val containers = containersOf(node)
+            for (span in node.sourceSpans) {
+                protectedShapes[span.lineIndex] = BlockShape(node.javaClass, span.columnIndex, containers)
+            }
+        } else protectedRanges.add(range)
         protectedUntil = maxOf(protectedUntil, range.end)
     }
-    private val lineStarts = lineStarts(text)
+    val lineStarts = lineStarts(text)
 
     fun find(document: Node, block: PostRules.TagBlock): List<MarkdownSpan> {
         walk(document)
@@ -201,6 +222,17 @@ private class SpanFinder(private val text: String) {
         }
     }
 
+    private fun containersOf(node: Node) = buildList<Int?> {
+        var parent = node.parent
+        while (parent != null) {
+            when (parent) {
+                is BlockQuote -> add(null)
+                is ListItem -> add(parent.sourceSpans.firstOrNull()?.lineIndex ?: -1)
+            }
+            parent = parent.parent
+        }
+    }
+
     private fun visit(node: Node) {
         when (node) {
             is Image, is Code, is HtmlInline -> protect(node)
@@ -208,16 +240,7 @@ private class SpanFinder(private val text: String) {
             is ThematicBreak -> protect(node, block = true)
             is Heading, is Paragraph -> wholeRanges(node)?.let {
                 paragraphs.add(TextRange(it.first().first, it.last().second))
-                val containers = buildList<Int?> {
-                    var parent = node.parent
-                    while (parent != null) {
-                        when (parent) {
-                            is BlockQuote -> add(null)
-                            is ListItem -> add(parent.sourceSpans.firstOrNull()?.lineIndex ?: -1)
-                        }
-                        parent = parent.parent
-                    }
-                }
+                val containers = containersOf(node)
                 // Source spans begin inside the containing list, even on a wrapped line.
                 node.sourceSpans.forEachIndexed { index, span ->
                     val offset = lineStarts[span.lineIndex]

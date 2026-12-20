@@ -748,8 +748,11 @@ private fun ComposerRoute(
             photoConflict = route.photoConflict,
             timeRemoved = route.timeRemoved,
             restoredTime = route.restoredTime,
+            startFormatted = container.prefs.startFormatted.value,
         )
     }
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { model.rememberSelection() }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { model.restoreSelection() }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { if (nav.isTop(owner)) model.onBackground() }
     val state by model.state.collectAsState()
     HandlePhotoResult(model, state, picker, container.photoInputs)
@@ -815,6 +818,8 @@ private fun ComposerRoute(
         onLanguage = model::chooseLanguage,
         onDraft = model::chooseDraft,
         onTime = model::chooseTime,
+        onToggleFormatting = model::toggleFormatting,
+        onFormat = model::format,
         onToggleFields = model::toggleFields,
         onSuggestion = model::takeSuggestion,
         onSend = model::send,

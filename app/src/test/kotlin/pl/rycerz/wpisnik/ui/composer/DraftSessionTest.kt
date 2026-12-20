@@ -230,6 +230,28 @@ class DraftSessionTest {
         assertEquals(draft("v4"), fake.drafts.getValue("d1"))
     }
 
+    @Test fun aCancelledFinalWriteReleasesTheNextEditor() = runTest {
+        val io = testIo()
+        val fake = FakeOutbox { currentTime }
+        val first = newSession(fake, io)
+        first.start(null, draft(""))
+        io.holdNext()
+        first.edit(draft("Rain"))
+        first.finish()
+        runCurrent()
+        assertEquals(1, io.waiting)
+        var loaded = false
+        val second = newSession(fake, io)
+        second.load { loaded = true }
+        runCurrent()
+        assertFalse(loaded)
+        io.drainingNow().single().cancel()
+        io.release()
+        runCurrent()
+        assertTrue(loaded)
+        assertTrue(io.drainingNow().isEmpty())
+    }
+
     @Test fun twoClearsBeforeEitherLoadRunsDoNotBlockTheNextLoad() = runTest {
         val fake = FakeOutbox { currentTime }
         val io = testIo()

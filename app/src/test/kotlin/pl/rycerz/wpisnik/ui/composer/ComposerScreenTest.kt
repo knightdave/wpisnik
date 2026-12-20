@@ -20,6 +20,9 @@ import androidx.compose.runtime.key as composeKey
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.InputModeManager
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
@@ -107,6 +110,7 @@ import pl.rycerz.wpisnik.ui.assertNamedDialog
 import pl.rycerz.wpisnik.ui.assertSharedDialog
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import pl.rycerz.wpisnik.photos.PhotoFailure
@@ -205,6 +209,7 @@ class ComposerScreenTest {
 
     private var colors: ColorScheme? = null
     private lateinit var view: View
+    private lateinit var inputMode: InputModeManager
     private val calls = mutableListOf<String>()
     private val friday = ZonedDateTime.parse("2027-03-26T14:10+01:00[Europe/Warsaw]")
 
@@ -762,6 +767,356 @@ class ComposerScreenTest {
 
     @Test fun goldenEmpty() = rule.shot("composer-empty") { Screen(base, field()) }
 
+    private val map = "Low tide **just before six**.\n\n[See the map](https://example.org/pier)\n\n#sea"
+    private val harbour = "Odpływ **przed szóstą**.\n\n[Zobacz mapę](https://example.org/pier)\n\n#morze"
+
+    @Test fun goldenFormattingBold() {
+        rule.shot("composer-formatted") {
+            Screen(base.copy(formatted = true, canSend = true, autoTitle = "Low tide just before six."),
+                TextFieldState(map, TextRange(map.indexOf("six") + 3)))
+        }
+        assertTrue(rule.target("Bold").fetchSemanticsNode().config[SemanticsProperties.Selected])
+        assertTrue(rule.target("Formatting").fetchSemanticsNode().config[SemanticsProperties.Selected])
+        for (command in listOf("Bold", "Italic", "Heading", "Link", "List", "Quote")) {
+            rule.target(command).assertIsDisplayed().assertTarget48()
+        }
+        rule.assertTextsWhole()
+    }
+
+    @Test fun goldenFormattingLinkDark() {
+        rule.shot("composer-formatted-link-dark", dark = true) {
+            Screen(base.copy(formatted = true, canSend = true), TextFieldState(map, TextRange(map.indexOf("map"))), field("At the pier"))
+        }
+        assertTrue(rule.target("Link").assertIsEnabled().fetchSemanticsNode().config[SemanticsProperties.Selected])
+        node("composer-send").assertIsDisplayed()
+        rule.assertTextsWhole()
+    }
+
+    @Test @Config(qualifiers = "pl-w320dp-h640dp-xhdpi", fontScale = 2f)
+    fun goldenFormattingLargePolish() {
+        val raw = "## Przy pomoście\n\n$harbour"
+        rule.shot("composer-formatted-pl-large") {
+            Screen(polish.copy(formatted = true, autoTitle = "Przy pomoście"),
+                TextFieldState(raw, TextRange(raw.indexOf("\n\n#morze"), raw.indexOf("Odpływ"))))
+        }
+        for (command in listOf("Pogrubienie", "Kursywa", "Nagłówek", "Odnośnik", "Lista", "Cytat")) {
+            rule.target(command).assertIsDisplayed().assertTarget48()
+        }
+        node("composer-add-photo").assertIsDisplayed()
+        node("composer-send").assertIsDisplayed()
+        rule.assertTextsWhole(Preview(hasText("Przy pomoście") and hasAnyAncestor(hasTestTag("composer-title-line")),
+            "Przy pomoście", lines = 1))
+    }
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun goldenFormattingUpdatePolish() {
+        rule.shot("composer-formatted-update-pl-dark", dark = true) {
+            Screen(existing.copy(language = "pl", formatted = true), field(harbour), field("Na przystani"))
+        }
+        rule.target("Aktualizuj").assertIsDisplayed()
+        rule.assertTextsWhole()
+    }
+
+    @Test fun goldenFormattingWithPhotos() {
+        rule.shot("composer-formatted-photos") {
+            Screen(pictured.copy(formatted = true, dueAt = friday.plusDays(1).toOffsetDateTime()), field(harbour))
+        }
+        node("composer-send").assertIsDisplayed()
+        rule.assertTextsWhole()
+    }
+
+    @Test fun formattingRequiresTheBodyToHaveFocusEvenAfterOpeningAnExistingPost() {
+        val body = field("A last paragraph")
+        setScreen(existing.copy(formatted = true, fieldsOpen = true), body, field("A post"))
+        for (command in listOf("List", "Heading", "Quote")) rule.target(command).assertIsNotEnabled()
+        for (tag in listOf("composer-title", "composer-description")) {
+            focus("composer-text")
+            rule.target("Heading").assertIsEnabled()
+            focus(tag)
+            rule.target("Heading").assertIsNotEnabled()
+        }
+        assertEquals("A last paragraph", body.text.toString())
+    }
+
+    @Test fun formattingDoesNotPromiseToStyleTwoParagraphsOrBreakInlineCode() {
+        val raw = "First\n\nSecond with `code`"
+        val body = field(raw)
+        setScreen(base.copy(formatted = true), body)
+        focus("composer-text")
+        rule.runOnIdle { body.edit { selection = TextRange(0, raw.length) } }
+        for (name in listOf("Bold", "Italic", "Link")) rule.target(name).assertIsNotEnabled()
+        rule.target("Quote").assertIsEnabled()
+        rule.runOnIdle { body.edit { selection = TextRange(raw.indexOf("code") + 1) } }
+        for (name in listOf("Bold", "Italic", "Link", "Heading", "List", "Quote")) {
+            rule.target(name).assertIsNotEnabled()
+        }
+        rule.runOnIdle { body.edit { selection = TextRange(5, 0) } }
+        for (name in listOf("Bold", "Italic", "Link")) rule.target(name).assertIsEnabled()
+    }
+
+    @Test fun formattingTheBodyWithHardwareFocusOnTheCommand() {
+        val vm = model(io = Dispatchers.Unconfined)
+        setModel(vm)
+        await("loaded") { vm.state.value.loaded }
+        focus("composer-text")
+        node("composer-text").performTextInput("At the pier")
+        node("composer-format").performClick()
+        val heading = rule.target("Heading")
+        heading.assertIsEnabled()
+        rule.runOnIdle { assertTrue(inputMode.requestInputMode(InputMode.Keyboard)) }
+        heading.performSemanticsAction(SemanticsActions.RequestFocus) { assertTrue(it()) }
+        heading.assertIsFocused().assertIsEnabled()
+        key(KeyEvent.KEYCODE_ENTER)
+        expectText("heading from the keyboard", vm.text, "## At the pier")
+    }
+
+    @Test fun formattingRefusalExplainsHowToChangeTheSelection() {
+        val vm = model(io = Dispatchers.Unconfined)
+        setModel(vm)
+        await("loaded") { vm.state.value.loaded }
+        node("composer-text").performTextInput("one **two**")
+        node("composer-format").performClick()
+        rule.runOnIdle { vm.text.edit { selection = TextRange(0, 8) } }
+        rule.target("Bold").assertIsEnabled().performClick()
+        rule.onNodeWithText("Choose a different selection to apply this formatting.").assertIsDisplayed()
+        expectText("do not split a pair of stars", vm.text, "one **two**")
+    }
+
+    @Test fun formattingExplainsTheIdleToolbarAndHidesInactiveStyleSelection() {
+        setScreen(existing.copy(formatted = true), TextFieldState("**pier**", TextRange(3)))
+        val bold = rule.target("Bold").assertIsNotEnabled().fetchSemanticsNode().config
+        assertEquals("Tap the post text to start formatting.", bold.getOrNull(SemanticsProperties.StateDescription))
+        assertFalse(bold[SemanticsProperties.Selected])
+        focus("composer-text")
+        assertTrue(rule.target("Bold").assertIsEnabled().fetchSemanticsNode().config[SemanticsProperties.Selected])
+    }
+
+    @Test fun formattingDisablesQuoteWhenItWouldSplitAnItem() {
+        val raw = "- one\n\n  first\n\n  last"
+        val body = TextFieldState(raw, TextRange(raw.indexOf("first"), raw.length))
+        setScreen(base.copy(formatted = true), body)
+        rule.target("Quote").assertIsNotEnabled()
+    }
+
+    private fun assertWholeEditingLine(scroll: Boolean = true) {
+        val text = node("composer-text")
+        if (scroll) text.performScrollTo()
+        text.assertIsDisplayed()
+        val line = text.textLayout()
+        val area = bounds(node("composer-fields"))
+        val top = text.fetchSemanticsNode().positionInRoot.y + dp(14f) + line.getLineTop(0)
+        val bottom = top + line.getLineBottom(0) - line.getLineTop(0)
+        assertTrue("line $top..$bottom in $area", top >= area.top - 1f && bottom <= area.bottom + 1f)
+    }
+
+    @Test @Config(qualifiers = "w814dp-h160dp-land-xhdpi")
+    fun goldenFormattingWithLandscapeKeyboard() {
+        rule.shot("composer-formatted-short-land") {
+            Screen(base.copy(formatted = true, canSend = true, autoTitle = "See the map"),
+                TextFieldState("[See the map](https://example.org/pier)", TextRange(6)))
+        }
+        assertWholeEditingLine(scroll = false)
+    }
+
+    // On the landscape phone the keyboard and status bar left 422 px at 420 dpi.
+    @Test @Config(qualifiers = "w814dp-h160dp-land-xhdpi")
+    fun formattingAboveLandscapeKeyboardKeepsThePostAndActionsVisible() {
+        setScreen(base.copy(formatted = true, canSend = true, autoTitle = "W"), field("[W](b)"))
+        assertWholeEditingLine(scroll = false)
+        for (name in listOf("Bold", "Italic", "Heading", "Link", "List", "Quote")) {
+            rule.target(name).assertTarget48().assertIsDisplayed()
+        }
+        node("composer-send").assertIsDisplayed()
+        node("composer-add-photo").assertIsDisplayed()
+        node("composer-format").assertIsDisplayed()
+        node("composer-header").performScrollTo().assertIsDisplayed()
+        rule.target("Close").assertIsDisplayed()
+        assertWholeEditingLine()
+    }
+
+    @Test @Config(qualifiers = "w814dp-h160dp-land-xhdpi")
+    fun formattingKeepsSelectionOnATapBesideTheMenus() {
+        val selection = TextRange(0, 3)
+        val post = TextFieldState("Sea and sky", selection)
+        setScreen(base.copy(formatted = true), post)
+        node("composer-header").performScrollTo()
+        node("composer-header").performTouchInput {
+            click(androidx.compose.ui.geometry.Offset(width - 1f, height / 2f))
+        }
+        rule.runOnIdle { assertEquals(selection, post.selection) }
+    }
+
+    @Test @Config(qualifiers = "w600dp-h160dp-land-xhdpi")
+    fun formattingCompactSendFitsAtTheNarrowestWidth() {
+        setScreen(base.copy(formatted = true, canSend = true), field("Sea"))
+        val send = node("composer-send")
+        val item = send.fetchSemanticsNode()
+        assertTrue(item.positionInRoot.x + item.size.width <= bounds(rule.onRoot()).right)
+        assertWholeEditingLine(scroll = false)
+    }
+
+    @Test @Config(qualifiers = "pl-w814dp-h160dp-land-xhdpi", fontScale = 2f)
+    fun formattingCompactSuggestionsStayVisibleAtLargeText() {
+        val state = polish.copy(formatted = true, dueAt = friday.plusDays(1).toOffsetDateTime())
+        var tags by mutableStateOf(emptyList<String>())
+        val post = field("#pr")
+        rule.setContent {
+            WpisnikTheme(dark = false, dynamicColor = false) { Screen(state.copy(suggestions = tags), post) }
+        }
+        rule.runOnIdle { tags = listOf("prom", "przystan") }
+        rule.onNodeWithText("#prom").assertIsDisplayed()
+        assertWholeEditingLine(scroll = false)
+        rule.runOnIdle { tags = emptyList() }
+        node("composer-header").assertIsDisplayed()
+    }
+
+    @Test @Config(qualifiers = "pl-w814dp-h160dp-land-xhdpi", fontScale = 2f)
+    fun formattingCompactExpiredTimeLeavesRoomForThePost() {
+        setScreen(polish.copy(formatted = true, dueAt = friday.minusMinutes(1).toOffsetDateTime()), field("Prom"))
+        assertWholeEditingLine(scroll = false)
+        node("composer-send").assertIsNotEnabled()
+    }
+
+    private fun menuWhenKeyboardCloses(name: String) {
+        var available by mutableStateOf(160.dp)
+        val post = field("At the pier")
+        rule.setContent {
+            WpisnikTheme(dark = false, dynamicColor = false) {
+                Box(Modifier.height(available)) { Screen(base.copy(formatted = true), post) }
+            }
+        }
+        node("composer-header").performScrollTo()
+        rule.target(name).performSemanticsAction(SemanticsActions.OnClick)
+        rule.onNode(isPopup()).assertIsDisplayed()
+        rule.runOnIdle { available = 360.dp }
+        rule.onNode(isPopup()).assertIsDisplayed()
+    }
+
+    @Test @Config(qualifiers = "w814dp-h360dp-land-xhdpi")
+    fun formattingKeepsFolderMenuWhenKeyboardCloses() = menuWhenKeyboardCloses("Folder: post")
+
+    @Test @Config(qualifiers = "w814dp-h360dp-land-xhdpi")
+    fun formattingKeepsLanguageMenuWhenKeyboardCloses() = menuWhenKeyboardCloses("Language: EN")
+
+    @Test @Config(qualifiers = "w814dp-h360dp-land-xhdpi")
+    fun formattingKeepsVisibilityMenuWhenKeyboardCloses() = menuWhenKeyboardCloses("Visibility: Public")
+
+    @Test @Config(qualifiers = "w814dp-h160dp-land-xhdpi")
+    fun formattingWithTimeAndSuggestionsAboveTheKeyboard() {
+        setScreen(writing.copy(formatted = true, dueAt = friday.plusDays(1).toOffsetDateTime()), field("#pr"))
+        assertWholeEditingLine(scroll = false)
+        rule.target("Remove time").assertTarget48().assertIsDisplayed()
+        node("composer-suggestions").assertIsDisplayed()
+        node("composer-send").assertIsDisplayed()
+        rule.target("Bold").assertIsDisplayed()
+    }
+
+    @Test @Config(qualifiers = "pl-w814dp-h188dp-land-xhdpi", fontScale = 2f)
+    fun goldenFormattingWithPolishTimeAndLargeTextInLandscape() {
+        rule.shot("composer-formatted-short-time-pl") {
+            Screen(polish.copy(formatted = true, dueAt = friday.plusDays(1).toOffsetDateTime()), field("Prom"))
+        }
+        assertWholeEditingLine(scroll = false)
+        rule.target("Usuń godzinę").performScrollTo().assertTarget48().assertIsDisplayed()
+        node("composer-send").performScrollTo().assertIsDisplayed()
+        rule.target("Pogrubienie").performScrollTo().assertIsDisplayed()
+    }
+
+    // Available height with the keyboard taking the bottom of a landscape window.
+    @Test @Config(qualifiers = "w760dp-h224dp-land-xhdpi")
+    fun formattingInShortLandscapeKeepsOneLineAboveTheCommands() {
+        setScreen(base.copy(formatted = true), field("At the pier"))
+        assertWholeEditingLine()
+        rule.target("Heading").assertIsEnabled().assertIsDisplayed()
+        node("composer-send").assertIsDisplayed()
+    }
+
+    @Test fun formattingIsVisibleButDisabledForMdx() {
+        setScreen(existing.copy(formattingAvailable = false), field("Hello"))
+        val button = node("composer-format").assertIsDisplayed().assertIsNotEnabled()
+        assertEquals("Formatting is unavailable for MDX posts.",
+            button.fetchSemanticsNode().config.getOrNull(SemanticsProperties.StateDescription))
+        node("format-controls").assertDoesNotExist()
+    }
+
+    @Test fun formattingAppliesToTheCurrentWordButNotToAStaleComposition() {
+        val vm = model(io = Dispatchers.Unconfined)
+        setModel(vm)
+        await("loaded") { vm.state.value.loaded }
+        focus("composer-text")
+        node("composer-text").performTextInput("At the pier")
+        node("composer-format").performClick()
+        rule.target("Heading").assertIsEnabled()
+        focus("composer-text")
+        val before = FormatTarget(vm.text)
+        val input = checkNotNull(view.onCreateInputConnection(EditorInfo()))
+        rule.runOnIdle {
+            assertEquals("At the pier", input.getTextBeforeCursor(11, 0).toString())
+            assertTrue(input.setComposingRegion(7, 11))
+        }
+        assertEquals(TextRange(7, 11), vm.text.composition)
+        rule.runOnIdle { vm.format(Format.Heading, before) }
+        expectText("stale tap", vm.text, "At the pier")
+        assertEquals(TextRange(7, 11), vm.text.composition)
+        rule.target("Heading").assertIsEnabled().performClick()
+        expectText("current tap", vm.text, "## At the pier")
+        assertEquals(null, vm.text.composition)
+        val after = checkNotNull(view.onCreateInputConnection(EditorInfo()))
+        rule.runOnIdle { after.commitText(" today", 1) }
+        expectText("typing after formatting", vm.text, "## At the pier today")
+    }
+
+    @Test fun formattingAcceptsOnlyTheCurrentComposingRange() {
+        val body = field("At the pier")
+        setScreen(base.copy(formatted = true), body)
+        focus("composer-text")
+        val input = checkNotNull(view.onCreateInputConnection(EditorInfo()))
+        val stale = FormatTarget(body)
+        rule.runOnIdle { input.setComposingRegion(7, 11) }
+        val fresh = FormatTarget(body)
+        assertEquals(TextRange(7, 11), body.composition)
+        assertFalse(stale.current(body))
+        assertTrue(fresh.current(body))
+        rule.target("Heading").assertIsEnabled()
+        rule.runOnIdle { input.setComposingRegion(3, 6) }
+        assertFalse(fresh.current(body))
+    }
+
+    @Test fun formattingShowsWhyACommandCannotBeUsedInAnEmptyLineOrCodeBlock() {
+        val body = field()
+        setScreen(base.copy(formatted = true), body)
+        rule.target("Bold").assertIsNotEnabled()
+        assertEquals("Select a word or start typing first.",
+            rule.target("Bold").fetchSemanticsNode().config[SemanticsProperties.StateDescription])
+        rule.target("Italic").assertIsEnabled()
+        node("composer-text").performTextInput("Sea")
+        rule.target("Bold").assertIsEnabled()
+        node("composer-text").performTextReplacement("~~~\ncode\n~~~")
+        for (command in listOf("Bold", "Italic", "Link", "Heading", "List", "Quote")) {
+            rule.target(command).assertIsNotEnabled()
+        }
+        assertEquals("Formatting is unavailable in this block.",
+            rule.target("Bold").fetchSemanticsNode().config[SemanticsProperties.StateDescription])
+    }
+
+    @Test fun formattingClipboardAndArrowKeysUseTheMarkdownSource() {
+        val raw = "A **wave** before noon."
+        val body = field(raw)
+        setScreen(base.copy(formatted = true), body)
+        focus("composer-text")
+        rule.runOnIdle { body.edit { selection = TextRange(2, 10) } }
+        key(KeyEvent.KEYCODE_C, CTRL)
+        rule.runOnIdle { body.edit { selection = TextRange(raw.length) } }
+        key(KeyEvent.KEYCODE_V, CTRL)
+        expectText("copy the delimiters too", body, "$raw**wave**")
+        for (i in 1..8) {
+            key(KeyEvent.KEYCODE_DPAD_LEFT)
+            assertEquals(TextRange(raw.length + 8 - i), body.selection)
+        }
+        key(KeyEvent.KEYCODE_DPAD_RIGHT, SHIFT)
+        assertEquals(TextRange(raw.length, raw.length + 1), body.selection)
+    }
+
     @Test fun goldenWriting() = rule.shot("composer-writing") { Screen(writing, field(WRITING)) }
 
     @Test fun goldenShareChoice() {
@@ -1085,11 +1440,11 @@ class ComposerScreenTest {
             }
             return nodes.size
         }
-        // Close, folder, two chips, the title line, the text, three suggestions, Add photos, the clock and Send.
-        assertEquals(12, checkAll())
+        // Close, folder, two chips, the title line, the text, three suggestions, Add photos, the clock, formatting and Send.
+        assertEquals(13, checkAll())
         rule.runOnIdle { state = writing.copy(suggestions = emptyList(), fieldsOpen = true, draft = true) }
-        // Close, folder, two chips, the chevron, title, description, the text, Add photos, the clock and Send.
-        assertEquals(11, checkAll())
+        // Close, folder, two chips, the chevron, title, description, the text, Add photos, the clock, formatting and Send.
+        assertEquals(12, checkAll())
         for (menu in listOf("Folder: post", "Language: PL", "Visibility: Draft")) {
             rule.target(menu).performClick()
             val items = rule.onAllNodes(hasClickAction() and hasAnyAncestor(isPopup()))
@@ -1100,7 +1455,7 @@ class ComposerScreenTest {
         }
     }
 
-    @Test fun bottomRowHoldsAddPhotosClockAndSend() {
+    @Test fun bottomRowHoldsAddPhotosClockFormattingAndSend() {
         var state by mutableStateOf(base.copy(autoTitle = FOG_TITLE, canSend = true))
         rule.setContent { WpisnikTheme(dark = false, dynamicColor = false) { Screen(state, field(FOG)) } }
         for ((s, label) in listOf(
@@ -1109,7 +1464,7 @@ class ComposerScreenTest {
         )) {
             rule.runOnIdle { state = s }
             val inRow = rule.onAllNodes(hasClickAction() and hasAnyAncestor(hasTestTag("composer-bottom"))).fetchSemanticsNodes()
-            assertEquals(3, inRow.size)
+            assertEquals(4, inRow.size)
             val photo = inRow.single { it.config.getOrNull(SemanticsProperties.TestTag) == "composer-add-photo" }
             assertEquals(listOf("Add photos"), photo.config[SemanticsProperties.ContentDescription])
             val button = inRow.single { it.config.getOrNull(SemanticsProperties.TestTag) == "composer-send" }
@@ -1121,7 +1476,10 @@ class ComposerScreenTest {
             val clock = inRow.single { it.config.getOrNull(SemanticsProperties.TestTag) == "composer-time" }
             assertEquals(listOf("Send later"), clock.config[SemanticsProperties.ContentDescription])
             assertTrue(photo.boundsInRoot.right <= clock.boundsInRoot.left)
-            assertTrue(clock.boundsInRoot.right <= send.left)
+            val format = inRow.single { it.config.getOrNull(SemanticsProperties.TestTag) == "composer-format" }
+            assertEquals(listOf("Formatting"), format.config[SemanticsProperties.ContentDescription])
+            assertTrue(clock.boundsInRoot.right <= format.boundsInRoot.left)
+            assertTrue(format.boundsInRoot.right <= send.left)
             assertEquals(row.center.y, clock.boundsInRoot.center.y, 1f)
             assertEquals("Send stands 12 dp from the right edge", bounds(rule.onRoot()).right - dp(12f), send.right, 1f)
             assertEquals("Send is centred in the row", row.center.y, send.center.y, 1f)
@@ -1257,6 +1615,90 @@ class ComposerScreenTest {
         // The text keeps its label when the placeholder is gone.
         assertEquals(listOf("Write your post"), texts("composer-text"))
         node("composer-text").assert(hasText(FOG))
+    }
+
+    @Test fun formattingStylesLinksWithoutMovingSourceOffsets() {
+        val raw = "## Sea\n\n**waves** and [pier](./pier) today."
+        val body = field(raw)
+        var formatted by mutableStateOf(true)
+        rule.setContent {
+            WpisnikTheme(dark = false, dynamicColor = false) {
+                Screen(base.copy(formatted = formatted), body)
+            }
+        }
+        fun display() = node("composer-text").textLayout().layoutInput.text
+        val shown = display()
+        assertEquals(raw, shown.text)
+        val pier = shown.text.indexOf("pier")
+        assertTrue(shown.spanStyles.any { it.start == pier && it.end == pier + 4 && it.item.color == colors!!.primary })
+        val waves = shown.text.indexOf("waves")
+        assertTrue(shown.spanStyles.any { it.start <= waves && it.end >= waves + 5 && it.item.fontWeight == FontWeight.Bold })
+        val first = raw.indexOf("**")
+        for (i in listOf(first, first + 1, first + 7, first + 9)) {
+            rule.runOnIdle { body.edit { selection = TextRange(i) } }
+            assertEquals(raw, display().text)
+        }
+        val selection = TextRange(raw.indexOf("pier"), first)
+        rule.runOnIdle { body.edit { this.selection = selection } }
+        assertEquals(raw, display().text)
+        rule.runOnIdle { formatted = false }
+        assertEquals(raw, display().text)
+        assertEquals(raw, body.text.toString())
+        assertEquals(selection, body.selection)
+        assertFalse(body.undoState.canUndo)
+    }
+
+    @Test fun formattingCommandsRemainAvailableWithoutHidingTheComposingWord() {
+        val raw = "A **wave** before noon."
+        val body = field(raw)
+        rule.setContent {
+            WpisnikTheme(dark = false, dynamicColor = false) {
+                Screen(base.copy(formatted = true), body)
+            }
+        }
+        focus("composer-text")
+        val input = checkNotNull(view.onCreateInputConnection(EditorInfo()))
+        rule.runOnIdle {
+            val before = requireNotNull(input.getTextBeforeCursor(raw.length, 0)).toString()
+            val wave = before.indexOf("wave")
+            assertTrue(before, wave >= 0)
+            input.setComposingRegion(wave, wave + 4)
+        }
+        val composing = body.composition
+        assertEquals(raw, node("composer-text").textLayout().layoutInput.text.text)
+        for (name in listOf("Bold", "Italic", "Link", "Heading", "List", "Quote")) {
+            rule.target(name).assertIsEnabled()
+        }
+        val correction = checkNotNull(view.onCreateInputConnection(EditorInfo()))
+        rule.runOnIdle { correction.commitText("tide", 1) }
+        expectText("only the composing word $composing", body, "A **tide** before noon.")
+        assertEquals(TextRange(4, 8), composing)
+        rule.target("Bold").assertIsEnabled()
+    }
+
+    @Test fun formattingDeletesJustOneCharacterOnEachSideOfTheMarks() {
+        val raw = "A **wave** near [pier](./pier) at noon."
+        val body = field(raw)
+        var on by mutableStateOf(false)
+        rule.setContent {
+            WpisnikTheme(dark = false, dynamicColor = false) {
+                Screen(base.copy(formatted = on), body)
+            }
+        }
+        focus("composer-text")
+        for (formatted in listOf(false, true)) {
+            rule.runOnIdle { on = formatted }
+            for (at in listOf(2, 4, 8, 10, 16, 17, 21, 30)) {
+                for (back in listOf(false, true)) {
+                    rule.runOnIdle { body.edit { selection = TextRange(at) } }
+                    key(if (back) KeyEvent.KEYCODE_DEL else KeyEvent.KEYCODE_FORWARD_DEL)
+                    val index = if (back) at - 1 else at
+                    expectText("delete at $at back=$back formatted=$formatted", body, raw.removeRange(index, index + 1))
+                    key(KeyEvent.KEYCODE_Z, CTRL)
+                    expectText("undo", body, raw)
+                }
+            }
+        }
     }
 
     @Test fun textUsesTheMarkdownStyleAndTheTextColour() {
@@ -1721,12 +2163,14 @@ class ComposerScreenTest {
         WpisnikTheme(dark = false, dynamicColor = false) {
             val state by vm.state.collectAsState()
             view = LocalView.current
+            inputMode = LocalInputModeManager.current
             ComposerScreen(
                 state, vm.text, vm.title, vm.description, vm.gate, vm::frozenNow,
                 onClose = vm::close, onFolder = vm::chooseFolder, onLanguage = vm::chooseLanguage, onDraft = vm::chooseDraft,
                 onToggleFields = vm::toggleFields, onSuggestion = vm::takeSuggestion, onSend = vm::send,
                 onAuthorSave = vm::saveAuthorAndSend, onAuthorDismiss = vm::dismissAuthor, onMessageShown = onMessageShown,
                 onRetrySave = vm::retrySave,
+                onToggleFormatting = vm::toggleFormatting, onFormat = vm::format,
             )
         }
     }
@@ -2250,5 +2694,22 @@ class ComposerScreenTest {
         }
         node("composer-send").assertIsNotEnabled()
         rule.target("Remove time").assertTarget48().assertIsDisplayed()
+    }
+
+
+    @Test @Config(qualifiers = "w760dp-h360dp-land-xhdpi")
+    fun formattingInLandscapeLeavesBothThePostAndSendReachable() {
+        setScreen(fogState.copy(formatted = true), field(FOG))
+        node("composer-text").assertIsDisplayed()
+        for (name in listOf("Bold", "Quote")) rule.target(name).assertTarget48().assertIsDisplayed()
+        node("composer-send").assertIsDisplayed()
+    }
+
+    @Test @Config(qualifiers = "pl-w360dp-h400dp-xhdpi", fontScale = 2f)
+    fun formattingWithLargePolishTextAndATimeKeepsTheEditorReachable() {
+        setScreen(polish.copy(formatted = true, dueAt = friday.plusDays(1).toOffsetDateTime()), field("Prom"))
+        assertWholeEditingLine()
+        for (name in listOf("Pogrubienie", "Cytat", "Usuń godzinę")) rule.target(name).assertTarget48().assertIsDisplayed()
+        node("composer-send").assertIsDisplayed()
     }
 }
