@@ -372,6 +372,73 @@ done
 python3 -IB "$here/tests/edit-fixture.py" || fail_case 'edit fixture controls'
 python3 -IB "$here/tests/delivery-fixture.py" || fail_case 'delivery fixture controls'
 
+# Run the shipping scheduler driver with a deterministic clock. The real server
+# history and sealed bundle checks above are independent of this step-order test.
+delivery_case() (
+    local variant=$1 base=$t/delivery-$1 driver_log=$t/delivery-$1.trace
+    unset GATE_TEST_REMOTE GATE_TEST_PIXEL
+    HOME=$base/home S=$base/state OUT=$base/out IMAGE=min HERE=$here
+    mkdir -p "$HOME" "$S" "$OUT" || return 99
+    printf 'SRV=%q\n' "$base/repo" >"$S/env"
+    _setup_read_install() { :; }
+    _setup_read_key() { printf 'PASS\n'; }
+    compile_speed() { :; }
+    _write_send_send() {
+        printf '%040d\n' 1 >"$scenario_dir/start"
+        printf '%040d\n' 2 >"$scenario_dir/verified"
+        printf 'PASS\n'
+    }
+    _scenario_unreverse() { printf 'disconnected\n' >>"$driver_log"; }
+    _write_send_network() { printf '%s\n' "$1" >>"$driver_log"; }
+    _delivery_server() { printf '%s\n' "$*" >>"$driver_log"; }
+    printf '1800000000\n' >"$base/time"
+    date() { cat "$base/time"; }
+    sleep() { printf '%s\n' "$(( $(date) + $1 ))" >"$base/time"; }
+    _gate_server_tip() {
+        if (( $(date) >= 1800001200 )); then printf '%040d\n' 6; else printf '%040d\n' 5; fi
+    }
+    dadb() {
+        case $2 in
+            'date +%%s') date ;;
+            'pidof %s') printf '123\n' ;;
+            'pidof %s || echo absent')
+                if [[ $variant == early ]]; then printf '456\n'
+                elif (( $(date) >= 1800001200 )); then printf '234\n'
+                else printf 'absent\n'; fi ;;
+            'am kill %s') printf 'kill\n' >>"$driver_log" ;;
+            'cmd connectivity airplane-mode enable') printf 'offline\n' >>"$driver_log" ;;
+            'cmd connectivity airplane-mode disable') printf 'online-again\n' >>"$driver_log" ;;
+            'settings put '*) : ;;
+            *) return 2 ;;
+        esac
+    }
+    setup_read_phase() {
+        printf 'phase %s\n' "$1" >>"$driver_log"
+        case $1 in
+            schedule)
+                printf '%s\n' 'WPISNIK-CHECK 1 PASS later-first: later=1800000300' \
+                    'WPISNIK-CHECK 2 PASS earlier-second: earlier=1800000240' >"$OUT/min-scenario-schedule.txt" ;;
+            resume)
+                if [[ $variant == failed ]]; then printf 'CHECK_FAILED crash\n'; return 1; fi ;;
+            natural)
+                printf 'WPISNIK-CHECK 1 PASS timed-wake: wake=1800001200\n' >"$OUT/min-scenario-natural.txt" ;;
+        esac
+        printf 'PASS\n'
+    }
+    delivery_steps
+)
+expect_result delivery-driver 0 '' delivery_case good
+[[ $(wc -l <"$t/delivery-good/out/summary.txt") == 12 ]] || fail_case 'delivery step count'
+delivery_sequence=$'phase read\nphase keyboard\narm\nphase withdraw\noffline\nnone\nphase schedule\nnone\nnone\nphase resume\nnone\nonline-again\nonline\nphase immediate\nimmediate 1800000300 1800000240\noffline\nnone\nnone\nonline-again\nonline\nphase together\ndue 1800000300 1800000240\nphase natural\nkill\ndisconnected\nnatural 1800000300 1800000240 1800001200'
+[[ $(<"$t/delivery-good.trace") == "$delivery_sequence" ]] || fail_case 'delivery timing and phase order'
+expect_result delivery-server-early 1 '' delivery_case early
+grep -qx 'min-scenario-natural CHECK_FAILED wake-process' "$t/delivery-early/out/summary.txt" ||
+    fail_case 'early wake process'
+expect_result delivery-resume-failed 1 '' delivery_case failed
+[[ $(tail -1 "$t/delivery-failed.trace") == online-again ]] &&
+    [[ $(tail -1 "$t/delivery-failed/out/summary.txt") == 'min-scenario-resume CHECK_FAILED crash' ]] ||
+    fail_case 'resume result and network cleanup'
+
 # A disposable server and the real stage runner. Only the device and its pushes
 # are simulated. No dependent phase can run on a missing or unverified parent.
 edit_scenario_case() (

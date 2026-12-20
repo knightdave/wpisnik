@@ -3,7 +3,7 @@
 delivery_steps() {
     # shellcheck disable=SC2034 # Read by _scenario_steps.
     local delivery_fixture=yes
-    _posting_steps install compile key read send withdraw schedule resume immediate together natural
+    _posting_steps install compile key read send keyboard withdraw schedule resume immediate together natural
 }
 
 _delivery_time() {
@@ -80,6 +80,9 @@ _delivery_phase() {
     local phase=$1 result rc=0 later earlier wake now
     [[ $scenario_send == passed ]] || { _gate_harness server-start; return; }
     case $phase in
+        keyboard)
+            dadb shell 'settings put secure show_ime_with_hard_keyboard 1' >/dev/null ||
+                { _gate_harness keyboard; return; } ;;
         withdraw)
             _delivery_server arm || return
             dadb shell 'settings put system time_12_24 24 && svc power stayon true' >/dev/null ||

@@ -10,7 +10,7 @@ tools = Path(__file__).resolve().parents[1]
 Site = runpy.run_path(str(tools / "edit-fixture.py"))["Site"]
 checker = tools / "delivery-fixture.py"
 minute = 1800000000
-later, earlier, natural = minute + 300, minute + 180, minute + 1200
+later, earlier, natural = minute + 300, minute + 240, minute + 1200
 stories = [
     ("Fresh bread", "The shop opened.", minute),
     ("Harbour lights", "A ferry passed.", later),
@@ -65,10 +65,10 @@ with tempfile.TemporaryDirectory() as work:
     site.env.update(GIT_COMMITTER_NAME="Server", GIT_COMMITTER_EMAIL="server@example.invalid",
                     GIT_AUTHOR_NAME="Writer", GIT_AUTHOR_EMAIL="writer@example.invalid")
     base = site.tip()
-    check("arm")
+    arm = check("arm")
     receive(0, at=minute + 10)
     first = site.tip()
-    check("immediate", later, earlier)
+    early_proof = check("immediate", later, earlier)
     log = repo / "logs/refs/heads/main"
     first_entry = log.read_bytes()
 
@@ -91,11 +91,54 @@ with tempfile.TemporaryDirectory() as work:
     rewind()
     receive(1, 2, at=later + 5)
     check("immediate", later, earlier, error="delivery-count")
-    check("due", later, earlier)
+    due_proof = check("due", later, earlier)
+    before = site.tip()
     receive(3, at=natural + 3)
     proof = check("natural", later, earlier, natural)
     if len(proof.splitlines()) != 5 or str(natural + 3) not in proof:
         raise RuntimeError("missing receipt evidence")
+    verify = runpy.run_path(str(tools / "check-delivery.py"))["verify"]
+    prefix = root / "min-scenario"
+
+    def save(name, value):
+        Path(f"{prefix}-{name}.txt").write_text(value)
+
+    save("arm-server", arm)
+    save("immediate-server", early_proof)
+    save("due-server", due_proof)
+    save("natural-server", proof)
+    save("schedule", f"WPISNIK-CHECK 1 PASS later-first: later={later}\n"
+                     f"WPISNIK-CHECK 2 PASS earlier-second: earlier={earlier}\n")
+    save("natural", f"WPISNIK-CHECK 1 PASS timed-wake: wake={natural}\n")
+    start = natural - 800
+    trace = f"{natural} {start} 123 {before}\n"
+    trace += "".join(f"{t} {t} absent {before}\n" for t in range(start, natural, 4))
+    trace += f"{natural+4} {natural+4} 234 {site.tip()}\n"
+    save("wake", trace)
+    verify(prefix)
+
+    def rejected(name, good, bad, reason):
+        save(name, bad)
+        try:
+            verify(prefix)
+        except ValueError as failure:
+            if str(failure) != reason:
+                raise
+        else:
+            raise RuntimeError(f"accepted {reason}")
+        save(name, good)
+
+    rejected("wake", trace, trace.replace(" 234 ", " 123 "), "process alive before wake")
+    rejected("wake", trace, trace.replace("absent", "123"), "original process not stopped")
+    rejected("wake", trace, trace.replace("absent", "456", 1), "original process not stopped")
+    rejected("wake", trace, trace.replace(f"{natural-4} absent", f"{natural-4} 234"), "process alive before wake")
+    rejected("wake", trace, trace.replace(f"{start} 123", f"{start+100} 123"), "insufficient lead")
+    rejected("natural-server", proof, proof.replace(str(natural+3), str(natural-1)), "wrong date or early receipt")
+    rejected("natural-server", proof, proof.replace("100644", "100755"), "file")
+    rejected("natural-server", proof, proof.replace(before, site.tip(), 1), "broken chain")
+    rejected("due-server", due_proof, early_proof, "due snapshot")
+    verify(prefix)
+
     receive(3, at=natural + 5)
     check("natural", later, earlier, natural, error="delivery-count")
 print("Checked queue order, dates, bytes, duplicates and early receipt")

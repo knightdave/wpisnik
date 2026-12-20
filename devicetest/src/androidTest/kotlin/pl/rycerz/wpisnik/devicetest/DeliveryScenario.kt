@@ -76,6 +76,59 @@ class DeliveryScenario {
         expect { ui.hasRes("post-row") && !ui.hasText("On this phone") }
     }
 
+    @Test fun keyboard() = phase("keyboard") {
+        val keys = SoftwareKeyboard(device, ui)
+        var word = ""
+        check(1, "software-keys") {
+            ui.launch()
+            ui.waitResText("post-row", 20_000)
+            ui.tapDesc("New post")
+            ui.waitText("Write your post")
+            val ime = keys.identify()
+            for ((i, letter) in "wave".withIndex()) {
+                keys.tap(letter)
+                word = keys.assertText("wave".take(i + 1), ignoreCase = true)
+            }
+            "$ime tapped=$word"
+        }
+        check(2, "style-word") {
+            ui.tapEnabled("composer-format")
+            expect { ui.hasRes("format-controls") }
+            keys.select(0, word.length)
+            ui.tapDesc("Bold")
+            val text = keys.assertText("**$word**")
+            "selection through Android accessibility, Bold on screen, source=$text"
+        }
+        check(3, "correct-word") {
+            keys.select(2 + word.length)
+            keys.tap('\b')
+            word = word.dropLast(1)
+            keys.assertText("**$word**")
+            keys.tap('y')
+            word += "y"
+            val text = keys.assertText("**$word**")
+            "keyboard backspace and y, source=$text"
+        }
+        check(4, "delete-mark") {
+            keys.select(4 + word.length)
+            keys.tap('\b')
+            val text = keys.assertText("**$word*")
+            "keyboard backspace removed one closing star, source=$text"
+        }
+        check(5, "move-cursor") {
+            val text = "**$word*"
+            for (at in text.length downTo 0) keys.select(at)
+            for (at in 1..text.length) keys.select(at)
+            keys.assertText(text)
+            keys.select(0, text.length)
+            keys.tap('\b')
+            ui.waitText("Write your post")
+            ui.tapDesc("Close")
+            expect { ui.hasRes("post-row") && !ui.hasText("On this phone") }
+            "all source offsets both ways via accessibility, keyboard deleted selection"
+        }
+    }
+
     @Test fun withdraw() = phase("withdraw") {
         val cancelled = "River crossing. This must not reach the site."
         val edited = "River bend. This must stay on the phone."
