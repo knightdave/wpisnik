@@ -133,6 +133,16 @@ internal fun DeleteQuestion(post: PostMeta, cancel: () -> Unit, confirm: () -> U
 }
 
 @Composable
+internal fun EditScheduledQuestion(keep: () -> Unit, edit: () -> Unit) {
+    SiteQuestion(stringResource(R.string.home_edit_scheduled), stringResource(R.string.home_edit_scheduled_help), keep) {
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            DialogButton(R.string.home_keep_scheduled, keep)
+            DialogButton(R.string.home_remove_time_edit, edit)
+        }
+    }
+}
+
+@Composable
 internal fun CopyQuestion(close: () -> Unit, offline: Boolean, edit: () -> Unit) {
     val help = if (offline) R.string.home_copy_offline else R.string.home_copy_help
     SiteQuestion(stringResource(R.string.home_conflict_copy), stringResource(help), close) {

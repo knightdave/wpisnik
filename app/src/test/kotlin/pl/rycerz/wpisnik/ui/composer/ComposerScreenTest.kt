@@ -2537,7 +2537,10 @@ class ComposerScreenTest {
 
     @Test fun schedulePickerOffersAChoiceWithoutSending() {
         setScreen(fogState, field(FOG))
-        node("composer-time").assertTarget48().performClick()
+        startCustomTime(3, 26)
+        chooseHour(13, 30)
+        rule.onNodeWithText("Choose a time at least a minute from now.").assertIsDisplayed()
+        assertTrue(calls.isEmpty())
         rule.onNodeWithText("In an hour").assertIsDisplayed()
         rule.onNodeWithText("Pick date and time").assertIsDisplayed()
         rule.onNodeWithText("Tomorrow morning").performClick()
@@ -2568,10 +2571,12 @@ class ComposerScreenTest {
     }
 
     private fun startCustomTime(month: Int, date: Int, restoration: StateRestorationTester? = null) {
-        node("composer-time").performClick()
+        node("composer-time").assertTarget48().performClick()
         rule.onNodeWithText("Pick date and time").performClick()
         rule.runOnIdle {
             val picker = org.robolectric.shadows.ShadowDialog.getLatestDialog() as android.app.DatePickerDialog
+            val min = java.time.Instant.ofEpochMilli(picker.datePicker.minDate)
+            assertEquals(friday.toLocalDate(), min.atZone(java.time.ZoneId.systemDefault()).toLocalDate())
             picker.updateDate(2027, month - 1, date)
         }
         restoration?.emulateSavedInstanceStateRestore()

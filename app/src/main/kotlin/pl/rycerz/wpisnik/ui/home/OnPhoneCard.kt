@@ -35,6 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,6 +52,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.offset
@@ -106,7 +108,7 @@ internal fun OnPhoneCard(
             )
             rows.forEachIndexed { index, row ->
                 if (index > 0) CardRule()
-                key(row.id) { CardRow(row, row.id in working, onTap, onAction, onEdit, onDiscard, preview) }
+                key(row.id, row.dueAt) { CardRow(row, row.id in working, onTap, onAction, onEdit, onDiscard, preview) }
             }
             if (unreadable > 0) {
                 if (rows.isNotEmpty()) CardRule()
@@ -150,11 +152,26 @@ private fun CardRow(
     val colors = MaterialTheme.colorScheme
     // Large text takes more lines, as a site row's text does above the same scale (D.2), so ordinary words stay whole.
     val large = LocalDensity.current.fontScale > 1.3f
+    // Both entry points must leave delivery alone until the writer confirms. The question
+    // belongs to this scheduled row only and disappears when it becomes due or starts work.
+    val question = if (row.chip == ChipKind.Scheduled && row.tap == RowTap.Edit && !working) {
+        rememberSaveable { mutableStateOf(false) }
+    } else null
+    if (question?.value == true) {
+        EditScheduledQuestion(keep = { question.value = false }) {
+            if (question.value) {
+                question.value = false
+                onEdit(row.id)
+            }
+        }
+    }
     val busy = Modifier.semantics { if (working) progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate }
     val reach = if (row.tap == RowTap.None) {
         Modifier.semantics(mergeDescendants = true) {}.then(busy)
     } else {
-        Modifier.clickable(enabled = !working, onClickLabel = stringResource(R.string.home_edit)) { onTap(row) }.then(busy)
+        Modifier.clickable(enabled = !working, onClickLabel = stringResource(R.string.home_edit)) {
+            if (question != null) question.value = true else onTap(row)
+        }.then(busy)
     }
     // Keep the menu at the outside edge, in the same order as the posts below the card.
     val inline = row.thumbnail?.takeIf { !large && row.menu != RowMenu.None }
@@ -175,7 +192,9 @@ private fun CardRow(
             }
             if (row.menu != RowMenu.None) {
                 Spacer(Modifier.width(4.dp))
-                RowMenuButton(row, enabled = !working, onEdit, onDiscard)
+                RowMenuButton(row, enabled = !working, onEdit = { id ->
+                    if (question != null) question.value = true else onEdit(id)
+                }, onDiscard = onDiscard)
             }
         }
         StateLine(row, working, onAction)
@@ -323,10 +342,13 @@ private fun StateItems(row: OnPhoneRow) {
         verticalArrangement = Arrangement.spacedBy(4.dp),
         itemVerticalAlignment = Alignment.CenterVertically,
     ) {
+        val status = stringResource(row.chipLabel)
         val label = if (row.chip == ChipKind.Scheduled && row.dueAt != null && row.displayZone != null) {
-            row.dueAt.onPhone(row.displayZone).around()
-        } else stringResource(row.chipLabel)
-        StateChip(row.chip, label, row.chip.icon(), Modifier.width(IntrinsicSize.Max))
+            row.dueAt.onPhone(row.displayZone, row.displayYear).around()
+        } else status
+        val chip = Modifier.width(IntrinsicSize.Max)
+        StateChip(row.chip, label, row.chip.icon(),
+            if (row.chip == ChipKind.Scheduled) chip.semantics { stateDescription = status } else chip)
         if (row.draft) StateChip(ChipKind.Outline, stringResource(R.string.home_draft), WpisnikIcons.Draft)
         row.language?.let {
             Text(it.uppercase(), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)

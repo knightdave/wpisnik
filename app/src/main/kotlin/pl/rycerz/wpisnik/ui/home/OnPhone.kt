@@ -8,6 +8,7 @@ import pl.rycerz.wpisnik.outbox.Attention
 import pl.rycerz.wpisnik.outbox.OutboxItem
 import pl.rycerz.wpisnik.outbox.OutboxState
 import pl.rycerz.wpisnik.ui.parts.ChipKind
+import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.ZoneId
 
@@ -38,6 +39,7 @@ data class OnPhoneRow(
     val mayHaveLanded: Boolean = false,
     val dueAt: OffsetDateTime? = null,
     val displayZone: ZoneId? = null,
+    val displayYear: Int? = null,
 )
 
 /**
@@ -106,7 +108,9 @@ private fun rowOf(item: OutboxItem, online: Boolean, hasMismatch: (String, Int) 
         is OutboxState.Waiting -> {
             // A previous attempt can still need reconciliation, even if the clock has since gone back.
             val chip = if (!attempted && base.dueAt != null && base.dueAt.toInstant().toEpochMilli() > wallNow) {
-                base.copy(chip = ChipKind.Scheduled, chipLabel = R.string.send_scheduled, displayZone = ZoneId.systemDefault())
+                val zone = ZoneId.systemDefault()
+                base.copy(chip = ChipKind.Scheduled, chipLabel = R.string.send_scheduled,
+                    displayZone = zone, displayYear = Instant.ofEpochMilli(wallNow).atZone(zone).year)
             } else base.copy(chip = waitingChip.first, chipLabel = waitingChip.second)
             val undoOffered = state.undoUntil?.let { it - elapsedNow > 0 } == true
             when {
