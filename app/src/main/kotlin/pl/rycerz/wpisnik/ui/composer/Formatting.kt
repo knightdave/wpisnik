@@ -48,13 +48,16 @@ private fun String.selectedLines(range: TextRange): TextRange {
     return TextRange(lineStart(range.min), lineEnd(end))
 }
 
-internal fun PostAnalysis.marked(kind: Format, selection: TextRange): Boolean {
-    if (selection.max > text.length) return false
+internal fun PostAnalysis.marked(kind: Format, selection: TextRange): Boolean = markState(kind, selection) == true
+
+/** Null if the selection has no safe target, otherwise whether tapping would remove a mark. */
+internal fun PostAnalysis.markState(kind: Format, selection: TextRange): Boolean? {
+    if (selection.max > text.length) return null
     if (kind == Format.Quote || kind == Format.ListItem || kind == Format.Heading) {
         val lines = lineTargets(kind, text.selectedLines(selection), selection.collapsed)
-        return lines.isNotEmpty() && lines.all { it.marker != null }
+        return if (lines.isEmpty()) null else lines.all { it.marker != null }
     }
-    val target = inlineTarget(selection, text.selectedLines(selection)) ?: return false
+    val target = inlineTarget(selection, text.selectedLines(selection)) ?: return null
     return enclosingStyle(kind, target) != null
 }
 
@@ -82,7 +85,7 @@ internal fun PostAnalysis.format(kind: Format, selection: TextRange): Formatting
     return inlineEdit(kind, target, selection)
 }
 
-internal fun PostAnalysis.inlineTarget(selection: TextRange, lines: TextRange): TextRange? {
+private fun PostAnalysis.inlineTarget(selection: TextRange, lines: TextRange): TextRange? {
     var a = selection.min
     var b = selection.max
     if (!selection.collapsed) {

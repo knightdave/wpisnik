@@ -57,7 +57,9 @@ internal fun FormatLetter(text: String) {
 }
 
 @Composable
-internal fun FormattingBar(text: TextFieldState, enabled: Boolean, perform: (Format, FormatTarget) -> Unit) {
+internal fun FormattingBar(
+    text: TextFieldState, enabled: Boolean, editingBody: Boolean, perform: (Format, FormatTarget) -> Unit,
+) {
     val target = FormatTarget(text)
     Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
         Row(
@@ -74,14 +76,16 @@ internal fun FormattingBar(text: TextFieldState, enabled: Boolean, perform: (For
                     Format.ListItem -> R.string.format_list
                     Format.Quote -> R.string.format_quote
                 }
+                val active = if (editingBody) target.mark(kind) else null
                 val reason = when {
+                    !editingBody -> stringResource(R.string.format_focus)
                     target.protectedBlock -> stringResource(R.string.format_protected)
                     target.needsWord(kind) -> stringResource(R.string.format_word)
-                    target.invalidSelection(kind) -> stringResource(R.string.format_selection)
+                    active == null -> stringResource(R.string.format_selection)
                     else -> null
                 }
                 FormatButton(
-                    label, target.active(kind), enabled && reason == null,
+                    label, active == true, enabled && reason == null,
                     onClick = { perform(kind, target) },
                     modifier = Modifier.semantics { if (reason != null) stateDescription = reason },
                 ) {

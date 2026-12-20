@@ -20,6 +20,9 @@ import androidx.compose.runtime.key as composeKey
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.InputModeManager
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
@@ -205,6 +208,7 @@ class ComposerScreenTest {
 
     private var colors: ColorScheme? = null
     private lateinit var view: View
+    private lateinit var inputMode: InputModeManager
     private val calls = mutableListOf<String>()
     private val friday = ZonedDateTime.parse("2027-03-26T14:10+01:00[Europe/Warsaw]")
 
@@ -780,10 +784,10 @@ class ComposerScreenTest {
 
     @Test fun goldenFormattingLinkDark() {
         rule.shot("composer-formatted-link-dark", dark = true) {
-            Screen(existing.copy(formatted = true), TextFieldState(map, TextRange(map.indexOf("map"))), field("At the pier"))
+            Screen(base.copy(formatted = true, canSend = true), TextFieldState(map, TextRange(map.indexOf("map"))), field("At the pier"))
         }
-        assertTrue(rule.target("Link").fetchSemanticsNode().config[SemanticsProperties.Selected])
-        rule.target("Update").assertIsDisplayed()
+        assertTrue(rule.target("Link").assertIsEnabled().fetchSemanticsNode().config[SemanticsProperties.Selected])
+        node("composer-send").assertIsDisplayed()
         rule.assertTextsWhole()
     }
 
@@ -849,9 +853,73 @@ class ComposerScreenTest {
         for (name in listOf("Bold", "Italic", "Link")) rule.target(name).assertIsEnabled()
     }
 
+    @Test fun formattingTheBodyWithHardwareFocusOnTheCommand() {
+        val vm = model(io = Dispatchers.Unconfined)
+        setModel(vm)
+        await("loaded") { vm.state.value.loaded }
+        focus("composer-text")
+        node("composer-text").performTextInput("At the pier")
+        node("composer-format").performClick()
+        val heading = rule.target("Heading")
+        heading.assertIsEnabled()
+        rule.runOnIdle { assertTrue(inputMode.requestInputMode(InputMode.Keyboard)) }
+        heading.performSemanticsAction(SemanticsActions.RequestFocus) { assertTrue(it()) }
+        heading.assertIsFocused().assertIsEnabled()
+        key(KeyEvent.KEYCODE_ENTER)
+        expectText("heading from the keyboard", vm.text, "## At the pier")
+    }
+
+    @Test fun formattingRefusalExplainsHowToChangeTheSelection() {
+        val vm = model(io = Dispatchers.Unconfined)
+        setModel(vm)
+        await("loaded") { vm.state.value.loaded }
+        node("composer-text").performTextInput("one **two**")
+        node("composer-format").performClick()
+        rule.runOnIdle { vm.text.edit { selection = TextRange(0, 8) } }
+        rule.target("Bold").assertIsEnabled().performClick()
+        rule.onNodeWithText("Choose a different selection to apply this formatting.").assertIsDisplayed()
+        expectText("do not split a pair of stars", vm.text, "one **two**")
+    }
+
+    @Test fun formattingExplainsTheIdleToolbarAndHidesInactiveStyleSelection() {
+        setScreen(existing.copy(formatted = true), TextFieldState("**pier**", TextRange(3)))
+        val bold = rule.target("Bold").assertIsNotEnabled().fetchSemanticsNode().config
+        assertEquals("Tap the post text to start formatting.", bold.getOrNull(SemanticsProperties.StateDescription))
+        assertFalse(bold[SemanticsProperties.Selected])
+        focus("composer-text")
+        assertTrue(rule.target("Bold").assertIsEnabled().fetchSemanticsNode().config[SemanticsProperties.Selected])
+    }
+
+    @Test fun formattingDisablesQuoteWhenItWouldSplitAnItem() {
+        val raw = "- one\n\n  first\n\n  last"
+        val body = TextFieldState(raw, TextRange(raw.indexOf("first"), raw.length))
+        setScreen(base.copy(formatted = true), body)
+        rule.target("Quote").assertIsNotEnabled()
+    }
+
+    private fun assertWholeEditingLine() {
+        val text = node("composer-text").performScrollTo().assertIsDisplayed()
+        val line = text.textLayout()
+        val area = bounds(node("composer-fields"))
+        val top = text.fetchSemanticsNode().positionInRoot.y + dp(14f) + line.getLineTop(0)
+        val bottom = top + line.getLineBottom(0) - line.getLineTop(0)
+        assertTrue("line $top..$bottom in $area", top >= area.top - 1f && bottom <= area.bottom + 1f)
+    }
+
+    // Available height with the keyboard taking the bottom of a landscape window.
+    @Test @Config(qualifiers = "w760dp-h224dp-land-xhdpi")
+    fun formattingInShortLandscapeKeepsOneLineAboveTheCommands() {
+        setScreen(base.copy(formatted = true), field("At the pier"))
+        assertWholeEditingLine()
+        rule.target("Heading").assertIsEnabled().assertIsDisplayed()
+        node("composer-send").assertIsDisplayed()
+    }
+
     @Test fun formattingIsVisibleButDisabledForMdx() {
         setScreen(existing.copy(formattingAvailable = false), field("Hello"))
-        node("composer-format").assertIsDisplayed().assertIsNotEnabled()
+        val button = node("composer-format").assertIsDisplayed().assertIsNotEnabled()
+        assertEquals("Formatting is unavailable for MDX posts.",
+            button.fetchSemanticsNode().config.getOrNull(SemanticsProperties.StateDescription))
         node("format-controls").assertDoesNotExist()
     }
 
@@ -1979,6 +2047,7 @@ class ComposerScreenTest {
         WpisnikTheme(dark = false, dynamicColor = false) {
             val state by vm.state.collectAsState()
             view = LocalView.current
+            inputMode = LocalInputModeManager.current
             ComposerScreen(
                 state, vm.text, vm.title, vm.description, vm.gate, vm::frozenNow,
                 onClose = vm::close, onFolder = vm::chooseFolder, onLanguage = vm::chooseLanguage, onDraft = vm::chooseDraft,
@@ -2523,7 +2592,7 @@ class ComposerScreenTest {
     @Test @Config(qualifiers = "pl-w360dp-h400dp-xhdpi", fontScale = 2f)
     fun formattingWithLargePolishTextAndATimeKeepsTheEditorReachable() {
         setScreen(polish.copy(formatted = true, dueAt = friday.plusDays(1).toOffsetDateTime()), field("Prom"))
-        node("composer-text").performScrollTo().assertIsDisplayed()
+        assertWholeEditingLine()
         for (name in listOf("Pogrubienie", "Cytat", "Usuń godzinę")) rule.target(name).assertTarget48().assertIsDisplayed()
         node("composer-send").assertIsDisplayed()
     }

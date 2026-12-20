@@ -139,7 +139,8 @@ internal fun ComposerScreen(
 ) {
     val colors = MaterialTheme.colorScheme
     var sources by remember { mutableStateOf(false) }
-    var bodyFocused by remember(text) { mutableStateOf(false) }
+    // Keyboard focus can move to a command. Keep its target until another text field is chosen.
+    var editingBody by remember(text) { mutableStateOf(false) }
     // The view model's gate refuses the same states; read-only also stops the keyboard's Undo and Redo.
     val readOnly = !state.loaded || state.busy != null || state.author != null || state.closed
     val lock = FieldLock(gate, readOnly, frozen)
@@ -162,8 +163,8 @@ internal fun ComposerScreen(
                     if (state.suggestions.isEmpty() && state.dueAt == null) {
                         HorizontalDivider(thickness = 1.dp, color = colors.outlineVariant)
                     }
-                    FormattingBar(text, !readOnly && bodyFocused) { kind, target ->
-                        if (bodyFocused) onFormat(kind, target)
+                    FormattingBar(text, !readOnly, editingBody) { kind, target ->
+                        if (editingBody) onFormat(kind, target)
                     }
                 }
                 BottomRow(
@@ -182,7 +183,7 @@ internal fun ComposerScreen(
             else MessageBar(state.message, state.messageId, retryEnabled = state.busy == null, onRetrySave, onMessageShown)
         },
     ) { padding ->
-        Fields(state, text, title, description, lock, onToggleFields, { bodyFocused = it }, Modifier.padding(padding)) {
+        Fields(state, text, title, description, lock, onToggleFields, { editingBody = it }, Modifier.padding(padding)) {
             PhotoStrip(state, !readOnly && !state.importing, photoActions, preview, originalPreview)
             val warning = state.updateIssue?.sentence()
             if (warning != null || state.literalTags) {
@@ -535,15 +536,15 @@ private fun Fields(
             .testTag("composer-fields"),
     ) {
         if (state.fieldsOpen || !state.hasTitle) {
-            if (state.hasTitle) TitleBlock(state, title, lock, onToggleFields)
-            if (state.hasDescription) DescriptionBlock(state, description, lock)
+            if (state.hasTitle) TitleBlock(state, title, lock, onToggleFields) { onBodyFocus(false) }
+            if (state.hasDescription) DescriptionBlock(state, description, lock) { onBodyFocus(false) }
         } else {
             TitleLine(state, title, onToggleFields)
         }
         val placeholder = stringResource(R.string.composer_placeholder)
         BasicTextField(
             state = text,
-            modifier = Modifier.fillMaxWidth().focusRequester(focus).onFocusChanged { onBodyFocus(it.isFocused) }
+            modifier = Modifier.fillMaxWidth().focusRequester(focus).onFocusChanged { if (it.isFocused) onBodyFocus(true) }
                 .historyLock(lock).testTag("composer-text"),
             readOnly = lock.readOnly,
             inputTransformation = lock.gate,
@@ -619,6 +620,7 @@ private fun TitleBlock(
     title: TextFieldState,
     lock: FieldLock,
     onToggleFields: () -> Unit,
+    onFocus: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val error = state.errors[ComposerField.Title]
@@ -645,7 +647,7 @@ private fun TitleBlock(
                 style = MaterialTheme.typography.titleLarge,
                 lock = lock,
                 padding = PaddingValues(start = 16.dp, top = 8.dp, end = if (canHide) 52.dp else 16.dp, bottom = 10.dp),
-                modifier = Modifier.testTag("composer-title"),
+                modifier = Modifier.onFocusChanged { if (it.isFocused) onFocus() }.testTag("composer-title"),
             )
             if (canHide) {
                 IconButton(onClick = onToggleFields, modifier = Modifier.align(Alignment.TopEnd).padding(end = 4.dp).size(48.dp)) {
@@ -663,7 +665,7 @@ private fun TitleBlock(
 
 /** D.10 opened: the Description block; automatic text shows at most three lines until the field has focus. */
 @Composable
-private fun DescriptionBlock(state: ComposerState, description: TextFieldState, lock: FieldLock) {
+private fun DescriptionBlock(state: ComposerState, description: TextFieldState, lock: FieldLock, onFocus: () -> Unit) {
     val error = state.errors[ComposerField.Description]
     var focused by remember { mutableStateOf(false) }
     Column {
@@ -680,8 +682,10 @@ private fun DescriptionBlock(state: ComposerState, description: TextFieldState, 
             style = PostType.excerpt,
             lock = lock,
             padding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 10.dp),
-            modifier = Modifier.onFocusChanged { focused = it.isFocused }
-                .testTag("composer-description"),
+            modifier = Modifier.onFocusChanged {
+                focused = it.isFocused
+                if (focused) onFocus()
+            }.testTag("composer-description"),
         )
         BlockLine(marked = error != null)
     }
@@ -847,10 +851,11 @@ private fun BottomRow(
                     Icon(WpisnikIcons.Image, stringResource(R.string.photo_add))
                 }
                 if (!state.updating) ScheduleButton(clockEnabled, state.draft, state.dueAt != null, onClock)
+                val reason = if (!state.formattingAvailable) stringResource(R.string.format_mdx) else null
                 FormatButton(
                     R.string.formatting, state.formatted,
                     state.formattingAvailable && state.loaded && !state.closed && state.busy == null && state.author == null,
-                    onToggleFormatting, Modifier.testTag("composer-format"),
+                    onToggleFormatting, Modifier.testTag("composer-format").semantics { if (reason != null) stateDescription = reason },
                 ) { FormatLetter("Aa") }
                 Spacer(Modifier.weight(1f))
                 SendButton(state, expired, onSend)
