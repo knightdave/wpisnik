@@ -400,6 +400,7 @@ delivery_case() (
     dadb() {
         case $2 in
             'date +%%s') date ;;
+            -b) printf 'process start log\n' ;;
             'pidof %s') printf '123\n' ;;
             'pidof %s || echo absent')
                 if [[ $variant == early ]]; then printf '456\n'

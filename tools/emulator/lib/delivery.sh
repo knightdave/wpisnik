@@ -110,7 +110,10 @@ _delivery_phase() {
             together) _delivery_server due "$later" "$earlier" || return ;;
             natural)
                 wake=$(_delivery_time natural wake) || { _gate_harness wake-time; return; }
-                _delivery_observe "$wake" || return
+                _delivery_observe "$wake" || rc=$?
+                dadb logcat -b events -d -v epoch -s am_proc_start:I >"$OUT/$IMAGE-scenario-processes.txt" ||
+                    { _gate_harness wake-events; return; }
+                if (( rc != 0 )); then return "$rc"; fi
                 _scenario_unreverse || return
                 _delivery_server natural "$later" "$earlier" "$wake" || return
                 compile_speed scenario 2 pl.rycerz.wpisnik || return ;;
