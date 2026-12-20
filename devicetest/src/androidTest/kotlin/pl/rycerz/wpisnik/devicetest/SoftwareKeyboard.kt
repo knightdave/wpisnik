@@ -82,10 +82,15 @@ internal class SoftwareKeyboard(private val device: UiDevice, private val ui: Ap
     }
 
     fun assertSelection(start: Int, end: Int = start) {
-        require(ui.await(3_000) {
+        fun matches(): Boolean {
             val node = field()
-            node?.textSelectionStart == start && node.textSelectionEnd == end
-        }) { "expected selection $start..$end" }
+            return node?.textSelectionStart == start && node.textSelectionEnd == end
+        }
+        require(ui.await(3_000, ::matches)) { "expected selection $start..$end" }
+        // The field can expose the new selection while the keyboard is still
+        // restarting input. Wait for the UI to settle before the next key.
+        automation.waitForIdle(300, 5_000)
+        require(matches()) { "selection changed after reaching $start..$end" }
     }
 
     /** Measure the visible editor against the keys on this image after rotation. */
