@@ -286,11 +286,10 @@ private fun PostAnalysis.lineEdit(kind: Format, lines: TextRange, selection: Tex
         }
         return moved
     }
-    val after = if (kind == Format.Quote || protectedShapes.isNotEmpty()) {
-        analysis(text.replaceRange(from, to, replacement))
-    } else null
-    if (after != null && protectedShapes != after.protectedShapes) return null
-    if (kind == Format.Quote && after != null) {
+    // A changed margin can create a code block even if the source had none.
+    val after = analysis(text.replaceRange(from, to, replacement))
+    if (protectedShapes != after.protectedShapes) return null
+    if (kind == Format.Quote) {
         // Enclose a mixed selection as a whole. A tab's width can change when
         // shifted, so verify the list and quote levels before changing the source.
         if (!remove) {
@@ -316,6 +315,24 @@ private fun PostAnalysis.lineEdit(kind: Format, lines: TextRange, selection: Tex
                 plain.continuation && plain.containers.singleOrNull() != null &&
                 quoted.containers == listOf(null)
             if (!separate) return null
+        }
+    } else {
+        // Only a list item opened on the edited lines can change around a
+        // neighbouring paragraph. Keep its own bullets, quotes and heading.
+        val marked = if (remove) this else after
+        val changed = lines.start..(if (remove) lines.end else shift(lines.end))
+        for ((line, before) in blocks) {
+            if (before.offset in lines.start..lines.end) continue
+            val next = after.blocks[line] ?: return null
+            if (next.heading != before.heading) return null
+            if (next.containers == before.containers) continue
+            if (kind != Format.ListItem) return null
+            val withItem = if (remove) before else next
+            val withoutItem = if (remove) next else before
+            val others = withItem.containers.filterNot { item ->
+                item != null && marked.blocks[item]?.offset?.let { it in changed } == true
+            }
+            if (others != withoutItem.containers) return null
         }
     }
     return FormattingEdit(from, to, replacement, TextRange(shift(selection.start), shift(selection.end)))

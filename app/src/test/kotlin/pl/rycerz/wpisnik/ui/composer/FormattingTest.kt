@@ -476,6 +476,18 @@ class FormattingTest {
         }
     }
 
+    @Test fun removingAListCannotTurnAnUnselectedParagraphIntoCode() {
+        assertNull(analysis("1. sea\n\n    pier").format(ListItem, TextRange(4)))
+    }
+
+    @Test fun headingCannotTurnAnUnselectedParagraphIntoCode() {
+        assertNull(analysis("sea\n    pier").format(Heading, TextRange(1)))
+    }
+
+    @Test fun removingAListMarkerCannotTurnAnotherBulletIntoPlainText() {
+        assertNull(analysis("- sea\n    - pier").format(ListItem, TextRange(3)))
+    }
+
     @Test fun anIndependentCodeBlockDoesNotPreventEditingThePrecedingText() {
         val raw = "sea\n\n~~~\nwords\n~~~"
         edit(raw, 0, 3, Quote, "> $raw", 2, 5)
