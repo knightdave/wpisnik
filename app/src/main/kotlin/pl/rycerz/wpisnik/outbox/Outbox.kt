@@ -34,6 +34,7 @@ import java.security.SecureRandom
 import java.security.MessageDigest
 import java.time.DateTimeException
 import java.time.Duration
+import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.format.DateTimeFormatter.ISO_OFFSET_DATE_TIME
 
@@ -59,6 +60,7 @@ sealed interface QueueResult {
     data class Queued(val path: String) : QueueResult
     data object NotADraft : QueueResult
     data object NoFreeName : QueueResult
+    data object InvalidTime : QueueResult
     data object WriteFailed : QueueResult
 }
 
@@ -77,7 +79,8 @@ data class OutboxItem(val id: String, val seq: Long, val draft: PostDraft, val q
 
 /** [attempted] is true while the record holds an attempt mark: a push of this item may have left the phone. */
 data class Queued(val title: String, val path: String, val sentAt: OffsetDateTime, val message: String,
-    val destination: Destination, val attempted: Boolean, val deleting: Boolean = false, val copying: Boolean = false)
+    val destination: Destination, val attempted: Boolean, val deleting: Boolean = false, val copying: Boolean = false,
+    val dueAt: OffsetDateTime? = null)
 
 sealed interface OutboxState {
     data object Unfinished : OutboxState
@@ -137,7 +140,8 @@ internal class Payload(val path: String, val bytes: ByteArray, val blobId: Strin
 /** A queued item held by one run. [size] is the payload length measured when it was claimed. */
 internal class Claim(val id: String, val layout: PostFile.Layout, val renderedPath: String, val path: String,
     val message: String, val sentAt: OffsetDateTime, val destination: Destination, val draftRule: DraftRule?,
-    val attempt: Attempt?, val files: List<FileRecord>, val size: Long, val change: PostChange? = null) {
+    val attempt: Attempt?, val files: List<FileRecord>, val size: Long, val change: PostChange? = null,
+    private val dueAt: String? = null) {
     val blob: String get() = files.firstOrNull()?.blob ?: requireNotNull(change).original.blobId
     val absent: Set<String> get() = buildSet {
         if (change?.delete == true) add(path)
@@ -147,7 +151,7 @@ internal class Claim(val id: String, val layout: PostFile.Layout, val renderedPa
     fun attemptOn(base: String, remove: Set<String> = emptySet()): Attempt {
         require(change != null || remove.isEmpty())
         val indices = change?.selected(remove).orEmpty()
-        return Attempt(base, path, blob, manifest(files, change, indices), indices)
+        return Attempt(base, path, blob, manifest(files, change, indices, dueAt), indices)
     }
 }
 
@@ -174,7 +178,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     /** [elapsed] is a monotonic clock in nanoseconds; the Undo grace period runs on it, never on wall-clock time. */
     constructor(dir: File, elapsed: () -> Long) : this(dir, elapsed, ::randomId)
 
-    /** As above; [now] is the wall clock in milliseconds that the sent history is kept on. */
+    /** As above; [now] is the wall clock in milliseconds for scheduled posts and the sent history. */
     constructor(dir: File, elapsed: () -> Long, now: () -> Long = System::currentTimeMillis) :
         this(dir, elapsed, ::randomId, DiskFiles, now)
 
@@ -182,6 +186,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
 
     companion object {
         val UNDO_WINDOW: Duration = Duration.ofSeconds(5)
+        val MIN_LEAD: Duration = Duration.ofMinutes(1)
     }
 
     private class Held(val run: Run, val size: Long)
@@ -221,6 +226,12 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
 
     fun elapsed(): Long = clock()
 
+    internal fun delayUntil(at: OffsetDateTime): Duration =
+        Duration.between(wallTime(), at.toInstant())
+
+    internal fun canSchedule(at: OffsetDateTime): Boolean =
+        at.year in 1..9999 && delayUntil(at) >= MIN_LEAD
+
     /** A null [id] creates an Unfinished item; otherwise only an existing Unfinished item is rewritten. Null: not saved. */
     @Synchronized
     fun saveDraft(id: String?, draft: PostDraft): String? {
@@ -245,10 +256,12 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
      */
     @Synchronized
     fun queue(id: String, draft: PostDraft, prepared: PostFile.Prepared, sentAt: OffsetDateTime,
-        destination: Destination, taken: Collection<String>): QueueResult {
+        destination: Destination, taken: Collection<String>, scheduled: Boolean = false): QueueResult {
         if (!ensureListed()) return QueueResult.WriteFailed
         val current = records[id]?.takeIf { it.queued == null && it.editing == null && id !in claims }
             ?: return QueueResult.NotADraft
+        if (scheduled && (draft.draft || draft.awaitingSetup || prepared.draftRule != null || !canSchedule(sentAt)))
+            return QueueResult.InvalidTime
         // Rule 3 bounds what names are made from, whatever taken holds; the chosen name adds only a suffix.
         if (prepared.renderedPath.length > MAX_RENDERED_UNITS || prepared.layout.folder.length > MAX_RENDERED_UNITS) {
             return QueueResult.WriteFailed
@@ -256,7 +269,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         val path = PostFile.freePath(prepared.layout, prepared.renderedPath, taken + reservedPaths(id))
             ?: return QueueResult.NoFreeName
         if (!photos.fits(draft.photos) || prepared.photos.size > PostPhotos.LIMIT) return QueueResult.WriteFailed
-        return enqueue(current, draft, prepared, sentAt, destination, path)
+        return enqueue(current, draft, prepared, sentAt, destination, path, scheduled = scheduled)
     }
 
     @Synchronized
@@ -354,7 +367,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
 
     private fun enqueue(current: OutboxRecord, draft: PostDraft, prepared: PostFile.Prepared, sentAt: OffsetDateTime,
         destination: Destination, path: String, change: PostChange? = null,
-        bundle: Map<TreeEntry, ByteArray> = emptyMap()): QueueResult {
+        bundle: Map<TreeEntry, ByteArray> = emptyMap(), scheduled: Boolean = false): QueueResult {
         val id = current.id
         val content = linkedMapOf<String, ByteArray>()
         val entries = mutableListOf<FileRecord>()
@@ -387,9 +400,12 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         }
         if (entries.drop(1).sumOf { content.getValue(it.blob).size.toLong() } > DraftPhotos.MAX_TOTAL)
             return QueueResult.WriteFailed
-        val queued = QueuedRecord(prepared.title, prepared.layout, prepared.renderedPath, path, ISO_OFFSET_DATE_TIME.format(sentAt),
-            prepared.message, destination, prepared.draftRule, entries, attempt = null, failures = 0, change = change)
-        val record = current.copy(seq = nextSeq(except = id), draft = draft, queued = queued, attention = null)
+        val date = ISO_OFFSET_DATE_TIME.format(sentAt)
+        val queued = QueuedRecord(prepared.title, prepared.layout, prepared.renderedPath, path, date,
+            prepared.message, destination, prepared.draftRule, entries, attempt = null, failures = 0, change = change,
+            dueAt = if (scheduled) date else null)
+        val record = current.copy(version = if (scheduled) SCHEDULED_VERSION else current.version,
+            seq = nextSeq(except = id), draft = draft, queued = queued, attention = null)
         val bytes = encode(record, NEW_RECORD_LIMIT) ?: return QueueResult.WriteFailed
         if (change != null) {
             // Reserve enough room for every possible removal plus a later refusal.
@@ -401,6 +417,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         val payloadDir = payloadDir(id)
         var madeDir = false
         val created = mutableListOf<Path>()
+        var expired = false
         val stored = try {
             // Read without following links: the payload folder must be absent or a real folder, the blob name absent
             // or a regular file (replaced through the atomic write). Anything else fails before anything is written.
@@ -412,7 +429,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
                 false -> return QueueResult.WriteFailed
                 true -> Unit
             }
-            content.all { (key, data) ->
+            val ready = content.all { (key, data) ->
                 val target = payloadDir.resolve(key)
                 when (attributesOf(target)?.isRegularFile) {
                     null -> created.add(target)
@@ -420,7 +437,10 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
                     true -> Unit
                 }
                 files.write(target.toFile(), data)
-            } && (entries.size == 1 || files.sync(payloadDir.toFile())) && files.write(recordFile(id), bytes)
+            } && (entries.size == 1 || files.sync(payloadDir.toFile()))
+            // Copying photos may have used up the time left to confirm the schedule.
+            expired = ready && scheduled && !canSchedule(sentAt)
+            ready && !expired && files.write(recordFile(id), bytes)
         } catch (_: IOException) {
             false
         } catch (_: SecurityException) {
@@ -430,7 +450,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
             // No change was saved. Remove only what this attempt created. The next open prunes the rest.
             for (file in created) files.delete(file)
             if (madeDir) files.delete(payloadDir)
-            return QueueResult.WriteFailed
+            return if (expired) QueueResult.InvalidTime else QueueResult.WriteFailed
         }
         val directDelete = change?.delete == true && id !in records
         records[id] = record
@@ -480,7 +500,8 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
      * changed.
      */
     private fun backToUnfinished(current: OutboxRecord): Boolean {
-        val record = current.copy(queued = null, attention = null)
+        val record = current.copy(version = if (current.editing == null) VERSION else EDIT_VERSION,
+            queued = null, attention = null)
         if (!writeRecord(record)) return false
         files.sync(dir)
         records[record.id] = record
@@ -612,6 +633,65 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     @Synchronized
     fun hasWaiting(): Boolean = !ensureListed() || records.values.any(::isWaiting)
 
+    // Each queued record owns its time. Android has a limited number of scheduled jobs, so only the
+    // earliest deadline occupies a timer slot. A timer has no payload and always rereads the queue.
+    // A one-off run can have the post claimed when the timer fires. It still needs durable work.
+    private fun schedules(): Sequence<Instant> = records.values.asSequence().filter { it.attention == null }
+        .mapNotNull { it.queued?.dueAt?.let(::parseSentAt)?.toInstant() }
+
+    /** Serialize the timer request with the record write, including a replacement after Edit or Undo. */
+    @Synchronized
+    internal fun armTimer(scheduler: OutboxScheduler, adding: OffsetDateTime? = null): Boolean {
+        if (!ensureListed()) return false
+        val first = listOfNotNull(schedules().minOrNull(), adding?.toInstant()).minOrNull()
+        if (first == null) return scheduler.cancelTimer()
+        return scheduler.wake(Duration.between(wallTime(), first).coerceAtLeast(Duration.ZERO))
+    }
+
+    /** Hand over every due post before advancing the timer. An early wake only arms its successor. */
+    @Synchronized
+    internal fun onWake(scheduler: OutboxScheduler): Boolean {
+        if (!ensureListed()) return false
+        val now = wallTime()
+        if (schedules().any { it <= now } && !scheduler.onDue()) return false
+        val next = schedules().filter { it > now }.minOrNull() ?: return true
+        return scheduler.wake(Duration.between(now, next), early = true)
+    }
+
+    @Synchronized
+    internal fun recoverDelivery(scheduler: () -> OutboxScheduler) {
+        if (!hasWaiting()) return
+        val now = wallTime()
+        val next = schedules().filter { it > now }.minOrNull()
+        // A foreground or network signal can repeat. Keep the existing chain and request at most one
+        // fresh opportunity, confirming the durable work before replacing a timer that may be due.
+        if ((hasReady() || schedules().any { it <= now }) && !scheduler().onAppOpened()) return
+        if (next != null) scheduler().wake(Duration.between(now, next))
+    }
+
+    internal fun wallTime(): Instant = Instant.ofEpochMilli(wallClock())
+
+    /** The clock may have gone back after a handoff. Preserve a new deadline crossed during this run,
+     * but leave already eligible failures to the connected worker's normal retry policy. */
+    @Synchronized
+    internal fun restoreAfterRun(start: Instant, scheduler: () -> OutboxScheduler): Boolean {
+        if (!ensureListed()) return false
+        val now = wallTime()
+        val next = schedules().filter { it > now }.minOrNull() ?: return true
+        if (schedules().any { it > start && it <= now } && !scheduler().onDue()) return false
+        return scheduler().wake(Duration.between(now, next))
+    }
+
+    /** Future posts wait for the next timer. They never keep the connected worker retrying. */
+    @Synchronized
+    internal fun hasReady(): Boolean = !ensureListed() || records.values.any(::ready)
+
+    private fun ready(record: OutboxRecord): Boolean {
+        if (!isWaiting(record)) return false
+        val due = record.queued?.dueAt ?: return true
+        return delayUntil(parseSentAt(due)) <= Duration.ZERO
+    }
+
     /** Null while another run is active. */
     @Synchronized
     internal fun beginRun(): Run? {
@@ -629,7 +709,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     }
 
     /**
-     * Claims Waiting items outside their grace period in ascending seq, at most [maxItems] and within [maxBytes] of
+     * Claims due Waiting items outside their grace period in ascending seq, at most [maxItems] and within [maxBytes] of
      * payload, but always at least one. An item without a mark whose payload file is missing gets attention Damaged
      * instead; a marked one is claimed without its bytes (size 0), so the run can reconcile it. Throws IOException,
      * having claimed nothing, when Damaged cannot be written or the outbox cannot be listed.
@@ -645,7 +725,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         try {
             for (record in ordered()) {
                 if (taken.size >= maxItems) break
-                if (!isWaiting(record) || inGrace(record.id, now)) continue
+                if (!ready(record) || inGrace(record.id, now)) continue
                 val size = if (!validRevision(record)) null else
                     payloadSize(record) ?: if (record.queued!!.attempt != null) 0L else null
                 if (size == null) {
@@ -716,11 +796,11 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         }
     }
 
-    /** The shortest remaining grace period of a Waiting item; null when none runs. */
+    /** The shortest remaining grace period of a due Waiting item; null when none runs. */
     @Synchronized
     internal fun nanosUntilClaimable(): Long? {
         val now = clock()
-        return records.values.filter(::isWaiting).mapNotNull { r -> deadlines[r.id]?.let { it.until - now }?.takeIf { it > 0 } }.minOrNull()
+        return records.values.filter(::ready).mapNotNull { r -> deadlines[r.id]?.let { it.until - now }?.takeIf { it > 0 } }.minOrNull()
     }
 
     /** Unfinished work has no final bytes to scan. Keep the photos if any such use is possible. */
@@ -939,7 +1019,8 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
             }
             OutboxItem(record.id, record.seq, record.draft, queued?.let {
                 Queued(it.title, it.path, parseSentAt(it.sentAt), it.message, it.destination, attempted = it.attempt != null,
-                    deleting = it.change?.delete == true, copying = it.change?.asNew == true)
+                    deleting = it.change?.delete == true, copying = it.change?.asNew == true,
+                    dueAt = it.dueAt?.let(::parseSentAt))
             }, state, editing = record.editing != null)
         }
     }
@@ -947,7 +1028,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     private fun claimOf(record: OutboxRecord, size: Long): Claim {
         val q = record.queued!!
         return Claim(record.id, q.layout, q.renderedPath, q.path, q.message, parseSentAt(q.sentAt), q.destination, q.draftRule,
-            q.attempt, q.files, size, q.change)
+            q.attempt, q.files, size, q.change, q.dueAt)
     }
 
     /** A well-formed record still cannot authorize a change to an unrelated image. */
@@ -1189,6 +1270,8 @@ private data class QueuedRecord(
     val failures: Int,
     @OptIn(ExperimentalSerializationApi::class)
     @EncodeDefault(EncodeDefault.Mode.NEVER) val change: PostChange? = null,
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val dueAt: String? = null,
 )
 
 @Serializable
@@ -1203,6 +1286,8 @@ internal data class PhotoRecord(val sha256: String, val url: String) {
 
 private const val VERSION = 1
 private const val EDIT_VERSION = 2
+// Earlier readers ignore unknown fields. Only a new version stops them sending a scheduled post immediately.
+private const val SCHEDULED_VERSION = 3
 private const val RECORD = ".json"
 private const val STAGE = ".tmp"
 /** The sent history: not a record, though it ends in [RECORD]. */
@@ -1255,7 +1340,11 @@ private fun encode(record: OutboxRecord, limit: Long): ByteArray? {
  */
 private fun OutboxRecord.isReadable(): Boolean {
     if (!idPattern.matches(id) || seq < 1) return false
-    if (editing == null) {
+    val scheduled = queued?.dueAt != null
+    if (scheduled) {
+        if (version != SCHEDULED_VERSION || editing != null || draft.draft || draft.awaitingSetup ||
+            queued.draftRule != null || queued.dueAt != queued.sentAt) return false
+    } else if (editing == null) {
         if (version != VERSION) return false
     } else {
         if (version != EDIT_VERSION || !editing.valid() || draft.awaitingSetup ||
@@ -1293,8 +1382,8 @@ private fun OutboxRecord.isReadable(): Boolean {
     if (editing == null && (q.renderedPath.length > MAX_RENDERED_UNITS || q.layout.folder.length > MAX_RENDERED_UNITS))
         return false
     return try {
-        parseSentAt(q.sentAt)
-        true
+        val date = parseSentAt(q.sentAt)
+        !scheduled || date.year in 1..9999 && ISO_OFFSET_DATE_TIME.format(date) == q.dueAt
     } catch (_: DateTimeException) {
         false
     }
@@ -1307,9 +1396,12 @@ private fun relocated(image: TreeEntry, original: TreeEntry): String? {
 }
 
 // The files are ordered and safe paths cannot contain NUL. Keep the legacy mark for a text-only post.
-private fun manifest(files: List<FileRecord>, change: PostChange?, removals: List<Int>): String? {
-    if (files.size == 1 && change == null) return null
+private fun manifest(files: List<FileRecord>, change: PostChange?, removals: List<Int>, dueAt: String?): String? {
+    if (files.size == 1 && change == null && dueAt == null) return null
     val digest = MessageDigest.getInstance("SHA-256")
+    if (dueAt != null) {
+        digest.update("scheduled-v3\u0000$dueAt\u0000".encodeToByteArray())
+    }
     if (change != null) {
         // The edit-v2 wire format must survive added fields and serializer changes.
         // NUL-terminated UTF-8 fields, decimal counts, modes and indices. Keep the legacy files below.
@@ -1360,7 +1452,7 @@ private fun Attempt.fits(queued: QueuedRecord): Boolean {
     }
     return blobPattern.matches(base) && path == queued.path &&
         blob == (queued.files.firstOrNull()?.blob ?: change?.original?.blobId) &&
-        manifest == manifest(queued.files, change, removals)
+        manifest == manifest(queued.files, change, removals, queued.dueAt)
 }
 
 /** At most [MAX_PATH_UNITS] units, relative, without empty, "." or ".." segments, backslashes or control characters. */

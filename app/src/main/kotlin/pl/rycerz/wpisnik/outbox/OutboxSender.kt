@@ -161,8 +161,8 @@ class OutboxSender(
             }
         }
 
-        /** Retry while an item waits, else Finished. */
-        private fun finish(): SendRun = if (outbox.hasWaiting()) SendRun.Retry else SendRun.Finished
+        /** Retry while a due item waits, else Finished. */
+        private fun finish(): SendRun = if (outbox.hasReady()) SendRun.Retry else SendRun.Finished
 
         private fun remaining(): Long {
             val budget = try {

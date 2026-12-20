@@ -49,7 +49,8 @@ class TestWpisnikApp : WpisnikApp() {
     var beforeContainerCreation: (() -> Unit)? = null
     var setupFactory: ((AppContainer) -> SiteSetup)? = null
     var publisherFactory: ((AppContainer) -> Publisher?) = { OfflinePublisher }
-    // The container never starts WorkManager here: it schedules through this recorder.
+    // Only the timer integration tests opt in to WorkManager.
+    var useWorkManager = false
     val scheduler = RecordingScheduler()
     // Replaces the container's run of the sender when set.
     var runOutbox: ((AppContainer) -> SendRun)? = null
@@ -71,7 +72,8 @@ class TestWpisnikApp : WpisnikApp() {
 
             override fun openPublisher(): Publisher? = publisherFactory(this)
 
-            override fun createOutboxScheduler(): OutboxScheduler = scheduler
+            override fun createOutboxScheduler(): OutboxScheduler =
+                if (useWorkManager) super.createOutboxScheduler() else scheduler
 
             override fun createOnline(): StateFlow<Boolean> = this@TestWpisnikApp.online
 
@@ -92,8 +94,25 @@ class RecordingScheduler : OutboxScheduler {
         return confirms
     }
 
-    override fun onAppOpened() {
+    override fun cancelTimer(): Boolean {
+        calls += "cancelTimer"
+        return confirms
+    }
+
+    override fun wake(delay: Duration, early: Boolean): Boolean {
+        calls += "wake $delay $early"
+        onAfterSend(delay)
+        return confirms
+    }
+
+    override fun keepConnected(): Boolean {
+        calls += "keepConnected"
+        return confirms
+    }
+
+    override fun onAppOpened(): Boolean {
         calls += "onAppOpened"
+        return confirms
     }
 }
 
