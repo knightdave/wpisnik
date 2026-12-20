@@ -94,10 +94,7 @@ internal class SoftwareKeyboard(private val device: UiDevice, private val ui: Ap
         var sizes = "missing input window"
         require(ui.await(10_000) {
             val visible = root()?.descendants()?.filter { it.isVisibleToUser }?.toList().orEmpty()
-            // Include the suggestions above the letters. The keyboard's outer
-            // window can also contain a transparent area covering the app.
-            val keys = visible.count { it.className.toString().endsWith(".Key") }
-            val top = visible.filter { it.childCount == 0 }.map { bounds(it) }
+            val keyTop = visible.filter { it.className.toString().endsWith(".Key") }.map { bounds(it) }
                 .filterNot { it.isEmpty }.minOfOrNull { it.top }
             val body = field()?.let(::bounds)
             val bold = device.windowRoots.asSequence().filter { it.packageName?.toString() == APP_PACKAGE }
@@ -105,10 +102,19 @@ internal class SoftwareKeyboard(private val device: UiDevice, private val ui: Ap
                 .firstOrNull { it.isVisibleToUser && it.contentDescription?.toString() == "Bold" }
                 ?.let(::bounds)
             val height = device.displayHeight
-            if (keys == 0 || top == null || body == null || bold == null) {
-                sizes = "screen=$height keys=$keys top=$top focused post=$body bold=$bold"
+            if (keyTop == null || body == null || bold == null || device.displayWidth <= height) {
+                sizes = "screen=$height first key=$keyTop focused post=$body bold=$bold"
                 return@await false
             }
+            val dump = ui.sh("dumpsys window displays")
+            val top = keyboardTop(dump, height, keyTop)
+            if (top == null) {
+                val sources = dump.lineSequence().filter { "type=ime" in it || "mType=ITYPE_IME" in it }
+                    .map { it.trim().take(180) }.distinct().take(3).toList()
+                sizes = "no single visible keyboard frame for height=$height first key=$keyTop sources=$sources"
+                return@await false
+            }
+            Log.i("KeyboardTest", "Keyboard top $top, first visible key $keyTop")
             sizes = "screen=$height keys=$top body=${body.top}..${body.bottom} bold=${bold.top}..${bold.bottom} density=$density"
             device.displayWidth > height && body.height() >= 28 * density - 1 &&
                 body.bottom <= bold.top && bold.height() > 0 && bold.bottom <= top && top < height
