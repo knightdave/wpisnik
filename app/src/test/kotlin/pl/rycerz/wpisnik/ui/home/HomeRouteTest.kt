@@ -1629,7 +1629,7 @@ class HomeRouteTest {
             rule.target("Close").performClick()
             rule.onNodeWithText("Remove time and close?").assertIsDisplayed()
             scenario.recreate()
-            // The dialog has its own window, which can attach after the activity resumes.
+            // The new activity composes its route after loading the app container.
             waitFor(row("Keep editing") and isEnabled())
             rule.assertNamedDialog("Remove time and close?")
             rule.target("Keep editing").assertIsDisplayed().performClick()
