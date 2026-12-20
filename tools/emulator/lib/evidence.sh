@@ -441,6 +441,11 @@ bundle_ok() (
             scenario-reopen|scenario-conflict|scenario-overwrite|scenario-delete)
                 phase_count=2
                 required+=("$img-$step-server.txt") ;;
+            scenario-withdraw|scenario-schedule|scenario-resume|scenario-immediate|scenario-together)
+                phase_count=2 ;;
+            scenario-natural)
+                phase_count=2
+                required+=("$img-scenario-"{arm,immediate,due,natural}-server.txt "$img-scenario-wake.txt") ;;
             scenario-restart) phase_count=1 ;;
             scenario-published)
                 phase_count=2

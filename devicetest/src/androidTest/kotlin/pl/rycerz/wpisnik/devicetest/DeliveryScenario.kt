@@ -1,0 +1,177 @@
+package pl.rycerz.wpisnik.devicetest
+
+import android.os.Process
+import android.util.Log
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.UiDevice
+import org.junit.Assert.assertEquals
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+import java.time.temporal.ChronoUnit
+import java.util.Locale
+
+/** Only the isolated test site's scheduler and the system pickers are involved. */
+@RunWith(AndroidJUnit4::class)
+class DeliveryScenario {
+    private val device by lazy { UiDevice.getInstance(InstrumentationRegistry.getInstrumentation()) }
+    private val ui by lazy { AppDriver(device) }
+
+    private fun phase(name: String, checks: CheckLog.() -> Unit) {
+        val nonce = requireNotNull(InstrumentationRegistry.getArguments().getString("nonce"))
+        require(nonce.matches(Regex("[0-9A-Za-z-]{1,64}")))
+        val log = CheckLog { Log.i("WpisnikCheck", it) }
+        log.line("WPISNIK-START scenario-$name pid=${Process.myPid()} nonce=$nonce")
+        log.checks()
+        log.done()
+        assertEquals("failed checks in $name", log.total, log.passed)
+    }
+
+    private fun expect(ms: Long = 15_000, until: () -> Boolean) {
+        require(ui.await(ms, until)) { "unexpected screen ${ui.screen()}" }
+    }
+
+    private fun open(text: String) {
+        ui.waitResText("post-row", 20_000)
+        ui.tapDesc("New post")
+        ui.waitText("Write your post")
+        ui.typeInto("composer-text", text)
+        expect { ui.hasText(text) }
+    }
+
+    private fun ahead(minutes: Long) = ZonedDateTime.now().truncatedTo(ChronoUnit.MINUTES).plusMinutes(minutes)
+
+    private fun schedule(text: String, time: ZonedDateTime) {
+        open(text)
+        val day = time.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(Locale.US))
+        val label = "$day around " + time.format(DateTimeFormatter.ofPattern("HH:mm", Locale.US))
+        ui.tapEnabled("composer-time")
+        ui.tap("Pick date and time")
+        val initial = ZonedDateTime.now().plusHours(1).toLocalDate()
+        if (initial != time.toLocalDate()) {
+            if (initial.month != time.month) ui.tapResource("android:id/prev")
+            ui.selectDay(time.dayOfMonth)
+        }
+        ui.tapResource("android:id/button1")
+        ui.tapResource("android:id/toggle_mode")
+        ui.typeInto("android:id/input_hour", time.hour.toString())
+        ui.typeInto("android:id/input_minute", time.minute.toString())
+        ui.tapResource("android:id/button1")
+        ui.waitText(label)
+        ui.tapEnabled("composer-send")
+        ui.waitText("Scheduled for later")
+        expect { ui.hasText("Undo") && ui.cardRowWords(text).any { label in it } }
+    }
+
+    private fun clear(text: String) {
+        ui.waitText("Time removed. Choose a new time to send later.")
+        require(ui.waitResText("composer-text").trim() == text)
+        require(ui.hasText("Send") && !ui.hasDesc("Remove time"))
+        ui.typeInto("composer-text", "")
+        ui.waitText("Write your post")
+        ui.tapDesc("Close")
+        expect { ui.hasRes("post-row") && !ui.hasText("On this phone") }
+    }
+
+    @Test fun withdraw() = phase("withdraw") {
+        val cancelled = "River crossing. This must not reach the site."
+        val edited = "River bend. This must stay on the phone."
+        check(1, "undo-time") {
+            ui.launch()
+            val due = ahead(3)
+            schedule(cancelled, due)
+            ui.tap("Undo")
+            clear(cancelled)
+            "cancelled=${due.toEpochSecond()}"
+        }
+        check(2, "edit-time") {
+            val due = ahead(3)
+            schedule(edited, due)
+            expect { !ui.hasText("Undo") }
+            ui.tap(edited)
+            clear(edited)
+            "edited=${due.toEpochSecond()}"
+        }
+    }
+
+    @Test fun schedule() = phase("schedule") {
+        val later = ahead(6)
+        val earlier = later.minusMinutes(1)
+        check(1, "later-first") {
+            ui.launch()
+            schedule(LIGHTS, later)
+            expect { !ui.hasText("Undo") }
+            "later=${later.toEpochSecond()}"
+        }
+        check(2, "earlier-second") {
+            schedule(WATER, earlier)
+            expect { !ui.hasText("Undo") }
+            "earlier=${earlier.toEpochSecond()}"
+        }
+    }
+
+    @Test fun resume() = phase("resume") {
+        check(1, "timed-restart") {
+            ui.launch()
+            expect { listOf(LIGHTS, WATER).all { text -> ui.cardRowWords(text).any { "around" in it } } }
+            "both times survived a force-stop and offline restart"
+        }
+        check(2, "send-now") {
+            open(BREAD)
+            ui.tapEnabled("composer-send")
+            expect { ui.cardRowWords(BREAD).isNotEmpty() && !ui.hasRes("composer-text") }
+            "immediate post queued after both scheduled posts"
+        }
+    }
+
+    @Test fun immediate() = phase("immediate") {
+        check(1, "now-sent") {
+            ui.launch()
+            expect(90_000) { ui.siteRowContains(BREAD, "Sent") }
+            "immediate post delivered before either time"
+        }
+        check(2, "times-still-queued") {
+            expect { listOf(LIGHTS, WATER).all { text -> ui.cardRowWords(text).any { "around" in it } } }
+            "both scheduled posts still on the phone"
+        }
+    }
+
+    @Test fun together() = phase("together") {
+        check(1, "both-sent") {
+            ui.launch()
+            expect(120_000) { !ui.hasText("On this phone") && ui.siteRowContains(LIGHTS, "Sent") &&
+                ui.siteRowContains(WATER, "Sent") }
+            "both posts delivered after reconnecting"
+        }
+        check(2, "immediate-kept") {
+            require(BREAD in ui.rowTitles()) { ui.screen() }
+            "immediate post still visible"
+        }
+    }
+
+    @Test fun natural() = phase("natural") {
+        check(1, "timed-wake") {
+            ui.launch()
+            val time = ahead(14)
+            schedule(LIGHT, time)
+            expect { !ui.hasText("Undo") }
+            require(time.toEpochSecond() - System.currentTimeMillis() / 1000 >= 720)
+            "wake=${time.toEpochSecond()}"
+        }
+        check(2, "app-background") {
+            require(device.pressHome())
+            expect { device.currentPackageName != APP_PACKAGE }
+            "left the post to the system scheduler"
+        }
+    }
+
+    private companion object {
+        const val BREAD = "Fresh bread. The shop opened."
+        const val LIGHTS = "Harbour lights. A ferry passed."
+        const val WATER = "Low water. The rocks appeared."
+        const val LIGHT = "First light. The gulls woke."
+    }
+}

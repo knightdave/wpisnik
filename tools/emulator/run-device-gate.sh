@@ -6,6 +6,7 @@
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 if ! WPISNIK_SCAN_LIB=1 source "$HERE/scan-log.sh" ||
    ! source "$HERE/lib/device.sh" ||
+   ! source "$HERE/lib/delivery.sh" ||
    ! source "$HERE/lib/evidence.sh"; then
     if (return 0 2>/dev/null); then return 2; fi
     exit 2
@@ -51,7 +52,7 @@ scenario_write_send() {
     EVIDENCE+=('*-scenario-frame-*.png')
 }
 
-_gate_scenario_valid() { [[ $1 == gate || $1 == setup-read || $1 == write-send || $1 == share-photos || $1 == edit-posts ]]; }
+_gate_scenario_valid() { [[ $1 == gate || $1 == setup-read || $1 == write-send || $1 == share-photos || $1 == edit-posts || $1 == scheduled-writing ]]; }
 
 _gate_select_scenario() {
     case $1 in
@@ -60,6 +61,7 @@ _gate_select_scenario() {
         write-send) scenario_write_send ;;
         share-photos) scenario_setup_read; STEPS=share_photo_steps ;;
         edit-posts) scenario_setup_read; STEPS=edit_post_steps ;;
+        scheduled-writing) scenario_setup_read; STEPS=delivery_steps ;;
         *) return 2 ;;
     esac
 }
@@ -571,7 +573,7 @@ stage_finish() {
                         'CHECK_FAILED '*)
                             STAGE_OUTCOME=${STAGE_OUTCOME:-$line}
                             # A scenario's later harness error outranks its earlier check failure.
-                            [[ $SCENARIO == setup-read || $SCENARIO == write-send || $SCENARIO == share-photos || $SCENARIO == edit-posts ]] || break ;;
+                            [[ $SCENARIO == setup-read || $SCENARIO == write-send || $SCENARIO == share-photos || $SCENARIO == edit-posts || $SCENARIO == scheduled-writing ]] || break ;;
                     esac
                 done <"$OUT/summary.txt"
             fi
@@ -1032,7 +1034,7 @@ main() {
                 IMAGE=$2 ;;
             --scenario)
                 if [[ -n $SCENARIO ]] || ! _gate_scenario_valid "${2-}"; then
-                    printf '%s\n' 'refused: --scenario needs gate, setup-read, write-send, share-photos or edit-posts and may appear once'; return 2
+                    printf '%s\n' 'refused: --scenario needs gate, setup-read, write-send, share-photos, edit-posts or scheduled-writing and may appear once'; return 2
                 fi
                 SCENARIO=$2 ;;
             --commit)
@@ -1040,7 +1042,7 @@ main() {
                     printf '%s\n' 'refused: --commit needs a full commit id'; return 2
                 fi
                 commit=$2 ;;
-            *) printf '%s\n' 'refused: expected --image min|newest [--scenario gate|setup-read|write-send|share-photos|edit-posts] [--commit <sha>]'; return 2 ;;
+            *) printf '%s\n' 'refused: expected --image min|newest [--scenario gate|setup-read|write-send|share-photos|edit-posts|scheduled-writing] [--commit <sha>]'; return 2 ;;
         esac
         shift 2
     done

@@ -29,7 +29,7 @@ unset PYTHONOPTIMIZE WPISNIK_PHASE_TIMEOUT GATE_TEST_REMOTE GATE_FAULT GATE_TEST
 cp "$here/run-device-gate.sh" "$scanner" "$here/supervise.py" "$repo/tools/emulator/"
 cp "$here/gate-process.py" "$here/check-photos.py" "$repo/tools/emulator/"
 mkdir "$repo/tools/emulator/lib"
-cp "$here/lib/device.sh" "$here/lib/evidence.sh" "$repo/tools/emulator/lib/"
+cp "$here/lib/device.sh" "$here/lib/delivery.sh" "$here/lib/evidence.sh" "$repo/tools/emulator/lib/"
 cp "$here/../../gradle/libs.versions.toml" "$repo/gradle/"
 printf '# Synthetic gate checkout\n' >"$repo/README.md"
 
