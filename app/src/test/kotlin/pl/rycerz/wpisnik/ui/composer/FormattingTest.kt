@@ -502,6 +502,18 @@ class FormattingTest {
         assertNull(analysis("- a\n- b\n  - c").format(ListItem, TextRange(6)))
     }
 
+    @Test fun removingABulletCannotAbsorbAnEmptyItemBelowIt() {
+        for (marker in listOf("- ", "-", "* ", "2. ")) {
+            assertNull(marker, analysis("- milk\n$marker").format(ListItem, TextRange(4)))
+        }
+    }
+
+    @Test fun removingAHeadingCannotAbsorbAnEmptyItemBelowIt() {
+        for (marker in listOf("- ", "-", "* ", "2. ")) {
+            assertNull(marker, analysis("## milk\n$marker").format(Heading, TextRange(4)))
+        }
+    }
+
     @Test fun anIndependentCodeBlockDoesNotPreventEditingThePrecedingText() {
         val raw = "sea\n\n~~~\nwords\n~~~"
         edit(raw, 0, 3, Quote, "> $raw", 2, 5)

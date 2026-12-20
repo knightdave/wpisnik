@@ -289,6 +289,8 @@ private fun PostAnalysis.lineEdit(kind: Format, lines: TextRange, selection: Tex
     // A changed margin can create a code block even if the source had none.
     val after = analysis(text.replaceRange(from, to, replacement))
     if (protectedShapes != after.protectedShapes) return null
+    // An empty item below the selection can become a heading underline or ordinary text.
+    if (after.blocks.keys.any { it !in blocks && !startsIn(it, lines) }) return null
     if (kind == Format.Quote) {
         // Enclose a mixed selection as a whole. A tab's width can change when
         // shifted, so verify the list and quote levels before changing the source.
