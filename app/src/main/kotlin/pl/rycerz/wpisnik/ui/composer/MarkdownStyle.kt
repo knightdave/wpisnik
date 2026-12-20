@@ -255,15 +255,18 @@ private class SpanFinder(private val text: String) {
         if (opened - open != node.level) return
         add(MarkdownRole.Mark, open, opened)
         prefix(Format.Heading, open, opened, lineEnd)
-        if (text.getOrNull(opened) == ' ' && opened + 1 < lineEnd && wholeRanges(node) != null) {
-            formats.add(FormatSpan(Format.Heading, TextRange(open, lineEnd), TextRange(opened + 1, lineEnd)))
-        }
         var end = lineEnd
         while (end > opened && (text[end - 1] == ' ' || text[end - 1] == '\t')) end--
         var close = end
         while (close > opened && text[close - 1] == '#') close--
         if (close < end && (close == opened || text[close - 1] == ' ' || text[close - 1] == '\t')) {
             add(MarkdownRole.Mark, close, end)
+            val opening = prefixes.last()
+            while (close > opening.end && text[close - 1].isWhitespace()) close--
+            prefixes[prefixes.lastIndex] = opening.copy(suffix = TextRange(close, end))
+        } else close = lineEnd
+        if (text.getOrNull(opened) == ' ' && opened + 1 < close && wholeRanges(node) != null) {
+            formats.add(FormatSpan(Format.Heading, TextRange(open, lineEnd), TextRange(opened + 1, close)))
         }
     }
 

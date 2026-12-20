@@ -56,7 +56,7 @@ private fun String.validSelection(selection: TextRange): Boolean {
 
 private fun TextRange.directed(a: Int, b: Int) = if (reversed) TextRange(b, a) else TextRange(a, b)
 
-internal data class LinePrefix(val kind: Format, val start: Int, val end: Int)
+internal data class LinePrefix(val kind: Format, val start: Int, val end: Int, val suffix: TextRange? = null)
 
 private val breaks = charArrayOf('\r', '\n')
 private fun String.lineStart(at: Int) = lastIndexOfAny(breaks, at - 1) + 1
@@ -69,11 +69,22 @@ private fun String.selectedLines(range: TextRange): TextRange {
 }
 
 internal fun PostAnalysis.marked(kind: Format, selection: TextRange): Boolean {
-    if (kind == Format.Quote || kind == Format.ListItem) {
-        val lines = text.selectedLines(selection)
-        return prefixes.any { it.kind == kind && it.start in lines.start until lines.end }
+    if (kind == Format.Quote || kind == Format.ListItem || kind == Format.Heading) {
+        val lines = lineTargets(kind, text.selectedLines(selection), selection.collapsed)
+        return lines.isNotEmpty() && lines.all { it.marker != null }
     }
-    return formats.any { it.kind == kind && it.outer.covers(selection) }
+    return enclosingStyle(kind, selection) != null
+}
+
+// Select-all on a styled word can include the punctuation of one or more enclosing styles.
+private fun PostAnalysis.enclosingStyle(kind: Format, range: TextRange): FormatSpan? {
+    var inner = range
+    for (span in formats) {
+        if (span.outer == inner && span.kind != kind && (span.kind == Format.Bold || span.kind == Format.Italic)) {
+            inner = span.content
+        }
+    }
+    return formats.lastOrNull { it.kind == kind && (it.content.covers(inner) || it.outer == inner) }
 }
 
 /** One contiguous replacement, including when a line command changes several lines. */
@@ -95,15 +106,21 @@ internal fun PostAnalysis.format(kind: Format, selection: TextRange): Formatting
             if (prefix.start !in lines.start until b) continue
             if (prefix.start >= firstEnd) return null
             a = maxOf(a, prefix.end)
+            prefix.suffix?.let { b = minOf(b, it.start) }
         }
         while (a < b && text[a].isWhitespace()) a++
         while (b > a && text[b - 1].isWhitespace()) b--
         if (a >= b || paragraphs.none { it.covers(TextRange(a, b)) }) return null
-    } else if (prefixes.any { a in it.start until it.end }) return null
+    } else {
+        for (prefix in prefixes) {
+            if (prefix.start !in lines.start until lines.end) continue
+            if (a < prefix.end || prefix.suffix?.let { a > it.start } == true) return null
+        }
+    }
     val target = TextRange(a, b)
     // An entire inline (including a photo) can be carried intact inside a style, never cut in two.
     if (protectedRanges.any { it.overlaps(target) && !target.covers(it) }) return null
-    val current = formats.lastOrNull { it.kind == kind && (it.content.covers(target) || it.outer == target) }
+    val current = enclosingStyle(kind, target)
     if (current != null) {
         val start = current.outer.start
         val end = current.outer.end
@@ -112,7 +129,11 @@ internal fun PostAnalysis.format(kind: Format, selection: TextRange): Formatting
             // Editing a link selects its address. Removing the label's punctuation would discard a URL.
             return FormattingEdit(start, start, "", TextRange(content.end + 2, end - 1))
         }
-        fun shift(offset: Int) = start + offset.coerceIn(content.start, content.end) - content.start
+        fun shift(offset: Int) = when {
+            offset < start -> offset
+            offset > end -> offset - current.outer.length + content.length
+            else -> start + offset.coerceIn(content.start, content.end) - content.start
+        }
         return FormattingEdit(start, end, text.substring(content.start, content.end),
             selection.directed(shift(a), shift(b)))
     }
@@ -122,6 +143,7 @@ internal fun PostAnalysis.format(kind: Format, selection: TextRange): Formatting
     }
     val words = text.substring(a, b)
     val edit = if (kind == Format.Link) {
+        if (protectedRanges.any { it.overlaps(target) && text[it.start] == '<' }) return null
         if (words.any { it == '[' || it == ']' || it == '\n' || it == '\r' }) return null
         FormattingEdit(a, b, "[$words]()", TextRange(if (a == b) a + 1 else b + 3))
     } else {
@@ -129,9 +151,10 @@ internal fun PostAnalysis.format(kind: Format, selection: TextRange): Formatting
         if (selection.collapsed && (text.getOrNull(a - 1) == '*' || text.getOrNull(a) == '*')) return null
         FormattingEdit(a, b, marks + words + marks, selection.directed(a + marks.length, b + marks.length))
     }
-    // A blank pair is a typing position. Otherwise check the resulting span, including adjacent delimiters.
-    if (selection.collapsed) return edit
+    // A pair on its own can turn the line into a thematic break. Never insert one in place of a style.
+    if (selection.collapsed && kind != Format.Bold) return edit
     val after = analysis(text.replaceRange(a, b, edit.replacement))
+    if (selection.collapsed) return edit.takeUnless { after.protectedBlocks.any { it.touches(target) } }
     val wrapped = TextRange(a, a + edit.replacement.length)
     if (after.formats.any { it.kind == kind && it.outer == wrapped }) return edit
     // A triple run can make the new emphasis the outer span instead of the inner one.
@@ -146,6 +169,32 @@ internal fun PostAnalysis.format(kind: Format, selection: TextRange): Formatting
 
 private data class Line(val start: Int, val marker: LinePrefix?)
 
+private fun PostAnalysis.lineTargets(kind: Format, lines: TextRange, collapsed: Boolean): List<Line> {
+    val markers = prefixes.filter { it.start in lines.start until lines.end }.sortedBy { it.start }
+    var marker = 0
+    var line = lines.start
+    val targets = ArrayList<Line>()
+    while (line <= lines.end) {
+        val end = text.lineEnd(line)
+        var existing: LinePrefix? = null
+        var position = line
+        // Quote encloses the list. A heading belongs inside both, after any indentation.
+        while (marker < markers.size && markers[marker].start < end) {
+            val part = markers[marker++]
+            if (part.kind == kind && existing == null) existing = part
+            if (kind == Format.Heading && part.kind != Format.Heading ||
+                kind == Format.ListItem && part.kind == Format.Quote) position = part.end
+        }
+        if (kind == Format.Quote || collapsed || existing != null || (line until end).any { !text[it].isWhitespace() }) {
+            while (position < end && (text[position] == ' ' || text[position] == '\t')) position++
+            targets.add(Line(position, existing))
+        }
+        if (end >= lines.end) break
+        line = end + if (text.startsWith("\r\n", end)) 2 else 1
+    }
+    return targets
+}
+
 private fun PostAnalysis.lineEdit(kind: Format, lines: TextRange, selection: TextRange): FormattingEdit? {
     val prefix = when (kind) {
         Format.Heading -> "## "
@@ -153,28 +202,16 @@ private fun PostAnalysis.lineEdit(kind: Format, lines: TextRange, selection: Tex
         Format.Quote -> "> "
         else -> return null
     }
-    val markers = prefixes.filter { it.kind == kind && it.start in lines.start until lines.end }
-        .sortedBy { it.start }
     for (range in protectedRanges) {
         if (range.overlaps(lines) && (range.start until range.end).any { text[it] in breaks }) return null
     }
-    var marker = 0
-    var line = lines.start
-    val targets = ArrayList<Line>()
-    while (line <= lines.end) {
-        val end = text.lineEnd(line)
-        while (marker < markers.size && markers[marker].start < line) marker++
-        val existing = markers.getOrNull(marker)?.takeIf { it.start < end }
-        if (kind == Format.Quote || selection.collapsed || existing != null || (line until end).any { !text[it].isWhitespace() }) {
-            targets.add(Line(line, existing))
-        }
-        if (end >= lines.end) break
-        line = end + if (text.startsWith("\r\n", end)) 2 else 1
-    }
+    val targets = lineTargets(kind, lines, selection.collapsed)
     if (targets.isEmpty()) return null
     val remove = targets.all { it.marker != null }
-    val edits = if (remove) targets.map { TextRange(it.marker!!.start, it.marker.end) }
-        else targets.filter { it.marker == null }.map { TextRange(it.start) }
+    val edits = if (remove) targets.flatMap {
+        val mark = requireNotNull(it.marker)
+        listOfNotNull(TextRange(mark.start, mark.end), mark.suffix)
+    } else targets.filter { it.marker == null }.map { TextRange(it.start) }
     val from = edits.first().start
     val to = edits.last().end
     val replacement = buildString {

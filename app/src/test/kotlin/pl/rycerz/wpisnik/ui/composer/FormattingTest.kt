@@ -221,4 +221,39 @@ class FormattingTest {
         val updated = source.replaceRange(command.from, command.to, command.replacement)
         assertEquals(2, analysis(updated).formats.count { it.kind == Bold })
     }
+
+    @Test fun lineCommandsRespectExistingContainersAndReportOnlyFullyMarkedSelections() {
+        edit("- item", 2, 6, Heading, "- ## item", 5, 9)
+        edit("> ## a", 6, 6, Heading, "> a", 3)
+        edit("> a", 3, 3, Heading, "> ## a", 6)
+        edit("> a", 3, 3, ListItem, "> - a", 5)
+        edit("> - a", 5, 5, Heading, "> - ## a", 8)
+        edit("> - ## a", 8, 8, ListItem, "> ## a", 6)
+        assertTrue(!analysis("- one\n\ntwo").marked(ListItem, TextRange(0, 10)))
+        assertTrue(analysis("- one\n\n- two").marked(ListItem, TextRange(0, 12)))
+    }
+
+    @Test fun aLinkCannotEncloseAnotherLinkEvenWhenItsOnlySyntaxIsAnAngleBracket() {
+        val words = "See <https://example.org> today"
+        assertNull(analysis(words).format(Link, TextRange(0, words.length)))
+    }
+
+    @Test fun inlineStylesCannotConsumeIndentationOrClosingMarks() {
+        val nested = "- one\n  - two"
+        for (i in 6..9) assertNull(analysis(nested).format(Bold, TextRange(i)))
+        edit("## Boat ##", 0, 10, Bold, "## **Boat** ##", 5, 9)
+        assertNull(analysis("## Boat ##").format(Italic, TextRange(9)))
+        edit("## Boat ##", 0, 10, Heading, "Boat", 0, 4)
+    }
+
+    @Test fun togglingAnInnerStyleKeepsItsEnclosingDelimiters() {
+        edit("**_sea_**", 0, 9, Italic, "**sea**", 0, 7)
+        edit("_**sea**_", 9, 0, Bold, "_sea_", 5, 0)
+    }
+
+    @Test fun boldWillNotInsertARuleOnAnEmptyLine() {
+        for (line in listOf("", "  ", "Earlier\n\n", "> ", "- ")) {
+            assertNull(line, analysis(line).format(Bold, TextRange(line.length)))
+        }
+    }
 }
