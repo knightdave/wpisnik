@@ -214,7 +214,9 @@ class OutboxWorkTest {
 
         override fun afterSend(delay: Duration): Boolean = real.afterSend(delay).also { if (++calls == 1) finishAll() }
 
-        override fun wake(id: String, delay: Duration, early: Boolean) = real.wake(id, delay, early)
+        override fun wake(delay: Duration, early: Boolean) = real.wake(delay, early)
+
+        override fun cancelTimer() = real.cancelTimer()
 
         override fun onAppOpened() = real.onAppOpened()
     }
@@ -485,7 +487,7 @@ class OutboxWorkTest {
             assertTrue(actions.send(id, draft, at) is SendOutcome.Queued)
             return id
         }
-        fun timers(id: String) = WorkManager.getInstance(app).getWorkInfosForUniqueWork("$OUTBOX_WORK.wake.$id")
+        fun timers() = WorkManager.getInstance(app).getWorkInfosForUniqueWork("$OUTBOX_WORK.wake")
             .get().filterNot { it.state.isFinished }
         fun fire(request: WorkInfo) {
             WorkManagerTestInitHelper.getTestDriver(app)!!.setInitialDelayMet(request.id)
@@ -493,22 +495,23 @@ class OutboxWorkTest {
         }
 
         val later = schedule(due.plusYears(20))
-        val earlier = schedule(due)
-        val far = timers(later).single()
+        val far = timers().single()
         assertTrue(far.initialDelayMillis > Duration.ofDays(7000).toMillis())
-        val first = timers(earlier).single()
+        val earlier = schedule(due)
+        val first = timers().single()
         assertEquals(WorkInfo.State.ENQUEUED, first.state)
         assertEquals(NetworkType.NOT_REQUIRED, first.constraints.requiredNetworkType)
         assertTrue(first.initialDelayMillis in 7_000_000L..7_200_000L)
         fire(first)
-        val next = timers(earlier).single()
+        val next = timers().single()
         assertNotEquals(first.id, next.id)
         assertEquals(WorkInfo.State.ENQUEUED, next.state)
         assertTrue(next.initialDelayMillis in 7_000_000L..7_200_000L)
-        assertEquals(far, timers(later).single())
         assertEquals(EditResult.Opened(draft), box.edit(earlier))
         fire(next)
-        assertTrue(timers(earlier).isEmpty())
+        assertTrue(timers().single().initialDelayMillis > Duration.ofDays(7000).toMillis())
+        assertTrue(actions.discard(later))
+        assertTrue(timers().isEmpty())
         assertTrue(work().isEmpty())
         assertTrue(opportunities().isEmpty())
     }
@@ -524,7 +527,7 @@ class OutboxWorkTest {
         assertTrue(api.send(id, draft, past) is SendOutcome.Queued)
         val original = delayedRequest()
         // The timer has to find the persisted request in a new container.
-        val timer = WorkManager.getInstance(app).getWorkInfosForUniqueWork("$OUTBOX_WORK.wake.$id").get().single()
+        val timer = WorkManager.getInstance(app).getWorkInfosForUniqueWork("$OUTBOX_WORK.wake").get().single()
         WorkManagerTestInitHelper.getTestDriver(app)!!.setInitialDelayMet(timer.id)
         awaitSuccess(timer)
         assertTrue(app.container.outbox.hasReady())
@@ -547,5 +550,46 @@ class OutboxWorkTest {
             assertEquals(WorkInfo.State.ENQUEUED, opportunities().single().state)
         }
         assertEquals(WorkInfo.State.ENQUEUED, work().single { it.id != original.id }.state)
+    }
+
+    @Test fun farFuturePostsCannotExhaustTheSystemSlotsForNearerOrImmediateWork() {
+        app.useWorkManager = true
+        val box = app.container.outbox
+        val actions = OutboxActions(box, sites, { cache }, app.container.outboxScheduler) { time }
+        val origin = OffsetDateTime.now()
+        fun schedule(hours: Long): String {
+            val id = actions.saveDraft(null, draft)!!
+            assertTrue(actions.send(id, draft, origin.plusHours(hours)) is SendOutcome.Queued)
+            return id
+        }
+        fun timers() = WorkManager.getInstance(app).getWorkInfosByTag(OutboxWakeWorker::class.java.name)
+            .get().filterNot { it.state.isFinished }
+        val far = (24L..48L).map { schedule(it) }
+        val closest = schedule(1)
+        val middle = schedule(2)
+        assertEquals(1, timers().size)
+        assertTrue(timers().single().initialDelayMillis in 3_500_000L..3_600_000L)
+        val immediate = actions.saveDraft(null, draft)!!
+        assertTrue(actions.send(immediate, draft) is SendOutcome.Queued)
+        assertTrue(work().any { it.state == WorkInfo.State.ENQUEUED })
+        assertTrue(actions.discard(closest))
+        assertTrue(timers().single().initialDelayMillis in 7_000_000L..7_200_000L)
+        assertEquals(EditResult.Opened(draft), actions.edit(middle))
+        assertTrue(timers().single().initialDelayMillis in 86_000_000L..86_400_000L)
+        for (id in far.reversed()) assertTrue(actions.discard(id))
+        assertTrue(timers().isEmpty())
+    }
+
+    @Test fun connectedWorkerRearmsAPostThatHasBecomeFutureAgainAfterHandoff() {
+        val box = app.container.outbox
+        val api = OutboxActions(box, sites, { cache }, app.scheduler) { time }
+        val id = api.saveDraft(null, draft)!!
+        val due = OffsetDateTime.now().plusHours(2)
+        assertTrue(api.send(id, draft, due) is SendOutcome.Queued)
+        app.scheduler.calls.clear()
+        // The timer already handed off, but the wall clock now puts the post two hours ahead.
+        assertEquals(ListenableWorker.Result.success(), outcome { SendRun.Finished })
+        assertTrue(app.scheduler.calls.single().startsWith("wake "))
+        assertFalse(box.hasReady())
     }
 }

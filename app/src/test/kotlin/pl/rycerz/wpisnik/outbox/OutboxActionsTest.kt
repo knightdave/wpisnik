@@ -335,13 +335,13 @@ class OutboxActionsTest {
         scheduler.onAfterSend = { assertEquals("unfinished", onDisk(id)) }
         scheduler.confirms = false
         assertSame(SendOutcome.NotScheduled, api.send(id, draft, at))
-        assertEquals(listOf("wake $id PT2H false"), scheduler.calls)
+        assertEquals(listOf("wake PT2H false"), scheduler.calls)
         assertEquals(saved, tree())
         scheduler.confirms = true
         scheduler.onAfterSend = { wall = at.minusSeconds(59).toInstant().toEpochMilli() }
         assertSame(SendOutcome.InvalidTime, api.send(id, draft, at))
         assertEquals(saved, tree())
-        assertTrue(box.onWake(id, scheduler))
+        assertTrue(box.onWake(scheduler))
         assertEquals(2, scheduler.calls.size)
     }
 
@@ -354,29 +354,29 @@ class OutboxActionsTest {
         val id = api.saveDraft(null, draft)!!
         val at = time.plusHours(2)
         assertEquals(SendOutcome.Queued(id, p), api.send(id, draft, at))
-        assertEquals(listOf("wake $id PT2H false"), scheduler.calls)
+        assertEquals(listOf("wake PT2H false"), scheduler.calls)
         val again = reopen()
         wall -= 3_600_000
         again.recoverDelivery { scheduler }
-        assertEquals("wake $id PT3H false", scheduler.calls.last())
+        assertEquals("wake PT3H false", scheduler.calls.last())
         scheduler.confirms = false
-        assertFalse(again.onWake(id, scheduler))
+        assertFalse(again.onWake(scheduler))
         scheduler.confirms = true
-        assertTrue(again.onWake(id, scheduler))
-        assertEquals("wake $id PT3H true", scheduler.calls.last())
+        assertTrue(again.onWake(scheduler))
+        assertEquals("wake PT3H true", scheduler.calls.last())
         assertTrue(scheduler.calls.all { it.startsWith("wake ") })
         wall = at.toInstant().toEpochMilli()
         scheduler.confirms = false
-        assertFalse(again.onWake(id, scheduler))
+        assertFalse(again.onWake(scheduler))
         assertEquals("afterSend PT0S", scheduler.calls.last())
         scheduler.confirms = true
         again.recoverDelivery { scheduler }
         assertEquals("onAppOpened", scheduler.calls.last())
         assertEquals(EditResult.Opened(draft), again.edit(id))
         scheduler.calls.clear()
-        assertTrue(again.onWake(id, scheduler))
+        assertTrue(again.onWake(scheduler))
         assertTrue(again.discard(id))
-        assertTrue(reopen().onWake(id, scheduler))
+        assertTrue(reopen().onWake(scheduler))
         assertTrue(scheduler.calls.isEmpty())
     }
 
@@ -395,7 +395,7 @@ class OutboxActionsTest {
         val cancelling = CountDownLatch(1)
         val wake = FutureTask {
             entering.countDown()
-            box.onWake(id, scheduler)
+            box.onWake(scheduler)
         }
         val cancel = FutureTask {
             check(handingOff.await(10, TimeUnit.SECONDS))
@@ -417,8 +417,40 @@ class OutboxActionsTest {
         assertTrue(api.send(id, draft, due) is SendOutcome.Queued)
         assertTrue(wake.get(10, TimeUnit.SECONDS))
         assertTrue(cancel.get(10, TimeUnit.SECONDS))
-        assertEquals(listOf("wake $id PT2H false", "afterSend PT0S"), scheduler.calls)
+        assertEquals(listOf("wake PT2H false", "afterSend PT0S"), scheduler.calls)
         assertFalse(box.hasReady())
         assertFalse(Outbox(dir) { now }.hasWaiting())
+    }
+
+    @Test fun anOverdueTimerHandsOffBeforeMovingOnToTheNextDeadline() {
+        var wall = time.toInstant().toEpochMilli()
+        val box = Outbox(dir, { now }, now = { wall })
+        val api = OutboxActions(box, sites, { cache }, scheduler) { time }
+        assertTrue(sites.create(site()))
+        fun schedule(hours: Long) {
+            val id = api.saveDraft(null, draft)!!
+            assertTrue(api.send(id, draft, time.plusHours(hours)) is SendOutcome.Queued)
+        }
+        schedule(2)
+        schedule(1)
+        schedule(3)
+        assertEquals(listOf("wake PT2H false", "wake PT1H false", "wake PT1H false"), scheduler.calls)
+        scheduler.calls.clear()
+        val start = box.wallTime()
+        wall += 3_600_000
+        scheduler.confirms = false
+        assertFalse(box.onWake(scheduler))
+        assertEquals(listOf("afterSend PT0S"), scheduler.calls)
+        scheduler.confirms = true
+        scheduler.calls.clear()
+        assertTrue(box.onWake(scheduler))
+        assertEquals(listOf("afterSend PT0S", "wake PT1H true"), scheduler.calls)
+        scheduler.calls.clear()
+        assertTrue(box.restoreAfterRun(start) { scheduler })
+        assertEquals(listOf("afterSend PT0S", "wake PT1H false"), scheduler.calls)
+        // The connected run saw the overdue post already. It owns any retry.
+        scheduler.calls.clear()
+        assertTrue(box.restoreAfterRun(box.wallTime()) { scheduler })
+        assertEquals(listOf("wake PT1H false"), scheduler.calls)
     }
 }

@@ -227,7 +227,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     fun elapsed(): Long = clock()
 
     internal fun delayUntil(at: OffsetDateTime): Duration =
-        Duration.between(Instant.ofEpochMilli(wallClock()), at.toInstant())
+        Duration.between(wallTime(), at.toInstant())
 
     internal fun canSchedule(at: OffsetDateTime): Boolean =
         at.year in 1..9999 && delayUntil(at) >= MIN_LEAD
@@ -633,39 +633,56 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     @Synchronized
     fun hasWaiting(): Boolean = !ensureListed() || records.values.any(::isWaiting)
 
-    /** A timer holds only an id. Read its current state under the same lock as queue, edit and discard. */
+    // Each queued record owns its time. Android has a limited number of scheduled jobs, so only the
+    // earliest deadline occupies a timer slot. A timer has no payload and always rereads the queue.
+    private fun schedules(): Sequence<Instant> = records.values.asSequence().filter(::isWaiting)
+        .mapNotNull { it.queued?.dueAt?.let(::parseSentAt)?.toInstant() }
+
+    /** Serialize the timer request with the record write, including a replacement after Edit or Undo. */
     @Synchronized
-    internal fun onWake(id: String, scheduler: OutboxScheduler): Boolean {
+    internal fun armTimer(scheduler: OutboxScheduler, adding: OffsetDateTime? = null): Boolean {
         if (!ensureListed()) return false
-        val current = records[id]?.takeIf(::isWaiting) ?: return true
-        val due = current.queued?.dueAt ?: return true
-        val remaining = delayUntil(parseSentAt(due))
-        return if (remaining > Duration.ZERO) scheduler.wake(id, remaining, early = true)
-        else scheduler.onDue()
+        val first = listOfNotNull(schedules().minOrNull(), adding?.toInstant()).minOrNull()
+        if (first == null) return scheduler.cancelTimer()
+        return scheduler.wake(Duration.between(wallTime(), first).coerceAtLeast(Duration.ZERO))
     }
 
-    /** Restore delayed work after a restart or clock change. Only ready posts need a connected run. */
+    /** Hand over every due post before advancing the timer. An early wake only arms its successor. */
+    @Synchronized
+    internal fun onWake(scheduler: OutboxScheduler): Boolean {
+        if (!ensureListed()) return false
+        val now = wallTime()
+        if (schedules().any { it <= now } && !scheduler.onDue()) return false
+        val next = schedules().filter { it > now }.minOrNull() ?: return true
+        return scheduler.wake(Duration.between(now, next), early = true)
+    }
+
+    @Synchronized
     internal fun recoverDelivery(scheduler: () -> OutboxScheduler) {
         if (!hasWaiting()) return
-        restoreTimers(scheduler)
-        if (hasReady()) scheduler().onAppOpened()
+        val now = wallTime()
+        val next = schedules().filter { it > now }.minOrNull()
+        if (next != null && schedules().any { it <= now }) {
+            // Never replace a timer that may already be due without confirming its handoff.
+            if (!scheduler().onDue()) return
+        } else if (hasReady()) scheduler().onAppOpened()
+        if (next != null) scheduler().wake(Duration.between(now, next))
     }
 
-    internal fun restoreTimers(scheduler: () -> OutboxScheduler): Boolean {
-        var confirmed = true
-        for (item in items.value) {
-            if (item.queued?.dueAt == null || item.state !is OutboxState.Waiting) continue
-            synchronized(this) {
-                val current = records[item.id]?.takeIf(::isWaiting) ?: return@synchronized
-                val at = current.queued?.dueAt ?: return@synchronized
-                val delay = delayUntil(parseSentAt(at))
-                if (delay > Duration.ZERO && !scheduler().wake(item.id, delay)) confirmed = false
-            }
-        }
-        return confirmed
+    internal fun wallTime(): Instant = Instant.ofEpochMilli(wallClock())
+
+    /** The clock may have gone back after a handoff. Preserve a new deadline crossed during this run,
+     * but leave already eligible failures to the connected worker's normal retry policy. */
+    @Synchronized
+    internal fun restoreAfterRun(start: Instant, scheduler: () -> OutboxScheduler): Boolean {
+        if (!ensureListed()) return false
+        val now = wallTime()
+        val next = schedules().filter { it > now }.minOrNull() ?: return true
+        if (schedules().any { it > start && it <= now } && !scheduler().onDue()) return false
+        return scheduler().wake(Duration.between(now, next))
     }
 
-    /** Future items have their own wake. They never keep the connected worker retrying. */
+    /** Future posts wait for the next timer. They never keep the connected worker retrying. */
     @Synchronized
     internal fun hasReady(): Boolean = !ensureListed() || records.values.any(::ready)
 

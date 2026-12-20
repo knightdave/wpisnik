@@ -15,8 +15,8 @@ import java.time.OffsetDateTime
 /**
  * What part B's screens call. Call every function off the main thread: they block on disk, and Send, Retry and Send
  * again also until WorkManager confirms the run, which is always enqueued before a record that needs it is written.
- * An immediate send asks again after the write in case the first run already finished. A scheduled post has
- * its own delayed check, serialized with the write. Opening the app recovers outstanding work in either case.
+ * An immediate send asks again after the write in case the first run already finished. The next delayed check
+ * is scheduled under the same lock as the write. Opening the app recovers outstanding work in either case.
  */
 class OutboxActions(
     private val outbox: Outbox,
@@ -45,7 +45,7 @@ class OutboxActions(
         photos.distinctBy { it.sha256 }.filter { outbox.photos.read(it) == null }.mapTo(HashSet()) { it.sha256 }
 
     /**
-     * A future choice fixes the date used for the path and the post. Its own timer must be confirmed before
+     * A future choice fixes the date used for the path and the post. The next wake must be confirmed before
      * the draft is queued. Immediate sends keep the connected chain and the run after the write.
      */
     fun send(id: String, draft: PostDraft, dueAt: OffsetDateTime? = null): SendOutcome {
@@ -73,7 +73,7 @@ class OutboxActions(
                 if (item.editing || item.queued != null) return SendOutcome.NotADraft
                 val delay = outbox.delayUntil(dueAt)
                 if (delay < Outbox.MIN_LEAD) return SendOutcome.InvalidTime
-                if (!scheduler.wake(id, delay)) return SendOutcome.NotScheduled
+                if (!outbox.armTimer(scheduler, dueAt)) return SendOutcome.NotScheduled
             }
             outbox.queue(id, draft, prepared, time, Destination(site.address, branch), taken, scheduled = dueAt != null)
         }
@@ -128,7 +128,7 @@ class OutboxActions(
     }
 
     /** Restore a draft or cancel a direct deletion. Null means nothing was undone. Call off the main thread. */
-    fun undo(id: String): PostDraft? = outbox.undo(id)
+    fun undo(id: String): PostDraft? = removingTime(id) { outbox.undo(id) }
 
     /**
      * Clears an attention other than Uncertain of this item only, after WorkManager confirmed a run.
@@ -162,10 +162,18 @@ class OutboxActions(
      * Opens a queued item for editing: it becomes Unfinished under the same id, or nothing changes and the answer says
      * why (see [Outbox.edit]). No run is asked for: the item has left the queue. Call off the main thread.
      */
-    fun edit(id: String, expected: Attention.Stale? = null): EditResult = outbox.edit(id, expected)
+    fun edit(id: String, expected: Attention.Stale? = null): EditResult = removingTime(id) { outbox.edit(id, expected) }
 
     /** Deletes an unclaimed item in any state. Call off the main thread. */
-    fun discard(id: String): Boolean = outbox.discard(id)
+    fun discard(id: String): Boolean = removingTime(id) { outbox.discard(id) }
+
+    // If renewal fails, the previous, earlier timer will still recheck the durable queue.
+    private inline fun <T> removingTime(id: String, change: () -> T): T = synchronized(outbox) {
+        val scheduled = items.value.any { it.id == id && it.queued?.dueAt != null }
+        val result = change()
+        if (scheduled && items.value.none { it.id == id && it.queued?.dueAt != null }) outbox.armTimer(scheduler)
+        result
+    }
 
     // The items whose Retry or Send again is in flight, whoever asked for it: a row on Home, Home's cure, or a cure on
     // the process's scope after Settings or a repair. Any thread may call, so under its own lock.

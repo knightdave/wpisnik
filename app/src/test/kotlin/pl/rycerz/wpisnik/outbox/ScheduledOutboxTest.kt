@@ -158,7 +158,7 @@ class ScheduledOutboxTest {
     @Test fun rejectDraftAndExpiredTimeEvenIfPayloadWritesUsedUpTheLead() {
         val files = object : OutboxFiles by DiskFiles {
             override fun write(file: File, bytes: ByteArray): Boolean {
-                if (file.parentFile.parentFile == dir) wall++
+                if (file.parentFile?.parentFile == dir) wall++
                 return DiskFiles.write(file, bytes)
             }
         }

@@ -94,8 +94,13 @@ class RecordingScheduler : OutboxScheduler {
         return confirms
     }
 
-    override fun wake(id: String, delay: Duration, early: Boolean): Boolean {
-        calls += "wake $id $delay $early"
+    override fun cancelTimer(): Boolean {
+        calls += "cancelTimer"
+        return confirms
+    }
+
+    override fun wake(delay: Duration, early: Boolean): Boolean {
+        calls += "wake $delay $early"
         onAfterSend(delay)
         return confirms
     }
