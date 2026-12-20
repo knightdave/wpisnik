@@ -2,11 +2,12 @@ package pl.rycerz.wpisnik.devicetest
 
 internal const val APP_PACKAGE = "pl.rycerz.wpisnik"
 
-/** The identifier after JOB may include a scheduler namespace. Match the service owner. */
+/** JobScheduler may put a worker tag and namespace directly before the service owner. */
 internal fun appJobs(listing: String): List<String> {
     require("Registered" in listing) { "cannot read scheduled jobs" }
     return listing.lineSequence().map { it.trim() }
-        .filter { it.startsWith("JOB ") && " $APP_PACKAGE/" in it }.toList()
+        .filter { it.startsWith("JOB ") && (" $APP_PACKAGE/" in it || "@$APP_PACKAGE/" in it) }
+        .toList()
 }
 
 private val runningPid = Regex("([1-9][0-9]*)\nrc=0")

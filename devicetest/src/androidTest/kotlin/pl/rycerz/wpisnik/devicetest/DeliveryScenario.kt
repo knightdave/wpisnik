@@ -187,12 +187,7 @@ class DeliveryScenario {
         check(2, "edit-time") {
             schedule(edited, due)
             // The test can only wait for old jobs to drain if it can see registered work.
-            val jobs = ui.sh("dumpsys jobscheduler")
-            if (appJobs(jobs).isEmpty()) {
-                jobs.lineSequence().filter { APP_PACKAGE in it || "Registered" in it }
-                    .take(32).forEach { Log.i("DeliveryTimer", it.trim().take(360)) }
-                error("no scheduled work visible after setting a time")
-            }
+            require(registeredJobs().isNotEmpty()) { "no scheduled work visible after setting a time" }
             expect { !ui.hasText("Undo") }
             // The Undo bar can disappear before the scheduled row accepts Edit.
             ui.tapReady(edited)
