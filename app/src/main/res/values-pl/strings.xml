@@ -166,6 +166,12 @@
     <string name="send_scheduled">Wpis czeka na wysłanie</string>
     <string name="home_copy_author_saved">Zapisano autora. Aby potwierdzić, ponownie wybierz opcję „Zachowaj jako nowy wpis”.</string>
     <string name="home_copy_offline">Sprawdź połączenie z siecią i spróbuj ponownie. Możesz też edytować swoją wersję i skopiować tekst.</string>
+    <string name="home_copy_access">Nie udało się odczytać strony. Sprawdź dostęp i spróbuj ponownie.</string>
+    <string name="send_leave_title">Usunąć godzinę i zamknąć?</string>
+    <string name="send_leave_help">Wpis nie zostanie wysłany. Po powrocie wybierz nową godzinę.</string>
+    <string name="send_leave">Usuń godzinę i zamknij</string>
+    <string name="send_stay">Pisz dalej</string>
+    <string name="send_change">Zmień godzinę</string>
     <string name="composer_invalid_time">Wybierz godzinę co najmniej minutę od teraz.</string>
     <string name="composer_cannot_send_here">Tego wpisu nie można wysłać do tego folderu. Sprawdź „Gdzie trafiają wpisy” w ustawieniach.</string>
 

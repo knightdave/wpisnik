@@ -16,9 +16,11 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.unit.dp
@@ -105,6 +107,7 @@ import pl.rycerz.wpisnik.ui.setup.FoldersViewModel
 import pl.rycerz.wpisnik.ui.setup.generatorName
 import pl.rycerz.wpisnik.ui.setup.mediaChoices
 import pl.rycerz.wpisnik.ui.setup.scanFolders
+import java.time.OffsetDateTime
 import java.util.concurrent.atomic.AtomicBoolean
 
 sealed interface Route {
@@ -115,6 +118,7 @@ sealed interface Route {
     data class Composer(
         val id: String? = null, val photoConflict: String? = null, val revision: String? = null,
         val timeRemoved: Boolean = false,
+        val restoredTime: OffsetDateTime? = null,
     ) : Route
     data object Settings : Route
 }
@@ -221,7 +225,9 @@ fun AppNav(container: AppContainer) {
     val hasSite by container.siteStore.hasSite.collectAsState()
     val nav = holder.nav ?: NavState(if (hasSite) Route.Home else Route.AddSite)
         .also {
-            if (hasSite && photoRequest.waiting) it.go(Route.Composer(photoRequest.draftId))
+            if (hasSite && photoRequest.waiting) {
+                it.go(Route.Composer(photoRequest.draftId, restoredTime = photoRequest.chosenTime))
+            }
             holder.nav = it
         }
     val route = nav.top
@@ -741,12 +747,47 @@ private fun ComposerRoute(
             id = id,
             photoConflict = route.photoConflict,
             timeRemoved = route.timeRemoved,
+            restoredTime = route.restoredTime,
         )
     }
-    BackHandler(onBack = model::close)
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { if (nav.isTop(owner)) model.onBackground() }
     val state by model.state.collectAsState()
     HandlePhotoResult(model, state, picker, container.photoInputs)
+    var confirmingClose by rememberSaveable { mutableStateOf(false) }
+    var sharedDraft by rememberSaveable { mutableStateOf<String?>(null) }
+    fun close(next: ShareInbox.Result? = null) {
+        if (!nav.isTop(owner)) return
+        if (next != null) {
+            inbox.consume(next)
+            entry.nextDraft = next.draftId
+        }
+        model.close()
+    }
+    fun askToClose(next: ShareInbox.Result? = null) {
+        if (state.dueAt == null) close(next)
+        else {
+            sharedDraft = next?.draftId
+            confirmingClose = true
+        }
+    }
+    BackHandler { askToClose() }
+    if (confirmingClose && !state.closed) {
+        val stay = { confirmingClose = false }
+        AlertDialog(
+            onDismissRequest = stay,
+            title = { Text(stringResource(R.string.send_leave_title)) },
+            text = { Text(stringResource(R.string.send_leave_help)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    stay()
+                    close(incoming?.takeIf { it.draftId == sharedDraft })
+                }) { Text(stringResource(R.string.send_leave)) }
+            },
+            dismissButton = {
+                TextButton(onClick = stay) { Text(stringResource(R.string.send_stay)) }
+            },
+        )
+    }
     LaunchedEffect(nav, owner) {
         if (nav.consumeReturn(owner)) model.reloadFolders()
     }
@@ -759,20 +800,14 @@ private fun ComposerRoute(
     }
     // Save the current post through the same writer and failure UI as Close. The incoming draft is
     // independent, so either choice leaves it accessible from Home.
-    if (incoming != null && state.loaded && !state.closed && state.busy == null && !state.importing &&
+    if (!confirmingClose && incoming != null && state.loaded && !state.closed && state.busy == null && !state.importing &&
         state.author == null && state.picker == null && !picker.state.waiting && entry.nextDraft == null) {
         if (incoming.draftId == id) {
             LaunchedEffect(incoming) { inbox.consume(incoming) }
         } else {
             SharePrompt(
                 keep = { inbox.consume(incoming) },
-                open = {
-                    if (nav.isTop(owner)) {
-                        inbox.consume(incoming)
-                        entry.nextDraft = incoming.draftId
-                        model.close()
-                    }
-                },
+                open = { askToClose(incoming) },
             )
         }
     }
@@ -783,7 +818,7 @@ private fun ComposerRoute(
         description = model.description,
         gate = model.gate,
         frozen = model::frozenNow,
-        onClose = model::close,
+        onClose = { askToClose() },
         onFolder = model::chooseFolder,
         onLanguage = model::chooseLanguage,
         onDraft = model::chooseDraft,

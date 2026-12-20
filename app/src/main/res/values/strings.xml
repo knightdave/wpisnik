@@ -160,6 +160,12 @@
     <string name="send_scheduled">Scheduled for later</string>
     <string name="home_copy_author_saved">Author saved. Choose Keep as a new post again to confirm.</string>
     <string name="home_copy_offline">Check your connection and try again. You can also edit your version to copy your text.</string>
+    <string name="home_copy_access">Could not read the site. Check access and try again.</string>
+    <string name="send_leave_title">Remove time and close?</string>
+    <string name="send_leave_help">This post will not be sent. Choose a new time when you return.</string>
+    <string name="send_leave">Remove time and close</string>
+    <string name="send_stay">Keep editing</string>
+    <string name="send_change">Change time</string>
     <string name="composer_invalid_time">Choose a time at least a minute from now.</string>
     <string name="composer_cannot_send_here">This post cannot be sent to this folder. Check Where posts go in Settings.</string>
 

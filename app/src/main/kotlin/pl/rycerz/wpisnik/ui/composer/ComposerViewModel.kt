@@ -76,7 +76,9 @@ sealed interface PhotoIssue {
     data class Skipped(val reasons: Map<Int, PhotoFailure>, val selected: Int) : PhotoIssue
 }
 
-data class PickerRequest(val draftId: String?, val camera: Boolean, val room: Int)
+data class PickerRequest(
+    val draftId: String?, val camera: Boolean, val room: Int, val chosenTime: OffsetDateTime? = null,
+)
 
 enum class UpdateIssue { AmbiguousTags, Unsupported }
 
@@ -143,6 +145,7 @@ class ComposerViewModel(
     private val photoConflict: String? = null,
     private val clock: () -> Instant = Instant::now,
     timeRemoved: Boolean = false,
+    restoredTime: OffsetDateTime? = null,
 ) : ViewModel() {
     val text = TextFieldState()
     val title = TextFieldState()
@@ -214,7 +217,7 @@ class ComposerViewModel(
     private var author: AuthorAsk? = null
     private var authorWriting = false
     private var message: ComposerMessage? = ComposerMessage.ChooseTimeAgain.takeIf { timeRemoved }
-    private var dueAt: OffsetDateTime? = null
+    private var dueAt: OffsetDateTime? = restoredTime
     private var sendTime: OffsetDateTime? = null
     private var closed = false
     private var failed: Failed? = null          // what retrySave repeats; SaveFailed stays while it is set
@@ -276,7 +279,7 @@ class ComposerViewModel(
                 busy = Busy.Saving
                 session.beforePicker { saved ->
                     busy = null
-                    if (saved) picker = PickerRequest(session.id, camera, room()) else saveFailed(Failed.Save)
+                    if (saved) picker = PickerRequest(session.id, camera, room(), dueAt) else saveFailed(Failed.Save)
                     publish()
                 }
             }
@@ -696,6 +699,10 @@ class ComposerViewModel(
             else -> stored.copy(title = stored.title?.ifEmpty { null }, description = stored.description?.ifEmpty { null })
         }
         choice = Choice(base.folder, base.language, base.draft)
+        if (dueAt != null && (choice.draft || opened != null)) {
+            dueAt = null
+            message = ComposerMessage.ChooseTimeAgain
+        }
         photos = base.photos
         if (stored != null) {
             text.setTextAndPlaceCursorAtEnd(base.text)

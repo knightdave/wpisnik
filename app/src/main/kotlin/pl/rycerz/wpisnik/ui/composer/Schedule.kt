@@ -64,7 +64,7 @@ internal fun ScheduleButton(enabled: Boolean, draft: Boolean, selected: Boolean,
             containerColor = colors.tertiaryContainer, contentColor = colors.onTertiaryContainer,
         ) else IconButtonDefaults.iconButtonColors(contentColor = colors.primary),
     ) {
-        Icon(WpisnikIcons.Later, stringResource(R.string.send_later))
+        Icon(WpisnikIcons.Later, stringResource(if (selected) R.string.send_change else R.string.send_later))
     }
 }
 
@@ -130,6 +130,7 @@ internal fun ScheduleSheet(now: ZonedDateTime, chosen: OffsetDateTime?, close: (
                         TimeOption(label.day, label.time) { choose(choice) }
                     }
                 }
+                HorizontalDivider()
             }
         }
         for (choice in deliveryShortcuts(now)) {

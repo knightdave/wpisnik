@@ -150,6 +150,7 @@ class ComposerViewModelTest {
         usedTags: List<String> = emptyList(),
         conflict: String? = null,
         clock: () -> java.time.Instant = java.time.Instant::now,
+        restoredTime: OffsetDateTime? = null,
     ): ComposerViewModel {
         stores += store
         if (!::settings.isInitialized) {
@@ -185,6 +186,7 @@ class ComposerViewModelTest {
                     io = io,
                     photoConflict = conflict,
                     clock = clock,
+                    restoredTime = restoredTime,
                 )
             }
         }
@@ -2395,6 +2397,38 @@ class ComposerViewModelTest {
         assertFalse(two.now.loaded)
         assertTrue(env.actions.items.value.none { it.id == x })
         assertEquals(emptyList<String>(), records(env.dir))
+    }
+
+    @Test fun returningFromPhotosAfterProcessDeathKeepsTheTimeEvenIfItExpired() = composerTest {
+        val due = OffsetDateTime.parse("2028-10-29T02:30:00+02:00")
+        for (camera in listOf(true, false)) {
+            val fake = FakeOutbox()
+            val m = vm(fake, clock = { due.minusHours(1).toInstant() })
+            type(m.text, rain)
+            checked()
+            m.chooseTime(due)
+            m.preparePicker(camera)
+            runCurrent()
+            val request = requireNotNull(m.now.picker)
+            val saved = androidx.lifecycle.SavedStateHandle()
+            PhotoRequestState(saved).start(request, if (camera) "camera" else null)
+            val restored = PhotoRequestState(androidx.lifecycle.SavedStateHandle(
+                saved.keys().associateWith { saved.get<String>(it) }
+            ))
+            restored.receive(ok = false)
+            assertEquals(due, restored.chosenTime)
+            val editor = vm(fake, restored.draftId, clock = { due.toInstant() }, restoredTime = restored.chosenTime)
+            restored.consume()
+            assertNull(restored.chosenTime)
+            checked()
+            assertEquals(due, editor.now.dueAt)
+            assertEquals(rain, editor.text.text.toString())
+            editor.send()
+            runCurrent()
+            assertEquals(ComposerMessage.InvalidTime, editor.now.message)
+            assertTrue(fake.sends.isEmpty())
+            assertFalse(editor.now.closed)
+        }
     }
 
     @Test fun scheduledChoiceSurvivesAuthorEntryAndCannotBeChangedWhileSending() = composerTest {

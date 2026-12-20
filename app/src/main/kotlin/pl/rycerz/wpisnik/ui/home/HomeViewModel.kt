@@ -563,11 +563,14 @@ class HomeViewModel(
     private fun copyPost(id: String, expected: Attention.Stale, photo: (Site, TreeEntry) -> ByteArray?): Int? {
         // The store treats an unreadable original as a failed copy. Keep the connection advice when
         // the read itself failed, and leave the saved text available even if the site stays offline.
-        var disconnected = false
+        var readProblem: Int? = null
         fun <T> read(block: () -> T): T = try {
             block()
-        } catch (e: GitError.NoConnection) {
-            disconnected = true
+        } catch (e: GitError) {
+            readProblem = if (e is GitError.NoConnection) R.string.home_copy_offline else R.string.home_copy_access
+            throw e
+        } catch (e: PostChanged) {
+            readProblem = R.string.home_open_changed
             throw e
         }
         if (profile() == null) return R.string.home_open_changed
@@ -585,7 +588,8 @@ class HomeViewModel(
             is SendOutcome.Queued -> null
             SendOutcome.NoAuthor -> R.string.home_need_author
             SendOutcome.NotADraft, SendOutcome.NoSite -> R.string.home_open_changed
-            SendOutcome.WriteFailed -> if (disconnected || !online.value) R.string.home_copy_offline else R.string.home_conflict_copy
+            SendOutcome.WriteFailed -> readProblem ?:
+                if (!online.value) R.string.home_copy_offline else R.string.home_conflict_copy
             else -> R.string.home_action_failed
         }
     }

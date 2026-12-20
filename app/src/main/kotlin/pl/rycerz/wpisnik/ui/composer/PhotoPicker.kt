@@ -17,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
+import java.time.OffsetDateTime
 import java.util.UUID
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -27,18 +28,20 @@ import pl.rycerz.wpisnik.core.post.PostPhotos
 import pl.rycerz.wpisnik.photos.PhotoInputs
 import pl.rycerz.wpisnik.ui.parts.WpisnikIcons
 
-/** Only the acknowledged draft ID and an opaque capture token cross a process restart. */
+/** Restore a pending choice with its editor. Only Send later can turn it into a queued time. */
 internal class PhotoRequestState(private val saved: SavedStateHandle) : ViewModel() {
     val waiting get() = saved.contains("request")
     val draftId get() = saved.get<String>("draft")
+    val chosenTime get() = saved.get<String>("chosenTime")?.let { OffsetDateTime.parse(it) }
     private val cameraId get() = saved.get<String>("request")?.ifEmpty { null }
 
     class Result(val draftId: String?, val cameraId: String?, val images: List<Uri>?, val ok: Boolean)
     var result by mutableStateOf<Result?>(null)
         private set
 
-    fun start(draft: String?, cameraId: String?) {
-        saved["draft"] = draft
+    fun start(request: PickerRequest, cameraId: String?) {
+        saved["draft"] = request.draftId
+        saved["chosenTime"] = request.chosenTime?.toString()
         saved["request"] = cameraId.orEmpty()
     }
 
@@ -54,6 +57,7 @@ internal class PhotoRequestState(private val saved: SavedStateHandle) : ViewMode
     fun consume() {
         saved.remove<String>("request")
         saved.remove<String>("draft")
+        saved.remove<String>("chosenTime")
         result = null
     }
 }
@@ -74,7 +78,7 @@ internal fun rememberPhotoPicker(inputs: PhotoInputs, state: PhotoRequestState):
         var started = false
         try {
             currentCoroutineContext().ensureActive()
-            state.start(request.draftId, id)
+            state.start(request, id)
             when {
                 id == null && request.room == 1 -> single.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly))
                 id == null -> picker.launch(PickVisualMediaRequest.Builder()

@@ -18,6 +18,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import pl.rycerz.wpisnik.TestWpisnikApp
 import pl.rycerz.wpisnik.ui.composer.PhotoRequestState
+import pl.rycerz.wpisnik.ui.composer.PickerRequest
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [37], application = TestWpisnikApp::class)
@@ -83,7 +84,8 @@ class PhotoInputsTest {
     @Test fun aFailedLaunchIsNotReportedAsACancelledCapture() {
         val saved = SavedStateHandle()
         val state = PhotoRequestState(saved)
-        state.start("post", id)
+        val request = PickerRequest("post", camera = true, room = 1)
+        state.start(request, id)
         state.launchFailed()
         val error = requireNotNull(state.result)
         assertEquals("post", error.draftId)
@@ -92,7 +94,7 @@ class PhotoInputsTest {
         state.consume()
         assertFalse(state.waiting)
 
-        state.start("post", id)
+        state.start(request, id)
         val restored = PhotoRequestState(SavedStateHandle(saved.keys().associateWith { saved.get<String>(it) }))
         restored.receive(ok = false)
         val cancellation = requireNotNull(restored.result)
