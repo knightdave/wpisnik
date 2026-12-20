@@ -2,6 +2,7 @@ package pl.rycerz.wpisnik.devicetest
 
 import android.graphics.Rect
 import android.os.Bundle
+import android.os.SystemClock
 import android.util.Log
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
@@ -27,8 +28,25 @@ internal class SoftwareKeyboard(private val device: UiDevice, private val ui: Ap
         .flatMap { it.descendants().asSequence() }
         .firstOrNull { it.viewIdResourceName == "composer-text" && it.isFocused && it.isVisibleToUser }
 
-    fun identify(): String {
+    private fun stableFor(duration: Long, timeout: Long, condition: () -> Boolean): Boolean {
+        var since: Long? = null
+        return ui.await(timeout) {
+            val ready = condition()
+            val now = SystemClock.elapsedRealtime()
+            since = if (ready) since ?: now else null
+            now - (since ?: now) >= duration
+        }
+    }
+
+    fun identify(firstOpen: Boolean = false): String {
         require(ui.await(10_000) { field() != null && root() != null }) { "no focused post and keyboard for $keyboard" }
+        // On these images LatinIME rebuilds its keys six to seven seconds after
+        // first opening. Let it finish before taking coordinates or typing.
+        if (firstOpen) {
+            require(stableFor(8_000, 20_000) { field() != null && root() != null }) {
+                "keyboard did not settle on the focused post"
+            }
+        }
         val version = ui.sh("dumpsys package $keyboard")
         val name = Regex("versionName=(\\S+)").find(version)?.groupValues?.get(1)
         val code = Regex("versionCode=(\\d+)").find(version)?.groupValues?.get(1)
@@ -86,11 +104,11 @@ internal class SoftwareKeyboard(private val device: UiDevice, private val ui: Ap
             val node = field()
             return node?.textSelectionStart == start && node.textSelectionEnd == end
         }
-        require(ui.await(3_000, ::matches)) { "expected selection $start..$end" }
-        // The field can expose the new selection while the keyboard is still
-        // restarting input. Wait for the UI to settle before the next key.
-        automation.waitForIdle(300, 5_000)
-        require(matches()) { "selection changed after reaching $start..$end" }
+        // An old accessibility event can make waitForIdle return immediately.
+        // Measure the interval from the first observation of this selection.
+        require(stableFor(300, 5_000) { matches() && root() != null }) {
+            "expected stable selection $start..$end"
+        }
     }
 
     /** Measure the visible editor against the keys on this image after rotation. */

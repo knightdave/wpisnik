@@ -82,7 +82,7 @@ class DeliveryScenario {
             ui.waitResText("post-row", 20_000)
             ui.tapDesc("New post")
             ui.waitText("Write your post")
-            val ime = keys.identify()
+            val ime = keys.identify(firstOpen = true)
             for ((i, letter) in "wave".withIndex()) {
                 keys.tap(letter)
                 word = keys.assertText("wave".take(i + 1), ignoreCase = true)
