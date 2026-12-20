@@ -307,12 +307,29 @@ private fun PostAnalysis.lineEdit(kind: Format, lines: TextRange, selection: Tex
         // Enclose a mixed selection as a whole. A tab's width can change when
         // shifted, so verify the list and quote levels before changing the source.
         val after = analysis(text.replaceRange(from, to, replacement))
+        if (!remove) {
+            val marks = after.prefixes.filter { it.kind == Format.Quote }.mapTo(HashSet()) { it.start }
+            if (edits.indices.any { edits[it].start + it * prefix.length !in marks }) return null
+        }
         for ((line, before) in blocks) {
-            if (before.offset !in lines.start..lines.end) continue
             val next = after.blocks[line] ?: return null
             if (next.heading != before.heading) return null
-            val valid = if (remove) before.wraps(next) else next.wraps(before)
-            if (!valid) return null
+            if (before.offset !in lines.start..lines.end) {
+                if (before.containers.filterNotNull() != next.containers.filterNotNull()) return null
+                continue
+            }
+            val plain = if (remove) next else before
+            val quoted = if (remove) before else next
+            if (quoted.wraps(plain)) continue
+            // CommonMark accepts an implicit continuation of a paragraph. Making
+            // its quote marker explicit need not change its parsed depth.
+            if (plain.continuation && quoted.containers == plain.containers) continue
+            // A single flush-left line after a bullet can start a separate quote.
+            // Removing that mark must recover the same unindented continuation.
+            val separate = targets.size == 1 && targets.single().start == plain.offset &&
+                plain.continuation && plain.containers.singleOrNull() != null &&
+                quoted.containers == listOf(null)
+            if (!separate) return null
         }
     }
     return FormattingEdit(from, to, replacement, TextRange(shift(selection.start), shift(selection.end)))

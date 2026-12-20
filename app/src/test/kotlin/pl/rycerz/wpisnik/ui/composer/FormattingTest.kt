@@ -442,4 +442,29 @@ class FormattingTest {
         edit(raw, 0, raw.length, Quote, wrapped, 2, wrapped.length)
         edit(wrapped, 0, wrapped.length, Quote, raw, 0, raw.length)
     }
+
+    @Test fun continueAnImplicitQuoteOnTheNextLineAndRemoveTheExplicitMarkAgain() {
+        for (prefix in listOf("> a\n", "> a\r\n", "- > a\n  ", "> > a\n")) {
+            val raw = prefix + "b"
+            val explicit = prefix + "> b"
+            edit(raw, raw.length, raw.length, Quote, explicit, explicit.length)
+            edit(explicit, explicit.length, explicit.length, Quote, raw, raw.length)
+        }
+    }
+
+    @Test fun aFlushLeftQuoteAfterABulletStartsItsOwnBlock() {
+        for (item in listOf("- a", "1. a")) {
+            val raw = item + "\nb"
+            val separated = item + "\n> b"
+            edit(raw, raw.length, raw.length, Quote, separated, separated.length)
+            edit(separated, separated.length, separated.length, Quote, raw, raw.length)
+        }
+    }
+
+    @Test fun doNotPullUnselectedLinesOutOfAListOrTurnThemIntoCode() {
+        for (tail in listOf("\n    - b", "\n\n    b")) {
+            val raw = "- a" + tail
+            assertNull(raw, analysis(raw).format(Quote, TextRange(2)))
+        }
+    }
 }

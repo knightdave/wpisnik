@@ -40,8 +40,8 @@ import java.util.concurrent.atomic.AtomicInteger
  * keeps the field's colour, an autolink's `<` and `>`), link reference definitions, inline code's backtick runs, block
  * quote and list markers, thematic breaks and code fences. Escapes, hard line breaks, HTML and code content get no
  * style. A mark is coloured only where the text shows the delimiter at the place the parse gives; nothing is guessed.
- * A link's closing bracket and what follows it are marked only when the label's end is mapped whole. A marker that
- * follows a tab inside a container (a quote inside a quote after a tab) may stay unstyled.
+ * A link's closing bracket and what follows it are marked only when the label's end is mapped whole. A quote mark must
+ * come before the paragraph's own text, including on a line indented with a tab.
  */
 fun markdownStyle(scheme: ColorScheme): OutputTransformation = MarkdownStyle(scheme)
 
@@ -78,7 +78,9 @@ internal enum class MarkdownRole { Mark, Strong, Emphasis, Heading, Tags }
 internal data class MarkdownSpan(val role: MarkdownRole, val start: Int, val end: Int)
 
 /** A list item is identified by its opening line. A null entry stands for a quote. */
-internal data class ParagraphLine(val offset: Int, val containers: List<Int?>, val heading: Boolean)
+internal data class ParagraphLine(
+    val offset: Int, val containers: List<Int?>, val heading: Boolean, val continuation: Boolean,
+)
 
 /** One parse of the composer's text and what the editor reads from it: the styles and the hashtag block. */
 internal class PostAnalysis(
@@ -220,7 +222,7 @@ private class SpanFinder(private val text: String) {
                 node.sourceSpans.forEachIndexed { index, span ->
                     val offset = lineStarts[span.lineIndex]
                     paragraphStarts[offset] = it[index].first
-                    blocks[span.lineIndex] = ParagraphLine(offset, containers, node is Heading)
+                    blocks[span.lineIndex] = ParagraphLine(offset, containers, node is Heading, index > 0)
                 }
             }
         }
