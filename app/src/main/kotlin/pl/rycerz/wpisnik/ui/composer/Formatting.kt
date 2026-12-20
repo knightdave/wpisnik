@@ -26,26 +26,6 @@ private fun TextRange.overlaps(other: TextRange) = min < other.max && other.min 
 
 private fun TextRange.covers(other: TextRange) = min <= other.min && other.max <= max
 
-/** Source ranges to omit for display, always in order. Never hide an active delimiter. */
-internal fun PostAnalysis.hiddenMarks(
-    selection: TextRange,
-    composing: TextRange? = null,
-    mdx: Boolean = false,
-): List<TextRange> {
-    if (mdx || selection.max > text.length || (composing?.max ?: 0) > text.length) return emptyList()
-    val marks = ArrayList<TextRange>()
-    for ((_, outer, content) in formats) {
-        if (outer.touches(selection) || composing != null && outer.touches(composing)) continue
-        if (content.collapsed || !outer.covers(content) || outer.end > text.length) continue
-        if (outer.start < content.start) marks.add(TextRange(outer.start, content.start))
-        if (content.end < outer.end) marks.add(TextRange(content.end, outer.end))
-    }
-    marks.sortBy { it.start }
-    // If two delimiters overlap we cannot map a tap back to one source position.
-    for (i in 1 until marks.size) if (marks[i].start < marks[i - 1].end) return emptyList()
-    return marks
-}
-
 private fun String.validSelection(selection: TextRange): Boolean {
     if (selection.max > length) return false
     val clusters = BreakIterator.getCharacterInstance(Locale.ROOT).apply { setText(this@validSelection) }
@@ -68,13 +48,16 @@ private fun String.selectedLines(range: TextRange): TextRange {
     return TextRange(lineStart(range.min), lineEnd(end))
 }
 
-internal fun PostAnalysis.marked(kind: Format, selection: TextRange): Boolean {
-    if (selection.max > text.length) return false
+internal fun PostAnalysis.marked(kind: Format, selection: TextRange): Boolean = markState(kind, selection) == true
+
+/** Null if the selection has no safe target, otherwise whether tapping would remove a mark. */
+internal fun PostAnalysis.markState(kind: Format, selection: TextRange): Boolean? {
+    if (selection.max > text.length) return null
     if (kind == Format.Quote || kind == Format.ListItem || kind == Format.Heading) {
         val lines = lineTargets(kind, text.selectedLines(selection), selection.collapsed)
-        return lines.isNotEmpty() && lines.all { it.marker != null }
+        return if (lines.isEmpty()) null else lines.all { it.marker != null }
     }
-    val target = inlineTarget(selection, text.selectedLines(selection)) ?: return false
+    val target = inlineTarget(selection, text.selectedLines(selection)) ?: return null
     return enclosingStyle(kind, target) != null
 }
 
@@ -303,10 +286,14 @@ private fun PostAnalysis.lineEdit(kind: Format, lines: TextRange, selection: Tex
         }
         return moved
     }
+    // A changed margin can create a code block even if the source had none.
+    val after = analysis(text.replaceRange(from, to, replacement))
+    if (protectedShapes != after.protectedShapes) return null
+    // An empty item below the selection can become a heading underline or ordinary text.
+    if (after.blocks.keys.any { it !in blocks && !startsIn(it, lines) }) return null
     if (kind == Format.Quote) {
         // Enclose a mixed selection as a whole. A tab's width can change when
         // shifted, so verify the list and quote levels before changing the source.
-        val after = analysis(text.replaceRange(from, to, replacement))
         if (!remove) {
             val marks = after.prefixes.filter { it.kind == Format.Quote }.mapTo(HashSet()) { it.start }
             if (edits.indices.any { edits[it].start + it * prefix.length !in marks }) return null
@@ -330,6 +317,22 @@ private fun PostAnalysis.lineEdit(kind: Format, lines: TextRange, selection: Tex
                 plain.continuation && plain.containers.singleOrNull() != null &&
                 quoted.containers == listOf(null)
             if (!separate) return null
+        }
+    } else {
+        // Only a list item opened on the edited lines can change around a
+        // neighbouring paragraph. Keep its own bullets, quotes and heading.
+        for ((line, before) in blocks) {
+            if (before.offset in lines.start..lines.end) continue
+            val next = after.blocks[line] ?: return null
+            if (next.heading != before.heading) return null
+            if (next.containers == before.containers) continue
+            if (kind != Format.ListItem) return null
+            val withItem = if (remove) before else next
+            val withoutItem = if (remove) next else before
+            val others = withItem.containers.filterNot { item ->
+                item != null && startsIn(item, lines)
+            }
+            if (others != withoutItem.containers) return null
         }
     }
     return FormattingEdit(from, to, replacement, TextRange(shift(selection.start), shift(selection.end)))

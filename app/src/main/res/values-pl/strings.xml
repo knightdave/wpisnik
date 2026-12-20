@@ -172,6 +172,18 @@
     <string name="send_leave">Usuń godzinę i zamknij</string>
     <string name="send_stay">Pisz dalej</string>
     <string name="send_change">Zmień godzinę</string>
+    <string name="formatting">Formatowanie</string>
+    <string name="format_bold">Pogrubienie</string>
+    <string name="format_italic">Kursywa</string>
+    <string name="format_heading">Nagłówek</string>
+    <string name="format_link">Odnośnik</string>
+    <string name="format_list">Lista</string>
+    <string name="format_quote">Cytat</string>
+    <string name="format_selection">Aby zastosować to formatowanie, zaznacz inny fragment tekstu.</string>
+    <string name="format_word">Najpierw zaznacz słowo lub zacznij pisać.</string>
+    <string name="format_protected">W tym bloku nie można formatować tekstu.</string>
+    <string name="format_mdx">Formatowanie jest niedostępne we wpisach MDX.</string>
+    <string name="format_focus">Aby rozpocząć formatowanie, dotknij treści wpisu.</string>
     <string name="composer_invalid_time">Wybierz godzinę co najmniej minutę od teraz.</string>
     <string name="composer_cannot_send_here">Tego wpisu nie można wysłać do tego folderu. Sprawdź „Gdzie trafiają wpisy” w ustawieniach.</string>
 

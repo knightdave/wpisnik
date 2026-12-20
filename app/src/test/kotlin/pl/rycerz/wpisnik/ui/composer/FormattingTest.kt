@@ -467,4 +467,81 @@ class FormattingTest {
             assertNull(raw, analysis(raw).format(Quote, TextRange(2)))
         }
     }
+    @Test fun formattingTheParentCannotReinterpretUnselectedCodeOrRules() {
+        for (next in listOf("~~~\n    ferry\n    ~~~", "```\n    pier\n    ```",
+            "    literal", "---", "<pre>pier</pre>", "[boat]: /pier")) {
+            val raw = "10. sea\n\n    $next"
+            assertNull(next, analysis(raw).format(Quote, TextRange(4)))
+            assertNull(next, analysis(raw).format(ListItem, TextRange(4)))
+        }
+    }
+
+    @Test fun removingAListCannotTurnAnUnselectedParagraphIntoCode() {
+        assertNull(analysis("1. sea\n\n    pier").format(ListItem, TextRange(4)))
+    }
+
+    @Test fun headingCannotTurnAnUnselectedParagraphIntoCode() {
+        assertNull(analysis("sea\n    pier").format(Heading, TextRange(1)))
+    }
+
+    @Test fun removingAListMarkerCannotTurnAnotherBulletIntoPlainText() {
+        assertNull(analysis("- sea\n    - pier").format(ListItem, TextRange(3)))
+    }
+
+    @Test fun anEmptyBulletCanWrapTheFollowingIndentedItemAndBeRemoved() {
+        for (end in listOf("\n", "\r\n", "\r")) {
+            val prefix = "Dock$end$end"
+            val child = "$end  - pier"
+            val at = prefix.length
+            edit(prefix + child, at, at, ListItem, "$prefix- $child", at + 2)
+            edit("$prefix- $child", at + 2, at + 2, ListItem, prefix + child, at)
+        }
+    }
+
+    @Test fun removingABulletCannotMoveItsChildUnderAnotherBullet() {
+        assertNull(analysis("- a\n- b\n  - c").format(ListItem, TextRange(6)))
+    }
+
+    @Test fun removingABulletCannotAbsorbAnEmptyItemBelowIt() {
+        for (marker in listOf("- ", "-", "* ", "2. ")) {
+            assertNull(marker, analysis("- milk\n$marker").format(ListItem, TextRange(4)))
+        }
+    }
+
+    @Test fun removingAHeadingCannotAbsorbAnEmptyItemBelowIt() {
+        for (marker in listOf("- ", "-", "* ", "2. ")) {
+            assertNull(marker, analysis("## milk\n$marker").format(Heading, TextRange(4)))
+        }
+    }
+
+    @Test fun anIndependentCodeBlockDoesNotPreventEditingThePrecedingText() {
+        val raw = "sea\n\n~~~\nwords\n~~~"
+        edit(raw, 0, 3, Quote, "> $raw", 2, 5)
+        edit(raw, 0, 3, Heading, "## $raw", 3, 6)
+        edit(raw, 0, 3, ListItem, "- $raw", 2, 5)
+    }
+}
+
+// The experiment stays test-only. The editor keeps the source visible while typing.
+private fun TextRange.touches(other: TextRange) = min <= other.max && other.min <= max
+private fun TextRange.covers(other: TextRange) = min <= other.min && other.max <= max
+
+/** Source ranges to omit for display, always in order. Never hide an active delimiter. */
+private fun PostAnalysis.hiddenMarks(
+    selection: TextRange,
+    composing: TextRange? = null,
+    mdx: Boolean = false,
+): List<TextRange> {
+    if (mdx || selection.max > text.length || (composing?.max ?: 0) > text.length) return emptyList()
+    val marks = ArrayList<TextRange>()
+    for ((_, outer, content) in formats) {
+        if (outer.touches(selection) || composing != null && outer.touches(composing)) continue
+        if (content.collapsed || !outer.covers(content) || outer.end > text.length) continue
+        if (outer.start < content.start) marks.add(TextRange(outer.start, content.start))
+        if (content.end < outer.end) marks.add(TextRange(content.end, outer.end))
+    }
+    marks.sortBy { it.start }
+    // If two delimiters overlap we cannot map a tap back to one source position.
+    for (i in 1 until marks.size) if (marks[i].start < marks[i - 1].end) return emptyList()
+    return marks
 }

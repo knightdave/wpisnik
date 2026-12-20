@@ -151,6 +151,7 @@ class ComposerViewModelTest {
         conflict: String? = null,
         clock: () -> java.time.Instant = java.time.Instant::now,
         restoredTime: OffsetDateTime? = null,
+        startFormatted: Boolean = false,
     ): ComposerViewModel {
         stores += store
         if (!::settings.isInitialized) {
@@ -187,6 +188,7 @@ class ComposerViewModelTest {
                     photoConflict = conflict,
                     clock = clock,
                     restoredTime = restoredTime,
+                    startFormatted = startFormatted,
                 )
             }
         }
@@ -576,12 +578,187 @@ class ComposerViewModelTest {
 
     private val savedPath = "$post/coast.md"
 
-    private fun Real.existing(source: String = "---\ntitle: \"Pier\"\ntags: [\"bay\"]\n---\n\nFog\n\n![Pier](/media/pier.jpg)\n"): ComposerOutbox {
+    private fun Real.existing(source: String = "---\ntitle: \"Pier\"\ntags: [\"bay\"]\n---\n\nFog\n\n![Pier](/media/pier.jpg)\n",
+        path: String = savedPath,
+    ): ComposerOutbox {
         val bytes = source.encodeToByteArray()
-        val entry = TreeEntry(savedPath, Publishers.blobId(bytes), 0x81a4)
+        val entry = TreeEntry(path, Publishers.blobId(bytes), 0x81a4)
         val image = TreeEntry("public/media/pier.jpg", "1".repeat(40), 0x81a4)
         val key = box.revisions.capture(Destination(address, "main"), site.profile, entry, bytes, listOf(entry, image))!!
         return actions.editComposer(box, key, box.revisions.open(key)!!)
+    }
+
+    @Test fun formattingIsAViewChoiceUntilACommandChangesTheSource() = composerTest {
+        val env = real()
+        val m = vm(env.existing(), startFormatted = true)
+        checked()
+        assertTrue(m.now.formatted)
+        val before = m.text.text.toString()
+        m.text.edit { selection = TextRange(3, 0) }
+        m.toggleFormatting()
+        assertFalse(m.now.formatted)
+        m.toggleFormatting()
+        checked()
+        assertEquals(TextRange(3, 0), m.text.selection)
+        assertEquals(before, m.text.text.toString())
+        assertTrue(env.actions.items.value.isEmpty())
+        assertFalse(m.now.canSend)
+    }
+
+    @Test fun formattingAnExistingPostPreservesItsHeaderAndWritesOnlyTheIntendedEdit() = composerTest {
+        val env = real()
+        val source = "---\r\ntitle: Old\r\ncustom:  12\r\n---\r\n\r\nAt the pier. Fog."
+        val m = vm(env.existing(source))
+        assertFalse(m.now.formatted)
+        m.toggleFormatting()
+        val start = m.text.text.indexOf("pier")
+        m.text.edit { selection = TextRange(start, start + 4) }
+        m.format(Format.Bold, FormatTarget(m.text))
+        Snapshot.sendApplyNotifications()
+        checked()
+        val id = env.actions.items.value.single().id
+        assertEquals("\nAt the **pier**. Fog.", env.box.loadEdit(id)!!.draft.text)
+        m.send()
+        runCurrent()
+        assertTrue(m.now.closed)
+        val restarted = Outbox(env.dir) { 0L }
+        val run = restarted.beginRun()!!
+        try {
+            val claim = restarted.claim(run, 10, Long.MAX_VALUE).single()
+            assertEquals(source.replace("pier", "**pier**"), restarted.payload(run, claim)!!.single().bytes.decodeToString())
+        } finally {
+            restarted.endRun(run)
+        }
+    }
+
+    @Test fun formattingSurvivesAutosaveRestoreAndSendWithTheSameWordsAndLink() = composerTest {
+        val fake = FakeOutbox()
+        val m = vm(fake, startFormatted = true)
+        type(m.text, "At the pier. [Map](https://example.org/a)")
+        checked()
+        m.text.edit { selection = TextRange(11, 7) }
+        m.format(Format.Italic, FormatTarget(m.text))
+        val expected = "At the *pier*. [Map](https://example.org/a)"
+        assertEquals(expected, m.text.text.toString())
+        assertEquals(TextRange(12, 8), m.text.selection)
+        m.onBackground()
+        runCurrent()
+        val id = fake.drafts.keys.single()
+        assertEquals(expected, fake.drafts[id]!!.text)
+        m.close()
+        runCurrent()
+        val resumed = vm(fake, id)
+        checked()
+        assertEquals(expected, resumed.text.text.toString())
+        resumed.send()
+        runCurrent()
+        assertEquals(expected, fake.sends.single().draft!!.text)
+    }
+
+    @Test fun formattingRestoresTheReversedSelectionWhenTheEditorResumes() = composerTest {
+        val m = written(FakeOutbox())
+        m.text.edit { selection = TextRange(11, 7) }
+        m.rememberSelection()
+        m.text.edit { selection = TextRange(11) }
+        m.restoreSelection()
+        assertEquals(TextRange(11, 7), m.text.selection)
+    }
+
+    @Test fun formattingAcceptsAllSixCurrentCommandsBeforeFreezing() = composerTest {
+        for (kind in Format.entries) {
+            val m = written(FakeOutbox())
+            m.toggleFormatting()
+            m.text.edit { selection = TextRange(0, 4) }
+            val fresh = FormatTarget(m.text)
+            val edit = checkNotNull(fresh.parsed.format(kind, fresh.selection))
+            m.format(kind, fresh)
+            val result = rain.replaceRange(edit.from, edit.to, edit.replacement)
+            assertTrue(kind.name, result != rain)
+            assertEquals(kind.name, result, m.text.text.toString())
+            assertEquals(kind.name, edit.selection, m.text.selection)
+            m.format(kind, fresh)
+            assertEquals(kind.name, result, m.text.text.toString())
+        }
+    }
+
+    @Test fun formattingRejectsEveryStaleOrFrozenCommand() = composerTest {
+        val fake = FakeOutbox()
+        fake.sendAnswer = { _, _ -> SendOutcome.NoAuthor }
+        val m = written(fake)
+        m.toggleFormatting()
+        m.text.edit { selection = TextRange(0, 4) }
+        val target = FormatTarget(m.text)
+        fun refused() {
+            val selection = m.text.selection
+            for (kind in Format.entries) {
+                m.format(kind, target)
+                assertEquals(rain, m.text.text.toString())
+                assertEquals(selection, m.text.selection)
+            }
+        }
+        m.text.edit { selection = TextRange(6) }
+        refused()
+        m.text.edit { selection = TextRange(0, 4) }
+        val fresh = FormatTarget(m.text)
+        fun refusesCurrent() {
+            for (kind in Format.entries) m.format(kind, fresh)
+            assertEquals(rain, m.text.text.toString())
+            assertEquals(TextRange(0, 4), m.text.selection)
+        }
+        m.toggleFormatting()
+        refusesCurrent()
+        m.toggleFormatting()
+        m.send()
+        refusesCurrent()
+        runCurrent()
+        assertTrue(m.now.author != null)
+        refusesCurrent()
+        m.dismissAuthor()
+        m.close()
+        refusesCurrent()
+        runCurrent()
+        refusesCurrent()
+    }
+
+    @Test fun formattingLeavesPhotoPlacementAndUndoOnTheSameSource() = composerTest {
+        val fake = FakeOutbox()
+        val m = vm(fake, startFormatted = true)
+        type(m.text, "SkySea")
+        m.text.edit { selection = TextRange(0, 3) }
+        m.format(Format.Bold, FormatTarget(m.text))
+        m.text.edit { selection = TextRange(7) }
+        m.importPhotos { PhotoBatch(listOf(shore)) }
+        runCurrent()
+        m.toggleFormatting()
+        m.toggleFormatting()
+        m.placePhoto(0, "Green hills")
+        checked()
+        val line = "![Green hills](/media/aa/aa/aa/${shore.sha256}.webp)"
+        val placed = "**Sky**\n\n$line\n\nSea"
+        assertEquals(placed, m.text.text.toString())
+        assertEquals(TextRange(9 + line.length), m.text.selection)
+        m.toggleFormatting()
+        m.text.undoState.undo()
+        assertEquals("**Sky**Sea", m.text.text.toString())
+        m.text.undoState.redo()
+        assertEquals(placed, m.text.text.toString())
+        m.close()
+        runCurrent()
+        val reopened = vm(fake, fake.drafts.keys.single(), startFormatted = true)
+        assertEquals(placed, reopened.text.text.toString())
+        assertTrue(reopened.now.photos.single().placement != null)
+    }
+
+    @Test fun formattingStaysPlainOnMdxEvenWithPreferenceEnabled() = composerTest {
+        val env = real()
+        val m = vm(env.existing(path = "$post/coast.mdx"), startFormatted = true)
+        val before = m.text.text.toString()
+        m.toggleFormatting()
+        assertFalse(m.now.formattingAvailable)
+        assertFalse(m.now.formatted)
+        for (kind in Format.entries) m.format(kind, FormatTarget(m.text))
+        assertEquals(before, m.text.text.toString())
+        assertTrue(env.actions.items.value.isEmpty())
     }
 
     @Test fun existingOpeningAndClosingLeavesNoDraft() = composerTest {

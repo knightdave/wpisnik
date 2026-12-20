@@ -21,6 +21,10 @@ object WpisnikIcons {
     )
     val Camera = outline("Camera", "M3 7h4l2-3h6l2 3h4v13H3ZM16 13a4 4 0 1 1-8 0a4 4 0 1 1 8 0")
     val Plus = outline("Plus", "M12 5v14M5 12h14")
+    val Italic = outline("Italic", "M10.5 5.5H17M7 18.5h6.5M14 5.5l-4 13")
+    val Link = outline("Link", "M10 14a4 4 0 0 0 5.7 0l3-3A4 4 0 0 0 13 5.3l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3A4 4 0 0 0 11 18.7l1-1")
+    val ListItem = outline("List", "M9.5 6.5H20M9.5 12H20M9.5 17.5H20M4 6.5h1.5M4 12h1.5M4 17.5h1.5")
+    val Quote = outline("Quote", "M5 7h5v6l-2 4H6l1.5-4H5zM14 7h5v6l-2 4h-2l1.5-4H14z")
     val Later = outline(
         "Send later",
         "M16.5 2.5L8.3 10.7M16.5 2.5l-3.6 10M16.5 2.5L2.5 7.6l5.8 3.1 1.6 3" +
