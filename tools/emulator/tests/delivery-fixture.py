@@ -1,0 +1,101 @@
+"""Verify scheduled posts against actual Git history, including pushes with more than one commit."""
+from datetime import datetime, timezone
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import tempfile
+
+tools = Path(__file__).resolve().parents[1]
+Site = runpy.run_path(str(tools / "edit-fixture.py"))["Site"]
+checker = tools / "delivery-fixture.py"
+minute = 1800000000
+later, earlier, natural = minute + 300, minute + 180, minute + 1200
+stories = [
+    ("Fresh bread", "The shop opened.", minute),
+    ("Harbour lights", "A ferry passed.", later),
+    ("Low water", "The rocks appeared.", earlier),
+    ("First light", "The gulls woke.", natural),
+]
+
+
+def check(phase, *times, error=None):
+    command = [sys.executable, "-IB", str(checker), phase, str(repo), base, *map(str, times)]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=20)
+    if error is not None:
+        if result.returncode != 1 or result.stdout.strip() != error:
+            raise RuntimeError(f"{phase} wanted {error}, got {result}")
+    elif result.returncode or result.stdout.splitlines()[0] != site.tip():
+        raise RuntimeError(f"{phase} failed: {result}")
+    return result.stdout
+
+
+def date(seconds):
+    return datetime.fromtimestamp(seconds, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def commit(parent, i, extra=b"", wrong_time=False):
+    title, detail, scheduled = stories[i]
+    stamp = scheduled - int(wrong_time)
+    site.env["GIT_COMMITTER_DATE"] = site.env["GIT_AUTHOR_DATE"] = date(stamp)
+    path = "src/content/post/" + title.lower().replace(" ", "-") + ".md"
+    text = (f'---\ntitle: "{title}"\ndescription: "{title}. {detail}"\n'
+            f'publishDate: {date(scheduled)}\ntags: []\n---\n\n{title}. {detail}')
+    site.git("read-tree", parent)
+    blob = site.git("hash-object", "-w", "--stdin", data=text.encode() + extra).decode().strip()
+    site.git("update-index", "--add", "--cacheinfo", "100644", blob, path)
+    tree = site.git("write-tree").decode().strip()
+    return site.git("commit-tree", tree, "-p", parent, "-m", f"post: {title}").decode().strip()
+
+
+def receive(*indexes, at, **options):
+    # The server records only the last tip of a batch. Preserve its own receipt time.
+    tip = parent = site.tip()
+    for i in indexes:
+        tip = commit(tip, i, **options)
+    site.env["GIT_COMMITTER_DATE"] = date(at)
+    site.git("update-ref", "-m", "push", "refs/heads/main", tip, parent)
+
+
+with tempfile.TemporaryDirectory() as work:
+    root = Path(work)
+    subprocess.run(["bash", str(tools / "mkrepo.sh"), str(root / "server")], check=True, timeout=30)
+    repo = root / "server/site.git"
+    site = Site(repo, root)
+    site.env.update(GIT_COMMITTER_NAME="Server", GIT_COMMITTER_EMAIL="server@example.invalid",
+                    GIT_AUTHOR_NAME="Writer", GIT_AUTHOR_EMAIL="writer@example.invalid")
+    base = site.tip()
+    check("arm")
+    receive(0, at=minute + 10)
+    first = site.tip()
+    check("immediate", later, earlier)
+    log = repo / "logs/refs/heads/main"
+    first_entry = log.read_bytes()
+
+    def rewind():
+        site.git("update-ref", "refs/heads/main", first, site.tip())
+        log.write_bytes(first_entry)
+
+    receive(1, 2, at=later - 1)
+    check("due", later, earlier, error="delivery-early")
+    rewind()
+    receive(2, 1, at=later + 5)
+    check("due", later, earlier, error="delivery-order")
+    rewind()
+    receive(1, 2, at=later + 5, extra=b"\n")
+    check("due", later, earlier, error="delivery-bytes")
+    rewind()
+    receive(1, at=later + 5, wrong_time=True)
+    receive(2, at=later + 6)
+    check("due", later, earlier, error="delivery-date")
+    rewind()
+    receive(1, 2, at=later + 5)
+    check("immediate", later, earlier, error="delivery-count")
+    check("due", later, earlier)
+    receive(3, at=natural + 3)
+    proof = check("natural", later, earlier, natural)
+    if len(proof.splitlines()) != 5 or str(natural + 3) not in proof:
+        raise RuntimeError("missing receipt evidence")
+    receive(3, at=natural + 5)
+    check("natural", later, earlier, natural, error="delivery-count")
+print("Checked queue order, dates, bytes, duplicates and early receipt")

@@ -370,6 +370,7 @@ done
 
 # Exercise branch movement, exact post bytes, duplicate commits and photo retention.
 python3 -IB "$here/tests/edit-fixture.py" || fail_case 'edit fixture controls'
+python3 -IB "$here/tests/delivery-fixture.py" || fail_case 'delivery fixture controls'
 
 # A disposable server and the real stage runner. Only the device and its pushes
 # are simulated. No dependent phase can run on a missing or unverified parent.
