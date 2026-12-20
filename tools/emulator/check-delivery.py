@@ -92,12 +92,14 @@ def verify(prefix):
     require(lines("awake-server") == [last, *changes], "site changed after wake")
     logs = "\n".join(lines("wake-log"))
     require(logs and "FATAL EXCEPTION:" not in logs and "ANR in pl.rycerz.wpisnik" not in logs, "wake crash")
-    # Use the system event's timestamp as well as the periodic samples. The
-    # replacement must have been started by Android for a service, before re-entry.
+    # Count every start for this package, including unrelated or short-lived
+    # processes. Only one start for the scheduled job may explain delivery.
     starts = [(int(m[1]), m[2], m[3]) for row in lines("processes") if (m := re.match(
-        r"^\s*(\d+)\.\d+\s+.*am_proc_start: \[\d+,(\d+),\d+,pl\.rycerz\.wpisnik,([^,]+),", row))
+        r"^\s*(\d+)\.\d+\s+.*am_proc_start: \[\d+,(\d+),\d+,pl\.rycerz\.wpisnik,(.*)", row))
         and int(m[1]) >= absent_at]
-    require(len(starts) == 1 and starts[0][1:] == (pid, "service") and wake <= starts[0][0] <= device,
+    job = "{pl.rycerz.wpisnik/androidx.work.impl.background.systemjob.SystemJobService}"
+    require(len(starts) == 1 and starts[0][1] == pid and wake <= starts[0][0] <= device
+            and starts[0][2] in (f"service,{job}]", f"bound-service,{job}]"),
             "missing fresh service process")
     return f"Delivered four posts in queue order. Wake received {previous - wake} seconds after due."
 

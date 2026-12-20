@@ -110,7 +110,8 @@ with tempfile.TemporaryDirectory() as work:
                      f"WPISNIK-CHECK 3 PASS still-drafts: retained={minute-30}\n")
     save("awake-server", proof)
     log = "job finished"
-    process = f"{natural}.000 542 567 I am_proc_start: [0,234,10010,pl.rycerz.wpisnik,service,Work]"
+    job = "{pl.rycerz.wpisnik/androidx.work.impl.background.systemjob.SystemJobService}"
+    process = f"{natural}.000 542 567 I am_proc_start: [0,234,10010,pl.rycerz.wpisnik,service,{job}]"
     save("wake-log", log)
     save("processes", process)
     save("immediate-server", early_proof)
@@ -167,8 +168,20 @@ with tempfile.TemporaryDirectory() as work:
     rejected("withdraw-server", arm, early_proof, "withdrawal changed the site")
     rejected("awake-server", proof, due_proof, "site changed after wake")
     rejected("wake-log", log, "FATAL EXCEPTION: sender", "wake crash")
+    # The two Android versions report the same scheduler service differently.
+    bound = process.replace(",service,", ",bound-service,")
+    save("processes", bound)
+    verify(prefix)
+    for event in (process, bound):
+        rejected("processes", process, event.replace("SystemJobService", "OtherService"),
+                 "missing fresh service process")
+    rejected("processes", process, bound.replace("bound-service", "other-service"),
+             "missing fresh service process")
+
     # A short-lived second process can fit between observation samples.
     other = process.replace(",234,", ",235,")
+    rejected("processes", process, other.replace(",service,", ",activity,") + "\n" + bound,
+             "missing fresh service process")
     rejected("processes", process, other.replace(str(natural), str(natural-2)) + "\n" + process,
              "missing fresh service process")
     rejected("processes", process, other + "\n" + process, "missing fresh service process")
