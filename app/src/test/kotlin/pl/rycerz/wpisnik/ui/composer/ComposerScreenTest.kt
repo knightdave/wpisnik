@@ -946,6 +946,37 @@ class ComposerScreenTest {
         rule.runOnIdle { assertEquals(selection, post.selection) }
     }
 
+    @Test @Config(qualifiers = "w600dp-h160dp-land-xhdpi")
+    fun formattingCompactSendFitsAtTheNarrowestWidth() {
+        setScreen(base.copy(formatted = true, canSend = true), field("Sea"))
+        val send = node("composer-send")
+        val item = send.fetchSemanticsNode()
+        assertTrue(item.positionInRoot.x + item.size.width <= bounds(rule.onRoot()).right)
+        assertWholeEditingLine(scroll = false)
+    }
+
+    @Test @Config(qualifiers = "pl-w814dp-h160dp-land-xhdpi", fontScale = 2f)
+    fun formattingCompactSuggestionsStayVisibleAtLargeText() {
+        val state = polish.copy(formatted = true, dueAt = friday.plusDays(1).toOffsetDateTime())
+        var tags by mutableStateOf(emptyList<String>())
+        val post = field("#pr")
+        rule.setContent {
+            WpisnikTheme(dark = false, dynamicColor = false) { Screen(state.copy(suggestions = tags), post) }
+        }
+        rule.runOnIdle { tags = listOf("prom", "przystan") }
+        rule.onNodeWithText("#prom").assertIsDisplayed()
+        assertWholeEditingLine(scroll = false)
+        rule.runOnIdle { tags = emptyList() }
+        node("composer-header").assertIsDisplayed()
+    }
+
+    @Test @Config(qualifiers = "pl-w814dp-h160dp-land-xhdpi", fontScale = 2f)
+    fun formattingCompactExpiredTimeLeavesRoomForThePost() {
+        setScreen(polish.copy(formatted = true, dueAt = friday.minusMinutes(1).toOffsetDateTime()), field("Prom"))
+        assertWholeEditingLine(scroll = false)
+        node("composer-send").assertIsNotEnabled()
+    }
+
     private fun menuWhenKeyboardCloses(name: String) {
         var available by mutableStateOf(160.dp)
         val post = field("At the pier")

@@ -91,7 +91,9 @@ internal fun ScheduleButton(enabled: Boolean, draft: Boolean, selected: Boolean,
 }
 
 @Composable
-internal fun ScheduleBand(due: OffsetDateTime, now: ZonedDateTime, expired: Boolean, enabled: Boolean, remove: () -> Unit) {
+internal fun ScheduleBand(
+    due: OffsetDateTime, now: ZonedDateTime, expired: Boolean, enabled: Boolean, compact: Boolean, remove: () -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
     Surface(
         color = if (expired) colors.surfaceContainerLowest else colors.tertiaryContainer,
@@ -105,7 +107,7 @@ internal fun ScheduleBand(due: OffsetDateTime, now: ZonedDateTime, expired: Bool
             Icon(WpisnikIcons.Clock, null, Modifier.size(18.dp))
             Text(
                 if (expired) stringResource(R.string.composer_invalid_time) else due.onPhone(now.zone).around(),
-                Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+                (if (compact) Modifier else Modifier.weight(1f)).semantics { liveRegion = LiveRegionMode.Polite },
                 style = MaterialTheme.typography.bodyMedium,
             )
             IconButton(onClick = remove, enabled = enabled) {

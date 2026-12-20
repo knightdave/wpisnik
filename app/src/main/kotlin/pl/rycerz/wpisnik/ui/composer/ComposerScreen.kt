@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -70,7 +72,6 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalAccessibilityManager
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
@@ -156,25 +157,30 @@ internal fun ComposerScreen(
     // the entire window. Share rows without moving the header or its menus.
     BoxWithConstraints(Modifier.fillMaxSize().imePadding()) {
         val compact = maxHeight < 224.dp && maxWidth >= 600.dp
-        val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
-        val actionsWidth = maxOf(maxWidth - 304.dp, 200.dp + 152.dp * scale)
+        val actionsWidth = maxWidth - 304.dp
         val time: @Composable () -> Unit = {
             state.dueAt?.let { due ->
-                ScheduleBand(due, requireNotNull(now), expired, clockEnabled) { onTime(null) }
+                ScheduleBand(due, requireNotNull(now), expired, clockEnabled, compact) { onTime(null) }
             }
         }
         val hasTags = state.suggestions.isNotEmpty()
+        val headerScroll = rememberScrollState()
+        LaunchedEffect(compact, hasTags) {
+            if (compact) {
+                // Show suggestions as typing starts, then return to the menus once the tag is complete.
+                withFrameNanos { }
+                headerScroll.scrollTo(if (hasTags) headerScroll.maxValue else 0)
+            }
+        }
         Scaffold(
             containerColor = colors.background,
             topBar = {
                 Row(
-                    if (compact) Modifier.horizontalScroll(rememberScrollState()) else Modifier,
+                    if (compact) Modifier.horizontalScroll(headerScroll) else Modifier,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Header(state, onClose, onFolder, onLanguage, onDraft, compact)
-                    if (compact && state.dueAt != null) {
-                        Box(Modifier.width(104.dp + 208.dp * scale)) { time() }
-                    }
+                    if (compact) time()
                     if (compact && hasTags) {
                         Box(Modifier.width(256.dp)) { Suggestions(state.suggestions, onSuggestion) }
                     }
@@ -205,7 +211,8 @@ internal fun ComposerScreen(
                         BottomRow(
                             state, hairline = !state.formatted && state.suggestions.isEmpty() && state.dueAt == null, onSend,
                             onPhotos = { sources = true }, expired, clockEnabled,
-                            compact = compact, modifier = if (inline) Modifier.width(actionsWidth) else Modifier,
+                            compact = compact,
+                            modifier = if (inline) Modifier.widthIn(min = actionsWidth).width(IntrinsicSize.Max) else Modifier,
                             onToggleFormatting = onToggleFormatting,
                             onClock = {
                                 keyboard?.hide()
