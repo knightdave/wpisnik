@@ -69,6 +69,7 @@ private fun String.selectedLines(range: TextRange): TextRange {
 }
 
 internal fun PostAnalysis.marked(kind: Format, selection: TextRange): Boolean {
+    if (selection.max > text.length) return false
     if (kind == Format.Quote || kind == Format.ListItem || kind == Format.Heading) {
         val lines = lineTargets(kind, text.selectedLines(selection), selection.collapsed)
         return lines.isNotEmpty() && lines.all { it.marker != null }
@@ -180,20 +181,25 @@ private fun PostAnalysis.inlineEdit(kind: Format, target: TextRange, selection: 
 private data class Line(val start: Int, val marker: LinePrefix?)
 
 private fun String.commonIndent(lines: TextRange): Int {
-    var indent = 3
+    var indent = Int.MAX_VALUE
     var line = lines.start
     while (line <= lines.end && indent != 0) {
         val end = lineEnd(line)
         var at = line
-        while (at < end && this[at] == ' ') at++
+        while (at < end && (this[at] == ' ' || this[at] == '\t')) at++
         if (at < end) indent = minOf(indent, at - line)
         line = end + if (startsWith("\r\n", end)) 2 else 1
     }
-    return indent
+    return if (indent == Int.MAX_VALUE) 0 else indent
 }
 
 private fun PostAnalysis.lineTargets(kind: Format, lines: TextRange, collapsed: Boolean): List<Line> {
     val markers = prefixes.filter { it.start in lines.start until lines.end }.sortedBy { it.start }
+    // Indentation before a parsed block can belong to its outer list item. A lazy continuation
+    // of a paragraph has no such start and gets at most three spaces before its new marker.
+    val starts = HashSet<Int>()
+    for (p in paragraphs) if (p.start in lines.start until lines.end) starts.add(p.start)
+    for (p in markers) starts.add(p.start)
     var marker = 0
     var line = lines.start
     val targets = ArrayList<Line>()
@@ -211,10 +217,19 @@ private fun PostAnalysis.lineTargets(kind: Format, lines: TextRange, collapsed: 
                 kind == Format.ListItem && part.kind == Format.Quote) position = part.end
         }
         if (kind == Format.Quote || collapsed || existing != null || (position until end).any { !text[it].isWhitespace() }) {
-            // Four spaces or a tab can turn a marker into literal code.
-            val indent = if (kind == Format.Quote) quoteIndent else 3
-            val stop = minOf(position + indent, end)
-            while (position < stop && text[position] == ' ') position++
+            val stop = if (kind == Format.Quote) minOf(line + quoteIndent, end) else end
+            val base = position
+            while (position < stop && (text[position] == ' ' || text[position] == '\t')) position++
+            if (position !in starts && base !in starts) {
+                val limit = position
+                position = base
+                while (position < limit && position - base < 3 && text[position] == ' ') position++
+            }
+            // An empty bullet cannot interrupt a paragraph until a word is typed. Keep the
+            // exact placeholder toggleable in the meantime, without matching inline stars.
+            if (kind == Format.ListItem && existing == null && end == position + 2 && text.startsWith("* ", position)) {
+                existing = LinePrefix(kind, position, end)
+            }
             targets.add(Line(position, existing))
         }
         if (end >= lines.end) break
@@ -223,13 +238,27 @@ private fun PostAnalysis.lineTargets(kind: Format, lines: TextRange, collapsed: 
     return targets
 }
 
+private fun PostAnalysis.bullet(at: Int): String {
+    // Match the preceding item's bullet when continuing a list. A bare dash after a
+    // paragraph would be its underline, so let the parser decide when it is safe.
+    val start = text.lineStart(at)
+    if (start > 0) {
+        val previous = text.lineStart(if (start >= 2 && text.startsWith("\r\n", start - 2)) start - 2 else start - 1)
+        val marker = prefixes.lastOrNull { it.kind == Format.ListItem && it.start in previous until start }
+        if (marker != null && text[marker.start] in "*+") return "${text[marker.start]} "
+    }
+    val candidate = analysis(text.replaceRange(at, at, "- "))
+    return if (candidate.prefixes.any { it.kind == Format.ListItem && it.start == at }) "- " else "* "
+}
+
 private fun PostAnalysis.lineEdit(kind: Format, lines: TextRange, selection: TextRange): FormattingEdit? {
     val targets = lineTargets(kind, lines, selection.collapsed)
     if (targets.isEmpty()) return null
     val prefix = when (kind) {
         Format.Heading -> "## "
-        // A bare hyphen on the next line would underline the previous paragraph.
-        Format.ListItem -> if (selection.collapsed && text.substring(targets.single().start, lines.end).isBlank()) "* " else "- "
+        Format.ListItem -> if (selection.collapsed && text.substring(targets.single().start, lines.end).isBlank()) {
+            bullet(targets.single().start)
+        } else "- "
         Format.Quote -> "> "
         else -> return null
     }

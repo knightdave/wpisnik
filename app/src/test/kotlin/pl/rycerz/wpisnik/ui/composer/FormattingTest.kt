@@ -298,4 +298,40 @@ class FormattingTest {
             assertTrue(analysis(raw).format(kind, selection) != null)
         }
     }
+
+    @Test fun anEmptyBulletContinuesTheExistingListAndCanBeToggledBeforeTyping() {
+        for (marker in listOf("- ", "* ", "+ ")) {
+            val raw = marker + "a\n" + marker + "b\n"
+            val after = raw + marker
+            edit(raw, raw.length, raw.length, ListItem, after, after.length)
+            assertTrue(after, analysis(after).marked(ListItem, TextRange(after.length)))
+            edit(after, after.length, after.length, ListItem, raw, raw.length)
+        }
+    }
+
+    @Test fun pendingBulletAfterAParagraphCanBeRemovedBeforeTyping() {
+        for (raw in listOf("Sea\n", "Sky\r\n", "> Sky\n> ")) {
+            val after = raw + "* "
+            edit(raw, raw.length, raw.length, ListItem, after, after.length)
+            assertTrue(after, analysis(after).marked(ListItem, TextRange(after.length)))
+            edit(after, after.length, after.length, ListItem, raw, raw.length)
+        }
+    }
+
+    @Test fun deepListsKeepTheWholeIndentationAndTheSameParents() {
+        for (start in listOf("- a\n  - b\n    ", "10. Sea\n\n    ", "10. Sea\n\n\t")) {
+            val last = if (start.startsWith("-")) "- c" else "shore"
+            val raw = start + last
+            val quoted = start + "> " + last
+            edit(raw, raw.length, raw.length, Quote, quoted, quoted.length)
+            edit(quoted, quoted.length, quoted.length, Quote, raw, raw.length)
+            val heading = start + (if (last == "- c") "- ## c" else "## shore")
+            edit(raw, raw.length, raw.length, Heading, heading, heading.length)
+            edit(heading, heading.length, heading.length, Heading, raw, raw.length)
+        }
+    }
+
+    @Test fun staleSelectionHasNoActiveButtons() {
+        for (kind in Format.entries) assertTrue(!analysis("old").marked(kind, TextRange(6)))
+    }
 }
