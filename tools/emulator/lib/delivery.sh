@@ -41,6 +41,8 @@ _delivery_online() {
 _delivery_observe() {
     local due=$1 app=pl.rycerz.wpisnik trace=$OUT/$IMAGE-scenario-wake.txt
     local old pid tip start device host limit=$((SECONDS + 1200)) gone=no
+    local snapshot=0
+    local -a times=(0 "$((due + 30))" "$((due + 240))")
     start=$(_gate_server_tip) && old=$(dadb shell 'pidof %s' "$app") &&
         [[ $old =~ ^[1-9][0-9]*$ ]] || { _gate_harness wake-start; return; }
     printf '%s %s %s %s\n' "$due" "$(date +%s)" "$old" "$start" >"$trace" ||
@@ -69,6 +71,16 @@ _delivery_observe() {
         elif [[ $pid != absent && ( $pid == "$old" || $device -lt $due ) ]]; then
             _gate_check_failed wake-process
             return
+        fi
+        # Record what Android is waiting for after process death and during a late delivery.
+        # Reading the scheduler does not start the app or force a job to run.
+        if [[ $gone == yes ]] && (( snapshot < ${#times[@]} && host >= times[snapshot] )); then
+            {
+                printf 'Observed at %s, due %s\n' "$host" "$due" &&
+                    dadb shell 'dumpsys jobscheduler %s' "$app" &&
+                    dadb shell 'dumpsys alarm' | awk 'index($0, "*job.delay*") { left=5 } left>0 { print; --left }'
+            } >>"$OUT/$IMAGE-scenario-jobs.txt" || { _gate_harness wake-jobs; return; }
+            snapshot=$((snapshot + 1))
         fi
         (( host <= due + 300 )) || break
         sleep 4

@@ -338,7 +338,9 @@ For the last post, the runner backgrounds the app and ends its cached
 process without force-stopping it. It watches the server, both clocks and
 the app process until delivery, with no relaunch or network change. Allow
 at least 20 minutes for the deadlines alone. The evidence check rejects
-an early arrival or a wake without a fresh process.
+an early arrival or a wake without a fresh process. To diagnose late
+delivery, the runner records the app's jobs and the system job timer
+after the process exits and again if the server is still waiting.
 
 ```bash
 tools/emulator/run-device-gate.sh --image newest --scenario scheduled-writing --commit "$sha"

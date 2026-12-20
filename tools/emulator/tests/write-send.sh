@@ -417,6 +417,10 @@ delivery_case() (
                 elif [[ $variant == early ]] && (( $(date) >= 1800000320 )); then printf '456\n'
                 elif (( $(date) >= 1800001200 )); then printf '234\n'
                 else printf 'absent\n'; fi ;;
+            'dumpsys alarm') printf 'unrelated alarm\n*job.delay*\nwindow for jobs\n' ;;
+            'dumpsys jobscheduler %s')
+                [[ $3 == pl.rycerz.wpisnik ]] || return 2
+                printf 'timer state at %s\n' "$(date)" ;;
             'am kill %s') printf 'kill\n' >>"$driver_log" ;;
             'cmd connectivity airplane-mode enable') printf 'offline\n' >>"$driver_log" ;;
             'cmd connectivity airplane-mode disable') printf 'online-again\n' >>"$driver_log" ;;
@@ -460,6 +464,13 @@ for variant in changed cached skew short late; do
     grep -qx "min-scenario-natural $reason" "$t/delivery-$variant/out/summary.txt" ||
         fail_case "wrong delivery result for $variant"
 done
+grep -q '^timer state at ' "$t/delivery-good/out/min-scenario-jobs.txt" ||
+    fail_case 'missing job state after the cached process stopped'
+grep -q '^timer state at 18000014[0-9][0-9]$' "$t/delivery-late/out/min-scenario-jobs.txt" ||
+    fail_case 'missing job state during a delayed wake'
+grep -qx 'window for jobs' "$t/delivery-late/out/min-scenario-jobs.txt" &&
+    ! grep -q 'unrelated alarm' "$t/delivery-late/out/min-scenario-jobs.txt" ||
+    fail_case 'missing or unrelated alarm state'
 expect_result delivery-resume-failed 1 '' delivery_case failed
 [[ $(tail -1 "$t/delivery-failed.trace") == online-again ]] &&
     [[ $(tail -1 "$t/delivery-failed/out/summary.txt") == 'min-scenario-resume CHECK_FAILED crash' ]] ||
