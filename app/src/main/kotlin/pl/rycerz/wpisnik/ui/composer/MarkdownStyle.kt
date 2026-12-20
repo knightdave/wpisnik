@@ -87,6 +87,7 @@ internal class PostAnalysis(
     val protectedBlocks: List<TextRange> = emptyList(),
     val prefixes: List<LinePrefix> = emptyList(),
     val paragraphs: List<TextRange> = emptyList(),
+    val paragraphStarts: Map<Int, Int> = emptyMap(),
 )
 
 private val styleParser = Parser.builder().includeSourceSpans(IncludeSourceSpans.BLOCKS_AND_INLINES).build()
@@ -126,7 +127,7 @@ private fun analyze(text: String): PostAnalysis = try {
     val tags = PostRules.tagBlock(text, document)
     val finder = SpanFinder(text)
     PostAnalysis(text, finder.find(document, tags), tags, finder.formats, finder.protectedRanges,
-        finder.protectedBlocks, finder.prefixes, finder.paragraphs)
+        finder.protectedBlocks, finder.prefixes, finder.paragraphs, finder.paragraphStarts)
 } catch (_: RuntimeException) {
     PostAnalysis(text, emptyList(), PostRules.TagBlock(null, text.length, emptyList()))
 } catch (_: StackOverflowError) {
@@ -144,6 +145,7 @@ private class SpanFinder(private val text: String) {
     val protectedBlocks = ArrayList<TextRange>()
     val prefixes = ArrayList<LinePrefix>()
     val paragraphs = ArrayList<TextRange>()
+    val paragraphStarts = HashMap<Int, Int>()
     private var protectedUntil = 0
 
     // Keep styling the source inside a picture or opaque construct, but never hide or edit its syntax.
@@ -191,6 +193,10 @@ private class SpanFinder(private val text: String) {
             is ThematicBreak -> protect(node, block = true)
             is Heading, is Paragraph -> wholeRanges(node)?.let {
                 paragraphs.add(TextRange(it.first().first, it.last().second))
+                // Source spans begin inside the containing list, even on a wrapped line.
+                node.sourceSpans.forEachIndexed { index, span ->
+                    paragraphStarts[lineStarts[span.lineIndex]] = it[index].first
+                }
             }
         }
         when (node) {

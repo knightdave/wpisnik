@@ -334,4 +334,41 @@ class FormattingTest {
     @Test fun staleSelectionHasNoActiveButtons() {
         for (kind in Format.entries) assertTrue(!analysis("old").marked(kind, TextRange(6)))
     }
+
+    @Test fun alignWithTheParagraphInsideAListEvenWithOptionalIndentOrTabs() {
+        for ((head, indent) in listOf(
+            "- a\n    - b\n\n" to "        ",
+            "10. First\n\n    second\n" to "    ",
+            "10. First\n\n" to "\t  ",
+            "- a\n  - b\n" to "\t",
+        )) {
+            val prefix = head + indent
+            val raw = prefix + "Sea"
+            for ((kind, mark) in listOf(Quote to "> ", Heading to "## ")) {
+                val expected = prefix + mark + "Sea"
+                edit(raw, raw.length, raw.length, kind, expected, expected.length)
+                edit(expected, expected.length, expected.length, kind, raw, raw.length)
+                assertTrue(analysis(expected).protectedBlocks.isEmpty())
+            }
+        }
+        val nested = "- one\n  - two\n\t- three"
+        edit(nested, nested.length, nested.length, Quote, "- one\n  - two\n\t> - three", nested.length + 2)
+    }
+
+    @Test fun refuseAQuoteIfItsSeparatorCannotFitInsideTheSelectedItem() {
+        val raw = "- one\n\n  first\n\n  last"
+        val selection = TextRange(raw.indexOf("first"), raw.length)
+        assertNull(analysis(raw).format(Quote, selection))
+        val spaced = raw.replace("first\n\n", "first\n  \n")
+        val expected = "- one\n\n  > first\n  > \n  > last"
+        edit(spaced, selection.start, spaced.length, Quote, expected, selection.start + 2, expected.length)
+        edit(expected, selection.start + 2, expected.length, Quote, spaced, selection.start, spaced.length)
+    }
+
+    @Test fun aNewOuterItemUsesItsOwnListMarkerInsteadOfANestedOne() {
+        val before = "- one\n  * two\n"
+        edit(before, before.length, before.length, ListItem, before + "- ", before.length + 2)
+        val spaced = "* one\n\n"
+        edit(spaced, spaced.length, spaced.length, ListItem, spaced + "* ", spaced.length + 2)
+    }
 }
