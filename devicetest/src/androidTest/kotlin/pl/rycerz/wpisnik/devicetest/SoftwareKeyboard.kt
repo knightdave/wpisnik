@@ -43,11 +43,14 @@ internal class SoftwareKeyboard(private val device: UiDevice, private val ui: Ap
         val nodes = view.descendants().filter { it.isVisibleToUser }.toList()
         // A suggestion labelled "A" can replace a composing word. Never treat
         // text elsewhere in the input window as one of the letter keys.
-        val layout = nodes.firstOrNull { it.className.toString().endsWith("KeyboardView") }
+        // LatinIME exposes virtual keys under a plain View on some releases.
+        val keys = nodes.filter { it.className.toString().endsWith(".Key") }
+        val layout = keys.firstOrNull()?.parent
+            ?: nodes.firstOrNull { it.className.toString().endsWith("KeyboardView") }
         requireNotNull(layout) {
             "no keyboard view in $keyboard " + nodes.take(20).joinToString { "${it.className}=${bounds(it)}" }
         }
-        val key = layout.descendants().firstOrNull { node ->
+        val key = keys.firstOrNull { node ->
             val label = (node.contentDescription ?: node.text)?.toString()?.lowercase()
             if (value == '\b') label == "delete" || label == "backspace" else label == value.toString()
         }
@@ -62,8 +65,10 @@ internal class SoftwareKeyboard(private val device: UiDevice, private val ui: Ap
             val column = if (value == '\b') 9.25 else rows[row].indexOf(value) + (11 - rows[row].length) / 2.0
             (rect.left + rect.width() * column / 10).toInt() to rect.top + rect.height() * (2 * row + 1) / 8
         }
-        require(bounds(layout).contains(x, y) && field() != null)
-        Log.i("KeyboardTest", "Tap key ${value.code} within ${bounds(layout)} at $x,$y")
+        val post = requireNotNull(field())
+        require(bounds(layout).contains(x, y))
+        Log.i("KeyboardTest", "Tap key ${value.code} within ${bounds(layout)} at $x,$y " +
+            "with selection ${post.textSelectionStart}..${post.textSelectionEnd}")
         device.executeShellCommand("input tap $x $y")
     }
 
