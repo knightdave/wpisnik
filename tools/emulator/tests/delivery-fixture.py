@@ -149,6 +149,11 @@ with tempfile.TemporaryDirectory() as work:
     rejected("withdraw-server", arm, early_proof, "withdrawal changed the site")
     rejected("awake-server", proof, due_proof, "site changed after wake")
     rejected("wake-log", log, "FATAL EXCEPTION: sender", "wake crash")
+    # A short-lived second process can fit between observation samples.
+    other = process.replace(",234,", ",235,")
+    rejected("processes", process, other.replace(str(natural), str(natural-2)) + "\n" + process,
+             "missing fresh service process")
+    rejected("processes", process, other + "\n" + process, "missing fresh service process")
     rejected("processes", process, process.replace(",234,", ",123,"), "missing fresh service process")
     rejected("processes", process, process.replace("service", "activity"), "missing fresh service process")
     rejected("processes", process, process.replace(str(natural), str(natural-2)), "missing fresh service process")
