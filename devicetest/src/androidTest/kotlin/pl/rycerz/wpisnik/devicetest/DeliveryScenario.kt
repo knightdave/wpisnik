@@ -63,7 +63,10 @@ class DeliveryScenario {
         ui.waitText(label)
         ui.tapEnabled("composer-send")
         ui.waitText("Scheduled for later")
-        expect { ui.hasText("Undo") && ui.cardRowWords(text).any { label in it } }
+        val pattern = if (time.year == ZonedDateTime.now().year) "d MMM" else "d MMM yyyy"
+        val rowDay = time.format(DateTimeFormatter.ofPattern(pattern, Locale.US))
+        val rowLabel = "$rowDay around " + time.format(DateTimeFormatter.ofPattern("HH:mm", Locale.US))
+        expect { ui.hasText("Undo") && ui.cardRowWords(text).any { rowLabel in it } }
     }
 
     private fun keepDraft(text: String) {
@@ -191,6 +194,10 @@ class DeliveryScenario {
             expect { !ui.hasText("Undo") }
             // The Undo bar can disappear before the scheduled row accepts Edit.
             ui.tapReady(edited)
+            ui.tap("Keep scheduled")
+            expect { !ui.hasText("Keep scheduled") && ui.cardRowWords(edited).any { "around" in it } }
+            ui.tapReady(edited)
+            ui.tap("Remove time and edit")
             keepDraft(edited)
             "edited=${due.toEpochSecond()}"
         }

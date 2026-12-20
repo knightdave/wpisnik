@@ -150,6 +150,7 @@
     <string name="composer_send_failed">Nie udało się zapisać wpisu. Spróbuj ponownie.</string>
     <string name="composer_save_failed">Nie udało się zapisać wpisu.</string>
     <string name="send_in_hour">Za godzinę</string>
+    <string name="send_this_morning">Dziś rano</string>
     <string name="send_evening">Dziś wieczorem</string>
     <string name="send_morning">Jutro rano</string>
     <string name="send_draft_removed">Usunięto godzinę. Nie można zaplanować wysyłki szkicu.</string>
@@ -163,7 +164,11 @@
     <string name="send_remove">Usuń godzinę</string>
     <string name="send_nonexistent">O tej godzinie następuje zmiana czasu. Wybierz inną godzinę.</string>
     <string name="send_twice">Ta godzina występuje dwa razy. Wybierz jedną z nich.</string>
-    <string name="send_scheduled">Wpis czeka na wysłanie</string>
+    <string name="send_scheduled">Zaplanowano wysyłkę</string>
+    <string name="home_edit_scheduled">Edytować wpis?</string>
+    <string name="home_edit_scheduled_help">Edycja anuluje wysyłkę. Po zmianach wybierz nową godzinę.</string>
+    <string name="home_keep_scheduled">Zachowaj termin</string>
+    <string name="home_remove_time_edit">Usuń godzinę i edytuj</string>
     <string name="home_copy_author_saved">Zapisano autora. Aby potwierdzić, ponownie wybierz opcję „Zachowaj jako nowy wpis”.</string>
     <string name="home_copy_offline">Sprawdź połączenie z siecią i spróbuj ponownie. Możesz też edytować swoją wersję i skopiować tekst.</string>
     <string name="home_copy_access">Nie udało się odczytać strony. Sprawdź dostęp i spróbuj ponownie.</string>
@@ -184,7 +189,7 @@
     <string name="format_protected">W tym bloku nie można formatować tekstu.</string>
     <string name="format_mdx">Formatowanie jest niedostępne we wpisach MDX.</string>
     <string name="format_focus">Aby rozpocząć formatowanie, dotknij treści wpisu.</string>
-    <string name="composer_invalid_time">Wybierz godzinę co najmniej minutę od teraz.</string>
+    <string name="composer_invalid_time">Do wysyłki musi zostać co najmniej minuta.</string>
     <string name="composer_cannot_send_here">Tego wpisu nie można wysłać do tego folderu. Sprawdź „Gdzie trafiają wpisy” w ustawieniach.</string>
 
 

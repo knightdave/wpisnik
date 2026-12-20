@@ -21,6 +21,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.sp
 import kotlin.math.abs
 import org.junit.Assert.assertFalse
+import pl.rycerz.wpisnik.ui.parts.ChipKind
 import pl.rycerz.wpisnik.ui.parts.textLayout
 import android.view.inputmethod.EditorInfo
 import androidx.compose.material3.MaterialTheme
@@ -1660,6 +1661,8 @@ class HomeScreenTest {
     @Test fun goldenScheduledRow() {
         rule.shot("home-scheduled") { CardScreen(scheduled(offer = true)) }
         assertUndoClear("Scheduled for later", "Undo")
+        val row = rule.onNodeWithText("3 Dec around", substring = true).fetchSemanticsNode()
+        assertEquals("Scheduled for later", row.config[SemanticsProperties.StateDescription])
         assertCardLabelsWhole()
     }
 
@@ -1671,9 +1674,18 @@ class HomeScreenTest {
 
     @Test @Config(qualifiers = "pl-w320dp-h560dp-xhdpi", fontScale = 2f)
     fun goldenScheduledLargePolish() {
-        rule.shot("home-scheduled-pl-large") { CardScreen(scheduled(offer = true)) }
-        assertUndoClear("Wpis czeka na wysłanie", "Cofnij")
+        var state by mutableStateOf(scheduled(offer = true))
+        rule.shot("home-scheduled-pl-large") { CardScreen(state) }
+        assertUndoClear("Zaplanowano wysyłkę", "Cofnij")
         assertCardLabelsWhole()
+
+        state = scheduled(offer = false)
+        rule.onNodeWithText("3 gru około", substring = true).performSemanticsAction(SemanticsActions.OnClick)
+        rule.assertNamedDialog("Edytować wpis?")
+        rule.assertDialogTitleWhole("Edytować wpis?")
+        rule.captureWindows("home-edit-scheduled-pl-large")
+        state = state.copy(outbox = listOf(state.outbox.single().copy(chip = ChipKind.Sending)))
+        rule.onNode(isDialog()).assertDoesNotExist()
     }
 
     @Test fun goldenUndoOnline() {

@@ -327,7 +327,8 @@ It does not check hardware focus traversal to the formatting buttons.
 Composition and accepting suggestions are unverified. These checks cover
 visible punctuation only.
 
-The writer cancels one scheduled post with Undo and another with Edit.
+The writer cancels one scheduled post with Undo. On a second post the writer
+keeps the scheduled time once, then confirms Edit to cancel delivery.
 Both drafts must remain editable past their old times, with the site unchanged.
 Two more posts are scheduled offline in reverse order of publication time.
 After a restart, an immediate send must arrive first. When both scheduled
