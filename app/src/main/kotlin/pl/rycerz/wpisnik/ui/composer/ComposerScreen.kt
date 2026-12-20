@@ -70,6 +70,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalAccessibilityManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
@@ -152,18 +153,38 @@ internal fun ComposerScreen(
     val clockEnabled = !readOnly && !state.importing && !state.draft && !state.updating
     val keyboard = LocalSoftwareKeyboardController.current
     // With a landscape keyboard, the header and two rows of actions can fill
-    // the entire window. Scroll the header with the title and share one row.
+    // the entire window. Share rows without moving the header or its menus.
     BoxWithConstraints(Modifier.fillMaxSize().imePadding()) {
         val compact = maxHeight < 224.dp && maxWidth >= 600.dp
-        val header: @Composable () -> Unit = { Header(state, onClose, onFolder, onLanguage, onDraft) }
+        val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+        val actionsWidth = maxOf(maxWidth - 304.dp, 200.dp + 152.dp * scale)
+        val time: @Composable () -> Unit = {
+            state.dueAt?.let { due ->
+                ScheduleBand(due, requireNotNull(now), expired, clockEnabled) { onTime(null) }
+            }
+        }
+        val hasTags = state.suggestions.isNotEmpty()
         Scaffold(
             containerColor = colors.background,
-            topBar = { if (!compact) header() },
+            topBar = {
+                Row(
+                    if (compact) Modifier.horizontalScroll(rememberScrollState()) else Modifier,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Header(state, onClose, onFolder, onLanguage, onDraft, compact)
+                    if (compact && state.dueAt != null) {
+                        Box(Modifier.width(104.dp + 208.dp * scale)) { time() }
+                    }
+                    if (compact && hasTags) {
+                        Box(Modifier.width(256.dp)) { Suggestions(state.suggestions, onSuggestion) }
+                    }
+                }
+            },
             bottomBar = {
                 Column {
-                    if (state.suggestions.isNotEmpty()) Suggestions(state.suggestions, onSuggestion)
-                    state.dueAt?.let { due ->
-                        ScheduleBand(due, requireNotNull(now), expired, clockEnabled) { onTime(null) }
+                    if (!compact) {
+                        if (hasTags) Suggestions(state.suggestions, onSuggestion)
+                        time()
                     }
                     val formats: @Composable () -> Unit = {
                         FormattingBar(text, !readOnly, editingBody) { kind, target ->
@@ -174,11 +195,17 @@ internal fun ComposerScreen(
                         HorizontalDivider(thickness = 1.dp, color = colors.outlineVariant)
                     }
                     if (state.formatted && !compact) formats()
-                    Row(Modifier.background(colors.surfaceContainer), verticalAlignment = Alignment.CenterVertically) {
-                        if (state.formatted && compact) Box(Modifier.width(304.dp)) { formats() }
+                    val inline = compact && state.formatted
+                    Row(
+                        Modifier.background(colors.surfaceContainer)
+                            .then(if (inline) Modifier.horizontalScroll(rememberScrollState()) else Modifier),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (inline) Box(Modifier.width(304.dp)) { formats() }
                         BottomRow(
                             state, hairline = !state.formatted && state.suggestions.isEmpty() && state.dueAt == null, onSend,
                             onPhotos = { sources = true }, expired, clockEnabled,
+                            compact = compact, modifier = if (inline) Modifier.width(actionsWidth) else Modifier,
                             onToggleFormatting = onToggleFormatting,
                             onClock = {
                                 keyboard?.hide()
@@ -195,7 +222,6 @@ internal fun ComposerScreen(
         ) { padding ->
             Fields(
                 state, text, title, description, lock, onToggleFields, { editingBody = it }, Modifier.padding(padding),
-                scrollingHeader = if (compact) header else null,
             ) {
                 PhotoStrip(state, !readOnly && !state.importing, photoActions, preview, originalPreview)
                 val warning = state.updateIssue?.sentence()
@@ -327,9 +353,11 @@ private fun Header(
     onFolder: (String) -> Unit,
     onLanguage: (String) -> Unit,
     onDraft: (Boolean) -> Unit,
+    compact: Boolean,
 ) {
     FlowRow(
-        modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 4.dp).testTag("composer-header"),
+        modifier = Modifier.fillMaxWidth().heightIn(min = if (compact) 48.dp else 56.dp)
+            .padding(horizontal = 4.dp).testTag("composer-header"),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalArrangement = Arrangement.Center,
         itemVerticalAlignment = Alignment.CenterVertically,
@@ -347,7 +375,7 @@ private fun Header(
                     Spacer(Modifier.width(8.dp))
                     Text(segment, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-            } else if (state.folderShown()) FolderButton(state, onFolder)
+            } else if (state.folderShown()) FolderButton(state, onFolder, compact)
         }
         if (state.languageShown || state.visibilityShown) {
             Row(
@@ -363,7 +391,7 @@ private fun Header(
 }
 
 @Composable
-private fun FolderButton(state: ComposerState, onFolder: (String) -> Unit) {
+private fun FolderButton(state: ComposerState, onFolder: (String) -> Unit, compact: Boolean) {
     val colors = MaterialTheme.colorScheme
     var open by remember { mutableStateOf(false) }
     val segment = lastSegment(state.folder)
@@ -377,7 +405,12 @@ private fun FolderButton(state: ComposerState, onFolder: (String) -> Unit) {
         ) {
             Icon(WpisnikIcons.Folder, contentDescription = null, modifier = Modifier.size(18.dp), tint = colors.onSurfaceVariant)
             Spacer(Modifier.width(8.dp))
-            Text(segment, modifier = Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelLarge)
+            // A scrolling header has no finite width to distribute among weighted children.
+            Text(
+                segment,
+                modifier = if (compact) Modifier else Modifier.weight(1f, fill = false),
+                style = MaterialTheme.typography.labelLarge,
+            )
             Spacer(Modifier.width(4.dp))
             Icon(WpisnikIcons.ChevronDown, contentDescription = null, modifier = Modifier.size(18.dp), tint = colors.onSurfaceVariant)
         }
@@ -517,7 +550,6 @@ private fun Fields(
     onToggleFields: () -> Unit,
     onBodyFocus: (Boolean) -> Unit,
     modifier: Modifier,
-    scrollingHeader: (@Composable () -> Unit)?,
     attachments: @Composable () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -550,7 +582,6 @@ private fun Fields(
             .verticalScroll(scroll)
             .testTag("composer-fields"),
     ) {
-        scrollingHeader?.invoke()
         if (state.fieldsOpen || !state.hasTitle) {
             if (state.hasTitle) TitleBlock(state, title, lock, onToggleFields) { onBodyFocus(false) }
             if (state.hasDescription) DescriptionBlock(state, description, lock) { onBodyFocus(false) }
@@ -840,15 +871,19 @@ private fun BottomRow(
     onPhotos: () -> Unit,
     expired: Boolean,
     clockEnabled: Boolean,
+    compact: Boolean,
+    modifier: Modifier,
     onToggleFormatting: () -> Unit,
     onClock: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    Surface(color = colors.surfaceContainer) {
+    Surface(modifier = modifier, color = colors.surfaceContainer) {
         Column {
             if (hairline) HorizontalDivider(thickness = 1.dp, color = colors.outlineVariant)
+            val inset = if (compact) 0.dp else 4.dp
             FlowRow(
-                Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 4.dp, end = 12.dp, top = 4.dp, bottom = 4.dp)
+                Modifier.fillMaxWidth().heightIn(min = 48.dp + inset * 2)
+                    .padding(start = 4.dp, end = 12.dp, top = inset, bottom = inset)
                     .testTag("composer-bottom"),
                 horizontalArrangement = Arrangement.End,
                 verticalArrangement = Arrangement.Center,

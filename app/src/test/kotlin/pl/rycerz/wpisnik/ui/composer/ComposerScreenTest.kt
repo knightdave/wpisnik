@@ -110,6 +110,7 @@ import pl.rycerz.wpisnik.ui.assertNamedDialog
 import pl.rycerz.wpisnik.ui.assertSharedDialog
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import pl.rycerz.wpisnik.photos.PhotoFailure
@@ -931,6 +932,63 @@ class ComposerScreenTest {
         node("composer-header").performScrollTo().assertIsDisplayed()
         rule.target("Close").assertIsDisplayed()
         assertWholeEditingLine()
+    }
+
+    @Test @Config(qualifiers = "w814dp-h160dp-land-xhdpi")
+    fun formattingKeepsSelectionOnATapBesideTheMenus() {
+        val selection = TextRange(0, 3)
+        val post = TextFieldState("Sea and sky", selection)
+        setScreen(base.copy(formatted = true), post)
+        node("composer-header").performScrollTo()
+        node("composer-header").performTouchInput {
+            click(androidx.compose.ui.geometry.Offset(width - 1f, height / 2f))
+        }
+        rule.runOnIdle { assertEquals(selection, post.selection) }
+    }
+
+    private fun menuWhenKeyboardCloses(name: String) {
+        var available by mutableStateOf(160.dp)
+        val post = field("At the pier")
+        rule.setContent {
+            WpisnikTheme(dark = false, dynamicColor = false) {
+                Box(Modifier.height(available)) { Screen(base.copy(formatted = true), post) }
+            }
+        }
+        node("composer-header").performScrollTo()
+        rule.target(name).performSemanticsAction(SemanticsActions.OnClick)
+        rule.onNode(isPopup()).assertIsDisplayed()
+        rule.runOnIdle { available = 360.dp }
+        rule.onNode(isPopup()).assertIsDisplayed()
+    }
+
+    @Test @Config(qualifiers = "w814dp-h360dp-land-xhdpi")
+    fun formattingKeepsFolderMenuWhenKeyboardCloses() = menuWhenKeyboardCloses("Folder: post")
+
+    @Test @Config(qualifiers = "w814dp-h360dp-land-xhdpi")
+    fun formattingKeepsLanguageMenuWhenKeyboardCloses() = menuWhenKeyboardCloses("Language: EN")
+
+    @Test @Config(qualifiers = "w814dp-h360dp-land-xhdpi")
+    fun formattingKeepsVisibilityMenuWhenKeyboardCloses() = menuWhenKeyboardCloses("Visibility: Public")
+
+    @Test @Config(qualifiers = "w814dp-h160dp-land-xhdpi")
+    fun formattingWithTimeAndSuggestionsAboveTheKeyboard() {
+        setScreen(writing.copy(formatted = true, dueAt = friday.plusDays(1).toOffsetDateTime()), field("#pr"))
+        assertWholeEditingLine(scroll = false)
+        rule.target("Remove time").assertTarget48().assertIsDisplayed()
+        node("composer-suggestions").assertIsDisplayed()
+        node("composer-send").assertIsDisplayed()
+        rule.target("Bold").assertIsDisplayed()
+    }
+
+    @Test @Config(qualifiers = "pl-w814dp-h188dp-land-xhdpi", fontScale = 2f)
+    fun goldenFormattingWithPolishTimeAndLargeTextInLandscape() {
+        rule.shot("composer-formatted-short-time-pl") {
+            Screen(polish.copy(formatted = true, dueAt = friday.plusDays(1).toOffsetDateTime()), field("Prom"))
+        }
+        assertWholeEditingLine(scroll = false)
+        rule.target("Usuń godzinę").performScrollTo().assertTarget48().assertIsDisplayed()
+        node("composer-send").performScrollTo().assertIsDisplayed()
+        rule.target("Pogrubienie").performScrollTo().assertIsDisplayed()
     }
 
     // Available height with the keyboard taking the bottom of a landscape window.
