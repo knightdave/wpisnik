@@ -140,6 +140,23 @@ private fun Screen(state: HomeState, calls: MutableList<String> = mutableListOf(
     )
 }
 
+private fun emptyListing() = HomeState("blog.example.org", emptyList())
+
+// The empty Polish screen also returned a single-colour window in the long suite.
+// Run with its own locale from startup and keep the original comparison.
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [37], qualifiers = "pl-w360dp-h760dp-xhdpi")
+class HomePolishEmptyTest {
+    @get:Rule val rule = createComposeRule()
+
+    @Test fun goldenPlEmpty() {
+        rule.shot("home-empty-pl") { Screen(emptyListing()) }
+        rule.onNodeWithText("Nie ma jeszcze wpisów").assertIsDisplayed()
+        rule.assertTextsWhole()
+    }
+}
+
 // Use a fresh process with a landscape window from the start. In the portrait
 // suite the same test occasionally captured only the background. The cause is unknown.
 @RunWith(RobolectricTestRunner::class)
@@ -149,7 +166,7 @@ class HomeLandscapeTest {
     @get:Rule val rule = createComposeRule()
 
     @Test fun goldenEmptyLandscape() {
-        rule.shot("home-empty-land") { Screen(HomeState("blog.example.org", emptyList())) }
+        rule.shot("home-empty-land") { Screen(emptyListing()) }
         rule.onNodeWithText("No posts yet").assertIsDisplayed()
     }
 }
@@ -1922,7 +1939,6 @@ class HomeScreenTest {
         }
     }
 
-    private fun emptyListing() = home.copy(posts = emptyList())
     private fun noMatches() = emptyListing().copy(searching = true, query = "zebra")
     private fun sentListing() = home.copy(sentPaths = setOf(posts[0].path))
     private fun batchWithBanner() = home.copy(problem = HomeProblem.SignInRefused, outbox = batch(HomeProblem.SignInRefused))
@@ -1959,12 +1975,6 @@ class HomeScreenTest {
     @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
     fun goldenPlHome() {
         rule.shot("home-pl") { Screen(home) }
-        assertHomeTextsWhole()
-    }
-
-    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
-    fun goldenPlEmpty() {
-        rule.shot("home-empty-pl") { Screen(emptyListing()) }
         assertHomeTextsWhole()
     }
 

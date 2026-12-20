@@ -66,7 +66,13 @@ internal fun checkDrawn(image: android.graphics.Bitmap, name: String) {
         image.getPixels(row, 0, image.width, 0, y, image.width, 1)
         if (row.any { it != first }) return
     }
-    throw AssertionError("$name captured a solid window of ${image.width} by ${image.height} pixels")
+    // The failed frame must never reach the reference writer. Identify it in the test report instead.
+    val bytes = java.io.ByteArrayOutputStream()
+    image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, bytes)
+    val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes.toByteArray())
+        .joinToString("") { "%02x".format(it) }
+    throw AssertionError("$name captured a solid window of ${image.width} by ${image.height} pixels, " +
+        "argb=${first.toUInt().toString(16)}, png=$digest")
 }
 
 private const val GOLDEN = "golden"
