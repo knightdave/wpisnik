@@ -217,6 +217,12 @@ private fun PostAnalysis.lineTargets(kind: Format, lines: TextRange, collapsed: 
             val stop = if (kind == Format.Quote) minOf(line + quoteIndent, end) else end
             val base = position
             while (position < stop && (text[position] == ' ' || text[position] == '\t')) position++
+            // Shifting a later tab changes its width and can promote a nested item.
+            if (kind == Format.Quote && existing == null) {
+                var indent = position
+                while (indent < end && text[indent] == ' ') indent++
+                if (indent < end && text[indent] == '\t') return emptyList()
+            }
             // A blank line without the outer item's indentation would split the list.
             if (kind == Format.Quote && end - line < quoteIndent && existing == null) return emptyList()
             // Count optional indentation from the enclosing block, not from column zero.

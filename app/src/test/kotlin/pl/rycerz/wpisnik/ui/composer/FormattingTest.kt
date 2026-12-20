@@ -387,4 +387,29 @@ class FormattingTest {
         val spaced = "* one\n\n"
         edit(spaced, spaced.length, spaced.length, ListItem, spaced + "* ", spaced.length + 2)
     }
+
+    @Test fun headingStaysInsideATabIndentedBullet() {
+        val raw = "- a\n\t- b"
+        val after = "- a\n\t- ## b"
+        edit(raw, raw.length, raw.length, Heading, after, after.length)
+        edit(after, after.length, after.length, Heading, raw, raw.length)
+    }
+
+    @Test fun removeTheBulletAfterATab() {
+        val raw = "- a\n\t- b"
+        val after = "- a\n\tb"
+        edit(raw, raw.length, raw.length, ListItem, after, after.length)
+    }
+
+    @Test fun removeTheQuoteAfterATab() {
+        val raw = "- a\n\t- b"
+        val after = "- a\n\t> - b"
+        edit(raw, raw.length, raw.length, Quote, after, after.length)
+        edit(after, after.length, after.length, Quote, raw, raw.length)
+    }
+
+    @Test fun neverShiftATabToADifferentColumnWhenQuotingAList() {
+        val raw = "1. a\n\t- b"
+        assertNull(analysis(raw).format(Quote, TextRange(0, raw.length)))
+    }
 }

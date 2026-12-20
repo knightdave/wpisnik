@@ -370,10 +370,11 @@ private class SpanFinder(private val text: String) {
         add(MarkdownRole.Mark, close, end)
     }
 
-    /** After up to three spaces of indentation. */
+    /** Skip the optional indentation in a parsed block. */
     private fun skipIndent(start: Int, end: Int): Int {
         var at = start
-        while (at < end && at - start < 3 && text[at] == ' ') at++
+        // A parsed block may start partway through a tab at the list margin.
+        while (at < end && at - start < 3 && (text[at] == ' ' || text[at] == '\t')) at++
         return at
     }
 
