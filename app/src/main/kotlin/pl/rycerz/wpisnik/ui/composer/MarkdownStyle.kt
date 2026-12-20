@@ -5,6 +5,7 @@ import androidx.compose.foundation.text.input.TextFieldBuffer
 import androidx.compose.material3.ColorScheme
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import org.commonmark.node.BlockQuote
 import org.commonmark.node.Code
@@ -12,6 +13,9 @@ import org.commonmark.node.Delimited
 import org.commonmark.node.Emphasis
 import org.commonmark.node.FencedCodeBlock
 import org.commonmark.node.Heading
+import org.commonmark.node.HtmlBlock
+import org.commonmark.node.HtmlInline
+import org.commonmark.node.IndentedCodeBlock
 import org.commonmark.node.Image
 import org.commonmark.node.Link
 import org.commonmark.node.LinkReferenceDefinition
@@ -73,7 +77,13 @@ internal enum class MarkdownRole { Mark, Strong, Emphasis, Heading, Tags }
 internal data class MarkdownSpan(val role: MarkdownRole, val start: Int, val end: Int)
 
 /** One parse of the composer's text and what the editor reads from it: the styles and the hashtag block. */
-internal class PostAnalysis(val text: String, val spans: List<MarkdownSpan>, val tags: PostRules.TagBlock)
+internal class PostAnalysis(
+    val text: String,
+    val spans: List<MarkdownSpan>,
+    val tags: PostRules.TagBlock,
+    val formats: List<FormatSpan> = emptyList(),
+    val protectedRanges: List<TextRange> = emptyList(),
+)
 
 private val styleParser = Parser.builder().includeSourceSpans(IncludeSourceSpans.BLOCKS_AND_INLINES).build()
 
@@ -110,7 +120,8 @@ private fun parse(text: String): Node {
 private fun analyze(text: String): PostAnalysis = try {
     val document = parse(text)
     val tags = PostRules.tagBlock(text, document)
-    PostAnalysis(text, SpanFinder(text).find(document, tags), tags)
+    val finder = SpanFinder(text)
+    PostAnalysis(text, finder.find(document, tags), tags, finder.formats, finder.protectedRanges)
 } catch (_: RuntimeException) {
     PostAnalysis(text, emptyList(), PostRules.TagBlock(null, text.length, emptyList()))
 } catch (_: StackOverflowError) {
@@ -123,6 +134,17 @@ internal fun markdownSpans(text: String, document: Node): List<MarkdownSpan> =
 
 private class SpanFinder(private val text: String) {
     private val out = ArrayList<MarkdownSpan>()
+    val formats = ArrayList<FormatSpan>()
+    val protectedRanges = ArrayList<TextRange>()
+    private var protectedUntil = 0
+
+    // Keep styling the source inside a picture or opaque construct, but never hide or edit its syntax.
+    private fun protect(node: Node) {
+        val lines = wholeRanges(node) ?: return
+        val range = TextRange(lines.first().first, lines.last().second)
+        protectedRanges.add(range)
+        protectedUntil = maxOf(protectedUntil, range.end)
+    }
     private val lineStarts = lineStarts(text)
 
     fun find(document: Node, block: PostRules.TagBlock): List<MarkdownSpan> {
@@ -155,6 +177,10 @@ private class SpanFinder(private val text: String) {
     }
 
     private fun visit(node: Node) {
+        when (node) {
+            is Image, is Code, is FencedCodeBlock, is IndentedCodeBlock, is HtmlBlock,
+            is HtmlInline, is LinkReferenceDefinition -> protect(node)
+        }
         when (node) {
             is Heading -> {
                 val lines = ranges(node)
@@ -189,6 +215,11 @@ private class SpanFinder(private val text: String) {
             (lines.size > 1 || closeAt >= start + open.length)
         if (opened) add(MarkdownRole.Mark, start, start + open.length)
         if (closed) add(MarkdownRole.Mark, closeAt, end)
+        if (opened && closed && open == close && start >= protectedUntil && start + open.length < closeAt &&
+            wholeRanges(node) != null) {
+            val kind = if (node is StrongEmphasis) Format.Bold else Format.Italic
+            formats.add(FormatSpan(kind, TextRange(start, end), TextRange(start + open.length, closeAt)))
+        }
     }
 
     /** An ATX heading's opening and closing `#` runs, or a setext heading's underline. */
@@ -209,6 +240,9 @@ private class SpanFinder(private val text: String) {
         while (opened < lineEnd && text[opened] == '#') opened++
         if (opened - open != node.level) return
         add(MarkdownRole.Mark, open, opened)
+        if (text.getOrNull(opened) == ' ' && opened + 1 < lineEnd && wholeRanges(node) != null) {
+            formats.add(FormatSpan(Format.Heading, TextRange(open, lineEnd), TextRange(opened + 1, lineEnd)))
+        }
         var end = lineEnd
         while (end > opened && (text[end - 1] == ' ' || text[end - 1] == '\t')) end--
         var close = end
@@ -230,6 +264,15 @@ private class SpanFinder(private val text: String) {
         if (lines.isEmpty()) return
         val (start, firstEnd) = lines.first()
         val (lastStart, end) = lines.last()
+        if (node is Link && start >= protectedUntil) {
+            val labelEnd = node.lastChild?.let { wholeRanges(it)?.last()?.second }
+            // Only a literal inline destination with a nonempty label has an unambiguous inverse.
+            if (lines.size == 1 && text[start] == '[' && labelEnd != null && labelEnd > start + 1 &&
+                labelEnd < end && text.substring(labelEnd, end) == "](${node.destination})" &&
+                wholeRanges(node) != null) {
+                formats.add(FormatSpan(Format.Link, TextRange(start, end), TextRange(start + 1, labelEnd)))
+            } else protect(node)
+        }
         if (node is Link && text[start] == '<') {
             add(MarkdownRole.Mark, start, start + 1)
             if (end - 1 > start && end - 1 >= lastStart && text[end - 1] == '>') add(MarkdownRole.Mark, end - 1, end)

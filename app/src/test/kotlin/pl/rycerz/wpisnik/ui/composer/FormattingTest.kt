@@ -1,0 +1,171 @@
+package pl.rycerz.wpisnik.ui.composer
+
+import androidx.compose.ui.text.TextRange
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import pl.rycerz.wpisnik.ui.composer.Format.*
+
+class FormattingTest {
+    private fun shown(source: String, cursor: TextRange, composing: TextRange? = null, mdx: Boolean = false): String {
+        val marks = analysis(source).hiddenMarks(cursor, composing, mdx)
+        val out = StringBuilder(source)
+        var right = source.length
+        for (mark in marks.asReversed()) {
+            assertTrue(mark.start < mark.end && mark.end <= right)
+            out.delete(mark.start, mark.end)
+            right = mark.start
+        }
+        return out.toString()
+    }
+
+    @Test fun headingAndNestedEmphasisUseOneParseAndShowTheirSourceAtEitherEdge() {
+        val source = "## A **blue *boat***\n\nRest"
+        val start = source.indexOf("**")
+        val end = source.indexOf('\n')
+        val before = markdownParses.get()
+        assertEquals("A blue boat\n\nRest", shown(source, TextRange(source.length)))
+        for (i in start..end) {
+            val result = shown(source, TextRange(i))
+            assertTrue(result, result.startsWith("## A **") && result.contains("**\n"))
+        }
+        assertEquals(source, shown(source, TextRange(end, start)))
+        assertEquals(source, shown(source, TextRange(source.length), TextRange(end, start)))
+        assertEquals(before + 1, markdownParses.get())
+    }
+
+    @Test fun inlineLinkKeepsTheDestinationInSourceAndRevealsItEvenFromTheLabel() {
+        val source = "x [Pier](https://example.org/a_(b)) and **sea**"
+        val label = source.indexOf("Pier")
+        assertEquals("x Pier and sea", shown(source, TextRange(0)))
+        val visibleLink = source.replace("**", "")
+        for (i in label - 1..source.indexOf(" and")) assertEquals(visibleLink, shown(source, TextRange(i)))
+        assertEquals(source, shown(source, TextRange(0), mdx = true))
+    }
+
+    @Test fun codePicturesEscapesAmbiguousLinksAndTagsNeverLoseACharacter() {
+        for (sample in listOf(
+            "`**code**`", "```md\n**word**\n```", "    **code**", "\\*literal\\*",
+            "![**pier**](./pier.webp)", "[a](url \"a title\")", "[](url)", "<https://example.org>",
+            "[a][id]\n\n[id]: https://example.org", "<pre>\n**x**\n</pre>", "#port #water",
+        )) {
+            val source = sample + "\n\nAfter"
+            assertEquals(source, shown(source, TextRange(source.length)))
+        }
+    }
+
+    @Test fun adjacentStylesDoNotConsumeWhitespaceOrAnActiveDelimiter() {
+        val source = "A ***boat*** *here*\n\nAfter"
+        assertEquals("A boat here\n\nAfter", shown(source, TextRange(source.length)))
+        assertEquals("A ***boat*** here\n\nAfter", shown(source, TextRange(6)))
+        assertEquals("A boat *here*\n\nAfter", shown(source, TextRange(source.indexOf("*here"))))
+    }
+
+    private fun edit(source: String, a: Int, b: Int, format: Format, expected: String, start: Int, end: Int = start) {
+        val edit = checkNotNull(analysis(source).format(format, TextRange(a, b)))
+        assertEquals(expected, source.replaceRange(edit.from, edit.to, edit.replacement))
+        assertEquals(TextRange(start, end), edit.selection)
+    }
+
+    @Test fun emphasisTogglesOnlyAnActualDelimiterAndKeepsSelectionDirection() {
+        edit("By sea", 6, 3, Bold, "By **sea**", 8, 5)
+        edit("By **sea**", 8, 5, Bold, "By sea", 6, 3)
+        edit("By _sea_", 4, 4, Italic, "By sea", 3)
+        edit("By **sea**", 3, 10, Bold, "By sea", 3, 6)
+        edit("By ", 3, 3, Bold, "By ****", 5)
+        edit("", 0, 0, Italic, "**", 1)
+        edit("a b ", 1, 4, Italic, "a *b* ", 3, 4)
+    }
+
+    @Test fun linkSelectsItsAddressOnRepeatAndPreservesIt() {
+        edit("See Pier", 4, 8, Link, "See [Pier]()", 11)
+        edit("", 0, 0, Link, "[]()", 1)
+        val url = "https://example.org"
+        val source = "[Pier]($url)"
+        val result = checkNotNull(analysis(source).format(Link, TextRange(3)))
+        assertEquals(source, source.replaceRange(result.from, result.to, result.replacement))
+        assertEquals(TextRange(7, 7 + url.length), result.selection)
+    }
+
+    @Test fun lineCommandsKeepEndingsWithoutTouchingTheNextLineAtItsFirstOffset() {
+        edit("a\r\nb\nc", 5, 0, Quote, "> a\r\n> b\nc", 9, 2)
+        edit("> a\r\n> b\nc", 9, 2, Quote, "a\r\nb\nc", 5, 0)
+        edit("one\rtwo", 0, 7, ListItem, "- one\r- two", 2, 11)
+        edit("a\n", 2, 2, Heading, "a\n## ", 5)
+        edit("## Boat", 5, 5, Heading, "Boat", 2)
+        edit("#harbour", 0, 8, Heading, "## #harbour", 3, 11)
+        edit("boat", 4, 4, ListItem, "- boat", 6)
+    }
+
+    @Test fun neverSplitGraphemesOrBreakAnExistingPhotoUrl() {
+        val source = "🚢e\u0301"
+        edit(source, 0, source.length, Bold, "**$source**", 2, 6)
+        for (offset in listOf(1, 3)) {
+            assertNull(analysis(source).format(Bold, TextRange(offset)))
+        }
+        assertNull(analysis("![pier](./pier.webp)").format(Link, TextRange(4)))
+        assertNull(analysis("[pier](./pier.webp)").format(Italic, TextRange(10)))
+        assertNull(analysis("a\r\nb").format(Quote, TextRange(2)))
+    }
+
+    @Test fun longPostsDoNotNeedASecondParseOrAChangeToTheTextToRevealAllMarks() {
+        val source = "**waves** ".repeat(5000) + "\n\n#pier"
+        val before = markdownParses.get()
+        assertEquals("waves ".repeat(5000) + "\n\n#pier", shown(source, TextRange(source.length)))
+        assertEquals(source, shown(source, TextRange(0, source.length)))
+        assertEquals(before + 1, markdownParses.get())
+    }
+
+    @Test fun headingsUseTheLevelAlreadyOnEachLineAndKeepLiteralHashes() {
+        edit("# First\r\n### Next", 0, 17, Heading, "First\r\nNext", 0, 11)
+        edit("### Page", 7, 7, Heading, "Page", 3)
+        edit("# A\n## B", 8, 0, Heading, "A\nB", 3, 0)
+        edit("first\n#real", 0, 11, Heading, "## first\n## #real", 3, 17)
+    }
+
+    @Test fun unsafeEdgesAndHiddenDestinationsAreNotEditingTargets() {
+        for (text in listOf("💻\u200D🧑", "👋🏿")) {
+            assertNull(analysis(text).format(Bold, TextRange(2)))
+        }
+        assertNull(analysis("one **two**").format(Bold, TextRange(0, 8)))
+        assertNull(analysis("`five`").format(Bold, TextRange(3)))
+        assertNull(analysis("    x\n    y").format(Quote, TextRange(5)))
+        assertNull(analysis("abc").format(Italic, TextRange(4)))
+        assertNull(analysis("abc").format(Bold, TextRange(1, 1 + 3)))
+        assertNull(analysis("one\n\ntwo").format(Bold, TextRange(0, 8)))
+        assertNull(analysis("[a](x)").format(Bold, TextRange(4)))
+        assertNull(analysis("![pier](./pier.webp)").format(Heading, TextRange(6)))
+    }
+
+    @Test fun undoAndRedoTreatEachCommandAsOneSourceEditIncludingTheOriginalSelection() {
+        val words = "A pier\r\nA boat"
+        for (kind in Format.entries) {
+            val end = if (kind == Link) 6 else words.length
+            val field = androidx.compose.foundation.text.input.TextFieldState(words, TextRange(end, 0))
+            val command = requireNotNull(analysis(words).format(kind, field.selection))
+            field.applyFormatting(command)
+            val edited = field.text.toString()
+            assertTrue(words != edited)
+            assertEquals(command.selection, field.selection)
+            field.undoState.undo()
+            assertEquals(words, field.text.toString())
+            assertEquals(TextRange(end, 0), field.selection)
+            assertTrue(!field.undoState.canUndo)
+            field.undoState.redo()
+            assertEquals(edited, field.text.toString())
+            assertEquals(command.selection, field.selection)
+        }
+    }
+
+    @Test fun oneCommandDoesNotAbsorbThePreviousOrNextEdit() {
+        val field = androidx.compose.foundation.text.input.TextFieldState("boat", TextRange(0, 4))
+        field.applyFormatting(requireNotNull(analysis("boat").format(Bold, field.selection)))
+        field.applyFormatting(requireNotNull(analysis("**boat**").format(Italic, field.selection)))
+        assertEquals("***boat***", field.text.toString())
+        field.undoState.undo()
+        assertEquals("**boat**", field.text.toString())
+        field.undoState.undo()
+        assertEquals("boat", field.text.toString())
+    }
+}
