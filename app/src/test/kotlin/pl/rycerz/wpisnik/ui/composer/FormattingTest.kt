@@ -355,6 +355,22 @@ class FormattingTest {
         edit(nested, nested.length, nested.length, Quote, "- one\n  - two\n\t> - three", nested.length + 2)
     }
 
+    @Test fun neverPullAParagraphOutOfABulletWhenItsIndentEndsInsideATab() {
+        for (prefix in listOf("- a\n\n\t", "- a\n\n \t")) {
+            val raw = prefix + "Sea\n\n\tPier"
+            val at = TextRange(raw.indexOf("Sea"))
+            for (kind in listOf(Quote, Heading, ListItem)) {
+                assertNull("$kind $prefix", analysis(raw).format(kind, at))
+            }
+        }
+    }
+
+    @Test fun removeQuoteFromATabIndentedNestedBullet() {
+        val raw = "- one\n  - two\n\t- three"
+        val quoted = "- one\n  - two\n\t> - three"
+        edit(quoted, quoted.length, quoted.length, Quote, raw, raw.length)
+    }
+
     @Test fun refuseAQuoteIfItsSeparatorCannotFitInsideTheSelectedItem() {
         val raw = "- one\n\n  first\n\n  last"
         val selection = TextRange(raw.indexOf("first"), raw.length)

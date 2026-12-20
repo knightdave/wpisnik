@@ -220,11 +220,12 @@ private fun PostAnalysis.lineTargets(kind: Format, lines: TextRange, collapsed: 
             // A blank line without the outer item's indentation would split the list.
             if (kind == Format.Quote && end - line < quoteIndent && existing == null) return emptyList()
             // Count optional indentation from the enclosing block, not from column zero.
-            // A tab beyond the container reaches the next multiple of four columns.
+            // A tab may straddle the list margin. Inserting a mark before it can end the item.
             val start = paragraphStarts[line]
             if (start != null && position != firstMarker && position != end) {
                 val limit = position
                 position = start.coerceIn(base, limit)
+                if ((position until limit).any { text[it] == '\t' }) return emptyList()
                 val column = position
                 while (position < limit && position - column < 3 && text[position] == ' ') position++
             }
