@@ -168,4 +168,57 @@ class FormattingTest {
         field.undoState.undo()
         assertEquals("boat", field.text.toString())
     }
+
+    @Test fun anInlineCommandStartsInsideTheBlockAndNeverWrapsTwoParagraphs() {
+        edit("## Boat", 0, 7, Bold, "## **Boat**", 5, 9)
+        edit("- Boat", 6, 0, Italic, "- *Boat*", 7, 3)
+        edit("> Boat", 0, 6, Link, "> [Boat]()", 9)
+        edit("> - Sea", 0, 7, Bold, "> - **Sea**", 6, 9)
+        for (text in listOf("## Boat\nSea", "- Boat\n- Sea", "> A\n> B", "Boat\n\nSea")) {
+            for (kind in listOf(Bold, Italic, Link)) {
+                assertNull(analysis(text).format(kind, TextRange(0, text.length)))
+            }
+        }
+    }
+
+    @Test fun applyOnlyMissingPrefixesAndPreserveBlankLinesAndIndentation() {
+        edit("one\n\ntwo", 0, 8, ListItem, "- one\n\n- two", 2, 12)
+        edit("- one\n\n- two", 0, 12, ListItem, "one\n\ntwo", 0, 8)
+        edit("one\n## two", 0, 10, Heading, "## one\n## two", 3, 13)
+        edit("one\n\ntwo", 0, 8, Quote, "> one\n> \n> two", 2, 14)
+        edit("* item", 2, 6, ListItem, "item", 0, 4)
+        edit("1. item", 7, 7, ListItem, "item", 4)
+        edit(">pier", 2, 2, Quote, "pier", 1)
+        edit("  # Pier", 4, 8, Heading, "  Pier", 2, 6)
+        assertNull(analysis("Pier\n====").format(Heading, TextRange(2)))
+    }
+
+    @Test fun protectedBlocksIncludeTheEdgesOfTheirSourceLines() {
+        for (block in listOf("```\ncode\n```", "    code", "[x]: https://example.org", "<pre>\nx\n</pre>")) {
+            val text = block + "\n\nAfter"
+            for (cursor in listOf(0, block.length)) for (kind in Format.entries) {
+                assertNull("$kind $cursor $block", analysis(text).format(kind, TextRange(cursor)))
+            }
+            assertNull(analysis(text).format(Heading, TextRange(0, text.length)))
+        }
+    }
+
+    @Test fun completeOpaqueInlinesCanStayInsideAStyleWithoutChangingTheirBytes() {
+        for (inline in listOf("`abc`", "<https://example.org>", "![pier](./sea.png)", "[pier](url \"a title\")")) {
+            val text = "At $inline now"
+            val bold = "**$text**"
+            edit(text, 0, text.length, Bold, bold, 2, text.length + 2)
+            edit(bold, 0, bold.length, Bold, text, 0, text.length)
+            assertNull(analysis(text).format(Bold, TextRange(0, 5)))
+        }
+    }
+
+    @Test fun refuseEmptyRepeatsAndNeverCreateAnUnrecognisedEmphasisRun() {
+        assertNull(analysis("****").format(Bold, TextRange(2)))
+        assertNull(analysis("**").format(Italic, TextRange(1)))
+        val source = "**b**c"
+        val command = analysis(source).format(Bold, TextRange(5, 6)) ?: return
+        val updated = source.replaceRange(command.from, command.to, command.replacement)
+        assertEquals(2, analysis(updated).formats.count { it.kind == Bold })
+    }
 }

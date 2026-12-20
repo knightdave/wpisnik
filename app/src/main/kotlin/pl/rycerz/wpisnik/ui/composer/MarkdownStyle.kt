@@ -21,6 +21,7 @@ import org.commonmark.node.Link
 import org.commonmark.node.LinkReferenceDefinition
 import org.commonmark.node.ListItem
 import org.commonmark.node.Node
+import org.commonmark.node.Paragraph
 import org.commonmark.node.SourceSpan
 import org.commonmark.node.StrongEmphasis
 import org.commonmark.node.ThematicBreak
@@ -83,6 +84,9 @@ internal class PostAnalysis(
     val tags: PostRules.TagBlock,
     val formats: List<FormatSpan> = emptyList(),
     val protectedRanges: List<TextRange> = emptyList(),
+    val protectedBlocks: List<TextRange> = emptyList(),
+    val prefixes: List<LinePrefix> = emptyList(),
+    val paragraphs: List<TextRange> = emptyList(),
 )
 
 private val styleParser = Parser.builder().includeSourceSpans(IncludeSourceSpans.BLOCKS_AND_INLINES).build()
@@ -121,7 +125,8 @@ private fun analyze(text: String): PostAnalysis = try {
     val document = parse(text)
     val tags = PostRules.tagBlock(text, document)
     val finder = SpanFinder(text)
-    PostAnalysis(text, finder.find(document, tags), tags, finder.formats, finder.protectedRanges)
+    PostAnalysis(text, finder.find(document, tags), tags, finder.formats, finder.protectedRanges,
+        finder.protectedBlocks, finder.prefixes, finder.paragraphs)
 } catch (_: RuntimeException) {
     PostAnalysis(text, emptyList(), PostRules.TagBlock(null, text.length, emptyList()))
 } catch (_: StackOverflowError) {
@@ -136,13 +141,16 @@ private class SpanFinder(private val text: String) {
     private val out = ArrayList<MarkdownSpan>()
     val formats = ArrayList<FormatSpan>()
     val protectedRanges = ArrayList<TextRange>()
+    val protectedBlocks = ArrayList<TextRange>()
+    val prefixes = ArrayList<LinePrefix>()
+    val paragraphs = ArrayList<TextRange>()
     private var protectedUntil = 0
 
     // Keep styling the source inside a picture or opaque construct, but never hide or edit its syntax.
-    private fun protect(node: Node) {
+    private fun protect(node: Node, block: Boolean = false) {
         val lines = wholeRanges(node) ?: return
         val range = TextRange(lines.first().first, lines.last().second)
-        protectedRanges.add(range)
+        if (block) protectedBlocks.add(range) else protectedRanges.add(range)
         protectedUntil = maxOf(protectedUntil, range.end)
     }
     private val lineStarts = lineStarts(text)
@@ -178,8 +186,12 @@ private class SpanFinder(private val text: String) {
 
     private fun visit(node: Node) {
         when (node) {
-            is Image, is Code, is FencedCodeBlock, is IndentedCodeBlock, is HtmlBlock,
-            is HtmlInline, is LinkReferenceDefinition -> protect(node)
+            is Image, is Code, is HtmlInline -> protect(node)
+            is FencedCodeBlock, is IndentedCodeBlock, is HtmlBlock, is LinkReferenceDefinition,
+            is ThematicBreak -> protect(node, block = true)
+            is Heading, is Paragraph -> wholeRanges(node)?.let {
+                paragraphs.add(TextRange(it.first().first, it.last().second))
+            }
         }
         when (node) {
             is Heading -> {
@@ -228,6 +240,8 @@ private class SpanFinder(private val text: String) {
         if (lines.size > 1) {
             val (start, end) = trimmed(lines.last())
             if (start >= end) return
+            // An underline is a separate line. A prefix edit cannot toggle it safely.
+            protectedBlocks.add(TextRange(lines.first().first, lines.last().second))
             val underline = text[start]
             if ((underline == '=' || underline == '-') && (start until end).all { text[it] == underline }) {
                 add(MarkdownRole.Mark, start, end)
@@ -240,6 +254,7 @@ private class SpanFinder(private val text: String) {
         while (opened < lineEnd && text[opened] == '#') opened++
         if (opened - open != node.level) return
         add(MarkdownRole.Mark, open, opened)
+        prefix(Format.Heading, open, opened, lineEnd)
         if (text.getOrNull(opened) == ' ' && opened + 1 < lineEnd && wholeRanges(node) != null) {
             formats.add(FormatSpan(Format.Heading, TextRange(open, lineEnd), TextRange(opened + 1, lineEnd)))
         }
@@ -294,7 +309,15 @@ private class SpanFinder(private val text: String) {
     /** The `>` that starts a quote's line; a lazy continuation line has none. */
     private fun quoteMarker(start: Int, end: Int) {
         val at = skipIndent(start, end)
-        if (at < end && text[at] == '>') add(MarkdownRole.Mark, at, at + 1)
+        if (at < end && text[at] == '>') {
+            add(MarkdownRole.Mark, at, at + 1)
+            prefix(Format.Quote, at, at + 1, end)
+        }
+    }
+
+    private fun prefix(kind: Format, start: Int, after: Int, end: Int) {
+        val space = after < end && (text[after] == ' ' || text[after] == '\t')
+        prefixes.add(LinePrefix(kind, start, if (space) after + 1 else after))
     }
 
     /** A bullet (`-`, `+`, `*`) or an ordered marker (up to 9 digits, then `.` or `)`), then a space or the end. */
@@ -309,6 +332,7 @@ private class SpanFinder(private val text: String) {
         }
         if (markerEnd < end && text[markerEnd] != ' ' && text[markerEnd] != '\t') return
         add(MarkdownRole.Mark, at, markerEnd)
+        prefix(Format.ListItem, at, markerEnd, end)
     }
 
     /** The opening fence line with its info string, and the closing fence when the block has one. */

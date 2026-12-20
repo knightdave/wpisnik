@@ -56,15 +56,54 @@ private fun String.validSelection(selection: TextRange): Boolean {
 
 private fun TextRange.directed(a: Int, b: Int) = if (reversed) TextRange(b, a) else TextRange(a, b)
 
+internal data class LinePrefix(val kind: Format, val start: Int, val end: Int)
+
+private val breaks = charArrayOf('\r', '\n')
+private fun String.lineStart(at: Int) = lastIndexOfAny(breaks, at - 1) + 1
+private fun String.lineEnd(at: Int) = indexOfAny(breaks, at).let { if (it < 0) length else it }
+
+/** Treat a selection ending at the start of another line as belonging to the preceding lines. */
+private fun String.selectedLines(range: TextRange): TextRange {
+    val end = if (range.collapsed) range.max else range.max - 1
+    return TextRange(lineStart(range.min), lineEnd(end))
+}
+
+internal fun PostAnalysis.marked(kind: Format, selection: TextRange): Boolean {
+    if (kind == Format.Quote || kind == Format.ListItem) {
+        val lines = text.selectedLines(selection)
+        return prefixes.any { it.kind == kind && it.start in lines.start until lines.end }
+    }
+    return formats.any { it.kind == kind && it.outer.covers(selection) }
+}
+
 /** One contiguous replacement, including when a line command changes several lines. */
 internal fun PostAnalysis.format(kind: Format, selection: TextRange): FormattingEdit? {
-    if (!text.validSelection(selection) || protectedRanges.any { it.overlaps(selection) }) return null
+    if (!text.validSelection(selection)) return null
+    val lines = text.selectedLines(selection)
+    if (protectedBlocks.any { it.touches(lines) }) return null
+    if (protectedRanges.any { it.overlaps(selection) && !selection.covers(it) }) return null
     if (kind == Format.Heading || kind == Format.ListItem || kind == Format.Quote) {
-        return lineEdit(kind, selection)
+        return lineEdit(kind, lines, selection)
     }
-    val current = formats.lastOrNull {
-        it.kind == kind && (it.content.covers(selection) || it.outer == TextRange(selection.min, selection.max))
-    }
+
+    var a = selection.min
+    var b = selection.max
+    if (!selection.collapsed) {
+        // Preserve the line's own syntax even for a select-all gesture on a heading, list or quote.
+        val firstEnd = text.lineEnd(lines.start)
+        for (prefix in prefixes) {
+            if (prefix.start !in lines.start until b) continue
+            if (prefix.start >= firstEnd) return null
+            a = maxOf(a, prefix.end)
+        }
+        while (a < b && text[a].isWhitespace()) a++
+        while (b > a && text[b - 1].isWhitespace()) b--
+        if (a >= b || paragraphs.none { it.covers(TextRange(a, b)) }) return null
+    } else if (prefixes.any { a in it.start until it.end }) return null
+    val target = TextRange(a, b)
+    // An entire inline (including a photo) can be carried intact inside a style, never cut in two.
+    if (protectedRanges.any { it.overlaps(target) && !target.covers(it) }) return null
+    val current = formats.lastOrNull { it.kind == kind && (it.content.covers(target) || it.outer == target) }
     if (current != null) {
         val start = current.outer.start
         val end = current.outer.end
@@ -75,73 +114,82 @@ internal fun PostAnalysis.format(kind: Format, selection: TextRange): Formatting
         }
         fun shift(offset: Int) = start + offset.coerceIn(content.start, content.end) - content.start
         return FormattingEdit(start, end, text.substring(content.start, content.end),
-            TextRange(shift(selection.start), shift(selection.end)))
+            selection.directed(shift(a), shift(b)))
     }
     for (span in formats) {
-        if (span.kind == Format.Link && kind == Format.Link && span.outer.overlaps(selection)) return null
-        if (span.outer.overlaps(selection) && !span.content.covers(selection) && !selection.covers(span.outer)) return null
+        if (span.kind == Format.Link && kind == Format.Link && span.outer.overlaps(target)) return null
+        if (span.outer.overlaps(target) && !span.content.covers(target) && !target.covers(span.outer)) return null
     }
-    var a = selection.min
-    var b = selection.max
-    while (a < b && text[a].isWhitespace()) a++
-    while (b > a && text[b - 1].isWhitespace()) b--
-    if (a == b && !selection.collapsed) return null
     val words = text.substring(a, b)
-    if (kind == Format.Link) {
+    val edit = if (kind == Format.Link) {
         if (words.any { it == '[' || it == ']' || it == '\n' || it == '\r' }) return null
-        return FormattingEdit(a, b, "[$words]()", TextRange(if (a == b) a + 1 else b + 3))
+        FormattingEdit(a, b, "[$words]()", TextRange(if (a == b) a + 1 else b + 3))
+    } else {
+        val marks = if (kind == Format.Bold) "**" else "*"
+        if (selection.collapsed && (text.getOrNull(a - 1) == '*' || text.getOrNull(a) == '*')) return null
+        FormattingEdit(a, b, marks + words + marks, selection.directed(a + marks.length, b + marks.length))
     }
-    if (words.lineSequence().any { it.isBlank() } && words.isNotEmpty()) return null
-    val marks = if (kind == Format.Bold) "**" else "*"
-    return FormattingEdit(a, b, marks + words + marks, selection.directed(a + marks.length, b + marks.length))
+    // A blank pair is a typing position. Otherwise check the resulting span, including adjacent delimiters.
+    if (selection.collapsed) return edit
+    val after = analysis(text.replaceRange(a, b, edit.replacement))
+    val wrapped = TextRange(a, a + edit.replacement.length)
+    if (after.formats.any { it.kind == kind && it.outer == wrapped }) return edit
+    // A triple run can make the new emphasis the outer span instead of the inner one.
+    val previous = formats.lastOrNull { it.content == target && (it.kind == Format.Bold || it.kind == Format.Italic) }
+        ?: return null
+    if (kind != Format.Bold && kind != Format.Italic) return null
+    return edit.takeIf {
+        after.formats.any { it.kind == kind && it.outer.covers(wrapped) } &&
+            after.formats.any { it.kind == previous.kind && it.content.covers(edit.selection) }
+    }
 }
 
-private fun PostAnalysis.lineEdit(kind: Format, selection: TextRange): FormattingEdit? {
+private data class Line(val start: Int, val marker: LinePrefix?)
+
+private fun PostAnalysis.lineEdit(kind: Format, lines: TextRange, selection: TextRange): FormattingEdit? {
     val prefix = when (kind) {
         Format.Heading -> "## "
         Format.ListItem -> "- "
         Format.Quote -> "> "
         else -> return null
     }
-    val breaks = charArrayOf('\r', '\n')
-    var line = text.lastIndexOfAny(breaks, selection.min - 1) + 1
-    val starts = ArrayList<Int>()
-    do {
-        starts.add(line)
-        val end = text.indexOfAny(breaks, line)
-        if (end < 0) break
-        line = end + if (text.startsWith("\r\n", end)) 2 else 1
-    } while (line < selection.max)
-    val from = starts.first()
-    val through = starts.last()
-    if (protectedRanges.any { it.overlaps(TextRange(from, through)) }) return null
-    // Remove only complete opening runs. A literal hashtag has no separating space.
-    val widths = starts.map { start ->
-        when {
-            kind == Format.Heading -> {
-                var i = start
-                while (text.getOrNull(i) == '#') i++
-                if (i - start in 1..6 && text.getOrNull(i) == ' ') i - start + 1 else 0
-            }
-            text.startsWith(prefix, start) -> prefix.length
-            else -> 0
-        }
+    val markers = prefixes.filter { it.kind == kind && it.start in lines.start until lines.end }
+        .sortedBy { it.start }
+    for (range in protectedRanges) {
+        if (range.overlaps(lines) && (range.start until range.end).any { text[it] in breaks }) return null
     }
-    val remove = widths.all { it > 0 }
-    val to = through + if (remove) widths.last() else 0
+    var marker = 0
+    var line = lines.start
+    val targets = ArrayList<Line>()
+    while (line <= lines.end) {
+        val end = text.lineEnd(line)
+        while (marker < markers.size && markers[marker].start < line) marker++
+        val existing = markers.getOrNull(marker)?.takeIf { it.start < end }
+        if (kind == Format.Quote || selection.collapsed || existing != null || (line until end).any { !text[it].isWhitespace() }) {
+            targets.add(Line(line, existing))
+        }
+        if (end >= lines.end) break
+        line = end + if (text.startsWith("\r\n", end)) 2 else 1
+    }
+    if (targets.isEmpty()) return null
+    val remove = targets.all { it.marker != null }
+    val edits = if (remove) targets.map { TextRange(it.marker!!.start, it.marker.end) }
+        else targets.filter { it.marker == null }.map { TextRange(it.start) }
+    val from = edits.first().start
+    val to = edits.last().end
     val replacement = buildString {
         var copied = from
-        for ((i, start) in starts.withIndex()) {
-            append(text, copied, start)
+        for (edit in edits) {
+            append(text, copied, edit.start)
             if (!remove) append(prefix)
-            copied = start + if (remove) widths[i] else 0
+            copied = edit.end
         }
     }
     fun shift(offset: Int): Int {
         var moved = offset
-        for ((i, start) in starts.withIndex()) {
-            if (start > offset) break
-            moved += if (remove) -minOf(widths[i], offset - start) else prefix.length
+        for (edit in edits) {
+            if (edit.start > offset) break
+            moved += if (remove) -minOf(edit.length, offset - edit.start) else prefix.length
         }
         return moved
     }
