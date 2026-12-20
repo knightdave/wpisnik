@@ -111,7 +111,7 @@ import java.util.Locale
  * refuses the hardware Undo and Redo shortcuts while [frozen] (asked when the key arrives) is true.
  */
 @Composable
-fun ComposerScreen(
+internal fun ComposerScreen(
     state: ComposerState,
     text: TextFieldState,
     title: TextFieldState,
@@ -133,6 +133,8 @@ fun ComposerScreen(
     preview: PhotoPreview = { _, _ -> },
     originalPreview: OriginalPreview = { OriginalImage.Unavailable },
     onTime: (OffsetDateTime?) -> Unit = {},
+    onToggleFormatting: () -> Unit = {},
+    onFormat: (Format, FormatTarget) -> Unit = { _, _ -> },
     timeSource: @Composable () -> ZonedDateTime = { deliveryClock() },
 ) {
     val colors = MaterialTheme.colorScheme
@@ -155,9 +157,11 @@ fun ComposerScreen(
                 state.dueAt?.let { due ->
                     ScheduleBand(due, requireNotNull(now), expired, clockEnabled) { onTime(null) }
                 }
+                if (state.formatted) FormattingBar(text, !readOnly, onFormat)
                 BottomRow(
-                    state, hairline = state.suggestions.isEmpty() && state.dueAt == null, onSend,
+                    state, hairline = !state.formatted && state.suggestions.isEmpty() && state.dueAt == null, onSend,
                     onPhotos = { sources = true }, expired, clockEnabled,
+                    onToggleFormatting = onToggleFormatting,
                     onClock = {
                         keyboard?.hide()
                         choosing = true
@@ -532,7 +536,9 @@ private fun Fields(
             modifier = Modifier.fillMaxWidth().focusRequester(focus).historyLock(lock).testTag("composer-text"),
             readOnly = lock.readOnly,
             inputTransformation = lock.gate,
-            outputTransformation = remember(colors) { markdownStyle(colors) },
+            outputTransformation = remember(colors, state.formatted) {
+                if (state.formatted) formattedStyle(colors) else markdownStyle(colors)
+            },
             textStyle = PostType.text.copy(color = colors.onSurface),
             cursorBrush = SolidColor(colors.primary),
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
@@ -803,6 +809,7 @@ private fun BottomRow(
     onPhotos: () -> Unit,
     expired: Boolean,
     clockEnabled: Boolean,
+    onToggleFormatting: () -> Unit,
     onClock: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -829,6 +836,13 @@ private fun BottomRow(
                     Icon(WpisnikIcons.Image, stringResource(R.string.photo_add))
                 }
                 if (!state.updating) ScheduleButton(clockEnabled, state.draft, state.dueAt != null, onClock)
+                if (state.formattingAvailable) {
+                    FormatButton(
+                        R.string.formatting, state.formatted,
+                        state.loaded && !state.closed && state.busy == null && state.author == null,
+                        onToggleFormatting, Modifier.testTag("composer-format"),
+                    ) { FormatLetter("Aa") }
+                }
                 Spacer(Modifier.weight(1f))
                 SendButton(state, expired, onSend)
             }

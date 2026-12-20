@@ -172,6 +172,14 @@
     <string name="send_leave">Usuń godzinę i zamknij</string>
     <string name="send_stay">Pisz dalej</string>
     <string name="send_change">Zmień godzinę</string>
+    <string name="formatting">Formatowanie</string>
+    <string name="format_bold">Pogrubienie</string>
+    <string name="format_italic">Kursywa</string>
+    <string name="format_heading">Nagłówek</string>
+    <string name="format_link">Odnośnik</string>
+    <string name="format_list">Lista</string>
+    <string name="format_quote">Cytat</string>
+    <string name="format_compose">Dokończ pisanie słowa, aby je sformatować.</string>
     <string name="composer_invalid_time">Wybierz godzinę co najmniej minutę od teraz.</string>
     <string name="composer_cannot_send_here">Tego wpisu nie można wysłać do tego folderu. Sprawdź „Gdzie trafiają wpisy” w ustawieniach.</string>
 

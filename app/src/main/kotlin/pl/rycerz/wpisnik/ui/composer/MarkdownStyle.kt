@@ -4,9 +4,10 @@ import androidx.compose.foundation.text.input.OutputTransformation
 import androidx.compose.foundation.text.input.TextFieldBuffer
 import androidx.compose.material3.ColorScheme
 import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import org.commonmark.node.BlockQuote
 import org.commonmark.node.Code
 import org.commonmark.node.Delimited
@@ -45,7 +46,11 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 fun markdownStyle(scheme: ColorScheme): OutputTransformation = MarkdownStyle(scheme)
 
-private class MarkdownStyle(private val scheme: ColorScheme) : OutputTransformation {
+// Keep every source offset stable for keyboards that compose a replacement over a styled word.
+internal fun formattedStyle(scheme: ColorScheme): OutputTransformation = MarkdownStyle(scheme, formatted = true)
+
+private data class MarkdownStyle(val scheme: ColorScheme, val formatted: Boolean = false) : OutputTransformation {
+    private val link = SpanStyle(color = scheme.primary, textDecoration = TextDecoration.Underline)
     private val mark = SpanStyle(color = scheme.onSurfaceVariant)
     private val strong = SpanStyle(fontWeight = FontWeight.Bold)
     private val emphasis = SpanStyle(fontStyle = FontStyle.Italic)
@@ -55,7 +60,8 @@ private class MarkdownStyle(private val scheme: ColorScheme) : OutputTransformat
     private val tags = SpanStyle(color = scheme.primary)
 
     override fun TextFieldBuffer.transformOutput() {
-        for (span in analysis(toString()).spans) {
+        val parsed = analysis(toString())
+        for (span in parsed.spans) {
             val style = when (span.role) {
                 MarkdownRole.Mark -> mark
                 MarkdownRole.Strong -> strong
@@ -65,11 +71,10 @@ private class MarkdownStyle(private val scheme: ColorScheme) : OutputTransformat
             }
             addStyle(style, span.start, span.end)
         }
+        if (formatted) for (span in parsed.formats) {
+            if (span.kind == Format.Link) addStyle(link, span.content.start, span.content.end)
+        }
     }
-
-    override fun equals(other: Any?) = other is MarkdownStyle && other.scheme == scheme
-
-    override fun hashCode() = scheme.hashCode()
 }
 
 internal enum class MarkdownRole { Mark, Strong, Emphasis, Heading, Tags }

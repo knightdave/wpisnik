@@ -122,6 +122,8 @@ data class ComposerState(
     val originals: List<StripPhoto> = emptyList(),
     val originalCount: Int = 0,
     val dueAt: OffsetDateTime? = null,
+    val formatted: Boolean = false,
+    val formattingAvailable: Boolean = true,
 )
 
 /**
@@ -146,6 +148,7 @@ class ComposerViewModel(
     private val clock: () -> Instant = Instant::now,
     timeRemoved: Boolean = false,
     restoredTime: OffsetDateTime? = null,
+    startFormatted: Boolean = false,
 ) : ViewModel() {
     val text = TextFieldState()
     val title = TextFieldState()
@@ -183,6 +186,8 @@ class ComposerViewModel(
     // Blocking work that is not a draft write: the live check. The author write goes through the settings queue.
     private val plain = (io as? DraftLane)?.plain ?: io
     private val opened = outbox.opened
+    private val formattingAvailable = opened?.entry?.path?.endsWith(".mdx", ignoreCase = true) != true
+    private var formatted = startFormatted && formattingAvailable
     private var originals = emptyList<StripPhoto>()
     private val session = DraftSession(outbox, writer, io, ::read, ::revised, ::automaticSaveFailed, ::saveRecovered) { originals }
 
@@ -513,6 +518,36 @@ class ComposerViewModel(
             message = ComposerMessage.DraftTimeRemoved
         }
         choose(choice.copy(draft = draft))
+    }
+
+    // A field losing focus during rotation collapses the selected word to its end. Only a
+    // retained editor with the exact same source may restore it. Never replay a text edit.
+    private var pausedSelection: Pair<CharSequence, TextRange>? = null
+
+    internal fun rememberSelection() {
+        pausedSelection = if (text.selection.collapsed || text.composition != null) null else text.text to text.selection
+    }
+
+    internal fun restoreSelection() {
+        val (body, range) = pausedSelection ?: return
+        pausedSelection = null
+        if (editable() && text.composition == null && text.selection == TextRange(range.max) &&
+            text.text.contentEquals(body)) {
+            text.edit { selection = range }
+        }
+    }
+
+    fun toggleFormatting() {
+        if (!editable() || !formattingAvailable) return
+        formatted = !formatted
+        publish()
+    }
+
+    /** Programmatic edits bypass the typing filter. Check the live gate and the exact field before writing. */
+    internal fun format(kind: Format, target: FormatTarget) {
+        if (!formatted || !editable() || !target.current(text)) return
+        val command = target.parsed.format(kind, target.selection) ?: return
+        text.applyFormatting(command)
     }
 
     /** A choice is local to this editor until the writer confirms Send later. */
@@ -901,6 +936,8 @@ class ComposerViewModel(
         _state.value = ComposerState(
             loaded = loaded,
             updating = opened != null,
+            formatted = formatted,
+            formattingAvailable = formattingAvailable,
             updateIssue = checked?.issue,
             originals = originals,
             originalCount = checked?.originalCount ?: originals.size,

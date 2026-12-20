@@ -20,6 +20,7 @@ import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextInputSelection
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.text.TextRange
 import androidx.lifecycle.Lifecycle
@@ -1513,6 +1514,47 @@ class HomeRouteTest {
     }
 
     private val undo = hasText("Undo") and hasClickAction()
+
+    @Test @Config(qualifiers = PHONE) fun formattingPreferenceOpensOneEditorAndRotationKeepsItsModeAndSelection() {
+        assertTrue(c.prefs.setStartFormatted(true))
+        launchHome().use { scenario ->
+            waitFor(hasContentDescription("New post"))
+            rule.target("New post").performClick()
+            awaitComposer()
+            rule.target("Bold").assertIsDisplayed()
+            assertTrue(items().isEmpty())
+            val body = rule.onNodeWithTag("composer-text")
+            body.performTextInput("At the pier.")
+            body.performTextInputSelection(TextRange(7, 11))
+            rule.target("Bold").performClick()
+            assertEquals("At the **pier**.", composerText())
+            assertEquals("after bold", TextRange(9, 13), body.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
+            rule.onNodeWithTag("composer-format").performClick()
+            rule.target("Bold").assertDoesNotExist()
+            assertEquals("before rotation", TextRange(9, 13), body.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
+            scenario.recreate()
+            awaitComposer()
+            rule.target("Bold").assertDoesNotExist()
+            assertEquals(TextRange(9, 13), body.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
+            rule.onNodeWithTag("composer-format").performClick()
+            rule.target("Bold").performClick()
+            assertEquals("At the pier.", composerText())
+        }
+    }
+
+    @Test @Config(qualifiers = PHONE) fun formattingControlsDoNotMakeAnUnfinishedPost() {
+        launchHome().use {
+            waitFor(hasContentDescription("New post"))
+            rule.target("New post").performClick()
+            awaitComposer()
+            rule.target("Bold").assertDoesNotExist()
+            rule.onNodeWithTag("composer-format").performClick()
+            rule.target("Quote").assertIsDisplayed()
+            rule.target("Close").performClick()
+            waitFor(hasTestTag("route-Home"))
+            assertTrue(items().isEmpty())
+        }
+    }
 
     @Test @Config(qualifiers = PHONE) fun closingWhileSavingDoesNotPromiseToCancelTheSend() {
         val saving = CountDownLatch(1)

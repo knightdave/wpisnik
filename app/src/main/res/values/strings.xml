@@ -166,6 +166,14 @@
     <string name="send_leave">Remove time and close</string>
     <string name="send_stay">Keep editing</string>
     <string name="send_change">Change time</string>
+    <string name="formatting">Formatting</string>
+    <string name="format_bold">Bold</string>
+    <string name="format_italic">Italic</string>
+    <string name="format_heading">Heading</string>
+    <string name="format_link">Link</string>
+    <string name="format_list">List</string>
+    <string name="format_quote">Quote</string>
+    <string name="format_compose">Finish typing the current word to format it.</string>
     <string name="composer_invalid_time">Choose a time at least a minute from now.</string>
     <string name="composer_cannot_send_here">This post cannot be sent to this folder. Check Where posts go in Settings.</string>
 

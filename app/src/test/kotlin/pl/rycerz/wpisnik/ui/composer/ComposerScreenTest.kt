@@ -1085,11 +1085,11 @@ class ComposerScreenTest {
             }
             return nodes.size
         }
-        // Close, folder, two chips, the title line, the text, three suggestions, Add photos, the clock and Send.
-        assertEquals(12, checkAll())
+        // Close, folder, two chips, the title line, the text, three suggestions, Add photos, the clock, formatting and Send.
+        assertEquals(13, checkAll())
         rule.runOnIdle { state = writing.copy(suggestions = emptyList(), fieldsOpen = true, draft = true) }
-        // Close, folder, two chips, the chevron, title, description, the text, Add photos, the clock and Send.
-        assertEquals(11, checkAll())
+        // Close, folder, two chips, the chevron, title, description, the text, Add photos, the clock, formatting and Send.
+        assertEquals(12, checkAll())
         for (menu in listOf("Folder: post", "Language: PL", "Visibility: Draft")) {
             rule.target(menu).performClick()
             val items = rule.onAllNodes(hasClickAction() and hasAnyAncestor(isPopup()))
@@ -1100,7 +1100,7 @@ class ComposerScreenTest {
         }
     }
 
-    @Test fun bottomRowHoldsAddPhotosClockAndSend() {
+    @Test fun bottomRowHoldsAddPhotosClockFormattingAndSend() {
         var state by mutableStateOf(base.copy(autoTitle = FOG_TITLE, canSend = true))
         rule.setContent { WpisnikTheme(dark = false, dynamicColor = false) { Screen(state, field(FOG)) } }
         for ((s, label) in listOf(
@@ -1109,7 +1109,7 @@ class ComposerScreenTest {
         )) {
             rule.runOnIdle { state = s }
             val inRow = rule.onAllNodes(hasClickAction() and hasAnyAncestor(hasTestTag("composer-bottom"))).fetchSemanticsNodes()
-            assertEquals(3, inRow.size)
+            assertEquals(4, inRow.size)
             val photo = inRow.single { it.config.getOrNull(SemanticsProperties.TestTag) == "composer-add-photo" }
             assertEquals(listOf("Add photos"), photo.config[SemanticsProperties.ContentDescription])
             val button = inRow.single { it.config.getOrNull(SemanticsProperties.TestTag) == "composer-send" }
@@ -1121,7 +1121,10 @@ class ComposerScreenTest {
             val clock = inRow.single { it.config.getOrNull(SemanticsProperties.TestTag) == "composer-time" }
             assertEquals(listOf("Send later"), clock.config[SemanticsProperties.ContentDescription])
             assertTrue(photo.boundsInRoot.right <= clock.boundsInRoot.left)
-            assertTrue(clock.boundsInRoot.right <= send.left)
+            val format = inRow.single { it.config.getOrNull(SemanticsProperties.TestTag) == "composer-format" }
+            assertEquals(listOf("Formatting"), format.config[SemanticsProperties.ContentDescription])
+            assertTrue(clock.boundsInRoot.right <= format.boundsInRoot.left)
+            assertTrue(format.boundsInRoot.right <= send.left)
             assertEquals(row.center.y, clock.boundsInRoot.center.y, 1f)
             assertEquals("Send stands 12 dp from the right edge", bounds(rule.onRoot()).right - dp(12f), send.right, 1f)
             assertEquals("Send is centred in the row", row.center.y, send.center.y, 1f)
@@ -1257,6 +1260,90 @@ class ComposerScreenTest {
         // The text keeps its label when the placeholder is gone.
         assertEquals(listOf("Write your post"), texts("composer-text"))
         node("composer-text").assert(hasText(FOG))
+    }
+
+    @Test fun formattingStylesLinksWithoutMovingSourceOffsets() {
+        val raw = "## Sea\n\n**waves** and [pier](./pier) today."
+        val body = field(raw)
+        var formatted by mutableStateOf(true)
+        rule.setContent {
+            WpisnikTheme(dark = false, dynamicColor = false) {
+                Screen(base.copy(formatted = formatted), body)
+            }
+        }
+        fun display() = node("composer-text").textLayout().layoutInput.text
+        val shown = display()
+        assertEquals(raw, shown.text)
+        val pier = shown.text.indexOf("pier")
+        assertTrue(shown.spanStyles.any { it.start == pier && it.end == pier + 4 && it.item.color == colors!!.primary })
+        val waves = shown.text.indexOf("waves")
+        assertTrue(shown.spanStyles.any { it.start <= waves && it.end >= waves + 5 && it.item.fontWeight == FontWeight.Bold })
+        val first = raw.indexOf("**")
+        for (i in listOf(first, first + 1, first + 7, first + 9)) {
+            rule.runOnIdle { body.edit { selection = TextRange(i) } }
+            assertEquals(raw, display().text)
+        }
+        val selection = TextRange(raw.indexOf("pier"), first)
+        rule.runOnIdle { body.edit { this.selection = selection } }
+        assertEquals(raw, display().text)
+        rule.runOnIdle { formatted = false }
+        assertEquals(raw, display().text)
+        assertEquals(raw, body.text.toString())
+        assertEquals(selection, body.selection)
+        assertFalse(body.undoState.canUndo)
+    }
+
+    @Test fun formattingCommandsWaitForCompositionAndDoNotHideTheComposingWord() {
+        val raw = "A **wave** before noon."
+        val body = field(raw)
+        rule.setContent {
+            WpisnikTheme(dark = false, dynamicColor = false) {
+                Screen(base.copy(formatted = true), body)
+            }
+        }
+        focus("composer-text")
+        val input = checkNotNull(view.onCreateInputConnection(EditorInfo()))
+        rule.runOnIdle {
+            val before = requireNotNull(input.getTextBeforeCursor(raw.length, 0)).toString()
+            val wave = before.indexOf("wave")
+            assertTrue(before, wave >= 0)
+            input.setComposingRegion(wave, wave + 4)
+        }
+        val composing = body.composition
+        assertEquals(raw, node("composer-text").textLayout().layoutInput.text.text)
+        for (name in listOf("Bold", "Italic", "Link", "Heading", "List", "Quote")) {
+            rule.target(name).assertIsNotEnabled()
+        }
+        val correction = checkNotNull(view.onCreateInputConnection(EditorInfo()))
+        rule.runOnIdle { correction.commitText("tide", 1) }
+        expectText("only the composing word $composing", body, "A **tide** before noon.")
+        assertEquals(TextRange(4, 8), composing)
+        rule.target("Bold").assertIsEnabled()
+    }
+
+    @Test fun formattingDeletesJustOneCharacterOnEachSideOfTheMarks() {
+        val raw = "A **wave** near [pier](./pier) at noon."
+        val body = field(raw)
+        var on by mutableStateOf(false)
+        rule.setContent {
+            WpisnikTheme(dark = false, dynamicColor = false) {
+                Screen(base.copy(formatted = on), body)
+            }
+        }
+        focus("composer-text")
+        for (formatted in listOf(false, true)) {
+            rule.runOnIdle { on = formatted }
+            for (at in listOf(2, 4, 8, 10, 16, 17, 21, 30)) {
+                for (back in listOf(false, true)) {
+                    rule.runOnIdle { body.edit { selection = TextRange(at) } }
+                    key(if (back) KeyEvent.KEYCODE_DEL else KeyEvent.KEYCODE_FORWARD_DEL)
+                    val index = if (back) at - 1 else at
+                    expectText("delete at $at back=$back formatted=$formatted", body, raw.removeRange(index, index + 1))
+                    key(KeyEvent.KEYCODE_Z, CTRL)
+                    expectText("undo", body, raw)
+                }
+            }
+        }
     }
 
     @Test fun textUsesTheMarkdownStyleAndTheTextColour() {
