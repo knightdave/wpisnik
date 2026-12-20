@@ -22,11 +22,19 @@ import java.util.concurrent.CancellationException
 /** The unique work that sends the outbox. */
 const val OUTBOX_WORK = "pl.rycerz.wpisnik.outbox"
 private const val OPPORTUNITY = "$OUTBOX_WORK.opportunity"
+private const val WAKE = "$OUTBOX_WORK.wake"
 
 /** Asks WorkManager for a run of [OutboxWorker]: one connected run, retried with exponential backoff from 1 minute. */
 interface OutboxScheduler {
     /** Appends a run after [delay] to the unique work. Blocks until WorkManager confirms it; false when it did not. */
     fun afterSend(delay: Duration): Boolean
+
+    /** Arm a delayed check, independent of all connected work. An early wake must leave a successor. */
+    fun wake(delay: Duration, early: Boolean = false): Boolean
+    fun cancelTimer(): Boolean
+
+    /** Transfer a due wake to the durable sender. */
+    fun onDue(): Boolean = afterSend(Duration.ZERO)
 
     /** A second request after the queued record is visible, even if the first run already finished. */
     fun afterWrite() {
@@ -34,7 +42,10 @@ interface OutboxScheduler {
     }
 
     /** Check for pending work when the screen starts or a default network becomes available. */
-    fun onAppOpened()
+    fun onAppOpened(): Boolean
+
+    /** Leave one connected run after an unsuccessful opportunity without starting another opportunity. */
+    fun keepConnected(): Boolean
 }
 
 /**
@@ -42,16 +53,40 @@ interface OutboxScheduler {
  * Exception: every such failure, from starting WorkManager to the enqueue's answer, is a refusal.
  */
 class WorkOutboxScheduler internal constructor(
+    private val cancel: () -> Operation = { error("No timer") },
     private val opportunityPolicy: (afterWrite: Boolean) -> ExistingWorkPolicy? = { null },
     // Gets WorkManager and submits the request; tests replace it. Always called inside the refusal boundary.
     private val enqueue: (String, ExistingWorkPolicy, OneTimeWorkRequest) -> Operation,
 ) : OutboxScheduler {
     constructor(context: Context) : this(
-        workManagerOpportunity(context.applicationContext), workManagerEnqueue(context.applicationContext),
+        workManagerCancel(context.applicationContext), workManagerOpportunity(context.applicationContext),
+        workManagerEnqueue(context.applicationContext),
     )
 
-    override fun afterSend(delay: Duration): Boolean = try {
-        enqueue(OUTBOX_WORK, ExistingWorkPolicy.APPEND_OR_REPLACE, request(delay)).result.get()
+    override fun afterSend(delay: Duration): Boolean = confirm {
+        enqueue(OUTBOX_WORK, ExistingWorkPolicy.APPEND_OR_REPLACE, request(delay))
+    }
+
+    override fun cancelTimer(): Boolean = confirm(cancel)
+
+    override fun wake(delay: Duration, early: Boolean): Boolean = confirm {
+        // Only a timer can be replaced. A push is always on a different chain. When this timer itself
+        // is running, append so its completion cannot swallow the request after a clock rollback.
+        val policy = if (early) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.REPLACE
+        val timer = OneTimeWorkRequest.Builder(OutboxWakeWorker::class.java)
+            .setInitialDelay(delay.coerceAtLeast(Duration.ofMillis(1)))
+            .build()
+        enqueue(WAKE, policy, timer)
+    }
+
+    override fun onDue(): Boolean {
+        if (!afterSend(Duration.ZERO)) return false
+        tryOpportunity(afterWrite = true)
+        return true
+    }
+
+    private inline fun confirm(start: () -> Operation): Boolean = try {
+        start().result.get()
         true
     } catch (_: InterruptedException) {
         Thread.currentThread().interrupt()
@@ -66,13 +101,14 @@ class WorkOutboxScheduler internal constructor(
         tryOpportunity(afterWrite = true)
     }
 
-    override fun onAppOpened() {
-        try {
-            enqueue(OUTBOX_WORK, ExistingWorkPolicy.KEEP, request(Duration.ZERO))
-        } catch (_: Exception) {
-            // Nothing to tell: the next start of the screen, a Send or a Retry asks again.
-        }
+    override fun keepConnected(): Boolean = confirm {
+        enqueue(OUTBOX_WORK, ExistingWorkPolicy.KEEP, request(Duration.ZERO))
+    }
+
+    override fun onAppOpened(): Boolean {
+        val confirmed = keepConnected()
         tryOpportunity(afterWrite = false)
+        return confirmed
     }
 
     // A connected network can still fail DNS or lose the server. Appending to the durable chain alone can then leave
@@ -97,6 +133,9 @@ class WorkOutboxScheduler internal constructor(
         .build()
 }
 
+private fun workManagerCancel(app: Context): () -> Operation =
+    { WorkManager.getInstance(app).cancelUniqueWork(WAKE) }
+
 private fun workManagerOpportunity(app: Context): (Boolean) -> ExistingWorkPolicy? = { afterWrite ->
     val manager = WorkManager.getInstance(app)
     val delayedOrRunning = manager.getWorkInfosForUniqueWork(OUTBOX_WORK).get().any {
@@ -119,6 +158,21 @@ private fun workManagerOpportunity(app: Context): (Boolean) -> ExistingWorkPolic
 private fun workManagerEnqueue(app: Context): (String, ExistingWorkPolicy, OneTimeWorkRequest) -> Operation =
     { name, policy, request -> WorkManager.getInstance(app).enqueueUniqueWork(name, policy, request) }
 
+/** Only retry a failed handoff. The connected worker owns all network work and its backoff. */
+class OutboxWakeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+    override suspend fun doWork(): Result = try {
+        val ok = withContext(Dispatchers.IO) {
+            val container = (applicationContext as WpisnikApp).container
+            container.outbox.onWake(container.outboxScheduler)
+        }
+        if (ok) Result.success() else Result.retry()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        Result.retry()
+    }
+}
+
 // WorkManager can start both chains together. Wait for the previous push to settle so a collision alone can
 // neither spend the fresh attempt nor increase the durable retry delay. A cancelled waiter never starts a send.
 private val sending = Mutex()
@@ -130,7 +184,24 @@ class OutboxWorker(context: Context, params: WorkerParameters) : CoroutineWorker
     override suspend fun doWork(): Result = try {
         // A stopped worker's push may already be on the server. Let it finish without interrupting it.
         val run = sending.withLock {
-            withContext(Dispatchers.IO) { (applicationContext as WpisnikApp).container.runOutbox() }
+            withContext(Dispatchers.IO) {
+                val container = (applicationContext as WpisnikApp).container
+                val start = container.outbox.wallTime()
+                val result = try {
+                    val sent = container.runOutbox()
+                    // The wall clock may have gone back between the wake and this connected run.
+                    if (container.outbox.restoreAfterRun(start) { container.outboxScheduler }) sent else SendRun.Retry
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    SendRun.Retry
+                }
+                if (OPPORTUNITY in tags && result == SendRun.Retry) {
+                    // This attempt can outlive the durable worker. Never spend the last retry on a one-off.
+                    container.outboxScheduler.keepConnected()
+                }
+                result
+            }
         }
         when (run) {
             SendRun.Finished -> Result.success()

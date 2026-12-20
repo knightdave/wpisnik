@@ -54,6 +54,7 @@ sealed interface FieldError {
 
 sealed interface ComposerMessage {
     data object CannotSendHere : ComposerMessage
+    data object InvalidTime : ComposerMessage
     data object NoFreeName : ComposerMessage
     data object SendFailed : ComposerMessage
     data object SaveFailed : ComposerMessage   // shown with the action home_retry
@@ -777,6 +778,7 @@ class ComposerViewModel(
                 if (outcome.problems.any { it.waitsForSend() }) message = ComposerMessage.CannotSendHere
             }
             SendOutcome.NoAuthor -> author = AuthorAsk(nextEditId++, saving = false, failed = false)
+            SendOutcome.InvalidTime -> message = ComposerMessage.InvalidTime
             SendOutcome.NoFreeName -> message = ComposerMessage.NoFreeName
             SendOutcome.NoSite, SendOutcome.NotADraft, SendOutcome.NotScheduled, SendOutcome.WriteFailed ->
                 message = ComposerMessage.SendFailed

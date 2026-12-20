@@ -62,6 +62,7 @@ class OutboxSenderGitTest {
     private val siteDir by lazy { File(tmp.root, "files/sites/main") }
     private val author = Identity("Ola Nowak", "ola@example.org")
     private val layout = Layout("src/content/post", "{slug}.md", false)
+    private var wallClock: () -> Long = System::currentTimeMillis
     private val sentAt = OffsetDateTime.parse("2026-12-02T14:05:12+01:00")
     private val rain = "src/content/post/rain-over-the-old-bridge.md"
     private val fog = "src/content/post/fog-over-the-harbour.md"
@@ -93,7 +94,7 @@ class OutboxSenderGitTest {
 
     /** The stores one process holds. A test that simulates a new process makes a new one on the same folders. */
     private inner class App(open: (File, RemoteSpec, HostKeyTrust) -> Publisher = Publishers::open) {
-        val outbox = Outbox(File(siteDir, "outbox")) { now }
+        val outbox = Outbox(File(siteDir, "outbox"), { now }, now = wallClock)
         val sites = SiteStore(siteDir)
         private val caches = HashMap<String, PostCache>()
         fun cache(site: Site): PostCache =
@@ -152,6 +153,84 @@ class OutboxSenderGitTest {
         assertEquals(QueueResult.Queued(prepared.renderedPath), outbox.queue(id, draft, prepared,
             sentAt, Destination(site.address, "main"), emptyList()))
         return id to prepared
+    }
+
+    @Test fun scheduledPhotosKeepTheirDatesAndQueueOrderThroughAnInterruptedPush() {
+        var wall = sentAt.toInstant().toEpochMilli()
+        wallClock = { wall }
+        val app = App { _, _, _ -> throw AssertionError("Connected for a future post") }
+        val profile = site.profile.copy(media = sharded, folders = site.profile.folders.map {
+            it.copy(fileName = "{yyyy}-{mm}-{dd}-{slug}.md")
+        })
+        site = site.copy(profile = profile)
+        assertTrue(app.sites.save(site))
+        val actions = OutboxActions(app.outbox, app.sites, app::cache, RecordingScheduler()) { sentAt }
+        fun schedule(title: String, date: OffsetDateTime): PostFile.Prepared {
+            val draft = PostDraft(title, layout.folder, title = title, language = "en",
+                photos = listOf(app.outbox.photos.save(picture)!!))
+            val id = actions.saveDraft(null, draft)!!
+            val prepared = PostFile.prepare(profile, draft, date)
+            assertEquals(SendOutcome.Queued(id, prepared.renderedPath), actions.send(id, draft, date))
+            return prepared
+        }
+        val at = OffsetDateTime.parse("2028-04-04T00:15:00+05:30")
+        val later = schedule("Later ferry", at)
+        val earlier = schedule("Earlier ferry", at.minusHours(1))
+        assertTrue(later.renderedPath.endsWith("2028-04-04-later-ferry.md"))
+        assertTrue(earlier.renderedPath.endsWith("2028-04-03-earlier-ferry.md"))
+        val before = main()
+        val elapsed = now
+        assertEquals(SendRun.Finished, app.sender.run())
+        assertEquals(elapsed, now)
+        app.queue("Rain over the old bridge", rain)
+        val next = App()
+        assertEquals(SendRun.Finished, next.sender.run())
+        assertEquals(before, server.git("site", "rev-parse", "main~1"))
+        assertArrayEquals(post("Rain over the old bridge"), serverBytes(rain))
+        val afterImmediate = main()
+        assertTrue(next.sites.save(site.copy(author = Identity("Iga", "iga@example.org"))))
+        wall = at.plusDays(2).toInstant().toEpochMilli()
+        assertThrows(Death::class.java) { App(dying).sender.run() }
+        val afterPush = main()
+        assertEquals(afterImmediate, server.git("site", "rev-parse", "main~2"))
+        assertEquals("Iga\nIga", server.git("site", "log", "-2", "--format=%an"))
+        assertArrayEquals(later.bytes, GitProcess.run(repo.dir, "cat-file", "blob", "main~1:${later.renderedPath}"))
+        assertArrayEquals(earlier.bytes, serverBytes(earlier.renderedPath))
+        assertArrayEquals(picture.bytes, GitProcess.run(repo.dir, "cat-file", "blob", "main~1:${later.photos.single().path}"))
+        val restarted = App()
+        assertEquals(listOf(at, at.minusHours(1)), restarted.outbox.items.value.map { it.queued!!.dueAt })
+        assertEquals(SendRun.Finished, restarted.sender.run())
+        assertTrue(restarted.outbox.items.value.isEmpty())
+        assertEquals(SendRun.Finished, App().sender.run())
+        assertEquals(afterPush, main())
+    }
+
+    @Test fun scheduledPostNeedsAnAuthorWhenDueAndSurvivesRefusalAndRetry() {
+        var wall = sentAt.toInstant().toEpochMilli()
+        wallClock = { wall }
+        val app = App()
+        val actions = OutboxActions(app.outbox, app.sites, app::cache, RecordingScheduler()) { sentAt }
+        val draft = PostDraft("Low water", layout.folder, title = "Low water", language = "en")
+        val id = actions.saveDraft(null, draft)!!
+        val due = sentAt.plusHours(1)
+        assertTrue(actions.send(id, draft, due) is SendOutcome.Queued)
+        val original = main()
+        assertTrue(app.sites.save(site.copy(author = null)))
+        wall = due.toInstant().toEpochMilli()
+        assertEquals(SendRun.Finished, app.sender.run())
+        assertEquals(Attention.NoAuthor, (app.state(id) as NeedsAttention).reason)
+        assertTrue(app.sites.save(site))
+        assertTrue(app.outbox.retry(id, Attention.NoAuthor))
+        server.rejectPushesWithHook("site", "Not today")
+        assertEquals(SendRun.Finished, app.sender.run())
+        val reason = (app.state(id) as NeedsAttention).reason as Attention.PushRefused
+        val retry = App()
+        assertTrue(retry.outbox.retry(id, reason))
+        assertEquals(due, retry.outbox.items.value.single().queued!!.dueAt)
+        wall--
+        assertEquals(SendRun.Finished, retry.sender.run())
+        assertTrue(retry.outbox.hasWaiting())
+        assertEquals(original, main())
     }
 
     @Test fun photosUseTheSavedListingDuringAnotherPublishEvenAfterRestart() {

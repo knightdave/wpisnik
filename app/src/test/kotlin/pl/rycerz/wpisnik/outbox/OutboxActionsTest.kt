@@ -28,6 +28,10 @@ import pl.rycerz.wpisnik.workedExample
 import java.io.File
 import java.time.Duration
 import java.time.OffsetDateTime
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 /** The real file operations, except that writes fail while [fail] is set. */
 private class FailingWrites : OutboxFiles by DiskFiles {
@@ -315,5 +319,159 @@ class OutboxActionsTest {
         val entry = actions.sent.value.single()
         assertEquals(p, entry.path)
         assertEquals(Destination(address, "main"), entry.destination)
+    }
+
+    @Test fun sendLaterNeedsConfirmationAndKeepsTheDraftIfTheChoiceExpires() {
+        var wall = time.toInstant().toEpochMilli()
+        val box = Outbox(dir, { now }, now = { wall })
+        val api = OutboxActions(box, sites, { cache }, scheduler) { time }
+        assertTrue(sites.create(site()))
+        val id = api.saveDraft(null, draft)!!
+        val saved = tree()
+        val at = time.plusHours(2)
+        assertSame(SendOutcome.InvalidTime, api.send(id, draft.copy(draft = true), at))
+        assertSame(SendOutcome.InvalidTime, api.send(id, draft, time.plusSeconds(59)))
+        assertTrue(scheduler.calls.isEmpty())
+        scheduler.onAfterSend = { assertEquals("unfinished", onDisk(id)) }
+        scheduler.confirms = false
+        assertSame(SendOutcome.NotScheduled, api.send(id, draft, at))
+        assertEquals(listOf("wake PT2H false"), scheduler.calls)
+        assertEquals(saved, tree())
+        scheduler.confirms = true
+        scheduler.onAfterSend = { wall = at.minusSeconds(59).toInstant().toEpochMilli() }
+        assertSame(SendOutcome.InvalidTime, api.send(id, draft, at))
+        assertEquals(saved, tree())
+        assertTrue(box.onWake(scheduler))
+        assertEquals(2, scheduler.calls.size)
+    }
+
+    @Test fun anEarlyWakeRearmsAndAStaleOneCannotResurrectAnEditOrDiscard() {
+        var wall = time.toInstant().toEpochMilli()
+        fun reopen() = Outbox(dir, { now }, now = { wall })
+        val box = reopen()
+        val api = OutboxActions(box, sites, { cache }, scheduler) { time }
+        assertTrue(sites.create(site()))
+        val id = api.saveDraft(null, draft)!!
+        val at = time.plusHours(2)
+        assertEquals(SendOutcome.Queued(id, p), api.send(id, draft, at))
+        assertEquals(listOf("wake PT2H false"), scheduler.calls)
+        val again = reopen()
+        wall -= 3_600_000
+        again.recoverDelivery { scheduler }
+        assertEquals("wake PT3H false", scheduler.calls.last())
+        scheduler.confirms = false
+        assertFalse(again.onWake(scheduler))
+        scheduler.confirms = true
+        assertTrue(again.onWake(scheduler))
+        assertEquals("wake PT3H true", scheduler.calls.last())
+        assertTrue(scheduler.calls.all { it.startsWith("wake ") })
+        wall = at.toInstant().toEpochMilli()
+        scheduler.confirms = false
+        assertFalse(again.onWake(scheduler))
+        assertEquals("afterSend PT0S", scheduler.calls.last())
+        scheduler.confirms = true
+        again.recoverDelivery { scheduler }
+        assertEquals("onAppOpened", scheduler.calls.last())
+        assertEquals(EditResult.Opened(draft), again.edit(id))
+        scheduler.calls.clear()
+        assertTrue(again.onWake(scheduler))
+        assertTrue(again.discard(id))
+        assertTrue(reopen().onWake(scheduler))
+        assertTrue(scheduler.calls.isEmpty())
+    }
+
+    @Test fun aWakeRacingConfirmationSeesTheWriteAndCancellationWinsBeforeTheConnectedRun() {
+        // The sender sees confirmation time. The racing wake sees its later wall time.
+        val due = time.plusHours(2)
+        val writer = Thread.currentThread()
+        val box = Outbox(dir, { now }, now = {
+            (if (Thread.currentThread() === writer) time else due).toInstant().toEpochMilli()
+        })
+        val api = OutboxActions(box, sites, { cache }, scheduler) { time }
+        assertTrue(sites.create(site()))
+        val id = api.saveDraft(null, draft)!!
+        val entering = CountDownLatch(1)
+        val handingOff = CountDownLatch(1)
+        val cancelling = CountDownLatch(1)
+        val wake = FutureTask {
+            entering.countDown()
+            box.onWake(scheduler)
+        }
+        val cancel = FutureTask {
+            check(handingOff.await(10, TimeUnit.SECONDS))
+            cancelling.countDown()
+            box.discard(id)
+        }
+        scheduler.onAfterSend = { delay ->
+            if (delay.isZero) {
+                handingOff.countDown()
+                check(cancelling.await(10, TimeUnit.SECONDS))
+            } else {
+                thread { wake.run() }
+                check(entering.await(10, TimeUnit.SECONDS))
+                assertTrue(Thread.holdsLock(box))
+                assertFalse(wake.isDone)
+            }
+        }
+        thread { cancel.run() }
+        assertTrue(api.send(id, draft, due) is SendOutcome.Queued)
+        assertTrue(wake.get(10, TimeUnit.SECONDS))
+        assertTrue(cancel.get(10, TimeUnit.SECONDS))
+        assertEquals(listOf("wake PT2H false", "afterSend PT0S"), scheduler.calls)
+        assertFalse(box.hasReady())
+        assertFalse(Outbox(dir) { now }.hasWaiting())
+    }
+
+    @Test fun anOverdueTimerHandsOffBeforeMovingOnToTheNextDeadline() {
+        var wall = time.toInstant().toEpochMilli()
+        val box = Outbox(dir, { now }, now = { wall })
+        val api = OutboxActions(box, sites, { cache }, scheduler) { time }
+        assertTrue(sites.create(site()))
+        fun schedule(hours: Long) {
+            val id = api.saveDraft(null, draft)!!
+            assertTrue(api.send(id, draft, time.plusHours(hours)) is SendOutcome.Queued)
+        }
+        schedule(2)
+        schedule(1)
+        schedule(3)
+        assertEquals(listOf("wake PT2H false", "wake PT1H false", "wake PT1H false"), scheduler.calls)
+        scheduler.calls.clear()
+        val start = box.wallTime()
+        wall += 3_600_000
+        scheduler.confirms = false
+        assertFalse(box.onWake(scheduler))
+        assertEquals(listOf("afterSend PT0S"), scheduler.calls)
+        scheduler.calls.clear()
+        box.recoverDelivery { scheduler }
+        assertEquals(listOf("onAppOpened"), scheduler.calls)
+        scheduler.confirms = true
+        scheduler.calls.clear()
+        assertTrue(box.onWake(scheduler))
+        assertEquals(listOf("afterSend PT0S", "wake PT1H true"), scheduler.calls)
+        scheduler.calls.clear()
+        assertTrue(box.restoreAfterRun(start) { scheduler })
+        assertEquals(listOf("afterSend PT0S", "wake PT1H false"), scheduler.calls)
+        // The connected run saw the overdue post already. It owns any retry.
+        scheduler.calls.clear()
+        assertTrue(box.restoreAfterRun(box.wallTime()) { scheduler })
+        assertEquals(listOf("wake PT1H false"), scheduler.calls)
+    }
+
+    @Test fun aTimerStillHandsOffWhileAnOpportunityHasThePostClaimed() {
+        var wall = time.toInstant().toEpochMilli()
+        val box = Outbox(dir, { now }, now = { wall })
+        val api = OutboxActions(box, sites, { cache }, scheduler) { time }
+        assertTrue(sites.create(site()))
+        val id = api.saveDraft(null, draft)!!
+        assertTrue(api.send(id, draft, time.plusHours(1)) is SendOutcome.Queued)
+        wall += 3_600_000L
+        now += Outbox.UNDO_WINDOW.toNanos()
+        val run = box.beginRun()!!
+        assertEquals(id, box.claim(run, 1, Long.MAX_VALUE).single().id)
+        scheduler.calls.clear()
+        assertTrue(box.onWake(scheduler))
+        assertEquals(listOf("afterSend PT0S"), scheduler.calls)
+        box.endRun(run)
+        assertTrue(box.hasReady())
     }
 }

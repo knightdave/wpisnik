@@ -161,7 +161,7 @@ open class AppContainer(
 
     /** Recheck a waiting queue on foreground return or a new network. Call off the main thread. */
     fun onAppOpened() {
-        if (outbox.hasWaiting()) outboxScheduler.onAppOpened()
+        outbox.recoverDelivery { outboxScheduler }
     }
 
     open fun siteSetup(): SiteSetup = SiteSetup(siteStore, hostKeys)
