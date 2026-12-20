@@ -644,6 +644,37 @@ class HomeViewModelTest {
         return id
     }
 
+    @Test fun scheduledRowTurnsIntoDeliveryAtTheDeadlineAndReturnsOnClockRollback() = outboxTest {
+        val post = draft("Fog over the harbour.")
+        val id = outbox.saveDraft(null, post)!!
+        val due = java.time.Instant.ofEpochMilli(WALL + 120_000L).atOffset(sentAt.offset)
+        assertTrue(outbox.queue(id, post, PostFile.prepare(workedExample, post, due), due, destination,
+            emptyList(), scheduled = true) is QueueResult.Queued)
+        vm(Fake(files))
+        runCurrent()
+        assertEquals(R.string.send_scheduled, row(id).chipLabel)
+        assertEquals(id, undo?.id)
+        assertEquals(RowMenu.None, row(id).menu)
+        advanceTimeBy(119_999L)
+        runCurrent()
+        assertNull(undo)
+        assertEquals(RowTap.Edit, row(id).tap)
+        assertEquals(RowMenu.EditDiscard, row(id).menu)
+        assertEquals(R.string.send_scheduled, row(id).chipLabel)
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(ChipKind.Sending, row(id).chip)
+        wallMillis = { WALL }
+        m.onResume()
+        runCurrent()
+        assertEquals(R.string.send_scheduled, row(id).chipLabel)
+        online.value = false
+        wallMillis = { WALL + 120_001L }
+        m.onResume()
+        runCurrent()
+        assertEquals(ChipKind.Waiting, row(id).chip)
+    }
+
     private fun row(id: String) = m.state.value.outbox.single { it.id == id }
     private val noMismatch: (String, Int) -> Boolean = { _, _ -> false }
 

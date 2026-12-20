@@ -1629,6 +1629,36 @@ class HomeScreenTest {
 
     private val snackbar = hasTestTag("home-snackbar")
 
+    private fun scheduled(offer: Boolean, travel: Boolean = false): HomeState {
+        val until = undoUntil.takeIf { offer }
+        val post = item(9, OutboxState.Waiting(until), ferryNote, language = "pl")
+        val due = queuedAt.plusDays(1).withHour(9).withMinute(0).withSecond(0)
+        val ready = post.copy(queued = post.queued!!.copy(dueAt = due, sentAt = due))
+        val row = onPhoneRows(listOf(ready), false, null, { _, _ -> false }, 0, queuedAt.toInstant().toEpochMilli()).single()
+        val zone = java.time.ZoneId.of(if (travel) "America/New_York" else "Europe/Warsaw")
+        return home.copy(outbox = listOf(row.copy(displayZone = zone)), online = false,
+            undo = until?.let { UndoOffer(post.id, it, scheduled = true) })
+    }
+
+    @Test fun goldenScheduledRow() {
+        rule.shot("home-scheduled") { CardScreen(scheduled(offer = true)) }
+        assertUndoClear("Scheduled for later", "Undo")
+        assertCardLabelsWhole()
+    }
+
+    @Test fun goldenScheduledAfterTravel() {
+        rule.shot("home-scheduled-travel", dark = true) { CardScreen(scheduled(offer = false, travel = true)) }
+        rule.onNodeWithText("UTC+01:00", substring = true).assertIsDisplayed()
+        assertCardLabelsWhole()
+    }
+
+    @Test @Config(qualifiers = "pl-w320dp-h560dp-xhdpi", fontScale = 2f)
+    fun goldenScheduledLargePolish() {
+        rule.shot("home-scheduled-pl-large") { CardScreen(scheduled(offer = true)) }
+        assertUndoClear("Wpis czeka na wysłanie", "Cofnij")
+        assertCardLabelsWhole()
+    }
+
     @Test fun goldenUndoOnline() {
         rule.shot("home-undo-online", atMillis = ringAt) { CardScreen(justSent(online = true)) }
         assertUndoClear("Sending", "Undo")

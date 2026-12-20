@@ -395,6 +395,7 @@ private fun UndoBar(offer: UndoOffer, online: Boolean, working: Boolean, onUndo:
         },
     ) {
         Text(stringResource(when {
+            offer.scheduled -> R.string.send_scheduled
             offer.deleting -> if (online) R.string.home_deleting else R.string.home_will_delete
             online -> R.string.home_sending
             else -> R.string.home_will_send

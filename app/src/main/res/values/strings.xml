@@ -143,6 +143,23 @@
     <string name="composer_author_help">Every post is saved under a name. Set yours once.</string>
     <string name="composer_send_failed">Could not save the post. Try again.</string>
     <string name="composer_save_failed">Could not save the post.</string>
+    <string name="send_in_hour">In an hour</string>
+    <string name="send_evening">This evening</string>
+    <string name="send_morning">Tomorrow morning</string>
+    <string name="send_draft_removed">Time removed. Drafts cannot be scheduled.</string>
+    <string name="send_time_again">Time removed. Choose a new time to send later.</string>
+    <string name="send_later">Send later</string>
+    <string name="send_later_draft">Drafts cannot be scheduled. Switch to Public to choose a time.</string>
+    <string name="send_later_help">Your phone will send the post around the time you choose. It needs to be on and online.</string>
+    <string name="send_pick">Pick date and time</string>
+    <string name="send_around">%1$s around %2$s</string>
+    <string name="send_original">Post date on the site will be %1$s.</string>
+    <string name="send_remove">Remove time</string>
+    <string name="send_nonexistent">The clocks change then. Choose a different time.</string>
+    <string name="send_twice">This time occurs twice. Choose which one.</string>
+    <string name="send_scheduled">Scheduled for later</string>
+    <string name="home_copy_author_saved">Author saved. Choose Keep as a new post again to confirm.</string>
+    <string name="home_copy_offline">Check your connection and try again. You can also edit your version to copy your text.</string>
     <string name="composer_invalid_time">Choose a time at least a minute from now.</string>
     <string name="composer_cannot_send_here">This post cannot be sent to this folder. Check Where posts go in Settings.</string>
 

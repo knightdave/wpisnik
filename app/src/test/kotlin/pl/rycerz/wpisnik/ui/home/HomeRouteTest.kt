@@ -434,6 +434,50 @@ class HomeRouteTest {
         }
     }
 
+    @Test @Config(qualifiers = PHONE) fun siteActionCopyAsksForAuthorWithoutDroppingTheEdit() {
+        val (id, changed) = stoppedEdit()
+        assertTrue(c.siteStore.update { it.copy(author = null) })
+        ActivityScenario.launch(MainActivity::class.java).use {
+            waitFor(hasText("Resolve"))
+            rule.target("Resolve").performClick()
+            rule.target("Keep as a new post").performClick()
+            waitFor(hasText("Author") or hasText("Could not make a new post"))
+            rule.onNodeWithText("Author").assertIsDisplayed()
+            pressBack()
+            assertEquals(OutboxState.NeedsAttention(changed), state(id))
+        }
+    }
+
+    @Test @Config(qualifiers = PHONE) fun siteActionCopyRefusedBySchedulerDoesNotBlamePhotos() {
+        val (id, changed) = stoppedEdit()
+        app.scheduler.confirms = false
+        ActivityScenario.launch(MainActivity::class.java).use {
+            waitFor(hasText("Resolve"))
+            rule.target("Resolve").performClick()
+            rule.target("Keep as a new post").performClick()
+            val issue = "Could not save your choice. Check the post and try again."
+            waitFor(hasText(issue) or hasText("Could not make a new post"))
+            rule.onNodeWithText(issue).assertIsDisplayed()
+            rule.onNodeWithText("Edit").assertDoesNotExist()
+            assertEquals(OutboxState.NeedsAttention(changed), state(id))
+        }
+    }
+
+    @Test @Config(qualifiers = PHONE) fun siteActionOfflineCopyExplainsRetryAndStillAllowsEditing() {
+        val (id, changed) = stoppedEdit(photo = "sail.webp", postAlsoMissing = true)
+        app.online.value = false
+        ActivityScenario.launch(MainActivity::class.java).use {
+            waitFor(hasText("Resolve"))
+            rule.target("Resolve").performClick()
+            rule.target("Keep as a new post").performClick()
+            waitFor(hasText("Check your connection and try again.", substring = true))
+            assertEquals(OutboxState.NeedsAttention(changed), state(id))
+            rule.target("Edit").performClick()
+            awaitComposer()
+            assertEquals(OutboxState.Unfinished, state(id))
+        }
+    }
+
     @Test @Config(qualifiers = PHONE) fun siteActionFailedCopyCanRecoverTextEvenIfTheOriginalIsGone() {
         val (id, changed) = stoppedEdit(photo = "sail.webp", postAlsoMissing = true)
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
@@ -1466,6 +1510,35 @@ class HomeRouteTest {
     }
 
     private val undo = hasText("Undo") and hasClickAction()
+
+    @Test @Config(qualifiers = PHONE) fun scheduleUndoReopensWithoutATime() = reopenScheduled(undoNow = true)
+
+    @Test @Config(qualifiers = PHONE) fun scheduleEditReopensWithoutATime() = reopenScheduled(undoNow = false)
+
+    private fun reopenScheduled(undoNow: Boolean) {
+        val text = "Fog on the pass this morning."
+        val draft = post(text)
+        val due = OffsetDateTime.now().plusDays(1)
+        val id = c.outbox.saveDraft(null, draft)!!
+        assertTrue(c.outbox.queue(id, draft, PostFile.prepare(workedExample, draft, due), due,
+            Destination(address, "main"), emptyList(), scheduled = true) is QueueResult.Queued)
+        if (!undoNow) ShadowSystemClock.advanceBy(Outbox.UNDO_WINDOW)
+        launchHome().use {
+            waitFor(hasText("around", substring = true))
+            if (undoNow) {
+                rule.onNodeWithText("Scheduled for later").assertIsDisplayed()
+                rule.onNode(undo).performClick()
+            } else {
+                rule.onNode(row(text)).performClick()
+            }
+            awaitComposer()
+            waitFor(hasText("Time removed. Choose a new time to send later."))
+            assertEquals(OutboxState.Unfinished, state(id))
+            assertNull(items().single().queued)
+            assertEquals("$text\n", composerText())
+            rule.onNodeWithText("Send").assertIsDisplayed()
+        }
+    }
 
     /**
      * Undo opens the same record in the composer, once: two taps before the screen draws again and a rotation while the

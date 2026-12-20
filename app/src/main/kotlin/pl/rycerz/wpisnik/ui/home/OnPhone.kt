@@ -8,6 +8,8 @@ import pl.rycerz.wpisnik.outbox.Attention
 import pl.rycerz.wpisnik.outbox.OutboxItem
 import pl.rycerz.wpisnik.outbox.OutboxState
 import pl.rycerz.wpisnik.ui.parts.ChipKind
+import java.time.OffsetDateTime
+import java.time.ZoneId
 
 /** A text the screen looks up: a string resource and its format arguments. */
 data class UiText(@StringRes val id: Int, val args: List<String> = emptyList())
@@ -34,6 +36,8 @@ data class OnPhoneRow(
     val editing: Boolean = false,
     val canOverwrite: Boolean = false,
     val mayHaveLanded: Boolean = false,
+    val dueAt: OffsetDateTime? = null,
+    val displayZone: ZoneId? = null,
 )
 
 /**
@@ -45,13 +49,14 @@ data class OnPhoneRow(
  * A row loses its action to the [problem] banner only where the banner's own action cures that reason (Decision 17).
  */
 fun onPhoneRows(items: List<OutboxItem>, online: Boolean, problem: HomeProblem?,
-    hasMismatch: (host: String, port: Int) -> Boolean, elapsedNow: Long): List<OnPhoneRow> {
+    hasMismatch: (host: String, port: Int) -> Boolean, elapsedNow: Long,
+    wallNow: Long = System.currentTimeMillis()): List<OnPhoneRow> {
     val ordered = items.sortedWith(
         compareBy<OutboxItem> { it.state !is OutboxState.NeedsAttention }.thenByDescending { it.seq },
     )
     val spoken = HashSet<Cause>()
     return ordered.map { item ->
-        val row = rowOf(item, online, hasMismatch, elapsedNow)
+        val row = rowOf(item, online, hasMismatch, elapsedNow, wallNow)
         val reason = (item.state as? OutboxState.NeedsAttention)?.reason ?: return@map row
         val first = spoken.add(Cause(reason, row.sentence, row.server, row.action))
         when {
@@ -68,7 +73,8 @@ fun onPhoneRows(items: List<OutboxItem>, online: Boolean, problem: HomeProblem?,
 /** Rows with an equal reason and equal words are one cause. */
 private data class Cause(val reason: Attention, val sentence: UiText?, val server: String?, val action: RowAction?)
 
-private fun rowOf(item: OutboxItem, online: Boolean, hasMismatch: (String, Int) -> Boolean, elapsedNow: Long): OnPhoneRow {
+private fun rowOf(item: OutboxItem, online: Boolean, hasMismatch: (String, Int) -> Boolean, elapsedNow: Long,
+    wallNow: Long): OnPhoneRow {
     val draft = item.draft
     val photos = PostPhotos.referenced(draft)
     val deleting = item.queued?.deleting == true
@@ -93,12 +99,15 @@ private fun rowOf(item: OutboxItem, online: Boolean, hasMismatch: (String, Int) 
         menu = RowMenu.None, phoneOnlyDiscard = attempted || deleting || item.editing,
         deleting = deleting, editing = editing || deleting,
         mayHaveLanded = attempted || (item.state as? OutboxState.NeedsAttention)?.reason is Attention.Uncertain,
-        photoCount = photos.size, thumbnail = photos.firstOrNull(),
+        photoCount = photos.size, thumbnail = photos.firstOrNull(), dueAt = item.queued?.dueAt,
     )
     return when (val state = item.state) {
         OutboxState.Unfinished -> base.copy(tap = RowTap.OpenDraft, menu = RowMenu.EditDiscard)
         is OutboxState.Waiting -> {
-            val chip = base.copy(chip = waitingChip.first, chipLabel = waitingChip.second)
+            // A previous attempt can still need reconciliation, even if the clock has since gone back.
+            val chip = if (!attempted && base.dueAt != null && base.dueAt.toInstant().toEpochMilli() > wallNow) {
+                base.copy(chip = ChipKind.Scheduled, chipLabel = R.string.send_scheduled, displayZone = ZoneId.systemDefault())
+            } else base.copy(chip = waitingChip.first, chipLabel = waitingChip.second)
             val undoOffered = state.undoUntil?.let { it - elapsedNow > 0 } == true
             when {
                 undoOffered -> chip

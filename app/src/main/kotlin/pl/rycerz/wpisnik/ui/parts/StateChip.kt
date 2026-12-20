@@ -28,7 +28,7 @@ import androidx.compose.ui.unit.sp
 internal const val CHIP_ICON_TAG = "state-chip-icon"
 
 /** Outline: hidden on the site or not in the queue. The filled kinds: a post that has not left the phone. */
-enum class ChipKind { Outline, Waiting, Sending, Failed }
+enum class ChipKind { Outline, Waiting, Scheduled, Sending, Failed }
 
 /**
  * A state chip (D.3): a label, not a control. The label may wrap; the chip then grows into a rounded rectangle and
@@ -41,6 +41,7 @@ fun StateChip(kind: ChipKind, label: String, icon: ImageVector?, modifier: Modif
     val (container, content) = when (kind) {
         ChipKind.Outline -> Color.Transparent to colors.onSurfaceVariant
         ChipKind.Waiting -> colors.surfaceContainerHighest to colors.onSurface
+        ChipKind.Scheduled -> colors.tertiaryContainer to colors.onTertiaryContainer
         ChipKind.Sending -> colors.primaryContainer to colors.onPrimaryContainer
         ChipKind.Failed -> colors.error to colors.onError
     }

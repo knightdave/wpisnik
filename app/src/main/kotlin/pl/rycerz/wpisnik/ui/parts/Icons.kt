@@ -21,6 +21,16 @@ object WpisnikIcons {
     )
     val Camera = outline("Camera", "M3 7h4l2-3h6l2 3h4v13H3ZM16 13a4 4 0 1 1-8 0a4 4 0 1 1 8 0")
     val Plus = outline("Plus", "M12 5v14M5 12h14")
+    val Later = outline(
+        "Send later",
+        "M16.5 2.5L8.3 10.7M16.5 2.5l-3.6 10M16.5 2.5L2.5 7.6l5.8 3.1 1.6 3" +
+            "M21.5 17a4.7 4.7 0 1 1-9.4 0a4.7 4.7 0 1 1 9.4 0M16.8 14.8v2.4l1.6 1",
+    )
+    val Clock = outline("Clock", "M21 12a9 9 0 1 1-18 0a9 9 0 1 1 18 0M12 7v5.2l3.2 2")
+    val Calendar = outline(
+        "Calendar",
+        "M6 5.5h12a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7.5a2 2 0 0 1 2-2ZM4 10h16M8.5 3.5v4M15.5 3.5v4",
+    )
     val Send: ImageVector = outline("Send", "M21 3L10.5 13.5M21 3l-6.5 18-4-7.5L3 9.5z")
     val Folder: ImageVector = outline("Folder", "M3 7.5a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z")
     val ChevronDown: ImageVector = outline("Chevron down", "M6 9l6 6 6-6")

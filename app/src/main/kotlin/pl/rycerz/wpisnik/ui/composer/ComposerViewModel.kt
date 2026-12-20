@@ -37,6 +37,8 @@ import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.outbox.SendOutcome
 import pl.rycerz.wpisnik.photos.PhotoBatch
 import pl.rycerz.wpisnik.photos.PhotoFailure
+import pl.rycerz.wpisnik.ui.enoughTimeFrom
+import java.time.Instant
 import java.time.OffsetDateTime
 
 /** The live check runs this long after the last edit and belongs to the revision it checked (Decision 3). */
@@ -55,6 +57,8 @@ sealed interface FieldError {
 sealed interface ComposerMessage {
     data object CannotSendHere : ComposerMessage
     data object InvalidTime : ComposerMessage
+    data object DraftTimeRemoved : ComposerMessage
+    data object ChooseTimeAgain : ComposerMessage
     data object NoFreeName : ComposerMessage
     data object SendFailed : ComposerMessage
     data object SaveFailed : ComposerMessage   // shown with the action home_retry
@@ -115,6 +119,7 @@ data class ComposerState(
     val literalTags: Boolean = false,
     val originals: List<StripPhoto> = emptyList(),
     val originalCount: Int = 0,
+    val dueAt: OffsetDateTime? = null,
 )
 
 /**
@@ -136,6 +141,8 @@ class ComposerViewModel(
     private val id: String?,
     private val io: CoroutineDispatcher = draftLane,
     private val photoConflict: String? = null,
+    private val clock: () -> Instant = Instant::now,
+    timeRemoved: Boolean = false,
 ) : ViewModel() {
     val text = TextFieldState()
     val title = TextFieldState()
@@ -206,7 +213,9 @@ class ComposerViewModel(
     private var busy: Busy? = null
     private var author: AuthorAsk? = null
     private var authorWriting = false
-    private var message: ComposerMessage? = null
+    private var message: ComposerMessage? = ComposerMessage.ChooseTimeAgain.takeIf { timeRemoved }
+    private var dueAt: OffsetDateTime? = null
+    private var sendTime: OffsetDateTime? = null
     private var closed = false
     private var failed: Failed? = null          // what retrySave repeats; SaveFailed stays while it is set
     private var sendStrip = emptyList<StripPhoto>()
@@ -496,7 +505,19 @@ class ComposerViewModel(
     fun chooseDraft(draft: Boolean) {
         if (opened != null && !opened.hasHeader) return
         if (!editable() || choice.draft == draft || (draft && folderOf(choice.folder)?.draft == null)) return
+        if (draft && dueAt != null) {
+            dueAt = null
+            message = ComposerMessage.DraftTimeRemoved
+        }
         choose(choice.copy(draft = draft))
+    }
+
+    /** A choice is local to this editor until the writer confirms Send later. */
+    fun chooseTime(at: OffsetDateTime?) {
+        if (!editable() || opened != null || choice.draft || importing || authorWriting) return
+        dueAt = at
+        message = if (at != null && !at.enoughTimeFrom(clock())) ComposerMessage.InvalidTime else null
+        publish()
     }
 
     /** A marked title or description keeps the blocks open (D.10). */
@@ -616,7 +637,9 @@ class ComposerViewModel(
         val then = when (op) {
             Failed.Save -> DraftSession.Then.Stay
             Failed.Close -> DraftSession.Then.Close
-            Failed.Send -> if (expected != null) DraftSession.Then.Send(expected, sendStrip) else DraftSession.Then.Stay
+            Failed.Send -> if (expected != null && sendTime == dueAt) {
+                DraftSession.Then.Send(expected, sendStrip, sendTime)
+            } else DraftSession.Then.Stay
         }
         busy = Busy.Saving
         publish()
@@ -750,12 +773,19 @@ class ComposerViewModel(
     }
 
     private fun beginSend(expected: PostDraft) {
+        if (dueAt?.enoughTimeFrom(clock()) == false) {
+            busy = null
+            message = ComposerMessage.InvalidTime
+            publish()
+            return
+        }
         busy = Busy.Sending
+        sendTime = dueAt
         sendFor = expected
         sendStrip = session.stripSnapshot
         message = null
         publish()
-        session.send(expected) { result ->
+        session.send(expected, sendTime) { result ->
             when (result) {
                 DraftSession.SendResult.NotSaved -> saveFailed(Failed.Send)
                 DraftSession.SendResult.Changed -> busy = null
@@ -887,6 +917,7 @@ class ComposerViewModel(
             fieldsOpen = fieldsOpen,
             errors = checked?.errors.orEmpty(),
             canSend = canSend(),
+            dueAt = dueAt,
             busy = busy,
             suggestions = if (editable()) suggestions else emptyList(),
             author = author,

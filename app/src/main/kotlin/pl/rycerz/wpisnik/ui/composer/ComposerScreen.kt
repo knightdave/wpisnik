@@ -51,6 +51,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -91,11 +92,15 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import pl.rycerz.wpisnik.R
+import pl.rycerz.wpisnik.ui.deliveryClock
+import pl.rycerz.wpisnik.ui.enoughTimeFrom
 import pl.rycerz.wpisnik.ui.parts.AuthorDialog
 import pl.rycerz.wpisnik.ui.parts.WpisnikIcons
 import pl.rycerz.wpisnik.ui.parts.WpisnikMenu
 import pl.rycerz.wpisnik.ui.setup.shownPath
 import pl.rycerz.wpisnik.ui.theme.PostType
+import java.time.OffsetDateTime
+import java.time.ZonedDateTime
 import java.util.Locale
 
 /**
@@ -127,12 +132,19 @@ fun ComposerScreen(
     photoActions: PhotoActions = PhotoActions(),
     preview: PhotoPreview = { _, _ -> },
     originalPreview: OriginalPreview = { OriginalImage.Unavailable },
+    onTime: (OffsetDateTime?) -> Unit = {},
+    timeSource: @Composable () -> ZonedDateTime = { deliveryClock() },
 ) {
     val colors = MaterialTheme.colorScheme
     var sources by remember { mutableStateOf(false) }
     // The view model's gate refuses the same states; read-only also stops the keyboard's Undo and Redo.
     val readOnly = !state.loaded || state.busy != null || state.author != null || state.closed
     val lock = FieldLock(gate, readOnly, frozen)
+    var choosing by rememberSaveable { mutableStateOf(false) }
+    val now = if (choosing || state.dueAt != null) timeSource() else null
+    val expired = state.dueAt != null && !state.dueAt.enoughTimeFrom(requireNotNull(now).toInstant())
+    val clockEnabled = !readOnly && !state.importing && !state.draft && !state.updating
+    val keyboard = LocalSoftwareKeyboardController.current
     Scaffold(
         modifier = Modifier.fillMaxSize().imePadding(),
         containerColor = colors.background,
@@ -140,7 +152,17 @@ fun ComposerScreen(
         bottomBar = {
             Column {
                 if (state.suggestions.isNotEmpty()) Suggestions(state.suggestions, onSuggestion)
-                BottomRow(state, hairline = state.suggestions.isEmpty(), onSend, onPhotos = { sources = true })
+                state.dueAt?.let { due ->
+                    ScheduleBand(due, requireNotNull(now), expired, clockEnabled) { onTime(null) }
+                }
+                BottomRow(
+                    state, hairline = state.suggestions.isEmpty() && state.dueAt == null, onSend,
+                    onPhotos = { sources = true }, expired, clockEnabled,
+                    onClock = {
+                        keyboard?.hide()
+                        choosing = true
+                    },
+                )
             }
         },
         snackbarHost = {
@@ -162,6 +184,12 @@ fun ComposerScreen(
         }
     }
     if (sources) PhotoSources(photoActions) { sources = false }
+    if (choosing && clockEnabled) {
+        ScheduleSheet(requireNotNull(now), state.dueAt, close = { choosing = false }) {
+            choosing = false
+            onTime(it)
+        }
+    }
     state.author?.let { ask ->
         AuthorDialog(
             editKey = ask.editId,
@@ -235,6 +263,8 @@ private fun MessageBar(
 private fun ComposerMessage.text(): Int = when (this) {
     ComposerMessage.CannotSendHere -> R.string.composer_cannot_send_here
     ComposerMessage.InvalidTime -> R.string.composer_invalid_time
+    ComposerMessage.DraftTimeRemoved -> R.string.send_draft_removed
+    ComposerMessage.ChooseTimeAgain -> R.string.send_time_again
     ComposerMessage.NoFreeName -> R.string.home_att_no_name_help
     ComposerMessage.SendFailed -> R.string.composer_send_failed
     ComposerMessage.SaveFailed -> R.string.composer_save_failed
@@ -766,7 +796,15 @@ private fun ComposerState.photoBlock(): String? = when {
 /** Keep Send at the right even when it needs a line of its own. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun BottomRow(state: ComposerState, hairline: Boolean, onSend: () -> Unit, onPhotos: () -> Unit) {
+private fun BottomRow(
+    state: ComposerState,
+    hairline: Boolean,
+    onSend: () -> Unit,
+    onPhotos: () -> Unit,
+    expired: Boolean,
+    clockEnabled: Boolean,
+    onClock: () -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
     Surface(color = colors.surfaceContainer) {
         Column {
@@ -790,8 +828,9 @@ private fun BottomRow(state: ComposerState, hairline: Boolean, onSend: () -> Uni
                 ) {
                     Icon(WpisnikIcons.Image, stringResource(R.string.photo_add))
                 }
+                if (!state.updating) ScheduleButton(clockEnabled, state.draft, state.dueAt != null, onClock)
                 Spacer(Modifier.weight(1f))
-                SendButton(state, onSend)
+                SendButton(state, expired, onSend)
             }
         }
     }
@@ -804,12 +843,13 @@ private fun BottomRow(state: ComposerState, hairline: Boolean, onSend: () -> Uni
  * is marked, the state names that field and why.
  */
 @Composable
-private fun SendButton(state: ComposerState, onSend: () -> Unit) {
+private fun SendButton(state: ComposerState, expired: Boolean, onSend: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val sending = state.busy == Busy.Sending
     val label = stringResource(when {
         state.updating -> R.string.composer_update
         state.draft -> R.string.composer_send_draft
+        state.dueAt != null -> R.string.send_later
         else -> R.string.composer_send
     })
     val marks = ComposerField.entries.mapNotNull { field ->
@@ -819,6 +859,7 @@ private fun SendButton(state: ComposerState, onSend: () -> Unit) {
     val sendingWord = stringResource(R.string.home_sending)
     val described = when {
         sending -> sendingWord
+        expired -> stringResource(R.string.composer_invalid_time)
         state.updateIssue != null -> state.updateIssue.sentence()
         photoBlock != null -> photoBlock
         state.takenPhoto != null -> stringResource(R.string.photo_taken, state.takenPhoto)
@@ -828,7 +869,7 @@ private fun SendButton(state: ComposerState, onSend: () -> Unit) {
     }
     Button(
         onClick = onSend,
-        enabled = state.canSend && !sending,
+        enabled = state.canSend && !sending && !expired,
         modifier = Modifier.testTag("composer-send").semantics { if (described != null) stateDescription = described },
         colors = if (sending) {
             ButtonDefaults.buttonColors(disabledContainerColor = colors.primary, disabledContentColor = colors.onPrimary)
