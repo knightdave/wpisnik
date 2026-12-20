@@ -9,6 +9,17 @@ internal class FormatTarget(field: TextFieldState) {
     val composing = field.composition
     val parsed = analysis(source.toString())
 
+    private val first = source.lastIndexOfAny(charArrayOf('\r', '\n'), selection.min - 1) + 1
+    private val last = source.indexOfAny(charArrayOf('\r', '\n'), maxOf(selection.min, selection.max - 1))
+        .let { if (it < 0) source.length else it }
+    val protectedBlock = parsed.protectedBlocks.any { it.start <= last && it.end >= first }
+    private val content = parsed.prefixes.filter { it.start in first until last }.maxOfOrNull { it.end } ?: first
+    private val empty = selection.collapsed && (content until last).all { source[it].isWhitespace() }
+
+    // A row of stars can become a thematic break. Do not parse candidate edits as the cursor moves.
+    fun needsWord(kind: Format) = empty && (kind == Format.Bold ||
+        kind == Format.Italic && content > first && source.subSequence(first, content).contains('*'))
+
     fun current(field: TextFieldState): Boolean = composing == null && field.composition == null &&
         selection == field.selection && source === field.text
 

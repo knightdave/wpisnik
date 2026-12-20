@@ -694,6 +694,35 @@ class ComposerViewModelTest {
         refusesCurrent()
     }
 
+    @Test fun formattingLeavesPhotoPlacementAndUndoOnTheSameSource() = composerTest {
+        val fake = FakeOutbox()
+        val m = vm(fake, startFormatted = true)
+        type(m.text, "SkySea")
+        m.text.edit { selection = TextRange(0, 3) }
+        m.format(Format.Bold, FormatTarget(m.text))
+        m.text.edit { selection = TextRange(7) }
+        m.importPhotos { PhotoBatch(listOf(shore)) }
+        runCurrent()
+        m.toggleFormatting()
+        m.toggleFormatting()
+        m.placePhoto(0, "Green hills")
+        checked()
+        val line = "![Green hills](/media/aa/aa/aa/${shore.sha256}.webp)"
+        val placed = "**Sky**\n\n$line\n\nSea"
+        assertEquals(placed, m.text.text.toString())
+        assertEquals(TextRange(9 + line.length), m.text.selection)
+        m.toggleFormatting()
+        m.text.undoState.undo()
+        assertEquals("**Sky**Sea", m.text.text.toString())
+        m.text.undoState.redo()
+        assertEquals(placed, m.text.text.toString())
+        m.close()
+        runCurrent()
+        val reopened = vm(fake, fake.drafts.keys.single(), startFormatted = true)
+        assertEquals(placed, reopened.text.text.toString())
+        assertTrue(reopened.now.photos.single().placement != null)
+    }
+
     @Test fun formattingStaysPlainOnMdxEvenWithPreferenceEnabled() = composerTest {
         val env = real()
         val m = vm(env.existing(path = "$post/coast.mdx"), startFormatted = true)

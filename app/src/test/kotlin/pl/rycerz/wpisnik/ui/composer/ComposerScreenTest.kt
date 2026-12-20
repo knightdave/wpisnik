@@ -762,6 +762,99 @@ class ComposerScreenTest {
 
     @Test fun goldenEmpty() = rule.shot("composer-empty") { Screen(base, field()) }
 
+    private val map = "Low tide **just before six**.\n\n[See the map](https://example.org/pier)\n\n#sea"
+    private val harbour = "Odpływ **przed szóstą**.\n\n[Zobacz mapę](https://example.org/pier)\n\n#morze"
+
+    @Test fun goldenFormattingBold() {
+        rule.shot("composer-formatted") {
+            Screen(base.copy(formatted = true, canSend = true, autoTitle = "Low tide just before six."),
+                TextFieldState(map, TextRange(map.indexOf("six") + 3)))
+        }
+        assertTrue(rule.target("Bold").fetchSemanticsNode().config[SemanticsProperties.Selected])
+        assertTrue(rule.target("Formatting").fetchSemanticsNode().config[SemanticsProperties.Selected])
+        for (command in listOf("Bold", "Italic", "Heading", "Link", "List", "Quote")) {
+            rule.target(command).assertIsDisplayed().assertTarget48()
+        }
+        rule.assertTextsWhole()
+    }
+
+    @Test fun goldenFormattingLinkDark() {
+        rule.shot("composer-formatted-link-dark", dark = true) {
+            Screen(existing.copy(formatted = true), TextFieldState(map, TextRange(map.indexOf("map"))), field("At the pier"))
+        }
+        assertTrue(rule.target("Link").fetchSemanticsNode().config[SemanticsProperties.Selected])
+        rule.target("Update").assertIsDisplayed()
+        rule.assertTextsWhole()
+    }
+
+    @Test @Config(qualifiers = "pl-w320dp-h640dp-xhdpi", fontScale = 2f)
+    fun goldenFormattingLargePolish() {
+        val raw = "## Przy pomoście\n\n$harbour"
+        rule.shot("composer-formatted-pl-large") {
+            Screen(polish.copy(formatted = true, autoTitle = "Przy pomoście"),
+                TextFieldState(raw, TextRange(raw.indexOf("\n\n#morze"), raw.indexOf("Odpływ"))))
+        }
+        for (command in listOf("Pogrubienie", "Kursywa", "Nagłówek", "Odnośnik", "Lista", "Cytat")) {
+            rule.target(command).assertIsDisplayed().assertTarget48()
+        }
+        node("composer-add-photo").assertIsDisplayed()
+        node("composer-send").assertIsDisplayed()
+        rule.assertTextsWhole(Preview(hasText("Przy pomoście") and hasAnyAncestor(hasTestTag("composer-title-line")),
+            "Przy pomoście", lines = 1))
+    }
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun goldenFormattingUpdatePolish() {
+        rule.shot("composer-formatted-update-pl-dark", dark = true) {
+            Screen(existing.copy(language = "pl", formatted = true), field(harbour), field("Na przystani"))
+        }
+        rule.target("Aktualizuj").assertIsDisplayed()
+        rule.assertTextsWhole()
+    }
+
+    @Test fun goldenFormattingWithPhotos() {
+        rule.shot("composer-formatted-photos") {
+            Screen(pictured.copy(formatted = true, dueAt = friday.plusDays(1).toOffsetDateTime()), field(harbour))
+        }
+        node("composer-send").assertIsDisplayed()
+        rule.assertTextsWhole()
+    }
+
+    @Test fun formattingShowsWhyACommandCannotBeUsedInAnEmptyLineOrCodeBlock() {
+        val body = field()
+        setScreen(base.copy(formatted = true), body)
+        rule.target("Bold").assertIsNotEnabled()
+        assertEquals("Select a word or start typing first.",
+            rule.target("Bold").fetchSemanticsNode().config[SemanticsProperties.StateDescription])
+        rule.target("Italic").assertIsEnabled()
+        node("composer-text").performTextInput("Sea")
+        rule.target("Bold").assertIsEnabled()
+        node("composer-text").performTextReplacement("~~~\ncode\n~~~")
+        for (command in listOf("Bold", "Italic", "Link", "Heading", "List", "Quote")) {
+            rule.target(command).assertIsNotEnabled()
+        }
+        assertEquals("Formatting is unavailable in this block.",
+            rule.target("Bold").fetchSemanticsNode().config[SemanticsProperties.StateDescription])
+    }
+
+    @Test fun formattingClipboardAndArrowKeysUseTheMarkdownSource() {
+        val raw = "A **wave** before noon."
+        val body = field(raw)
+        setScreen(base.copy(formatted = true), body)
+        focus("composer-text")
+        rule.runOnIdle { body.edit { selection = TextRange(2, 10) } }
+        key(KeyEvent.KEYCODE_C, CTRL)
+        rule.runOnIdle { body.edit { selection = TextRange(raw.length) } }
+        key(KeyEvent.KEYCODE_V, CTRL)
+        expectText("copy the delimiters too", body, "$raw**wave**")
+        for (i in 1..8) {
+            key(KeyEvent.KEYCODE_DPAD_LEFT)
+            assertEquals(TextRange(raw.length + 8 - i), body.selection)
+        }
+        key(KeyEvent.KEYCODE_DPAD_RIGHT, SHIFT)
+        assertEquals(TextRange(raw.length, raw.length + 1), body.selection)
+    }
+
     @Test fun goldenWriting() = rule.shot("composer-writing") { Screen(writing, field(WRITING)) }
 
     @Test fun goldenShareChoice() {

@@ -59,7 +59,6 @@ internal fun FormatLetter(text: String) {
 @Composable
 internal fun FormattingBar(text: TextFieldState, enabled: Boolean, perform: (Format, FormatTarget) -> Unit) {
     val target = FormatTarget(text)
-    val reason = if (target.composing != null) stringResource(R.string.format_compose) else null
     Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = 48.dp).horizontalScroll(rememberScrollState())
@@ -74,6 +73,12 @@ internal fun FormattingBar(text: TextFieldState, enabled: Boolean, perform: (For
                     Format.Link -> R.string.format_link
                     Format.ListItem -> R.string.format_list
                     Format.Quote -> R.string.format_quote
+                }
+                val reason = when {
+                    target.composing != null -> stringResource(R.string.format_compose)
+                    target.protectedBlock -> stringResource(R.string.format_protected)
+                    target.needsWord(kind) -> stringResource(R.string.format_word)
+                    else -> null
                 }
                 FormatButton(
                     label, target.active(kind), enabled && reason == null,
