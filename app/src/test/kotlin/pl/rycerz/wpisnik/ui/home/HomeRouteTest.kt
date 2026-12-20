@@ -20,7 +20,6 @@ import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
-import androidx.compose.ui.test.performTextInputSelection
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.text.TextRange
 import androidx.lifecycle.Lifecycle
@@ -1525,20 +1524,28 @@ class HomeRouteTest {
             assertTrue(items().isEmpty())
             val body = rule.onNodeWithTag("composer-text")
             body.performTextInput("At the pier.")
-            body.performTextInputSelection(TextRange(7, 11))
+            val select = requireNotNull(body.fetchSemanticsNode().config[SemanticsActions.SetSelection].action)
+            rule.runOnIdle { assertTrue(select(11, 7, true)) }
+            assertEquals("before bold", TextRange(11, 7), body.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
             rule.target("Bold").performClick()
             assertEquals("At the **pier**.", composerText())
-            assertEquals("after bold", TextRange(9, 13), body.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
+            assertEquals("after bold", TextRange(13, 9), body.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
             rule.onNodeWithTag("composer-format").performClick()
             rule.target("Bold").assertDoesNotExist()
-            assertEquals("before rotation", TextRange(9, 13), body.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
+            assertEquals("before rotation", TextRange(13, 9), body.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
             scenario.recreate()
             awaitComposer()
             rule.target("Bold").assertDoesNotExist()
-            assertEquals(TextRange(9, 13), body.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
+            assertEquals(TextRange(13, 9), body.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
             rule.onNodeWithTag("composer-format").performClick()
             rule.target("Bold").performClick()
             assertEquals("At the pier.", composerText())
+
+            // Let the draft finish saving before the activity and its main looper go away.
+            rule.target("Close").performClick()
+            waitFor(hasTestTag("route-Home"))
+            waitFor(row("At the pier."))
+            assertEquals(OutboxState.Unfinished, items().single().state)
         }
     }
 

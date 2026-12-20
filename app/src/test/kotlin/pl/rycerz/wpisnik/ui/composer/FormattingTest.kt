@@ -468,3 +468,27 @@ class FormattingTest {
         }
     }
 }
+
+// The experiment stays test-only. The editor keeps the source visible while typing.
+private fun TextRange.touches(other: TextRange) = min <= other.max && other.min <= max
+private fun TextRange.covers(other: TextRange) = min <= other.min && other.max <= max
+
+/** Source ranges to omit for display, always in order. Never hide an active delimiter. */
+private fun PostAnalysis.hiddenMarks(
+    selection: TextRange,
+    composing: TextRange? = null,
+    mdx: Boolean = false,
+): List<TextRange> {
+    if (mdx || selection.max > text.length || (composing?.max ?: 0) > text.length) return emptyList()
+    val marks = ArrayList<TextRange>()
+    for ((_, outer, content) in formats) {
+        if (outer.touches(selection) || composing != null && outer.touches(composing)) continue
+        if (content.collapsed || !outer.covers(content) || outer.end > text.length) continue
+        if (outer.start < content.start) marks.add(TextRange(outer.start, content.start))
+        if (content.end < outer.end) marks.add(TextRange(content.end, outer.end))
+    }
+    marks.sortBy { it.start }
+    // If two delimiters overlap we cannot map a tap back to one source position.
+    for (i in 1 until marks.size) if (marks[i].start < marks[i - 1].end) return emptyList()
+    return marks
+}

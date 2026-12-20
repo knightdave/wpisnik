@@ -63,7 +63,7 @@ internal fun FormattingBar(text: TextFieldState, enabled: Boolean, perform: (For
         Row(
             Modifier.fillMaxWidth().heightIn(min = 48.dp).horizontalScroll(rememberScrollState())
                 .padding(horizontal = 4.dp).testTag("format-controls"),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
         ) {
             for (kind in Format.entries) {
                 val label = when (kind) {
@@ -75,9 +75,9 @@ internal fun FormattingBar(text: TextFieldState, enabled: Boolean, perform: (For
                     Format.Quote -> R.string.format_quote
                 }
                 val reason = when {
-                    target.composing != null -> stringResource(R.string.format_compose)
                     target.protectedBlock -> stringResource(R.string.format_protected)
                     target.needsWord(kind) -> stringResource(R.string.format_word)
+                    target.invalidSelection(kind) -> stringResource(R.string.format_selection)
                     else -> null
                 }
                 FormatButton(

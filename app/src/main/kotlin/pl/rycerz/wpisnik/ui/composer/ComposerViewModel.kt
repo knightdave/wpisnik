@@ -57,6 +57,7 @@ sealed interface FieldError {
 sealed interface ComposerMessage {
     data object CannotSendHere : ComposerMessage
     data object InvalidTime : ComposerMessage
+    data object CannotFormat : ComposerMessage
     data object DraftTimeRemoved : ComposerMessage
     data object ChooseTimeAgain : ComposerMessage
     data object NoFreeName : ComposerMessage
@@ -546,7 +547,12 @@ class ComposerViewModel(
     /** Programmatic edits bypass the typing filter. Check the live gate and the exact field before writing. */
     internal fun format(kind: Format, target: FormatTarget) {
         if (!formatted || !editable() || !target.current(text)) return
-        val command = target.parsed.format(kind, target.selection) ?: return
+        val command = target.parsed.format(kind, target.selection)
+        if (command == null) {
+            message = ComposerMessage.CannotFormat
+            publish()
+            return
+        }
         text.applyFormatting(command)
     }
 

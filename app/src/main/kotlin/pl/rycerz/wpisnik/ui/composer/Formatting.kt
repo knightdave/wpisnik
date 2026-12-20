@@ -26,26 +26,6 @@ private fun TextRange.overlaps(other: TextRange) = min < other.max && other.min 
 
 private fun TextRange.covers(other: TextRange) = min <= other.min && other.max <= max
 
-/** Source ranges to omit for display, always in order. Never hide an active delimiter. */
-internal fun PostAnalysis.hiddenMarks(
-    selection: TextRange,
-    composing: TextRange? = null,
-    mdx: Boolean = false,
-): List<TextRange> {
-    if (mdx || selection.max > text.length || (composing?.max ?: 0) > text.length) return emptyList()
-    val marks = ArrayList<TextRange>()
-    for ((_, outer, content) in formats) {
-        if (outer.touches(selection) || composing != null && outer.touches(composing)) continue
-        if (content.collapsed || !outer.covers(content) || outer.end > text.length) continue
-        if (outer.start < content.start) marks.add(TextRange(outer.start, content.start))
-        if (content.end < outer.end) marks.add(TextRange(content.end, outer.end))
-    }
-    marks.sortBy { it.start }
-    // If two delimiters overlap we cannot map a tap back to one source position.
-    for (i in 1 until marks.size) if (marks[i].start < marks[i - 1].end) return emptyList()
-    return marks
-}
-
 private fun String.validSelection(selection: TextRange): Boolean {
     if (selection.max > length) return false
     val clusters = BreakIterator.getCharacterInstance(Locale.ROOT).apply { setText(this@validSelection) }
@@ -102,7 +82,7 @@ internal fun PostAnalysis.format(kind: Format, selection: TextRange): Formatting
     return inlineEdit(kind, target, selection)
 }
 
-private fun PostAnalysis.inlineTarget(selection: TextRange, lines: TextRange): TextRange? {
+internal fun PostAnalysis.inlineTarget(selection: TextRange, lines: TextRange): TextRange? {
     var a = selection.min
     var b = selection.max
     if (!selection.collapsed) {

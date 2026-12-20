@@ -655,6 +655,32 @@ class ComposerViewModelTest {
         assertEquals(expected, fake.sends.single().draft!!.text)
     }
 
+    @Test fun formattingRestoresTheReversedSelectionWhenTheEditorResumes() = composerTest {
+        val m = written(FakeOutbox())
+        m.text.edit { selection = TextRange(11, 7) }
+        m.rememberSelection()
+        m.text.edit { selection = TextRange(11) }
+        m.restoreSelection()
+        assertEquals(TextRange(11, 7), m.text.selection)
+    }
+
+    @Test fun formattingAcceptsAllSixCurrentCommandsBeforeFreezing() = composerTest {
+        for (kind in Format.entries) {
+            val m = written(FakeOutbox())
+            m.toggleFormatting()
+            m.text.edit { selection = TextRange(0, 4) }
+            val fresh = FormatTarget(m.text)
+            val edit = checkNotNull(fresh.parsed.format(kind, fresh.selection))
+            m.format(kind, fresh)
+            val result = rain.replaceRange(edit.from, edit.to, edit.replacement)
+            assertTrue(kind.name, result != rain)
+            assertEquals(kind.name, result, m.text.text.toString())
+            assertEquals(kind.name, edit.selection, m.text.selection)
+            m.format(kind, fresh)
+            assertEquals(kind.name, result, m.text.text.toString())
+        }
+    }
+
     @Test fun formattingRejectsEveryStaleOrFrozenCommand() = composerTest {
         val fake = FakeOutbox()
         fake.sendAnswer = { _, _ -> SendOutcome.NoAuthor }

@@ -820,6 +820,84 @@ class ComposerScreenTest {
         rule.assertTextsWhole()
     }
 
+    @Test fun formattingRequiresTheBodyToHaveFocusEvenAfterOpeningAnExistingPost() {
+        val body = field("A last paragraph")
+        setScreen(existing.copy(formatted = true, fieldsOpen = true), body, field("A post"))
+        for (command in listOf("List", "Heading", "Quote")) rule.target(command).assertIsNotEnabled()
+        for (tag in listOf("composer-title", "composer-description")) {
+            focus("composer-text")
+            rule.target("Heading").assertIsEnabled()
+            focus(tag)
+            rule.target("Heading").assertIsNotEnabled()
+        }
+        assertEquals("A last paragraph", body.text.toString())
+    }
+
+    @Test fun formattingDoesNotPromiseToStyleTwoParagraphsOrBreakInlineCode() {
+        val raw = "First\n\nSecond with `code`"
+        val body = field(raw)
+        setScreen(base.copy(formatted = true), body)
+        focus("composer-text")
+        rule.runOnIdle { body.edit { selection = TextRange(0, raw.length) } }
+        for (name in listOf("Bold", "Italic", "Link")) rule.target(name).assertIsNotEnabled()
+        rule.target("Quote").assertIsEnabled()
+        rule.runOnIdle { body.edit { selection = TextRange(raw.indexOf("code") + 1) } }
+        for (name in listOf("Bold", "Italic", "Link", "Heading", "List", "Quote")) {
+            rule.target(name).assertIsNotEnabled()
+        }
+        rule.runOnIdle { body.edit { selection = TextRange(5, 0) } }
+        for (name in listOf("Bold", "Italic", "Link")) rule.target(name).assertIsEnabled()
+    }
+
+    @Test fun formattingIsVisibleButDisabledForMdx() {
+        setScreen(existing.copy(formattingAvailable = false), field("Hello"))
+        node("composer-format").assertIsDisplayed().assertIsNotEnabled()
+        node("format-controls").assertDoesNotExist()
+    }
+
+    @Test fun formattingAppliesToTheCurrentWordButNotToAStaleComposition() {
+        val vm = model(io = Dispatchers.Unconfined)
+        setModel(vm)
+        await("loaded") { vm.state.value.loaded }
+        focus("composer-text")
+        node("composer-text").performTextInput("At the pier")
+        node("composer-format").performClick()
+        rule.target("Heading").assertIsEnabled()
+        focus("composer-text")
+        val before = FormatTarget(vm.text)
+        val input = checkNotNull(view.onCreateInputConnection(EditorInfo()))
+        rule.runOnIdle {
+            assertEquals("At the pier", input.getTextBeforeCursor(11, 0).toString())
+            assertTrue(input.setComposingRegion(7, 11))
+        }
+        assertEquals(TextRange(7, 11), vm.text.composition)
+        rule.runOnIdle { vm.format(Format.Heading, before) }
+        expectText("stale tap", vm.text, "At the pier")
+        assertEquals(TextRange(7, 11), vm.text.composition)
+        rule.target("Heading").assertIsEnabled().performClick()
+        expectText("current tap", vm.text, "## At the pier")
+        assertEquals(null, vm.text.composition)
+        val after = checkNotNull(view.onCreateInputConnection(EditorInfo()))
+        rule.runOnIdle { after.commitText(" today", 1) }
+        expectText("typing after formatting", vm.text, "## At the pier today")
+    }
+
+    @Test fun formattingAcceptsOnlyTheCurrentComposingRange() {
+        val body = field("At the pier")
+        setScreen(base.copy(formatted = true), body)
+        focus("composer-text")
+        val input = checkNotNull(view.onCreateInputConnection(EditorInfo()))
+        val stale = FormatTarget(body)
+        rule.runOnIdle { input.setComposingRegion(7, 11) }
+        val fresh = FormatTarget(body)
+        assertEquals(TextRange(7, 11), body.composition)
+        assertFalse(stale.current(body))
+        assertTrue(fresh.current(body))
+        rule.target("Heading").assertIsEnabled()
+        rule.runOnIdle { input.setComposingRegion(3, 6) }
+        assertFalse(fresh.current(body))
+    }
+
     @Test fun formattingShowsWhyACommandCannotBeUsedInAnEmptyLineOrCodeBlock() {
         val body = field()
         setScreen(base.copy(formatted = true), body)
@@ -1386,7 +1464,7 @@ class ComposerScreenTest {
         assertFalse(body.undoState.canUndo)
     }
 
-    @Test fun formattingCommandsWaitForCompositionAndDoNotHideTheComposingWord() {
+    @Test fun formattingCommandsRemainAvailableWithoutHidingTheComposingWord() {
         val raw = "A **wave** before noon."
         val body = field(raw)
         rule.setContent {
@@ -1405,7 +1483,7 @@ class ComposerScreenTest {
         val composing = body.composition
         assertEquals(raw, node("composer-text").textLayout().layoutInput.text.text)
         for (name in listOf("Bold", "Italic", "Link", "Heading", "List", "Quote")) {
-            rule.target(name).assertIsNotEnabled()
+            rule.target(name).assertIsEnabled()
         }
         val correction = checkNotNull(view.onCreateInputConnection(EditorInfo()))
         rule.runOnIdle { correction.commitText("tide", 1) }
@@ -1907,6 +1985,7 @@ class ComposerScreenTest {
                 onToggleFields = vm::toggleFields, onSuggestion = vm::takeSuggestion, onSend = vm::send,
                 onAuthorSave = vm::saveAuthorAndSend, onAuthorDismiss = vm::dismissAuthor, onMessageShown = onMessageShown,
                 onRetrySave = vm::retrySave,
+                onToggleFormatting = vm::toggleFormatting, onFormat = vm::format,
             )
         }
     }
@@ -2430,5 +2509,22 @@ class ComposerScreenTest {
         }
         node("composer-send").assertIsNotEnabled()
         rule.target("Remove time").assertTarget48().assertIsDisplayed()
+    }
+
+
+    @Test @Config(qualifiers = "w760dp-h360dp-land-xhdpi")
+    fun formattingInLandscapeLeavesBothThePostAndSendReachable() {
+        setScreen(fogState.copy(formatted = true), field(FOG))
+        node("composer-text").assertIsDisplayed()
+        for (name in listOf("Bold", "Quote")) rule.target(name).assertTarget48().assertIsDisplayed()
+        node("composer-send").assertIsDisplayed()
+    }
+
+    @Test @Config(qualifiers = "pl-w360dp-h400dp-xhdpi", fontScale = 2f)
+    fun formattingWithLargePolishTextAndATimeKeepsTheEditorReachable() {
+        setScreen(polish.copy(formatted = true, dueAt = friday.plusDays(1).toOffsetDateTime()), field("Prom"))
+        node("composer-text").performScrollTo().assertIsDisplayed()
+        for (name in listOf("Pogrubienie", "Cytat", "Usuń godzinę")) rule.target(name).assertTarget48().assertIsDisplayed()
+        node("composer-send").assertIsDisplayed()
     }
 }

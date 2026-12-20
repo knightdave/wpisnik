@@ -179,7 +179,7 @@
     <string name="format_link">Odnośnik</string>
     <string name="format_list">Lista</string>
     <string name="format_quote">Cytat</string>
-    <string name="format_compose">Dokończ pisanie słowa, aby je sformatować.</string>
+    <string name="format_selection">Aby zastosować to formatowanie, zaznacz inny fragment tekstu.</string>
     <string name="format_word">Najpierw zaznacz słowo lub zacznij pisać.</string>
     <string name="format_protected">W tym bloku nie można formatować tekstu.</string>
     <string name="composer_invalid_time">Wybierz godzinę co najmniej minutę od teraz.</string>

@@ -139,6 +139,7 @@ internal fun ComposerScreen(
 ) {
     val colors = MaterialTheme.colorScheme
     var sources by remember { mutableStateOf(false) }
+    var bodyFocused by remember(text) { mutableStateOf(false) }
     // The view model's gate refuses the same states; read-only also stops the keyboard's Undo and Redo.
     val readOnly = !state.loaded || state.busy != null || state.author != null || state.closed
     val lock = FieldLock(gate, readOnly, frozen)
@@ -157,7 +158,14 @@ internal fun ComposerScreen(
                 state.dueAt?.let { due ->
                     ScheduleBand(due, requireNotNull(now), expired, clockEnabled) { onTime(null) }
                 }
-                if (state.formatted) FormattingBar(text, !readOnly, onFormat)
+                if (state.formatted) {
+                    if (state.suggestions.isEmpty() && state.dueAt == null) {
+                        HorizontalDivider(thickness = 1.dp, color = colors.outlineVariant)
+                    }
+                    FormattingBar(text, !readOnly && bodyFocused) { kind, target ->
+                        if (bodyFocused) onFormat(kind, target)
+                    }
+                }
                 BottomRow(
                     state, hairline = !state.formatted && state.suggestions.isEmpty() && state.dueAt == null, onSend,
                     onPhotos = { sources = true }, expired, clockEnabled,
@@ -174,7 +182,7 @@ internal fun ComposerScreen(
             else MessageBar(state.message, state.messageId, retryEnabled = state.busy == null, onRetrySave, onMessageShown)
         },
     ) { padding ->
-        Fields(state, text, title, description, lock, onToggleFields, Modifier.padding(padding)) {
+        Fields(state, text, title, description, lock, onToggleFields, { bodyFocused = it }, Modifier.padding(padding)) {
             PhotoStrip(state, !readOnly && !state.importing, photoActions, preview, originalPreview)
             val warning = state.updateIssue?.sentence()
             if (warning != null || state.literalTags) {
@@ -267,6 +275,7 @@ private fun MessageBar(
 private fun ComposerMessage.text(): Int = when (this) {
     ComposerMessage.CannotSendHere -> R.string.composer_cannot_send_here
     ComposerMessage.InvalidTime -> R.string.composer_invalid_time
+    ComposerMessage.CannotFormat -> R.string.format_selection
     ComposerMessage.DraftTimeRemoved -> R.string.send_draft_removed
     ComposerMessage.ChooseTimeAgain -> R.string.send_time_again
     ComposerMessage.NoFreeName -> R.string.home_att_no_name_help
@@ -491,6 +500,7 @@ private fun Fields(
     description: TextFieldState,
     lock: FieldLock,
     onToggleFields: () -> Unit,
+    onBodyFocus: (Boolean) -> Unit,
     modifier: Modifier,
     attachments: @Composable () -> Unit,
 ) {
@@ -533,7 +543,8 @@ private fun Fields(
         val placeholder = stringResource(R.string.composer_placeholder)
         BasicTextField(
             state = text,
-            modifier = Modifier.fillMaxWidth().focusRequester(focus).historyLock(lock).testTag("composer-text"),
+            modifier = Modifier.fillMaxWidth().focusRequester(focus).onFocusChanged { onBodyFocus(it.isFocused) }
+                .historyLock(lock).testTag("composer-text"),
             readOnly = lock.readOnly,
             inputTransformation = lock.gate,
             outputTransformation = remember(colors, state.formatted) {
@@ -836,13 +847,11 @@ private fun BottomRow(
                     Icon(WpisnikIcons.Image, stringResource(R.string.photo_add))
                 }
                 if (!state.updating) ScheduleButton(clockEnabled, state.draft, state.dueAt != null, onClock)
-                if (state.formattingAvailable) {
-                    FormatButton(
-                        R.string.formatting, state.formatted,
-                        state.loaded && !state.closed && state.busy == null && state.author == null,
-                        onToggleFormatting, Modifier.testTag("composer-format"),
-                    ) { FormatLetter("Aa") }
-                }
+                FormatButton(
+                    R.string.formatting, state.formatted,
+                    state.formattingAvailable && state.loaded && !state.closed && state.busy == null && state.author == null,
+                    onToggleFormatting, Modifier.testTag("composer-format"),
+                ) { FormatLetter("Aa") }
                 Spacer(Modifier.weight(1f))
                 SendButton(state, expired, onSend)
             }
