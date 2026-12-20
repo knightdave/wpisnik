@@ -217,12 +217,6 @@ private fun PostAnalysis.lineTargets(kind: Format, lines: TextRange, collapsed: 
             val stop = if (kind == Format.Quote) minOf(line + quoteIndent, end) else end
             val base = position
             while (position < stop && (text[position] == ' ' || text[position] == '\t')) position++
-            // Shifting a later tab changes its width and can promote a nested item.
-            if (kind == Format.Quote && existing == null) {
-                var indent = position
-                while (indent < end && text[indent] == ' ') indent++
-                if (indent < end && text[indent] == '\t') return emptyList()
-            }
             // A blank line without the outer item's indentation would split the list.
             if (kind == Format.Quote && end - line < quoteIndent && existing == null) return emptyList()
             // Count optional indentation from the enclosing block, not from column zero.
@@ -290,7 +284,7 @@ private fun PostAnalysis.lineEdit(kind: Format, lines: TextRange, selection: Tex
     val edits = if (remove) targets.flatMap {
         val mark = requireNotNull(it.marker)
         listOfNotNull(TextRange(mark.start, mark.end), mark.suffix)
-    } else targets.filter { it.marker == null }.map { TextRange(it.start) }
+    } else targets.filter { kind == Format.Quote || it.marker == null }.map { TextRange(it.start) }
     val from = edits.first().start
     val to = edits.last().end
     val replacement = buildString {
@@ -309,5 +303,26 @@ private fun PostAnalysis.lineEdit(kind: Format, lines: TextRange, selection: Tex
         }
         return moved
     }
+    if (kind == Format.Quote) {
+        // Enclose a mixed selection as a whole. A tab's width can change when
+        // shifted, so verify the list and quote levels before changing the source.
+        val after = analysis(text.replaceRange(from, to, replacement))
+        for ((line, before) in blocks) {
+            if (before.offset !in lines.start..lines.end) continue
+            val next = after.blocks[line] ?: return null
+            if (next.heading != before.heading) return null
+            val valid = if (remove) before.wraps(next) else next.wraps(before)
+            if (!valid) return null
+        }
+    }
     return FormattingEdit(from, to, replacement, TextRange(shift(selection.start), shift(selection.end)))
+}
+
+/** One extra quote, with every original list item and quote in the same order. */
+private fun ParagraphLine.wraps(original: ParagraphLine): Boolean {
+    if (containers.size != original.containers.size + 1) return false
+    val extra = original.containers.indices.firstOrNull { containers[it] != original.containers[it] }
+        ?: original.containers.size
+    return containers[extra] == null &&
+        (extra until original.containers.size).all { containers[it + 1] == original.containers[it] }
 }

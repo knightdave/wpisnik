@@ -77,6 +77,9 @@ internal enum class MarkdownRole { Mark, Strong, Emphasis, Heading, Tags }
 /** A style for the UTF-16 units [start] until [end] of the text; never empty, never splitting a surrogate pair. */
 internal data class MarkdownSpan(val role: MarkdownRole, val start: Int, val end: Int)
 
+/** A list item is identified by its opening line. A null entry stands for a quote. */
+internal data class ParagraphLine(val offset: Int, val containers: List<Int?>, val heading: Boolean)
+
 /** One parse of the composer's text and what the editor reads from it: the styles and the hashtag block. */
 internal class PostAnalysis(
     val text: String,
@@ -88,6 +91,7 @@ internal class PostAnalysis(
     val prefixes: List<LinePrefix> = emptyList(),
     val paragraphs: List<TextRange> = emptyList(),
     val paragraphStarts: Map<Int, Int> = emptyMap(),
+    val blocks: Map<Int, ParagraphLine> = emptyMap(),
 )
 
 private val styleParser = Parser.builder().includeSourceSpans(IncludeSourceSpans.BLOCKS_AND_INLINES).build()
@@ -127,7 +131,7 @@ private fun analyze(text: String): PostAnalysis = try {
     val tags = PostRules.tagBlock(text, document)
     val finder = SpanFinder(text)
     PostAnalysis(text, finder.find(document, tags), tags, finder.formats, finder.protectedRanges,
-        finder.protectedBlocks, finder.prefixes, finder.paragraphs, finder.paragraphStarts)
+        finder.protectedBlocks, finder.prefixes, finder.paragraphs, finder.paragraphStarts, finder.blocks)
 } catch (_: RuntimeException) {
     PostAnalysis(text, emptyList(), PostRules.TagBlock(null, text.length, emptyList()))
 } catch (_: StackOverflowError) {
@@ -146,6 +150,8 @@ private class SpanFinder(private val text: String) {
     val prefixes = ArrayList<LinePrefix>()
     val paragraphs = ArrayList<TextRange>()
     val paragraphStarts = HashMap<Int, Int>()
+    val blocks = HashMap<Int, ParagraphLine>()
+    private val quoteLines = ArrayList<SourceSpan>()
     private var protectedUntil = 0
 
     // Keep styling the source inside a picture or opaque construct, but never hide or edit its syntax.
@@ -159,6 +165,13 @@ private class SpanFinder(private val text: String) {
 
     fun find(document: Node, block: PostRules.TagBlock): List<MarkdownSpan> {
         walk(document)
+        // A lazy continuation belongs to the quote, but any angle bracket within
+        // its paragraph is literal. Wait until we have the paragraph's own span.
+        for (span in quoteLines) {
+            val (start, end) = range(span, whole = false) ?: continue
+            quoteMarker(start, end, paragraphStarts[lineStarts[span.lineIndex]] ?: end)
+        }
+        prefixes.sortBy { it.start }
         // The publication rule's block: from its first token to its last.
         val paragraph = block.paragraph
         if (block.tags.isNotEmpty() && paragraph != null && paragraph.tokens.isNotEmpty()) {
@@ -193,9 +206,21 @@ private class SpanFinder(private val text: String) {
             is ThematicBreak -> protect(node, block = true)
             is Heading, is Paragraph -> wholeRanges(node)?.let {
                 paragraphs.add(TextRange(it.first().first, it.last().second))
+                val containers = buildList<Int?> {
+                    var parent = node.parent
+                    while (parent != null) {
+                        when (parent) {
+                            is BlockQuote -> add(null)
+                            is ListItem -> add(parent.sourceSpans.firstOrNull()?.lineIndex ?: -1)
+                        }
+                        parent = parent.parent
+                    }
+                }
                 // Source spans begin inside the containing list, even on a wrapped line.
                 node.sourceSpans.forEachIndexed { index, span ->
-                    paragraphStarts[lineStarts[span.lineIndex]] = it[index].first
+                    val offset = lineStarts[span.lineIndex]
+                    paragraphStarts[offset] = it[index].first
+                    blocks[span.lineIndex] = ParagraphLine(offset, containers, node is Heading)
                 }
             }
         }
@@ -209,7 +234,7 @@ private class SpanFinder(private val text: String) {
             is Emphasis -> delimited(node, MarkdownRole.Emphasis)
             is Link -> linkMarks(node, "[")
             is Image -> linkMarks(node, "![")
-            is BlockQuote -> for ((start, end) in ranges(node)) quoteMarker(start, end)
+            is BlockQuote -> quoteLines.addAll(node.sourceSpans)
             is ListItem -> ranges(node).firstOrNull()?.let { (start, end) -> listMarker(start, end) }
             is ThematicBreak, is LinkReferenceDefinition ->
                 for ((start, end) in ranges(node)) add(MarkdownRole.Mark, start, end)
@@ -316,9 +341,9 @@ private class SpanFinder(private val text: String) {
     }
 
     /** The `>` that starts a quote's line; a lazy continuation line has none. */
-    private fun quoteMarker(start: Int, end: Int) {
+    private fun quoteMarker(start: Int, end: Int, content: Int) {
         val at = skipIndent(start, end)
-        if (at < end && text[at] == '>') {
+        if (at < end && at < content && text[at] == '>') {
             add(MarkdownRole.Mark, at, at + 1)
             prefix(Format.Quote, at, at + 1, end)
         }

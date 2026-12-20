@@ -412,4 +412,34 @@ class FormattingTest {
         val raw = "1. a\n\t- b"
         assertNull(analysis(raw).format(Quote, TextRange(0, raw.length)))
     }
+
+    @Test fun anOuterQuoteMustKeepAnItemsOwnQuote() {
+        for (raw in listOf("- a\n  > b", "- a\n  > b\n  > c", "> a\n- b", "- a\n\n\t> b")) {
+            val wrapped = raw.lines().joinToString("\n") { "> $it" }
+            edit(raw, 0, raw.length, Quote, wrapped, 2, wrapped.length)
+            edit(wrapped, 0, wrapped.length, Quote, raw, 0, raw.length)
+        }
+    }
+
+    @Test fun literalAngleOnALazyContinuationIsNotAQuoteMarker() {
+        val raw = "> a\n\t> b"
+        val at = TextRange(raw.length)
+        val post = analysis(raw)
+        assertTrue(post.spans.none { it.role == MarkdownRole.Mark && it.start == raw.lastIndexOf('>') })
+        assertTrue(!post.marked(Quote, at))
+        assertNull(post.format(Quote, at))
+        assertNull(post.format(Heading, at))
+    }
+
+    @Test fun quotingMustNotChangeTheListMarginAfterATab() {
+        val raw = "1.\ta\n\n    b"
+        assertNull(analysis(raw).format(Quote, TextRange(0, raw.length)))
+    }
+
+    @Test fun aQuotedTabbedListCanStillWrapWhenTheParsedStructureSurvives() {
+        val raw = "- one\n\t- two"
+        val wrapped = "> - one\n> \t- two"
+        edit(raw, 0, raw.length, Quote, wrapped, 2, wrapped.length)
+        edit(wrapped, 0, wrapped.length, Quote, raw, 0, raw.length)
+    }
 }
