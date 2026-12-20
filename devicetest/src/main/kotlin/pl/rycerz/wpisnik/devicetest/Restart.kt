@@ -1,6 +1,14 @@
 package pl.rycerz.wpisnik.devicetest
 
 internal const val APP_PACKAGE = "pl.rycerz.wpisnik"
+
+/** The identifier after JOB may include a scheduler namespace. Match the service owner. */
+internal fun appJobs(listing: String): List<String> {
+    require("Registered" in listing) { "cannot read scheduled jobs" }
+    return listing.lineSequence().map { it.trim() }
+        .filter { it.startsWith("JOB ") && " $APP_PACKAGE/" in it }.toList()
+}
+
 private val runningPid = Regex("([1-9][0-9]*)\nrc=0")
 
 /** Wait for the old PID to disappear before starting the launcher again. */

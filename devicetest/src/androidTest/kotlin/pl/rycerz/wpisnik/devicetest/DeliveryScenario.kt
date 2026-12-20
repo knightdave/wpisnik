@@ -272,12 +272,7 @@ class DeliveryScenario {
 
     // A force-stop during the preceding offline journey can leave retry jobs.
     // Wait for that work to finish before starting the independent timer case.
-    private fun registeredJobs(): List<String> {
-        val listing = ui.sh("dumpsys jobscheduler")
-        require("Registered" in listing) { "cannot read scheduled jobs" }
-        return listing.lineSequence().map { it.trim() }
-            .filter { it.startsWith("JOB #") && "$APP_PACKAGE/" in it }.toList()
-    }
+    private fun registeredJobs() = appJobs(ui.sh("dumpsys jobscheduler"))
 
     @Test fun natural() = phase("natural") {
         check(1, "timed-wake") {

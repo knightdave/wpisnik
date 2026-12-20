@@ -321,9 +321,11 @@ keyboard. It taps software keys to type, correct and delete text. It uses
 Android accessibility actions to select text and visit every source offset.
 It checks the visible Markdown marks through a correction, edits a link
 address, sends directional key events across a closing mark and measures
-the visible field and formatting controls above the keys in landscape.
-These checks do not establish that a keyboard can safely edit hidden
-punctuation.
+the visible field and formatting controls above the keyboard and its
+suggestions in landscape. The arrow test moves the cursor within the field.
+It does not check hardware focus traversal to the formatting buttons.
+Composition and accepting suggestions are unverified. These checks cover
+visible punctuation only.
 
 The writer cancels one scheduled post with Undo and another with Edit.
 Both drafts must remain editable past their old times, with the site unchanged.

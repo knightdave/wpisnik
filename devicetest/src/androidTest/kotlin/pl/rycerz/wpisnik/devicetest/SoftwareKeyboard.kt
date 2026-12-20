@@ -93,8 +93,12 @@ internal class SoftwareKeyboard(private val device: UiDevice, private val ui: Ap
         val density = InstrumentationRegistry.getInstrumentation().targetContext.resources.displayMetrics.density
         var sizes = "missing keyboard, text or commands"
         require(ui.await(10_000) {
-            val keys = root()?.descendants()?.filter { it.isVisibleToUser && it.className.toString().endsWith(".Key") }
-            val top = keys?.minOfOrNull { bounds(it).top } ?: return@await false
+            val visible = root()?.descendants()?.filter { it.isVisibleToUser }?.toList() ?: return@await false
+            // Include the suggestions above the letters. The keyboard's outer
+            // window can also contain a transparent area covering the app.
+            if (visible.none { it.className.toString().endsWith(".Key") }) return@await false
+            val top = visible.filter { it.childCount == 0 }.map { bounds(it) }
+                .filterNot { it.isEmpty }.minOfOrNull { it.top } ?: return@await false
             val body = field()?.let(::bounds) ?: return@await false
             val bold = device.windowRoots.asSequence().filter { it.packageName?.toString() == APP_PACKAGE }
                 .flatMap { it.descendants().asSequence() }

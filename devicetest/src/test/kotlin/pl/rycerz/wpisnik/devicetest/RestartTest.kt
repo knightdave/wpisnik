@@ -52,4 +52,18 @@ class RestartTest {
         assertEquals("query", device.restart())
         assertFalse("launch" in device.events)
     }
+
+    @Test fun scheduledWorkCanHaveANamespace() {
+        val normal = "JOB #u0a112/4: $APP_PACKAGE/.Worker"
+        val named = "JOB androidx.work.systemjobscheduler:u0a112/5: $APP_PACKAGE/.Worker"
+        val jobs = appJobs("""
+            Registered jobs:
+              $normal
+              $named
+              JOB #u0a111/6: $APP_PACKAGE.devicetest/.Other
+              JOB #u0a111/7: another.$APP_PACKAGE/.Other
+              Service: $APP_PACKAGE/.Worker
+        """.trimIndent())
+        assertEquals(listOf(normal, named), jobs)
+    }
 }
