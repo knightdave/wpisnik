@@ -109,7 +109,10 @@ internal class FakeOutbox(private val now: () -> Long = { 0L }) : ComposerOutbox
         return saved
     }
 
-    override fun send(id: String, draft: PostDraft): SendOutcome {
+    val times = mutableListOf<OffsetDateTime?>()
+
+    override fun send(id: String, draft: PostDraft, dueAt: OffsetDateTime?): SendOutcome {
+        times += dueAt
         calls += Call("send", id, draft, now(), TestIo.active)
         return sendAnswer(id, draft)
     }

@@ -11,6 +11,7 @@ import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.outbox.OutboxActions
 import pl.rycerz.wpisnik.outbox.OutboxState
 import pl.rycerz.wpisnik.outbox.SendOutcome
+import java.time.OffsetDateTime
 
 /** The part of the outbox the composer uses. Every member blocks; the composer calls them only off the main thread. */
 interface ComposerOutbox {
@@ -19,7 +20,7 @@ interface ComposerOutbox {
     fun saveEdit(id: String?, edit: PostEdit): String? = null
     fun missing(photos: List<DraftPhoto>): Set<String> = emptySet()
     fun saveDraft(id: String?, draft: PostDraft): String?
-    fun send(id: String, draft: PostDraft): SendOutcome
+    fun send(id: String, draft: PostDraft, dueAt: OffsetDateTime? = null): SendOutcome
     fun discard(id: String): Boolean
     fun draft(id: String): PostDraft?        // an Unfinished item's draft, from items.value
     fun place(site: Site, id: String?, draft: PostDraft, index: Int, cursor: Int): PostPhotos.Placed =
@@ -31,7 +32,8 @@ fun OutboxActions.asComposerOutbox(): ComposerOutbox = object : ComposerOutbox {
 
     override fun saveDraft(id: String?, draft: PostDraft): String? = this@asComposerOutbox.saveDraft(id, draft)
 
-    override fun send(id: String, draft: PostDraft): SendOutcome = this@asComposerOutbox.send(id, draft)
+    override fun send(id: String, draft: PostDraft, dueAt: OffsetDateTime?): SendOutcome =
+        this@asComposerOutbox.send(id, draft, dueAt)
 
     override fun discard(id: String): Boolean = this@asComposerOutbox.discard(id)
 
@@ -50,5 +52,6 @@ internal fun OutboxActions.editComposer(box: Outbox, key: String, base: Revision
             if (box.editRevision(id) == key && draft(id) != null) box.loadEdit(id) else null
 
         override fun saveEdit(id: String?, edit: PostEdit) = box.saveEdit(id, key, edit)
-        override fun send(id: String, draft: PostDraft) = sendEdit(id)
+        override fun send(id: String, draft: PostDraft, dueAt: OffsetDateTime?) =
+            if (dueAt == null) sendEdit(id) else SendOutcome.InvalidTime
     }

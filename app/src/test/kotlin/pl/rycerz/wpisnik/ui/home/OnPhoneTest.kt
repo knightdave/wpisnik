@@ -46,6 +46,18 @@ class OnPhoneTest {
         return OutboxItem(id, seq, draft, queued, state)
     }
 
+    @Test fun scheduledRowsKeepTheirTimeOfflineAndNeverHideAnUncertainAttempt() {
+        val future = time.plusYears(100)
+        val waiting = item(Waiting(null))
+        val scheduled = waiting.copy(queued = waiting.queued!!.copy(dueAt = future))
+        assertEquals(R.string.send_scheduled, rows(scheduled, online = false).single().chipLabel)
+        val attempt = scheduled.copy(queued = scheduled.queued!!.copy(attempted = true))
+        assertEquals(RowMenu.DiscardOnly, rows(attempt).single().menu)
+        assertEquals(text(R.string.home_att_attempt_help), rows(attempt).single().sentence)
+        val unsure = attempt.copy(state = NeedsAttention(Attention.Uncertain("posts/rain.md")))
+        assertEquals(ChipKind.Failed, rows(unsure).single().chip)
+    }
+
     private fun failed(reason: Attention, attempted: Boolean = false) = item(NeedsAttention(reason), attempted)
 
     private fun rows(vararg items: OutboxItem, online: Boolean = true, problem: HomeProblem? = null,

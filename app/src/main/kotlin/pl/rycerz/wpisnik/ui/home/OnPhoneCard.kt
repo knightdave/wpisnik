@@ -57,6 +57,8 @@ import androidx.compose.ui.unit.offset
 import pl.rycerz.wpisnik.R
 import pl.rycerz.wpisnik.ui.composer.PhotoPreview
 import pl.rycerz.wpisnik.ui.parts.ActionLine
+import pl.rycerz.wpisnik.ui.around
+import pl.rycerz.wpisnik.ui.onPhone
 import pl.rycerz.wpisnik.ui.parts.ChipKind
 import pl.rycerz.wpisnik.ui.parts.DialogButton
 import pl.rycerz.wpisnik.ui.parts.StateChip
@@ -321,7 +323,10 @@ private fun StateItems(row: OnPhoneRow) {
         verticalArrangement = Arrangement.spacedBy(4.dp),
         itemVerticalAlignment = Alignment.CenterVertically,
     ) {
-        StateChip(row.chip, stringResource(row.chipLabel), row.chip.icon(), Modifier.width(IntrinsicSize.Max))
+        val label = if (row.chip == ChipKind.Scheduled && row.dueAt != null && row.displayZone != null) {
+            row.dueAt.onPhone(row.displayZone).around()
+        } else stringResource(row.chipLabel)
+        StateChip(row.chip, label, row.chip.icon(), Modifier.width(IntrinsicSize.Max))
         if (row.draft) StateChip(ChipKind.Outline, stringResource(R.string.home_draft), WpisnikIcons.Draft)
         row.language?.let {
             Text(it.uppercase(), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
@@ -347,6 +352,7 @@ private fun WorkingRing() {
 private fun ChipKind.icon(): ImageVector? = when (this) {
     ChipKind.Outline -> WpisnikIcons.Pen
     ChipKind.Waiting -> WpisnikIcons.CloudOff
+    ChipKind.Scheduled -> WpisnikIcons.Clock
     ChipKind.Sending -> null
     ChipKind.Failed -> WpisnikIcons.Problem
 }

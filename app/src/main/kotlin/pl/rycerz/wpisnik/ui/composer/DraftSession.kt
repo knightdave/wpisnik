@@ -1,5 +1,6 @@
 package pl.rycerz.wpisnik.ui.composer
 
+import java.time.OffsetDateTime
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -103,7 +104,8 @@ internal class DraftSession(
     sealed interface Then {
         data object Stay : Then
         data object Close : Then
-        data class Send(val expected: PostDraft, val photos: List<StripPhoto> = emptyList()) : Then     // only while the editor still holds [expected]
+        data class Send(val expected: PostDraft, val photos: List<StripPhoto> = emptyList(),
+            val dueAt: OffsetDateTime? = null) : Then     // only while the editor still holds [expected]
     }
 
     sealed interface RetryResult {
@@ -222,7 +224,7 @@ internal class DraftSession(
                 CloseResult.NotSaved -> RetryResult.NotSaved
             }
             is Then.Send -> if (snapshot == then.expected && current.strip == then.photos) {
-                when (val sent = sending(then.expected)) {
+                when (val sent = sending(then.expected, then.dueAt)) {
                     is SendResult.Answered -> RetryResult.Answered(sent.outcome)
                     SendResult.NotSaved, SendResult.Changed -> RetryResult.NotSaved
                 }
@@ -232,13 +234,13 @@ internal class DraftSession(
     }
 
     /** Saves [expected] and sends that snapshot under the id the save answered, if the editor still holds it. */
-    fun send(expected: PostDraft, done: (SendResult) -> Unit) {
+    fun send(expected: PostDraft, dueAt: OffsetDateTime? = null, done: (SendResult) -> Unit) {
         val asked = failures
         val photos = current.strip
         run {
             if (asked != failures) return@run done(SendResult.NotSaved)
             take()
-            done(if (snapshot != expected || photos != current.strip) SendResult.Changed else sending(expected))
+            done(if (snapshot != expected || photos != current.strip) SendResult.Changed else sending(expected, dueAt))
         }
     }
 
@@ -261,9 +263,9 @@ internal class DraftSession(
         }
     }
 
-    private suspend fun sending(expected: PostDraft): SendResult {
+    private suspend fun sending(expected: PostDraft, dueAt: OffsetDateTime?): SendResult {
         val saved = write() ?: return SendResult.NotSaved      // always written before a Send (rule 4)
-        val outcome = withContext(io) { outbox.send(saved, expected) }
+        val outcome = withContext(io) { outbox.send(saved, expected, dueAt) }
         if (outcome is SendOutcome.Queued) end()
         return SendResult.Answered(outcome)
     }

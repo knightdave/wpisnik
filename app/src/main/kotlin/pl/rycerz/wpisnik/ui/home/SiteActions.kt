@@ -133,8 +133,9 @@ internal fun DeleteQuestion(post: PostMeta, cancel: () -> Unit, confirm: () -> U
 }
 
 @Composable
-internal fun CopyQuestion(close: () -> Unit, edit: () -> Unit) {
-    SiteQuestion(stringResource(R.string.home_conflict_copy), stringResource(R.string.home_copy_help), close) {
+internal fun CopyQuestion(close: () -> Unit, offline: Boolean, edit: () -> Unit) {
+    val help = if (offline) R.string.home_copy_offline else R.string.home_copy_help
+    SiteQuestion(stringResource(R.string.home_conflict_copy), stringResource(help), close) {
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             DialogButton(R.string.new_post_close, close)
             DialogButton(R.string.home_edit, edit)

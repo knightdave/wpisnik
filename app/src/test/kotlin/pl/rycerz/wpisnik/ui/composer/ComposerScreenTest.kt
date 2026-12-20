@@ -124,6 +124,8 @@ import pl.rycerz.wpisnik.ui.theme.WpisnikTheme
 import pl.rycerz.wpisnik.ui.windowShot
 import pl.rycerz.wpisnik.workedExample
 import java.time.Duration
+import java.time.OffsetDateTime
+import java.time.ZonedDateTime
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -168,7 +170,7 @@ private class HeldOutbox : ComposerOutbox {
         return if (saveFails) null else id ?: "draft-1"
     }
 
-    override fun send(id: String, draft: PostDraft): SendOutcome {
+    override fun send(id: String, draft: PostDraft, dueAt: OffsetDateTime?): SendOutcome {
         hold?.await(30, TimeUnit.SECONDS)
         return answer
     }
@@ -204,6 +206,7 @@ class ComposerScreenTest {
     private var colors: ColorScheme? = null
     private lateinit var view: View
     private val calls = mutableListOf<String>()
+    private val friday = ZonedDateTime.parse("2027-03-26T14:10+01:00[Europe/Warsaw]")
 
     @Composable
     private fun Screen(
@@ -213,6 +216,7 @@ class ComposerScreenTest {
         description: TextFieldState = noDescription,
         gate: InputTransformation = open,
         originalPreview: OriginalPreview = { OriginalImage.Unavailable },
+        clock: @Composable () -> ZonedDateTime = { friday },
     ) {
         colors = MaterialTheme.colorScheme
         view = LocalView.current
@@ -229,6 +233,8 @@ class ComposerScreenTest {
             onAuthorDismiss = { calls += "dismiss" },
             onMessageShown = { calls += "shown" },
             onRetrySave = { calls += "retry" },
+            onTime = { calls += "time:$it" },
+            timeSource = clock,
             photoActions = PhotoActions(
                 choose = { calls += if (it) "camera" else "choose" },
                 describeOriginal = { i, caption -> calls += "original:$i:$caption" },
@@ -1079,11 +1085,11 @@ class ComposerScreenTest {
             }
             return nodes.size
         }
-        // Close, folder, two chips, the title line, the text, three suggestions, Add photos and Send.
-        assertEquals(11, checkAll())
+        // Close, folder, two chips, the title line, the text, three suggestions, Add photos, the clock and Send.
+        assertEquals(12, checkAll())
         rule.runOnIdle { state = writing.copy(suggestions = emptyList(), fieldsOpen = true, draft = true) }
-        // Close, folder, two chips, the chevron, title, description, the text, Add photos and Send.
-        assertEquals(10, checkAll())
+        // Close, folder, two chips, the chevron, title, description, the text, Add photos, the clock and Send.
+        assertEquals(11, checkAll())
         for (menu in listOf("Folder: post", "Language: PL", "Visibility: Draft")) {
             rule.target(menu).performClick()
             val items = rule.onAllNodes(hasClickAction() and hasAnyAncestor(isPopup()))
@@ -1094,7 +1100,7 @@ class ComposerScreenTest {
         }
     }
 
-    @Test fun bottomRowHoldsAddPhotosAndSend() {
+    @Test fun bottomRowHoldsAddPhotosClockAndSend() {
         var state by mutableStateOf(base.copy(autoTitle = FOG_TITLE, canSend = true))
         rule.setContent { WpisnikTheme(dark = false, dynamicColor = false) { Screen(state, field(FOG)) } }
         for ((s, label) in listOf(
@@ -1103,7 +1109,7 @@ class ComposerScreenTest {
         )) {
             rule.runOnIdle { state = s }
             val inRow = rule.onAllNodes(hasClickAction() and hasAnyAncestor(hasTestTag("composer-bottom"))).fetchSemanticsNodes()
-            assertEquals(2, inRow.size)
+            assertEquals(3, inRow.size)
             val photo = inRow.single { it.config.getOrNull(SemanticsProperties.TestTag) == "composer-add-photo" }
             assertEquals(listOf("Add photos"), photo.config[SemanticsProperties.ContentDescription])
             val button = inRow.single { it.config.getOrNull(SemanticsProperties.TestTag) == "composer-send" }
@@ -1112,7 +1118,11 @@ class ComposerScreenTest {
             val row = bounds(node("composer-bottom"))
             val send = button.boundsInRoot
             assertEquals("Add photos has the first 48 dp target", row.left + dp(24f), photo.boundsInRoot.center.x, 1f)
-            assertTrue(photo.boundsInRoot.right <= send.left)
+            val clock = inRow.single { it.config.getOrNull(SemanticsProperties.TestTag) == "composer-time" }
+            assertEquals(listOf("Send later"), clock.config[SemanticsProperties.ContentDescription])
+            assertTrue(photo.boundsInRoot.right <= clock.boundsInRoot.left)
+            assertTrue(clock.boundsInRoot.right <= send.left)
+            assertEquals(row.center.y, clock.boundsInRoot.center.y, 1f)
             assertEquals("Send stands 12 dp from the right edge", bounds(rule.onRoot()).right - dp(12f), send.right, 1f)
             assertEquals("Send is centred in the row", row.center.y, send.center.y, 1f)
             assertEquals("the row is 56 dp high with its padding", dp(56f), row.height + dp(8f), 1f)
@@ -2058,5 +2068,187 @@ class ComposerScreenTest {
             assertEquals(0, shown(noName))
         }
         assertEquals("two presentations, two ids", 2, acknowledged.toSet().size)
+    }
+
+    @Test fun schedulePickerOffersAChoiceWithoutSending() {
+        setScreen(fogState, field(FOG))
+        node("composer-time").assertTarget48().performClick()
+        rule.onNodeWithText("In an hour").assertIsDisplayed()
+        rule.onNodeWithText("Pick date and time").assertIsDisplayed()
+        rule.onNodeWithText("Tomorrow morning").performClick()
+        rule.onNodeWithText("Tomorrow morning").assertDoesNotExist()
+        assertTrue(calls.single().startsWith("time:"))
+        assertEquals(9, OffsetDateTime.parse(calls.single().removePrefix("time:")).hour)
+    }
+
+    @Test fun scheduleUnavailableWithSpokenReasonForADraft() {
+        setScreen(fogState.copy(draft = true), field(FOG))
+        val disabled = node("composer-time").assertIsNotEnabled()
+        assertEquals("Drafts cannot be scheduled. Switch to Public to choose a time.",
+            disabled.fetchSemanticsNode().config[SemanticsProperties.StateDescription])
+    }
+
+    @Test fun scheduleNeverOfferedOnAnUpdate() {
+        setScreen(existing, field(FOG))
+        node("composer-time").assertDoesNotExist()
+        node("composer-send").assertIsEnabled()
+    }
+
+    @Test fun scheduleExpiredCannotBecomeSendNow() {
+        setScreen(fogState.copy(dueAt = friday.minusMinutes(1).toOffsetDateTime()), field(FOG))
+        node("composer-send").assertIsNotEnabled()
+        rule.onNodeWithText("Choose a time at least a minute from now.").assertIsDisplayed()
+        rule.target("Remove time").assertTarget48().performClick()
+        assertEquals(listOf("time:null"), calls)
+    }
+
+    private fun startCustomTime(month: Int, date: Int, restoration: StateRestorationTester? = null) {
+        node("composer-time").performClick()
+        rule.onNodeWithText("Pick date and time").performClick()
+        rule.runOnIdle {
+            val picker = org.robolectric.shadows.ShadowDialog.getLatestDialog() as android.app.DatePickerDialog
+            picker.updateDate(2027, month - 1, date)
+        }
+        restoration?.emulateSavedInstanceStateRestore()
+        rule.runOnIdle {
+            val picker = org.robolectric.shadows.ShadowDialog.getLatestDialog() as android.app.DatePickerDialog
+            assertEquals(month, picker.datePicker.month + 1)
+            assertEquals(date, picker.datePicker.dayOfMonth)
+            picker.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
+        }
+        rule.waitForIdle()
+    }
+
+    private fun chooseHour(hour: Int, minute: Int, restoration: StateRestorationTester? = null) {
+        rule.runOnIdle {
+            val picker = org.robolectric.shadows.ShadowDialog.getLatestDialog() as android.app.TimePickerDialog
+            picker.updateTime(hour, minute)
+        }
+        restoration?.emulateSavedInstanceStateRestore()
+        rule.runOnIdle {
+            val picker = org.robolectric.shadows.ShadowDialog.getLatestDialog() as android.app.TimePickerDialog
+            picker.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
+        }
+        rule.waitForIdle()
+    }
+
+    @Test fun schedulePickersKeepInProgressChangesAcrossRotation() {
+        val restore = StateRestorationTester(rule)
+        val body = field(FOG)
+        restore.setContent { WpisnikTheme { Screen(fogState, body) } }
+        startCustomTime(5, 14, restore)
+        chooseHour(22, 47, restore)
+        assertEquals(listOf("time:2027-05-14T22:47+02:00"), calls)
+    }
+
+    @Test fun scheduleCannotPickAnHourSkippedByTheClockChange() {
+        setScreen(fogState, field(FOG))
+        startCustomTime(3, 28)
+        chooseHour(2, 30)
+        rule.onNodeWithText("The clocks change then. Choose a different time.").assertIsDisplayed()
+        assertTrue(calls.isEmpty())
+    }
+
+    @Test fun scheduleOverlapNamesBothOffsetsAndLetsTheWriterPickTheLaterOne() {
+        setScreen(fogState, field(FOG))
+        startCustomTime(10, 31)
+        chooseHour(2, 30)
+        assertTrue(calls.isEmpty())
+        rule.onNodeWithText("UTC+02:00", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("UTC+01:00", substring = true).performClick()
+        assertEquals(listOf("time:2027-10-31T02:30+01:00"), calls)
+    }
+
+    @Test fun scheduleCancellingTheCustomPickerKeepsTheOriginalChoice() {
+        val selected = friday.plusDays(2).toOffsetDateTime()
+        setScreen(fogState.copy(dueAt = selected), field(FOG))
+        startCustomTime(4, 2)
+        rule.runOnIdle { org.robolectric.shadows.ShadowDialog.getLatestDialog().cancel() }
+        rule.onNodeWithText("Pick date and time").assertIsDisplayed()
+        assertTrue(calls.isEmpty())
+    }
+
+    @Test fun aMinuteTickExpiresAChosenTimeWithoutEditingOrReopeningThePost() {
+        var now = friday
+        val body = field(FOG)
+        val state = fogState.copy(dueAt = friday.plusMinutes(1).plusSeconds(10).toOffsetDateTime())
+        rule.setContent {
+            WpisnikTheme {
+                Screen(state, body, clock = { pl.rycerz.wpisnik.ui.deliveryClock(read = { now }) })
+            }
+        }
+        node("composer-send").assertIsEnabled()
+        rule.runOnIdle {
+            now = friday.plusMinutes(1)
+            view.context.sendBroadcast(android.content.Intent(android.content.Intent.ACTION_TIME_TICK))
+        }
+        node("composer-send").assertIsNotEnabled()
+        rule.onNodeWithText("Choose a time at least a minute from now.").assertIsDisplayed()
+        assertTrue(calls.isEmpty())
+    }
+
+    @Test @Config(qualifiers = "pl-w320dp-h560dp-xhdpi", fontScale = 2f)
+    fun goldenScheduleLeavePolish() {
+        val body = field(FERRY)
+        rule.setContent {
+            WpisnikTheme(dark = false, dynamicColor = false) {
+                Screen(polish.copy(dueAt = friday.plusHours(1).toOffsetDateTime()), body)
+                RemoveTimeQuestion({ calls += "stay" }) { calls += "leave" }
+            }
+        }
+        rule.assertNamedDialog("Usunąć godzinę i zamknąć?")
+        rule.captureWindows("composer-time-leave-pl-large")
+        rule.target("Pisz dalej").performScrollTo().assertTarget48().assertIsDisplayed()
+        rule.target("Usuń godzinę i zamknij").performScrollTo().assertTarget48().performClick()
+        assertEquals(listOf("leave"), calls)
+    }
+
+    @Test fun goldenScheduleChoices() {
+        setScreen(fogState, field(FOG))
+        node("composer-time").performClick()
+        rule.onNodeWithText("This evening").assertTarget48().assertIsDisplayed()
+        rule.captureWindows("composer-time-options")
+    }
+
+    @Test @Config(qualifiers = "pl-w320dp-h560dp-xhdpi", fontScale = 2f)
+    fun goldenScheduleChoicesPolish() {
+        setScreen(polish, field(FERRY))
+        node("composer-time").performClick()
+        rule.captureWindows("composer-time-options-pl-large")
+        rule.onNodeWithText("Wybierz datę i godzinę").performScrollTo().assertTarget48().assertIsDisplayed()
+        assertScheduleLabelsWhole()
+    }
+
+    @Test fun goldenScheduleSelected() {
+        rule.shot("composer-time-selected") {
+            Screen(fogState.copy(dueAt = friday.plusDays(1).withHour(9).withMinute(0).toOffsetDateTime()), field(FOG))
+        }
+        node("composer-send").assertIsEnabled().performClick()
+        assertEquals(listOf("send"), calls)
+    }
+
+    @Test @Config(qualifiers = "pl-w320dp-h560dp-xhdpi", fontScale = 2f)
+    fun goldenScheduleSelectedPolish() {
+        rule.shot("composer-time-selected-pl-large", dark = true) {
+            Screen(polish.copy(dueAt = friday.plusDays(1).toOffsetDateTime()), field(FERRY))
+        }
+        node("composer-send").assertIsEnabled().assertIsDisplayed()
+        rule.target("Usuń godzinę").assertTarget48().assertIsDisplayed()
+        assertScheduleLabelsWhole()
+    }
+
+    private fun assertScheduleLabelsWhole() {
+        rule.assertTextsWhole(
+            Preview(hasText(FERRY_TITLE) and hasAnyAncestor(hasTestTag("composer-title-line")), FERRY_TITLE, lines = 1),
+        )
+    }
+
+    @Test @Config(qualifiers = "w760dp-h360dp-land-xhdpi")
+    fun goldenScheduleExpiredLandscape() {
+        rule.shot("composer-time-expired-land") {
+            Screen(fogState.copy(dueAt = friday.toOffsetDateTime()), field(FOG))
+        }
+        node("composer-send").assertIsNotEnabled()
+        rule.target("Remove time").assertTarget48().assertIsDisplayed()
     }
 }

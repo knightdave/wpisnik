@@ -140,6 +140,23 @@ private fun Screen(state: HomeState, calls: MutableList<String> = mutableListOf(
     )
 }
 
+private fun emptyListing() = HomeState("blog.example.org", emptyList())
+
+// The empty Polish screen also returned a single-colour window in the long suite.
+// Run with its own locale from startup and keep the original comparison.
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [37], qualifiers = "pl-w360dp-h760dp-xhdpi")
+class HomePolishEmptyTest {
+    @get:Rule val rule = createComposeRule()
+
+    @Test fun goldenPlEmpty() {
+        rule.shot("home-empty-pl") { Screen(emptyListing()) }
+        rule.onNodeWithText("Nie ma jeszcze wpisów").assertIsDisplayed()
+        rule.assertTextsWhole()
+    }
+}
+
 // Use a fresh process with a landscape window from the start. In the portrait
 // suite the same test occasionally captured only the background. The cause is unknown.
 @RunWith(RobolectricTestRunner::class)
@@ -149,7 +166,7 @@ class HomeLandscapeTest {
     @get:Rule val rule = createComposeRule()
 
     @Test fun goldenEmptyLandscape() {
-        rule.shot("home-empty-land") { Screen(HomeState("blog.example.org", emptyList())) }
+        rule.shot("home-empty-land") { Screen(emptyListing()) }
         rule.onNodeWithText("No posts yet").assertIsDisplayed()
     }
 }
@@ -1629,6 +1646,36 @@ class HomeScreenTest {
 
     private val snackbar = hasTestTag("home-snackbar")
 
+    private fun scheduled(offer: Boolean, travel: Boolean = false): HomeState {
+        val until = undoUntil.takeIf { offer }
+        val post = item(9, OutboxState.Waiting(until), ferryNote, language = "pl")
+        val due = queuedAt.plusDays(1).withHour(9).withMinute(0).withSecond(0)
+        val ready = post.copy(queued = post.queued!!.copy(dueAt = due, sentAt = due))
+        val row = onPhoneRows(listOf(ready), false, null, { _, _ -> false }, 0, queuedAt.toInstant().toEpochMilli()).single()
+        val zone = java.time.ZoneId.of(if (travel) "America/New_York" else "Europe/Warsaw")
+        return home.copy(outbox = listOf(row.copy(displayZone = zone)), online = false,
+            undo = until?.let { UndoOffer(post.id, it, scheduled = true) })
+    }
+
+    @Test fun goldenScheduledRow() {
+        rule.shot("home-scheduled") { CardScreen(scheduled(offer = true)) }
+        assertUndoClear("Scheduled for later", "Undo")
+        assertCardLabelsWhole()
+    }
+
+    @Test fun goldenScheduledAfterTravel() {
+        rule.shot("home-scheduled-travel", dark = true) { CardScreen(scheduled(offer = false, travel = true)) }
+        rule.onNodeWithText("UTC+01:00", substring = true).assertIsDisplayed()
+        assertCardLabelsWhole()
+    }
+
+    @Test @Config(qualifiers = "pl-w320dp-h560dp-xhdpi", fontScale = 2f)
+    fun goldenScheduledLargePolish() {
+        rule.shot("home-scheduled-pl-large") { CardScreen(scheduled(offer = true)) }
+        assertUndoClear("Wpis czeka na wysłanie", "Cofnij")
+        assertCardLabelsWhole()
+    }
+
     @Test fun goldenUndoOnline() {
         rule.shot("home-undo-online", atMillis = ringAt) { CardScreen(justSent(online = true)) }
         assertUndoClear("Sending", "Undo")
@@ -1892,7 +1939,6 @@ class HomeScreenTest {
         }
     }
 
-    private fun emptyListing() = home.copy(posts = emptyList())
     private fun noMatches() = emptyListing().copy(searching = true, query = "zebra")
     private fun sentListing() = home.copy(sentPaths = setOf(posts[0].path))
     private fun batchWithBanner() = home.copy(problem = HomeProblem.SignInRefused, outbox = batch(HomeProblem.SignInRefused))
@@ -1929,12 +1975,6 @@ class HomeScreenTest {
     @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
     fun goldenPlHome() {
         rule.shot("home-pl") { Screen(home) }
-        assertHomeTextsWhole()
-    }
-
-    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
-    fun goldenPlEmpty() {
-        rule.shot("home-empty-pl") { Screen(emptyListing()) }
         assertHomeTextsWhole()
     }
 
