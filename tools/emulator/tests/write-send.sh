@@ -467,10 +467,13 @@ for variant in changed cached skew short late; do
     grep -qx "min-scenario-natural $reason" "$t/delivery-$variant/out/summary.txt" ||
         fail_case "wrong delivery result for $variant"
 done
-grep -q '^timer state at ' "$t/delivery-good/out/min-scenario-jobs.txt" ||
-    fail_case 'missing job state after the cached process stopped'
-grep -q '^timer state at 18000014[0-9][0-9]$' "$t/delivery-late/out/min-scenario-jobs.txt" ||
-    fail_case 'missing job state during a delayed wake'
+# A scheduler dump can evaluate the delay itself. Take just one while
+# the process is absent and the job is still well before its due time.
+for variant in good batched late; do
+    jobs="$t/delivery-$variant/out/min-scenario-jobs.txt"
+    [[ $(grep '^timer state at ' "$jobs") == 'timer state at 1800000303' ]] ||
+        fail_case "unexpected scheduler inspection during $variant delivery"
+done
 grep -qx 'window for jobs' "$t/delivery-late/out/min-scenario-jobs.txt" &&
     ! grep -q 'unrelated alarm' "$t/delivery-late/out/min-scenario-jobs.txt" ||
     fail_case 'missing or unrelated alarm state'

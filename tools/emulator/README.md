@@ -341,9 +341,9 @@ at least 20 minutes for the deadlines alone. Android can batch background
 jobs. The runner watches for up to 15 minutes past the chosen time.
 The last command below prints the measured delay. The evidence check
 rejects an early arrival, a wake without a fresh process or an
-observation outside that window. To diagnose late delivery, the runner
-records the app's jobs and the system job timer after the process exits
-and again if the server is still waiting.
+observation outside that window. The runner records the registered job
+and system timer once, after the process exits and before the post is due.
+Reading the scheduler again can affect how it handles an elapsed delay.
 
 ```bash
 tools/emulator/run-device-gate.sh --image newest --scenario scheduled-writing --commit "$sha"
