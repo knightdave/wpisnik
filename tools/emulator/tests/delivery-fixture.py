@@ -153,6 +153,11 @@ with tempfile.TemporaryDirectory() as work:
     rejected("processes", process, process.replace("service", "activity"), "missing fresh service process")
     rejected("processes", process, process.replace(str(natural), str(natural-2)), "missing fresh service process")
     verify(prefix)
+    if len(sys.argv) == 2:
+        export = Path(sys.argv[1])
+        export.mkdir()
+        for source in root.glob("min-scenario-*.txt"):
+            (export / source.name.removeprefix("min-")).write_bytes(source.read_bytes())
 
     receive(3, at=natural + 5)
     check("natural", later, earlier, natural, error="delivery-count")

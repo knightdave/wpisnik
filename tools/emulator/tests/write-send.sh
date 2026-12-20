@@ -370,7 +370,7 @@ done
 
 # Exercise branch movement, exact post bytes, duplicate commits and photo retention.
 python3 -IB "$here/tests/edit-fixture.py" || fail_case 'edit fixture controls'
-python3 -IB "$here/tests/delivery-fixture.py" || fail_case 'delivery fixture controls'
+python3 -IB "$here/tests/delivery-fixture.py" "$t/delivery-history" || fail_case 'delivery fixture controls'
 
 # Run the shipping scheduler driver with a deterministic clock. The real server
 # history and sealed bundle checks above are independent of this step-order test.
@@ -558,5 +558,42 @@ write_send_bundle() (
 expect_result write-send-bundle 0 "BUNDLE OK $write_send_run" write_send_bundle
 for fault in no-done wrong-count no-full no-output empty-full; do
     expect_result "write-send-bundle-$fault" 1 'BUNDLE BAD 5: '* write_send_bundle "$fault"
+done
+# Reuse the synthetic install and first three instrumented phases. Seal the
+# independent delivery history with them, including the system process record.
+scheduled_bundle() (
+    local fault=${1:-good} src=$t/write-send-bundle/good/$write_send_run
+    local bundle=$t/scheduled-bundle/$fault/$write_send_run phase count file
+    local steps='scenario-install scenario-compile scenario-key scenario-read scenario-send'
+    mkdir -p -- "$bundle" || return 99
+    cd -- "$bundle" || return 99
+    cp -- "$src"/{provenance.txt,http.log,sshd.log,newest-scenario-{dexopt,key,read,send}*.txt} . || return 99
+    for file in "$t"/delivery-history/*.txt; do
+        cp -- "$file" "newest-${file##*/}" || return 99
+    done
+    for phase in keyboard withdraw schedule resume immediate together natural arrived; do
+        steps+=" scenario-$phase"
+        case $phase in
+            keyboard) count=5 ;;
+            withdraw) count=3 ;;
+            *) count=2 ;;
+        esac
+        file=newest-scenario-$phase
+        printf '12-20 10:00:00.001  331  331 I WpisnikCheck: WPISNIK-DONE %d/%d\n' "$count" "$count" >>"$file.txt"
+        cp -- "$file.txt" "$file.full.txt"
+        printf 'OK (1 test)\n' >"$file.instrument.txt"
+    done
+    for phase in $steps; do printf 'newest-%s PASS\n' "$phase"; done >summary.txt
+    case $fault in
+        no-start) : >newest-scenario-processes.txt ;;
+        wrong-start) sed -i 's/,service,/,activity,/' newest-scenario-processes.txt ;;
+        no-arrival) : >newest-scenario-arrived.instrument.txt ;;
+    esac
+    sha256sum -- ./*.txt ./*.log | sed 's@  \./@  @' >SHA256SUMS
+    bundle_ok "$bundle" newest "$commit" "$steps" 'app devicetest instr'
+)
+expect_result scheduled-bundle 0 "BUNDLE OK $write_send_run" scheduled_bundle
+for fault in no-start wrong-start no-arrival; do
+    expect_result "scheduled-bundle-$fault" 1 'BUNDLE BAD 5: '* scheduled_bundle "$fault"
 done
 finish_check
