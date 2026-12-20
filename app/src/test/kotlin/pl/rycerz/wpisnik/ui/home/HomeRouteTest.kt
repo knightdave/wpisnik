@@ -1711,6 +1711,12 @@ class HomeRouteTest {
                 rule.onNode(undo).performClick()
             } else {
                 rule.onNode(row(text)).performClick()
+                rule.onNodeWithText("Keep scheduled").performClick()
+                assertEquals(due, items().single().queued?.dueAt)
+                rule.onNode(inRow(text, hasContentDescription("More options"))).performClick()
+                rule.onNodeWithText("Edit").performClick()
+                rule.onNodeWithText("Edit scheduled post?").assertIsDisplayed()
+                rule.onNodeWithText("Remove time and edit").performClick()
             }
             awaitComposer()
             waitFor(hasText("Time removed. Choose a new time to send later."))

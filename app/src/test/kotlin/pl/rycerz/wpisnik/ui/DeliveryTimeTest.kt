@@ -21,9 +21,11 @@ class DeliveryTimeTest {
 
     @Test fun oneHourUsesElapsedTimeAndMorningAndEveningUseTheCalendar() {
         fun options(local: String) = deliveryShortcuts(LocalDateTime.parse(local).atZone(zone)).map { it.time.toString() }
-        assertEquals(listOf("2028-03-26T03:20+02:00", "2028-03-26T20:00+02:00", "2028-03-27T09:00+02:00"),
+        assertEquals(listOf("2028-03-26T03:20+02:00", "2028-03-26T09:00+02:00", "2028-03-26T20:00+02:00", "2028-03-27T09:00+02:00"),
             options("2028-03-26T01:20"))
         assertEquals(listOf("2028-10-29T00:45+02:00", "2028-10-29T09:00+01:00"), options("2028-10-28T23:45"))
+        assertEquals(3, options("2028-03-25T08:00:00").size) // In an hour already offers 09:00.
+        assertEquals(3, options("2028-03-25T08:59:01").size)
         assertEquals(2, options("2028-03-25T19:59:01").size)
         assertEquals(3, options("2028-03-25T19:59:00").size)
     }
@@ -37,6 +39,8 @@ class DeliveryTimeTest {
         val away = choice.deliveryLabel(ZoneId.of("America/New_York"), Locale.US, false)
         assertEquals("7:15 PM", away.time)
         assertEquals("Mar 25, 2028", away.day)
+        assertEquals("26 Mar", choice.deliveryLabel(zone, Locale.US, false, homeYear = 2028).day)
+        assertEquals("26 Mar 2028", choice.deliveryLabel(zone, Locale.US, false, homeYear = 2027).day)
         assertEquals("Mar 26, 2028 12:15 AM UTC+01:00", away.original)
         assertEquals("26 mar 2028", choice.deliveryLabel(zone, Locale.forLanguageTag("pl"), true).day)
     }

@@ -31,17 +31,21 @@ internal fun deliveryShortcuts(now: ZonedDateTime): List<DeliveryChoice> = build
             if (choice.enoughTimeFrom(now.toInstant())) add(DeliveryChoice(title, choice))
         }
     }
+    val morning = now.toLocalDate().atTime(9, 0)
+    if (hour.toLocalDateTime() != morning) local(R.string.send_this_morning, morning)
     local(R.string.send_evening, now.toLocalDate().atTime(20, 0))
     local(R.string.send_morning, now.toLocalDate().plusDays(1).atTime(9, 0))
 }
 
-internal fun OffsetDateTime.deliveryLabel(zone: ZoneId, locale: Locale, hour24: Boolean): DeliveryLabel {
+internal fun OffsetDateTime.deliveryLabel(zone: ZoneId, locale: Locale, hour24: Boolean, homeYear: Int? = null): DeliveryLabel {
     val local = atZoneSameInstant(zone)
-    val day = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale)
+    // Home uses the same dates as the posts below. Keep the full date while choosing a time.
+    fun day(year: Int) = if (homeYear == null) DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale)
+        else DateTimeFormatter.ofPattern(if (year == homeYear) "d MMM" else "d MMM yyyy", locale)
     val clock = DateTimeFormatter.ofPattern(if (hour24) "HH:mm" else "h:mm a", locale)
     fun utc(at: OffsetDateTime) = if (at.offset.totalSeconds == 0) "UTC" else "UTC${at.offset}"
     val repeated = zone.rules.getValidOffsets(local.toLocalDateTime()).size > 1
     val time = clock.format(local) + if (repeated) " ${utc(local.toOffsetDateTime())}" else ""
-    val original = if (local.offset == offset) null else "${day.format(this)} ${clock.format(this)} ${utc(this)}"
-    return DeliveryLabel(day.format(local), time, original)
+    val original = if (local.offset == offset) null else "${day(year).format(this)} ${clock.format(this)} ${utc(this)}"
+    return DeliveryLabel(day(local.year).format(local), time, original)
 }

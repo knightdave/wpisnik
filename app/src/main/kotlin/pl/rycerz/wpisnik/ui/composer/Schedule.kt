@@ -173,20 +173,25 @@ internal fun ScheduleSheet(now: ZonedDateTime, chosen: OffsetDateTime?, close: (
         }
     }
     val context = LocalContext.current
-    val zone by rememberUpdatedState(now.zone)
+    val currentTime by rememberUpdatedState(now)
     val select by rememberUpdatedState(choose)
     when (step) {
         PickStep.Day -> PickerDialog({ step = PickStep.Options }) {
             DatePickerDialog(context, { _, year, month, date ->
                 day = LocalDate.of(year, month + 1, date)
                 step = PickStep.Hour
-            }, day.year, day.monthValue - 1, day.dayOfMonth)
+            }, day.year, day.monthValue - 1, day.dayOfMonth).apply {
+                // DatePicker takes midnight in the device zone, including in a restored picker.
+                datePicker.minDate = now.toLocalDate().atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+            }
         }
         PickStep.Hour -> PickerDialog({ step = PickStep.Options }) {
             TimePickerDialog(context, { _, hour, minute ->
                 time = java.time.LocalTime.of(hour, minute)
-                val candidate = deliveryTimes(day.atTime(time), zone).singleOrNull()
-                if (candidate == null) step = PickStep.Check else select(candidate)
+                val candidate = deliveryTimes(day.atTime(time), currentTime.zone).singleOrNull()
+                if (candidate == null || !candidate.enoughTimeFrom(currentTime.toInstant())) {
+                    step = PickStep.Check
+                } else select(candidate)
             }, time.hour, time.minute, DateFormat.is24HourFormat(context))
         }
         else -> Unit

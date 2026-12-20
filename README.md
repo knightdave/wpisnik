@@ -4,6 +4,10 @@ Wpisnik is an Android app for reading, searching and publishing posts on a stati
 
 Write a new post in Markdown and choose where it goes. Wpisnik saves unfinished posts on your phone. After you tap **Send**, you have five seconds to undo. If you're offline, the post waits on your phone until it can be sent.
 
+Use **Aa** to format Markdown. The marks stay visible so you can edit them directly.
+
+For a new public post, tap the clock to pick a time, then tap **Send later**. Delivery can be late if the phone is offline or Android delays background work. On Home, you can keep a post scheduled or remove its time to edit it.
+
 ## Requirements
 
 Android 13 or newer.

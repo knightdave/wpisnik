@@ -144,6 +144,7 @@
     <string name="composer_send_failed">Could not save the post. Try again.</string>
     <string name="composer_save_failed">Could not save the post.</string>
     <string name="send_in_hour">In an hour</string>
+    <string name="send_this_morning">This morning</string>
     <string name="send_evening">This evening</string>
     <string name="send_morning">Tomorrow morning</string>
     <string name="send_draft_removed">Time removed. Drafts cannot be scheduled.</string>
@@ -158,6 +159,10 @@
     <string name="send_nonexistent">The clocks change then. Choose a different time.</string>
     <string name="send_twice">This time occurs twice. Choose which one.</string>
     <string name="send_scheduled">Scheduled for later</string>
+    <string name="home_edit_scheduled">Edit scheduled post?</string>
+    <string name="home_edit_scheduled_help">Editing cancels the scheduled send. Choose a new time after editing.</string>
+    <string name="home_keep_scheduled">Keep scheduled</string>
+    <string name="home_remove_time_edit">Remove time and edit</string>
     <string name="home_copy_author_saved">Author saved. Choose Keep as a new post again to confirm.</string>
     <string name="home_copy_offline">Check your connection and try again. You can also edit your version to copy your text.</string>
     <string name="home_copy_access">Could not read the site. Check access and try again.</string>
