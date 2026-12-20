@@ -441,7 +441,7 @@ bundle_ok() (
             scenario-reopen|scenario-conflict|scenario-overwrite|scenario-delete)
                 phase_count=2
                 required+=("$img-$step-server.txt") ;;
-            scenario-keyboard) phase_count=5 ;;
+            scenario-keyboard) phase_count=8 ;;
             scenario-withdraw) phase_count=3 ;;
             scenario-arrived|scenario-schedule|scenario-resume|scenario-immediate|scenario-together)
                 phase_count=2 ;;

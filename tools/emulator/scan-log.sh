@@ -28,7 +28,7 @@ scan_scenario_names() {
         scenario-together) printf '%s\n' 'both-sent immediate-kept' ;;
         scenario-natural) printf '%s\n' 'timed-wake app-background' ;;
         scenario-arrived) printf '%s\n' 'wake-sent wake-single' ;;
-        scenario-keyboard) printf '%s\n' 'software-keys style-word correct-word delete-mark move-cursor' ;;
+        scenario-keyboard) printf '%s\n' 'software-keys style-word correct-word delete-mark move-cursor edit-link arrow-keys wide-keyboard' ;;
         *) return 2 ;;
     esac
 }

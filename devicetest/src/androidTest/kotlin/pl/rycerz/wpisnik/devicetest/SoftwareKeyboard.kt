@@ -81,6 +81,33 @@ internal class SoftwareKeyboard(private val device: UiDevice, private val ui: Ap
         return actual
     }
 
+    fun assertSelection(start: Int, end: Int = start) {
+        require(ui.await(3_000) {
+            val node = field()
+            node?.textSelectionStart == start && node.textSelectionEnd == end
+        }) { "expected selection $start..$end" }
+    }
+
+    /** Measure the visible editor against the keys on this image after rotation. */
+    fun landscape(): String {
+        val density = InstrumentationRegistry.getInstrumentation().targetContext.resources.displayMetrics.density
+        var sizes = "missing keyboard, text or commands"
+        require(ui.await(10_000) {
+            val keys = root()?.descendants()?.filter { it.isVisibleToUser && it.className.toString().endsWith(".Key") }
+            val top = keys?.minOfOrNull { bounds(it).top } ?: return@await false
+            val body = field()?.let(::bounds) ?: return@await false
+            val bold = device.windowRoots.asSequence().filter { it.packageName?.toString() == APP_PACKAGE }
+                .flatMap { it.descendants().asSequence() }
+                .firstOrNull { it.isVisibleToUser && it.contentDescription?.toString() == "Bold" }
+                ?.let(::bounds) ?: return@await false
+            val height = device.displayHeight
+            sizes = "screen=$height keys=$top body=${body.top}..${body.bottom} bold=${bold.top}..${bold.bottom} density=$density"
+            device.displayWidth > height && body.height() >= 28 * density - 1 &&
+                body.bottom <= bold.top && bold.height() > 0 && bold.bottom <= top && top < height
+        }) { sizes }
+        return sizes
+    }
+
     /** Exercise Android's selection interface separately from the software key taps. */
     fun select(start: Int, end: Int = start) {
         val args = Bundle().apply {
@@ -88,9 +115,6 @@ internal class SoftwareKeyboard(private val device: UiDevice, private val ui: Ap
             putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, end)
         }
         require(field()?.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, args) == true)
-        require(ui.await(3_000) {
-            val node = field()
-            node?.textSelectionStart == start && node.textSelectionEnd == end
-        }) { "could not select $start..$end" }
+        assertSelection(start, end)
     }
 }

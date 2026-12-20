@@ -574,7 +574,7 @@ scheduled_bundle() (
     for phase in keyboard withdraw schedule resume immediate together natural arrived; do
         steps+=" scenario-$phase"
         case $phase in
-            keyboard) count=5 ;;
+            keyboard) count=8 ;;
             withdraw) count=3 ;;
             *) count=2 ;;
         esac

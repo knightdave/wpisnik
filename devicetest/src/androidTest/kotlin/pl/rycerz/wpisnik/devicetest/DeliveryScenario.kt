@@ -121,9 +121,54 @@ class DeliveryScenario {
             keys.select(0, text.length)
             keys.tap('\b')
             ui.waitText("Write your post")
+            "all source offsets both ways via accessibility, keyboard deleted selection"
+        }
+        check(6, "edit-link") {
+            keys.tap('w')
+            val label = keys.assertText("w", ignoreCase = true)
+            keys.select(0, 1)
+            ui.tapDesc("Link")
+            keys.assertText("[$label]()")
+            keys.assertSelection(4)
+            keys.tap('a')
+            val link = keys.assertText("[$label](a)", ignoreCase = true)
+            keys.select(1)
+            ui.tapDesc("Link")
+            keys.assertSelection(4, 5)
+            keys.tap('b')
+            word = keys.assertText("[$label](b)", ignoreCase = true)
+            "replaced address in $link, source=$word"
+        }
+        check(7, "arrow-keys") {
+            keys.select(word.length)
+            require(device.pressDPadLeft())
+            keys.assertSelection(word.lastIndex)
+            require(device.pressDPadRight())
+            keys.assertSelection(word.length)
+            keys.assertText(word)
+            "D-pad events crossed the closing parenthesis in both directions"
+        }
+        check(8, "wide-keyboard") {
+            val size = try {
+                device.setOrientationLeft()
+                expect { device.displayWidth > device.displayHeight && ui.hasText(word) }
+                ui.tapResource("composer-text")
+                val geometry = keys.landscape()
+                keys.assertText(word)
+                geometry
+            } finally {
+                device.setOrientationNatural()
+                device.unfreezeRotation()
+            }
+            expect { device.displayHeight > device.displayWidth && ui.hasText(word) }
+            ui.tapResource("composer-text")
+            keys.identify()
+            keys.select(0, word.length)
+            keys.tap('\b')
+            ui.waitText("Write your post")
             ui.tapDesc("Close")
             expect { ui.hasRes("post-row") && !ui.hasText("On this phone") }
-            "all source offsets both ways via accessibility, keyboard deleted selection"
+            size
         }
     }
 
