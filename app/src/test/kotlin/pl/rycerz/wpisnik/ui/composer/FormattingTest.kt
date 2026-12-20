@@ -467,6 +467,21 @@ class FormattingTest {
             assertNull(raw, analysis(raw).format(Quote, TextRange(2)))
         }
     }
+    @Test fun formattingTheParentCannotReinterpretUnselectedCodeOrRules() {
+        for (next in listOf("~~~\n    ferry\n    ~~~", "```\n    pier\n    ```",
+            "    literal", "---", "<pre>pier</pre>", "[boat]: /pier")) {
+            val raw = "10. sea\n\n    $next"
+            assertNull(next, analysis(raw).format(Quote, TextRange(4)))
+            assertNull(next, analysis(raw).format(ListItem, TextRange(4)))
+        }
+    }
+
+    @Test fun anIndependentCodeBlockDoesNotPreventEditingThePrecedingText() {
+        val raw = "sea\n\n~~~\nwords\n~~~"
+        edit(raw, 0, 3, Quote, "> $raw", 2, 5)
+        edit(raw, 0, 3, Heading, "## $raw", 3, 6)
+        edit(raw, 0, 3, ListItem, "- $raw", 2, 5)
+    }
 }
 
 // The experiment stays test-only. The editor keeps the source visible while typing.

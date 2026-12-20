@@ -286,10 +286,13 @@ private fun PostAnalysis.lineEdit(kind: Format, lines: TextRange, selection: Tex
         }
         return moved
     }
-    if (kind == Format.Quote) {
+    val after = if (kind == Format.Quote || protectedShapes.isNotEmpty()) {
+        analysis(text.replaceRange(from, to, replacement))
+    } else null
+    if (after != null && protectedShapes != after.protectedShapes) return null
+    if (kind == Format.Quote && after != null) {
         // Enclose a mixed selection as a whole. A tab's width can change when
         // shifted, so verify the list and quote levels before changing the source.
-        val after = analysis(text.replaceRange(from, to, replacement))
         if (!remove) {
             val marks = after.prefixes.filter { it.kind == Format.Quote }.mapTo(HashSet()) { it.start }
             if (edits.indices.any { edits[it].start + it * prefix.length !in marks }) return null
