@@ -313,3 +313,45 @@ bundle_ok "$evidence" newest "$sha" \
 ```
 
 Repeat with `min`.
+
+## Scheduled posts and the software keyboard
+
+The `scheduled-writing` scenario uses the disposable site and an English
+keyboard. It taps software keys to type, correct and delete text. It uses
+Android accessibility actions to select text and visit every source offset.
+It checks the visible Markdown marks through a correction, edits a link
+address, sends directional key events across a closing mark and measures
+the visible field and formatting controls above the keyboard and its
+suggestions in landscape. The arrow test moves the cursor within the field.
+It does not check hardware focus traversal to the formatting buttons.
+Composition and accepting suggestions are unverified. These checks cover
+visible punctuation only.
+
+The writer cancels one scheduled post with Undo and another with Edit.
+Both drafts must remain editable past their old times, with the site unchanged.
+Two more posts are scheduled offline in reverse order of publication time.
+After a restart, an immediate send must arrive first. When both scheduled
+posts are due, the server must receive them in queue order. Its own receipt
+times are checked separately from the commit dates and post bytes.
+
+For the last post, the runner backgrounds the app and ends its cached
+process without force-stopping it. It watches the server, both clocks and
+the app process until delivery, with no relaunch or network change. Allow
+at least 20 minutes for the deadlines alone. Android can batch background
+jobs. The runner watches for up to 15 minutes past the chosen time.
+The last command below prints the measured delay. The evidence check
+rejects an early arrival, a wake without a fresh process or an
+observation outside that window. The runner records the registered job
+and system timer once, after the process exits and before the post is due.
+Reading the scheduler again can affect how it handles an elapsed delay.
+
+```bash
+tools/emulator/run-device-gate.sh --image newest --scenario scheduled-writing --commit "$sha"
+WPISNIK_GATE_LIB=1 source tools/emulator/run-device-gate.sh
+bundle_ok "$evidence" newest "$sha" \
+    "scenario-install scenario-compile scenario-key scenario-read scenario-send scenario-keyboard scenario-withdraw scenario-schedule scenario-resume scenario-immediate scenario-together scenario-natural scenario-arrived" \
+    "app devicetest instr"
+python3 -IB tools/emulator/check-delivery.py "$evidence/newest-scenario"
+```
+
+Repeat with `min`.

@@ -831,7 +831,7 @@ setup_read_phase() {
     local app=pl.rycerz.wpisnik tester=pl.rycerz.wpisnik.devicetest
     local epoch t0 listing app_uid tester_uid result scan_rc=0 instrument_rc=0
     case $class in
-        SetupAndReadScenario|WriteAndSendScenario|SharePhotosScenario|EditPostsScenario) ;;
+        SetupAndReadScenario|WriteAndSendScenario|SharePhotosScenario|EditPostsScenario|DeliveryScenario) ;;
         *) _gate_harness scenario-class; return ;;
     esac
     # A freshly booted emulator can draw the activity behind its lock screen.
@@ -852,7 +852,10 @@ setup_read_phase() {
     dadb --timeout 600 shell 'am instrument -w -r -e class pl.rycerz.wpisnik.devicetest.%s#%s -e nonce %s -e address %s -e hostFp %s -e posts %s pl.rycerz.wpisnik.devicetest.test/androidx.test.runner.AndroidJUnitRunner' \
         "$class" "$phase" "$nonce" "ssh://$GIT_USER@127.0.0.1:$SSH_PORT$SRV/site.git" "$HOST_FP" "$POSTS" \
         >"$path.instrument.txt" 2>&1 || instrument_rc=$?
-    dadb shell 'am force-stop %s' "$app" >/dev/null || { _gate_harness adb force-stop; return; }
+    # Only the natural wake must leave the registered job intact.
+    if [[ $class:$phase != DeliveryScenario:natural ]]; then
+        dadb shell 'am force-stop %s' "$app" >/dev/null || { _gate_harness adb force-stop; return; }
+    fi
     if ! dadb logcat -d -v threadtime -T "$t0" "--uid=$app_uid,$tester_uid" >"$path.txt" ||
         ! dadb logcat -d -v threadtime -T "$t0" >"$path.full.txt"; then
         _gate_harness logcat
@@ -962,7 +965,7 @@ _scenario_steps() {
         if (( rc > worst )); then worst=$rc; fi
         # Edits depend on an unbroken chain of verified server commits. A failed
         # phase cannot supply the parent required by the next one.
-        if (( rc == 2 )) || [[ ${edit_fixture:-no} == yes && $rc != 0 ]]; then break; fi
+        if (( rc == 2 )) || [[ ( ${edit_fixture:-no} == yes || ${delivery_fixture:-no} == yes ) && $rc != 0 ]]; then break; fi
     done
     return "$worst"
 }
@@ -1461,6 +1464,7 @@ _write_send_step() {
         photos|restart) _share_photo_offline "$1" ;;
         published) _share_photo_published ;;
         edit|reopen|conflict|overwrite|delete) _edit_post_phase "$1" ;;
+        keyboard|withdraw|schedule|resume|immediate|together|natural|arrived) _delivery_phase "$1" ;;
         *) _gate_harness step ;;
     esac
 }

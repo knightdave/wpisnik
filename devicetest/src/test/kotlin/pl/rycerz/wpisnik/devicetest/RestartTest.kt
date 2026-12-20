@@ -52,4 +52,36 @@ class RestartTest {
         assertEquals("query", device.restart())
         assertFalse("launch" in device.events)
     }
+
+    @Test fun scheduledWorkCanHaveAWorkerTagAndNamespaceBeforeThePackage() {
+        val service = "androidx.work.impl.background.systemjob.SystemJobService"
+        // The same service as printed by JobScheduler on Android 13 and 17.
+        val older = "JOB #u0a126/18: 261d113 $APP_PACKAGE/$service"
+        val prefix = "JOB androidx.work.systemjobscheduler:u0a156/3: 43c0ce5 " +
+            "#OutboxWakeWorker#@androidx.work.systemjobscheduler@"
+        val entry = "$prefix$APP_PACKAGE/$service"
+        val jobs = appJobs("""
+            Registered jobs:
+              $older
+              $entry
+              ${prefix}another.$APP_PACKAGE/$service
+              $prefix$APP_PACKAGE.devicetest/$service
+              Service: $APP_PACKAGE/$service
+        """.trimIndent())
+        assertEquals(listOf(older, entry), jobs)
+    }
+
+    @Test fun scheduledWorkCanHaveANamespace() {
+        val normal = "JOB #u0a112/4: $APP_PACKAGE/.Worker"
+        val named = "JOB androidx.work.systemjobscheduler:u0a112/5: $APP_PACKAGE/.Worker"
+        val jobs = appJobs("""
+            Registered jobs:
+              $normal
+              $named
+              JOB #u0a111/6: $APP_PACKAGE.devicetest/.Other
+              JOB #u0a111/7: another.$APP_PACKAGE/.Other
+              Service: $APP_PACKAGE/.Worker
+        """.trimIndent())
+        assertEquals(listOf(normal, named), jobs)
+    }
 }
