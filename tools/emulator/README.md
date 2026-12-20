@@ -323,6 +323,7 @@ It checks the visible Markdown marks through a correction. This does not
 establish that a keyboard can safely edit hidden punctuation.
 
 The writer cancels one scheduled post with Undo and another with Edit.
+Both drafts must remain editable past their old times, with the site unchanged.
 Two more posts are scheduled offline in reverse order of publication time.
 After a restart, an immediate send must arrive first. When both scheduled
 posts are due, the server must receive them in queue order. Its own receipt
@@ -338,7 +339,7 @@ an early arrival or a wake without a fresh process.
 tools/emulator/run-device-gate.sh --image newest --scenario scheduled-writing --commit "$sha"
 WPISNIK_GATE_LIB=1 source tools/emulator/run-device-gate.sh
 bundle_ok "$evidence" newest "$sha" \
-    "scenario-install scenario-compile scenario-key scenario-read scenario-send scenario-keyboard scenario-withdraw scenario-schedule scenario-resume scenario-immediate scenario-together scenario-natural" \
+    "scenario-install scenario-compile scenario-key scenario-read scenario-send scenario-keyboard scenario-withdraw scenario-schedule scenario-resume scenario-immediate scenario-together scenario-natural scenario-arrived" \
     "app devicetest instr"
 ```
 

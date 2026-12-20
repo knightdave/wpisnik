@@ -3,7 +3,7 @@
 delivery_steps() {
     # shellcheck disable=SC2034 # Read by _scenario_steps.
     local delivery_fixture=yes
-    _posting_steps install compile key read send keyboard withdraw schedule resume immediate together natural
+    _posting_steps install compile key read send keyboard withdraw schedule resume immediate together natural arrived
 }
 
 _delivery_time() {
@@ -89,7 +89,7 @@ _delivery_phase() {
                 { _gate_harness clock-format; return; } ;;
         schedule) _delivery_offline || return ;;
         resume) _write_send_network none || { _gate_harness offline; return; } ;;
-        immediate|together|natural)
+        immediate|together|natural|arrived)
             later=$(_delivery_time schedule later) && earlier=$(_delivery_time schedule earlier) &&
                 now=$(date +%s) && (( later - earlier == 60 && later - now <= 420 )) ||
                 { _gate_harness schedule-times; return; }
@@ -97,12 +97,18 @@ _delivery_phase() {
                 _write_send_network none || { _gate_harness offline; return; }
                 if (( now < later + 3 )); then sleep "$((later + 3 - now))"; fi
             fi
-            if [[ $phase != natural ]]; then _delivery_online || return; fi ;;
+            if [[ $phase == immediate || $phase == together ]]; then _delivery_online || return; fi ;;
         *) _gate_harness step; return ;;
     esac
     result=$(setup_read_phase "$phase" DeliveryScenario) || rc=$?
     if (( rc == 0 )); then
         case $phase in
+            withdraw)
+                local withdrawn
+                withdrawn=$(_gate_server_tip) || { _gate_harness withdrawal-tip; return; }
+                [[ $withdrawn == "$scenario_pin" ]] || { _gate_check_failed withdrawal-published; return; }
+                printf '%s\n' "$withdrawn" >"$OUT/$IMAGE-scenario-withdraw-server.txt" ||
+                    { _gate_harness evidence; return; } ;;
             schedule|resume) _write_send_network none || { _gate_harness offline; return; } ;;
             immediate)
                 _delivery_server immediate "$later" "$earlier" || return
@@ -111,11 +117,20 @@ _delivery_phase() {
             natural)
                 wake=$(_delivery_time natural wake) || { _gate_harness wake-time; return; }
                 _delivery_observe "$wake" || rc=$?
-                dadb logcat -b events -d -v epoch -s am_proc_start:I >"$OUT/$IMAGE-scenario-processes.txt" ||
+                if (( rc == 0 )); then sleep 10; fi
+                dadb logcat -b events -d -v epoch -s am_proc_start:I >"$OUT/$IMAGE-scenario-processes.txt" &&
+                    dadb logcat -b main -b system -b crash -d -v epoch >"$OUT/$IMAGE-scenario-wake-log.txt" ||
                     { _gate_harness wake-events; return; }
                 if (( rc != 0 )); then return "$rc"; fi
+                _delivery_server natural "$later" "$earlier" "$wake" || return
+                mv "$OUT/$IMAGE-scenario-natural-server.txt" "$OUT/$IMAGE-scenario-awake-server.txt" ||
+                    { _gate_harness evidence; return; } ;;
+            arrived)
+                wake=$(_delivery_time natural wake) || { _gate_harness wake-time; return; }
                 _scenario_unreverse || return
                 _delivery_server natural "$later" "$earlier" "$wake" || return
+                cmp -s "$OUT/$IMAGE-scenario-"{awake,natural}-server.txt ||
+                    { _gate_check_failed wake-duplicate; return; }
                 compile_speed scenario 2 pl.rycerz.wpisnik || return ;;
         esac
     fi

@@ -1464,7 +1464,7 @@ _write_send_step() {
         photos|restart) _share_photo_offline "$1" ;;
         published) _share_photo_published ;;
         edit|reopen|conflict|overwrite|delete) _edit_post_phase "$1" ;;
-        keyboard|withdraw|schedule|resume|immediate|together|natural) _delivery_phase "$1" ;;
+        keyboard|withdraw|schedule|resume|immediate|together|natural|arrived) _delivery_phase "$1" ;;
         *) _gate_harness step ;;
     esac
 }

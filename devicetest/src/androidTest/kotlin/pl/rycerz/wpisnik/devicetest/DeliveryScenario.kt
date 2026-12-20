@@ -66,14 +66,12 @@ class DeliveryScenario {
         expect { ui.hasText("Undo") && ui.cardRowWords(text).any { label in it } }
     }
 
-    private fun clear(text: String) {
+    private fun keepDraft(text: String) {
         ui.waitText("Time removed. Choose a new time to send later.")
         require(ui.waitResText("composer-text").trim() == text)
         require(ui.hasText("Send") && !ui.hasDesc("Remove time"))
-        ui.typeInto("composer-text", "")
-        ui.waitText("Write your post")
         ui.tapDesc("Close")
-        expect { ui.hasRes("post-row") && !ui.hasText("On this phone") }
+        expect { "Unfinished" in ui.cardRowWords(text) }
     }
 
     @Test fun keyboard() = phase("keyboard") {
@@ -137,16 +135,35 @@ class DeliveryScenario {
             val due = ahead(3)
             schedule(cancelled, due)
             ui.tap("Undo")
-            clear(cancelled)
+            keepDraft(cancelled)
             "cancelled=${due.toEpochSecond()}"
         }
+        val due = ahead(3)
         check(2, "edit-time") {
-            val due = ahead(3)
             schedule(edited, due)
             expect { !ui.hasText("Undo") }
             ui.tap(edited)
-            clear(edited)
+            keepDraft(edited)
             "edited=${due.toEpochSecond()}"
+        }
+        check(3, "still-drafts") {
+            val until = due.toEpochSecond() + 15
+            expect(220_000) { System.currentTimeMillis() / 1000 >= until }
+            val drafts = listOf(cancelled, edited)
+            require(drafts.all { "Unfinished" in ui.cardRowWords(it) }) { ui.screen() }
+            val observed = System.currentTimeMillis() / 1000
+            // Clear only the throwaway fixture drafts after proving they are still editable.
+            for (text in drafts) {
+                ui.tap(text)
+                require(ui.waitResText("composer-text") == text)
+                require(ui.hasText("Send") && !ui.hasDesc("Remove time"))
+                ui.typeInto("composer-text", "")
+                ui.waitText("Write your post")
+                ui.tapDesc("Close")
+                expect { ui.hasRes("post-row") && ui.cardRowWords(text).isEmpty() }
+            }
+            expect { !ui.hasText("On this phone") }
+            "retained=$observed"
         }
     }
 
@@ -201,7 +218,10 @@ class DeliveryScenario {
         }
         check(2, "immediate-kept") {
             require(BREAD in ui.rowTitles()) { ui.screen() }
-            "immediate post still visible"
+            require(ui.await(240_000) { registeredJobs().isEmpty() }) {
+                "workers still scheduled after reconnect: ${registeredJobs()}"
+            }
+            "immediate post still visible after queued work finished"
         }
     }
 
@@ -234,6 +254,19 @@ class DeliveryScenario {
             require(device.pressHome())
             expect { device.currentPackageName != APP_PACKAGE }
             "left the post to the system scheduler"
+        }
+    }
+
+    // Only after the independent observer saw the commit may the app be opened again.
+    @Test fun arrived() = phase("arrived") {
+        check(1, "wake-sent") {
+            ui.launch()
+            expect(30_000) { ui.siteRowContains(LIGHT, "Sent") && !ui.hasText("On this phone") }
+            "the scheduled post is marked Sent"
+        }
+        check(2, "wake-single") {
+            require(ui.rowTitles().count { it == LIGHT } == 1) { ui.screen() }
+            "one copy on the site"
         }
     }
 

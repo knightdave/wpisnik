@@ -442,11 +442,12 @@ bundle_ok() (
                 phase_count=2
                 required+=("$img-$step-server.txt") ;;
             scenario-keyboard) phase_count=5 ;;
-            scenario-withdraw|scenario-schedule|scenario-resume|scenario-immediate|scenario-together)
+            scenario-withdraw) phase_count=3 ;;
+            scenario-arrived|scenario-schedule|scenario-resume|scenario-immediate|scenario-together)
                 phase_count=2 ;;
             scenario-natural)
                 phase_count=2
-                required+=("$img-scenario-"{arm,immediate,due,natural}-server.txt "$img-scenario-wake.txt")
+                required+=("$img-scenario-"{arm,withdraw,immediate,due,awake,natural}-server.txt "$img-scenario-"{wake,processes,wake-log}.txt)
                 if ! python3 -IB "$HERE/check-delivery.py" "$dir/$img-scenario" >/dev/null; then
                     _gate_bundle_bad 5 'incomplete scheduled delivery history or process evidence'
                     return

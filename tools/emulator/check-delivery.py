@@ -25,7 +25,13 @@ def verify(prefix):
     earlier = deadline("schedule", "earlier")
     wake = deadline("natural", "wake")
     require(wake > later == earlier + 60, "wrong publication order")
+    cancelled = deadline("withdraw", "cancelled")
+    edited = deadline("withdraw", "edited")
+    (retained,) = [int(m[1]) for row in lines("withdraw")
+                   if (m := re.search(r"WPISNIK-CHECK 3 PASS still-drafts: retained=([1-9][0-9]{9})$", row))]
+    require(max(cancelled, edited) < retained < earlier, "withdrawn posts not checked after deadline")
     (base,) = lines("arm-server")
+    require(lines("withdraw-server") == [base], "withdrawal changed the site")
     require(re.fullmatch("[0-9a-f]{40}", base), "missing initial tip")
     last, *changes = lines("natural-server")
     require(len(changes) == 4, "wrong number of commits")
@@ -82,6 +88,14 @@ def verify(prefix):
         if final:
             require(absent and pid != "absent" and previous <= host <= wake + 305, "no fresh delivery")
     require(samples, "no observations")
+    require(lines("awake-server") == [last, *changes], "site changed after wake")
+    logs = "\n".join(lines("wake-log"))
+    require(logs and "FATAL EXCEPTION:" not in logs and "ANR in pl.rycerz.wpisnik" not in logs, "wake crash")
+    # Use the system event's timestamp as well as the periodic samples. The
+    # replacement must have been started by Android for a service, before re-entry.
+    starts = [int(m[1]) for row in lines("processes") if (m := re.match(
+        rf"^\s*([0-9]+)\.\d+\s+.*am_proc_start: \[\d+,{pid},\d+,pl\.rycerz\.wpisnik,service,", row))]
+    require(len(starts) == 1 and wake <= starts[0] <= device, "missing fresh service process")
     return f"Delivered four posts in queue order. Wake received {previous - wake} seconds after due."
 
 

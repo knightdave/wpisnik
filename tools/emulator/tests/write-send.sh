@@ -390,20 +390,31 @@ delivery_case() (
     }
     _scenario_unreverse() { printf 'disconnected\n' >>"$driver_log"; }
     _write_send_network() { printf '%s\n' "$1" >>"$driver_log"; }
-    _delivery_server() { printf '%s\n' "$*" >>"$driver_log"; }
+    _delivery_server() {
+        printf '%s\n' "$*" >>"$driver_log"
+        printf '%s\n' "$*" >"$OUT/min-scenario-$1-server.txt"
+    }
     printf '1800000000\n' >"$base/time"
-    date() { cat "$base/time"; }
-    sleep() { printf '%s\n' "$(( $(date) + $1 ))" >"$base/time"; }
+    date() { printf '%s\n' "$(<"$base/time")"; }
+    sleep() {
+        SECONDS=$((SECONDS + $1))
+        printf '%s\n' "$(( $(date) + $1 ))" >"$base/time"
+    }
     _gate_server_tip() {
-        if (( $(date) >= 1800001200 )); then printf '%040d\n' 6; else printf '%040d\n' 5; fi
+        if (( $(date) == 1800000000 )); then printf '%040d\n' 2
+        elif [[ $variant == late ]]; then printf '%040d\n' 5
+        elif [[ $variant == changed ]] && (( $(date) >= 1800000320 )); then printf '%040d\n' 6
+        elif (( $(date) >= 1800001200 )); then printf '%040d\n' 6
+        else printf '%040d\n' 5; fi
     }
     dadb() {
         case $2 in
-            'date +%%s') date ;;
+            'date +%%s') if [[ $variant == skew ]]; then echo 1800000000; else date; fi ;;
             -b) printf 'process start log\n' ;;
             'pidof %s') printf '123\n' ;;
             'pidof %s || echo absent')
-                if [[ $variant == early ]]; then printf '456\n'
+                if [[ $variant == cached ]]; then printf '123\n'
+                elif [[ $variant == early ]] && (( $(date) >= 1800000320 )); then printf '456\n'
                 elif (( $(date) >= 1800001200 )); then printf '234\n'
                 else printf 'absent\n'; fi ;;
             'am kill %s') printf 'kill\n' >>"$driver_log" ;;
@@ -422,19 +433,33 @@ delivery_case() (
             resume)
                 if [[ $variant == failed ]]; then printf 'CHECK_FAILED crash\n'; return 1; fi ;;
             natural)
-                printf 'WPISNIK-CHECK 1 PASS timed-wake: wake=1800001200\n' >"$OUT/min-scenario-natural.txt" ;;
+                local time=1800001200
+                if [[ $variant == short ]]; then time=1800000420; fi
+                printf 'WPISNIK-CHECK 1 PASS timed-wake: wake=%s\n' "$time" >"$OUT/min-scenario-natural.txt" ;;
         esac
         printf 'PASS\n'
     }
     delivery_steps
 )
 expect_result delivery-driver 0 '' delivery_case good
-[[ $(wc -l <"$t/delivery-good/out/summary.txt") == 12 ]] || fail_case 'delivery step count'
-delivery_sequence=$'phase read\nphase keyboard\narm\nphase withdraw\noffline\nnone\nphase schedule\nnone\nnone\nphase resume\nnone\nonline-again\nonline\nphase immediate\nimmediate 1800000300 1800000240\noffline\nnone\nnone\nonline-again\nonline\nphase together\ndue 1800000300 1800000240\nphase natural\nkill\ndisconnected\nnatural 1800000300 1800000240 1800001200'
+[[ $(wc -l <"$t/delivery-good/out/summary.txt") == 13 ]] || fail_case 'delivery step count'
+delivery_sequence=$'phase read\nphase keyboard\narm\nphase withdraw\noffline\nnone\nphase schedule\nnone\nnone\nphase resume\nnone\nonline-again\nonline\nphase immediate\nimmediate 1800000300 1800000240\noffline\nnone\nnone\nonline-again\nonline\nphase together\ndue 1800000300 1800000240\nphase natural\nkill\nnatural 1800000300 1800000240 1800001200\nphase arrived\ndisconnected\nnatural 1800000300 1800000240 1800001200'
 [[ $(<"$t/delivery-good.trace") == "$delivery_sequence" ]] || fail_case 'delivery timing and phase order'
 expect_result delivery-server-early 1 '' delivery_case early
 grep -qx 'min-scenario-natural CHECK_FAILED wake-process' "$t/delivery-early/out/summary.txt" ||
     fail_case 'early wake process'
+for variant in changed cached skew short late; do
+    case $variant in
+        changed) reason='CHECK_FAILED early' status=1 ;;
+        cached) reason='HARNESS_ERROR wake-cached' status=2 ;;
+        skew) reason='HARNESS_ERROR clock-skew' status=2 ;;
+        short) reason='HARNESS_ERROR wake-lead' status=2 ;;
+        late) reason='CHECK_FAILED wake-timeout' status=1 ;;
+    esac
+    expect_result "delivery-$variant" "$status" '' delivery_case "$variant"
+    grep -qx "min-scenario-natural $reason" "$t/delivery-$variant/out/summary.txt" ||
+        fail_case "wrong delivery result for $variant"
+done
 expect_result delivery-resume-failed 1 '' delivery_case failed
 [[ $(tail -1 "$t/delivery-failed.trace") == online-again ]] &&
     [[ $(tail -1 "$t/delivery-failed/out/summary.txt") == 'min-scenario-resume CHECK_FAILED crash' ]] ||

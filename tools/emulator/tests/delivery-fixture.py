@@ -104,6 +104,15 @@ with tempfile.TemporaryDirectory() as work:
         Path(f"{prefix}-{name}.txt").write_text(value)
 
     save("arm-server", arm)
+    save("withdraw-server", arm)
+    save("withdraw", f"WPISNIK-CHECK 1 PASS undo-time: cancelled={minute-120}\n"
+                     f"WPISNIK-CHECK 2 PASS edit-time: edited={minute-60}\n"
+                     f"WPISNIK-CHECK 3 PASS still-drafts: retained={minute-30}\n")
+    save("awake-server", proof)
+    log = "job finished"
+    process = f"{natural}.000 542 567 I am_proc_start: [0,234,10010,pl.rycerz.wpisnik,service,Work]"
+    save("wake-log", log)
+    save("processes", process)
     save("immediate-server", early_proof)
     save("due-server", due_proof)
     save("natural-server", proof)
@@ -137,6 +146,12 @@ with tempfile.TemporaryDirectory() as work:
     rejected("natural-server", proof, proof.replace("100644", "100755"), "file")
     rejected("natural-server", proof, proof.replace(before, site.tip(), 1), "broken chain")
     rejected("due-server", due_proof, early_proof, "due snapshot")
+    rejected("withdraw-server", arm, early_proof, "withdrawal changed the site")
+    rejected("awake-server", proof, due_proof, "site changed after wake")
+    rejected("wake-log", log, "FATAL EXCEPTION: sender", "wake crash")
+    rejected("processes", process, process.replace(",234,", ",123,"), "missing fresh service process")
+    rejected("processes", process, process.replace("service", "activity"), "missing fresh service process")
+    rejected("processes", process, process.replace(str(natural), str(natural-2)), "missing fresh service process")
     verify(prefix)
 
     receive(3, at=natural + 5)

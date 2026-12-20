@@ -2,6 +2,7 @@ package pl.rycerz.wpisnik.devicetest
 
 import android.graphics.Rect
 import android.os.Bundle
+import android.util.Log
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import androidx.test.platform.app.InstrumentationRegistry
@@ -40,7 +41,13 @@ internal class SoftwareKeyboard(private val device: UiDevice, private val ui: Ap
     fun tap(value: Char) {
         val view = requireNotNull(root()) { "software keyboard closed" }
         val nodes = view.descendants().filter { it.isVisibleToUser }.toList()
-        val key = nodes.firstOrNull { node ->
+        // A suggestion labelled "A" can replace a composing word. Never treat
+        // text elsewhere in the input window as one of the letter keys.
+        val layout = nodes.firstOrNull { it.className.toString().endsWith("KeyboardView") }
+        requireNotNull(layout) {
+            "no keyboard view in $keyboard " + nodes.take(20).joinToString { "${it.className}=${bounds(it)}" }
+        }
+        val key = layout.descendants().firstOrNull { node ->
             val label = (node.contentDescription ?: node.text)?.toString()?.lowercase()
             if (value == '\b') label == "delete" || label == "backspace" else label == value.toString()
         }
@@ -49,17 +56,14 @@ internal class SoftwareKeyboard(private val device: UiDevice, private val ui: Ap
             rect.centerX() to rect.centerY()
         } else {
             // The stock keyboard can expose a single view instead of individual keys.
-            val layout = nodes.firstOrNull { it.className.toString().endsWith("KeyboardView") }
-            requireNotNull(layout) {
-                "no key or keyboard view in $keyboard " + nodes.take(20).joinToString { "${it.className}=${bounds(it)}" }
-            }
             val rect = bounds(layout)
             val rows = listOf("qwertyuiop", "asdfghjkl", "zxcvbnm")
             val row = if (value == '\b') 2 else rows.indexOfFirst { value in it }
             val column = if (value == '\b') 9.25 else rows[row].indexOf(value) + (11 - rows[row].length) / 2.0
             (rect.left + rect.width() * column / 10).toInt() to rect.top + rect.height() * (2 * row + 1) / 8
         }
-        require(bounds(view).contains(x, y) && field() != null)
+        require(bounds(layout).contains(x, y) && field() != null)
+        Log.i("KeyboardTest", "Tap key ${value.code} within ${bounds(layout)} at $x,$y")
         device.executeShellCommand("input tap $x $y")
     }
 
