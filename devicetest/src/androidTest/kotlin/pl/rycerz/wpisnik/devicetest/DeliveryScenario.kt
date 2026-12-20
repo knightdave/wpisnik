@@ -187,7 +187,8 @@ class DeliveryScenario {
         check(2, "edit-time") {
             schedule(edited, due)
             expect { !ui.hasText("Undo") }
-            ui.tap(edited)
+            // The Undo bar can disappear before the scheduled row accepts Edit.
+            ui.tapReady(edited)
             keepDraft(edited)
             "edited=${due.toEpochSecond()}"
         }
