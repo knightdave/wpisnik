@@ -109,12 +109,13 @@ internal class SoftwareKeyboard(private val device: UiDevice, private val ui: Ap
             val dump = ui.sh("dumpsys window displays")
             val top = keyboardTop(dump, height, keyTop)
             if (top == null) {
-                val sources = dump.lineSequence().filter { "type=ime" in it || "mType=ITYPE_IME" in it }
+                val sources = keyboardSources(dump)
                     .map { it.trim().take(180) }.distinct().take(3).toList()
                 sizes = "no single visible keyboard frame for height=$height first key=$keyTop sources=$sources"
                 return@await false
             }
-            Log.i("KeyboardTest", "Keyboard top $top, first visible key $keyTop")
+            val source = keyboardSources(dump).first().trim().take(180)
+            Log.i("KeyboardTest", "Keyboard top $top, first visible key $keyTop, source $source")
             sizes = "screen=$height keys=$top body=${body.top}..${body.bottom} bold=${bold.top}..${bold.bottom} density=$density"
             device.displayWidth > height && body.height() >= 28 * density - 1 &&
                 body.bottom <= bold.top && bold.height() > 0 && bold.bottom <= top && top < height

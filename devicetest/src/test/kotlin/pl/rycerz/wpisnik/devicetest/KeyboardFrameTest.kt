@@ -22,4 +22,13 @@ class KeyboardFrameTest {
         assertNull(keyboardTop(current, 1080, 490))
         assertNull(keyboardTop("$legacy\n$current", 1080, 598))
     }
+
+    @Test fun acceptsTheOlderTypeLabelWithoutTreatingOtherSourcesAsTheKeyboard() {
+        val ime = "InsetsSource type=ITYPE_IME frame=[0,524][2400,1080] visible=true"
+        val other = ime.replace("ITYPE_IME", "ITYPE_IME_CAPTION_BAR")
+        assertEquals(524, keyboardTop(ime, 1080, 598))
+        assertNull(keyboardTop(other, 1080, 598))
+        assertNull(keyboardTop(ime.replace("true", "false"), 1080, 598))
+        assertNull(keyboardTop("$ime\n$current", 1080, 598))
+    }
 }
