@@ -41,6 +41,7 @@ import pl.rycerz.wpisnik.core.git.Identity
 import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.core.post.PostFile
 import pl.rycerz.wpisnik.data.PostCache
+import pl.rycerz.wpisnik.data.SITE_DIR
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteStore
 import pl.rycerz.wpisnik.outbox.OutboxState.NeedsAttention
@@ -212,6 +213,8 @@ class OutboxWorkTest {
         private var calls = 0
 
         override fun afterSend(delay: Duration): Boolean = real.afterSend(delay).also { if (++calls == 1) finishAll() }
+
+        override fun wake(id: String, delay: Duration, early: Boolean) = real.wake(id, delay, early)
 
         override fun onAppOpened() = real.onAppOpened()
     }
@@ -470,5 +473,79 @@ class OutboxWorkTest {
         assertEquals(0, created)
         container.onAppOpened()
         assertEquals(0, created)
+    }
+
+    @Test fun anEarlyTimerLeavesANewTimerEvenWhileRunningAndNeverBlocksAnotherPost() {
+        app.useWorkManager = true
+        val box = app.container.outbox
+        val actions = OutboxActions(box, sites, { cache }, app.container.outboxScheduler) { time }
+        val due = OffsetDateTime.now().plusHours(2)
+        fun schedule(at: OffsetDateTime): String {
+            val id = actions.saveDraft(null, draft)!!
+            assertTrue(actions.send(id, draft, at) is SendOutcome.Queued)
+            return id
+        }
+        fun timers(id: String) = WorkManager.getInstance(app).getWorkInfosForUniqueWork("$OUTBOX_WORK.wake.$id")
+            .get().filterNot { it.state.isFinished }
+        fun fire(request: WorkInfo) {
+            WorkManagerTestInitHelper.getTestDriver(app)!!.setInitialDelayMet(request.id)
+            awaitSuccess(request)
+        }
+
+        val later = schedule(due.plusYears(20))
+        val earlier = schedule(due)
+        val far = timers(later).single()
+        assertTrue(far.initialDelayMillis > Duration.ofDays(7000).toMillis())
+        val first = timers(earlier).single()
+        assertEquals(WorkInfo.State.ENQUEUED, first.state)
+        assertEquals(NetworkType.NOT_REQUIRED, first.constraints.requiredNetworkType)
+        assertTrue(first.initialDelayMillis in 7_000_000L..7_200_000L)
+        fire(first)
+        val next = timers(earlier).single()
+        assertNotEquals(first.id, next.id)
+        assertEquals(WorkInfo.State.ENQUEUED, next.state)
+        assertTrue(next.initialDelayMillis in 7_000_000L..7_200_000L)
+        assertEquals(far, timers(later).single())
+        assertEquals(EditResult.Opened(draft), box.edit(earlier))
+        fire(next)
+        assertTrue(timers(earlier).isEmpty())
+        assertTrue(work().isEmpty())
+        assertTrue(opportunities().isEmpty())
+    }
+
+    @Test fun dueWorkCanStartDuringBackoffWithoutCancellingTheRetry() {
+        app.useWorkManager = true
+        val past = OffsetDateTime.now().minusHours(1)
+        val old = Outbox(File(app.filesDir, "$SITE_DIR/outbox"), { now }, now = {
+            past.minusMinutes(2).toInstant().toEpochMilli()
+        })
+        val api = OutboxActions(old, sites, { cache }, WorkOutboxScheduler(app)) { time }
+        val id = api.saveDraft(null, draft)!!
+        assertTrue(api.send(id, draft, past) is SendOutcome.Queued)
+        val original = delayedRequest()
+        // The timer has to find the persisted request in a new container.
+        val timer = WorkManager.getInstance(app).getWorkInfosForUniqueWork("$OUTBOX_WORK.wake.$id").get().single()
+        WorkManagerTestInitHelper.getTestDriver(app)!!.setInitialDelayMet(timer.id)
+        awaitSuccess(timer)
+        assertTrue(app.container.outbox.hasReady())
+        assertEquals(original, work().single { it.id == original.id })
+        assertEquals(WorkInfo.State.BLOCKED, work().single { it.id != original.id }.state)
+        val fresh = opportunities().single()
+        assertEquals(WorkInfo.State.ENQUEUED, fresh.state)
+        assertEquals(0L, fresh.initialDelayMillis)
+        assertEquals(NetworkType.CONNECTED, fresh.constraints.requiredNetworkType)
+    }
+
+    @Test fun aTimerFiringDuringAPushLeavesWorkAfterIt() {
+        val scheduler = WorkOutboxScheduler(app)
+        assertTrue(scheduler.afterSend(Duration.ZERO))
+        val original = work().single()
+        duringAttempt(original) {
+            assertTrue(scheduler.onDue())
+            assertEquals(WorkInfo.State.RUNNING, work().single { it.id == original.id }.state)
+            assertEquals(WorkInfo.State.BLOCKED, work().single { it.id != original.id }.state)
+            assertEquals(WorkInfo.State.ENQUEUED, opportunities().single().state)
+        }
+        assertEquals(WorkInfo.State.ENQUEUED, work().single { it.id != original.id }.state)
     }
 }

@@ -15,9 +15,8 @@ import java.time.OffsetDateTime
 /**
  * What part B's screens call. Call every function off the main thread: they block on disk, and Send, Retry and Send
  * again also until WorkManager confirms the run, which is always enqueued before a record that needs it is written.
- * After such a write they ask for one more run and wait for WorkManager again, but ignore its answer: the first may
- * have run and finished before the record was there, and this one starts after it (behind any live run, or as a
- * fresh one). If that second request fails, the next time the app is opened starts a run for what is waiting.
+ * An immediate send asks again after the write in case the first run already finished. A scheduled post has
+ * its own delayed check, serialized with the write. Opening the app recovers outstanding work in either case.
  */
 class OutboxActions(
     private val outbox: Outbox,
@@ -46,19 +45,19 @@ class OutboxActions(
         photos.distinctBy { it.sha256 }.filter { outbox.photos.read(it) == null }.mapTo(HashSet()) { it.sha256 }
 
     /**
-     * Queues the draft [id] as [draft], sent now. The run is enqueued and confirmed first; when WorkManager does not
-     * confirm it, nothing is written and the draft stays Unfinished. A run enqueued for a queue that then fails finds
-     * nothing to send and finishes. After the write, one more run is asked for; the sender waits out what is left of the
-     * Undo period itself. Call off the main thread.
+     * A future choice fixes the date used for the path and the post. Its own timer must be confirmed before
+     * the draft is queued. Immediate sends keep the connected chain and the run after the write.
      */
-    fun send(id: String, draft: PostDraft): SendOutcome {
-        val time = clock()
+    fun send(id: String, draft: PostDraft, dueAt: OffsetDateTime? = null): SendOutcome {
+        if (dueAt != null && (draft.draft || draft.awaitingSetup || !outbox.canSchedule(dueAt)))
+            return SendOutcome.InvalidTime
+        val time = dueAt ?: clock()
         val site = sites.load() ?: return SendOutcome.NoSite
         val branch = site.branch ?: site.resolvedBranch ?: return SendOutcome.NoSite
         if (site.author == null) return SendOutcome.NoAuthor
         val problems = PostFile.validate(site.profile, draft, time)
         if (problems.isNotEmpty()) return SendOutcome.Refused(problems)
-        if (!scheduler.afterSend(Outbox.UNDO_WINDOW)) return SendOutcome.NotScheduled
+        if (dueAt == null && !scheduler.afterSend(Outbox.UNDO_WINDOW)) return SendOutcome.NotScheduled
         val cache = postCache(site)
         val taken = if (draft.photos.isEmpty()) cache.posts().map { it.path } else cache.knownPaths()
         val queued = synchronized(outbox) {
@@ -68,9 +67,17 @@ class OutboxActions(
             } catch (_: IllegalArgumentException) {
                 return SendOutcome.NoFreeName
             }
-            outbox.queue(id, draft, prepared, time, Destination(site.address, branch), taken)
+            if (dueAt != null) {
+                // A wake cannot inspect the draft between confirmation and the durable transition.
+                val item = items.value.firstOrNull { it.id == id } ?: return SendOutcome.NotADraft
+                if (item.editing || item.queued != null) return SendOutcome.NotADraft
+                val delay = outbox.delayUntil(dueAt)
+                if (delay < Outbox.MIN_LEAD) return SendOutcome.InvalidTime
+                if (!scheduler.wake(id, delay)) return SendOutcome.NotScheduled
+            }
+            outbox.queue(id, draft, prepared, time, Destination(site.address, branch), taken, scheduled = dueAt != null)
         }
-        return afterQueue(id, queued)
+        return afterQueue(id, queued, immediate = dueAt == null)
     }
 
     /** Freeze the saved version of an existing post. The outbox binds it to the original branch and path. */
@@ -102,12 +109,13 @@ class OutboxActions(
         return sent
     }
 
-    private fun afterQueue(id: String, queued: QueueResult): SendOutcome {
+    private fun afterQueue(id: String, queued: QueueResult, immediate: Boolean = true): SendOutcome {
         return when (queued) {
             is QueueResult.Queued -> {
-                runAfterTheWrite()
+                if (immediate) runAfterTheWrite()
                 SendOutcome.Queued(id, queued.path)
             }
+            QueueResult.InvalidTime -> SendOutcome.InvalidTime
             QueueResult.NotADraft -> SendOutcome.NotADraft
             QueueResult.NoFreeName -> SendOutcome.NoFreeName
             QueueResult.WriteFailed -> SendOutcome.WriteFailed
@@ -196,5 +204,6 @@ sealed interface SendOutcome {
     data object NotADraft : SendOutcome         // unknown id, or already queued
     data object NoFreeName : SendOutcome
     data object NotScheduled : SendOutcome      // WorkManager did not confirm; the draft stays unfinished
+    data object InvalidTime : SendOutcome
     data object WriteFailed : SendOutcome
 }

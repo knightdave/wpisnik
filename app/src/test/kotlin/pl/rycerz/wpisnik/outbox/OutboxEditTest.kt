@@ -46,6 +46,8 @@ class OutboxEditTest {
         assertNull(box.saveDraft(id, original.draft))
         val newPost = PostFile.prepare(workedExample, edit.draft, time)
         assertEquals(QueueResult.NotADraft, box.queue(id, edit.draft, newPost, time, target, emptyList()))
+        assertEquals(QueueResult.NotADraft, box.queue(id, edit.draft, newPost, time.plusYears(20),
+            target, emptyList(), scheduled = true))
         val restored = store()
         assertEquals(id, restored.editId(target, post.path))
         assertEquals(edit, restored.loadEdit(id))

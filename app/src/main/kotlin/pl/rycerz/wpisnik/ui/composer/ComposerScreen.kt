@@ -234,6 +234,7 @@ private fun MessageBar(
 
 private fun ComposerMessage.text(): Int = when (this) {
     ComposerMessage.CannotSendHere -> R.string.composer_cannot_send_here
+    ComposerMessage.InvalidTime -> R.string.composer_invalid_time
     ComposerMessage.NoFreeName -> R.string.home_att_no_name_help
     ComposerMessage.SendFailed -> R.string.composer_send_failed
     ComposerMessage.SaveFailed -> R.string.composer_save_failed
