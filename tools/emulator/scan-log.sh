@@ -21,6 +21,14 @@ scan_scenario_names() {
         scenario-conflict) printf '%s\n' 'conflict-held conflict-choices' ;;
         scenario-overwrite) printf '%s\n' 'confirm-overwrite site-updated' ;;
         scenario-delete) printf '%s\n' 'confirm-delete site-deleted' ;;
+        scenario-withdraw) printf '%s\n' 'undo-time edit-time still-drafts' ;;
+        scenario-schedule) printf '%s\n' 'later-first earlier-second' ;;
+        scenario-resume) printf '%s\n' 'timed-restart send-now' ;;
+        scenario-immediate) printf '%s\n' 'now-sent times-still-queued' ;;
+        scenario-together) printf '%s\n' 'both-sent immediate-kept' ;;
+        scenario-natural) printf '%s\n' 'timed-wake app-background' ;;
+        scenario-arrived) printf '%s\n' 'wake-sent wake-single' ;;
+        scenario-keyboard) printf '%s\n' 'software-keys style-word correct-word delete-mark move-cursor edit-link arrow-keys wide-keyboard' ;;
         *) return 2 ;;
     esac
 }

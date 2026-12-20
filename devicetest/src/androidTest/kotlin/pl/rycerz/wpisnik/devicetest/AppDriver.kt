@@ -126,6 +126,12 @@ internal class AppDriver(private val device: UiDevice) {
         .map { it.text?.toString().orEmpty() }
         .toList()
 
+    fun tapResource(id: String) = click(find(10_000, id) { it.viewIdResourceName == id })
+
+    fun selectDay(day: Int) = click(find(10_000, "day $day") {
+        it.text?.toString()?.toIntOrNull() == day && it.isClickable && it.isEnabled
+    })
+
     fun typeInto(tag: String, text: String) = typeInto(text, tag) { it.viewIdResourceName == tag }
 
     // The modal photo sheet has its own window, outside the activity's test-tag semantics.

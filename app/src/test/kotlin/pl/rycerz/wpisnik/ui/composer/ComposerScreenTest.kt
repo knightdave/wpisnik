@@ -57,6 +57,7 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
@@ -955,8 +956,27 @@ class ComposerScreenTest {
         assertWholeEditingLine(scroll = false)
     }
 
+    @Test @Config(qualifiers = "pl-w600dp-h160dp-land-xhdpi", fontScale = 2f)
+    fun formattingCompactPolishSendLaterCanScrollFullyIntoView() {
+        setScreen(polish.copy(formatted = true, dueAt = friday.plusDays(1).toOffsetDateTime()), field("Prom"))
+        val send = node("composer-send")
+        send.performScrollTo().assertIsDisplayed()
+        val item = send.fetchSemanticsNode()
+        val window = bounds(rule.onRoot())
+        assertTrue(item.positionInRoot.x + item.size.width <= window.right + 1f)
+        assertTrue(item.positionInRoot.x >= window.left - 1f)
+        assertWholeEditingLine(scroll = false)
+        node("composer-bottom").performTouchInput { swipeRight() }
+        rule.target("Pogrubienie").assertTarget48().assertIsDisplayed()
+    }
+
     @Test @Config(qualifiers = "pl-w814dp-h160dp-land-xhdpi", fontScale = 2f)
-    fun formattingCompactSuggestionsStayVisibleAtLargeText() {
+    fun formattingCompactSuggestionsStayVisibleAtLargeText() = showSuggestionsAndReturn()
+
+    @Test @Config(qualifiers = "pl-w600dp-h160dp-land-xhdpi", fontScale = 2f)
+    fun formattingCompactSuggestionsReturnToCloseAtTheNarrowestWidth() = showSuggestionsAndReturn()
+
+    private fun showSuggestionsAndReturn() {
         val state = polish.copy(formatted = true, dueAt = friday.plusDays(1).toOffsetDateTime())
         var tags by mutableStateOf(emptyList<String>())
         val post = field("#pr")
@@ -968,6 +988,7 @@ class ComposerScreenTest {
         assertWholeEditingLine(scroll = false)
         rule.runOnIdle { tags = emptyList() }
         node("composer-header").assertIsDisplayed()
+        rule.target("Zamknij").assertIsDisplayed()
     }
 
     @Test @Config(qualifiers = "pl-w814dp-h160dp-land-xhdpi", fontScale = 2f)

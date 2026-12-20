@@ -370,6 +370,117 @@ done
 
 # Exercise branch movement, exact post bytes, duplicate commits and photo retention.
 python3 -IB "$here/tests/edit-fixture.py" || fail_case 'edit fixture controls'
+python3 -IB "$here/tests/delivery-fixture.py" "$t/delivery-history" || fail_case 'delivery fixture controls'
+
+# Run the shipping scheduler driver with a deterministic clock. The real server
+# history and sealed bundle checks above are independent of this step-order test.
+delivery_case() (
+    local variant=$1 base=$t/delivery-$1 driver_log=$t/delivery-$1.trace
+    unset GATE_TEST_REMOTE GATE_TEST_PIXEL
+    HOME=$base/home S=$base/state OUT=$base/out IMAGE=min HERE=$here
+    mkdir -p "$HOME" "$S" "$OUT" || return 99
+    printf 'SRV=%q\n' "$base/repo" >"$S/env"
+    _setup_read_install() { :; }
+    _setup_read_key() { printf 'PASS\n'; }
+    compile_speed() { :; }
+    _write_send_send() {
+        printf '%040d\n' 1 >"$scenario_dir/start"
+        printf '%040d\n' 2 >"$scenario_dir/verified"
+        printf 'PASS\n'
+    }
+    _scenario_unreverse() { printf 'disconnected\n' >>"$driver_log"; }
+    _write_send_network() { printf '%s\n' "$1" >>"$driver_log"; }
+    _delivery_server() {
+        printf '%s\n' "$*" >>"$driver_log"
+        printf '%s\n' "$*" >"$OUT/min-scenario-$1-server.txt"
+    }
+    printf '1800000000\n' >"$base/time"
+    date() { printf '%s\n' "$(<"$base/time")"; }
+    sleep() {
+        SECONDS=$((SECONDS + $1))
+        printf '%s\n' "$(( $(date) + $1 ))" >"$base/time"
+    }
+    local delivered=1800001200
+    if [[ $variant == batched ]]; then delivered=$((delivered + 420)); fi
+    _gate_server_tip() {
+        if (( $(date) == 1800000000 )); then printf '%040d\n' 2
+        elif [[ $variant == late ]]; then printf '%040d\n' 5
+        elif [[ $variant == changed ]] && (( $(date) >= 1800000320 )); then printf '%040d\n' 6
+        elif (( $(date) >= delivered )); then printf '%040d\n' 6
+        else printf '%040d\n' 5; fi
+    }
+    dadb() {
+        case $2 in
+            'date +%%s') if [[ $variant == skew ]]; then echo 1800000000; else date; fi ;;
+            -b) printf 'process start log\n' ;;
+            'pidof %s') printf '123\n' ;;
+            'pidof %s || echo absent')
+                if [[ $variant == cached ]]; then printf '123\n'
+                elif [[ $variant == early ]] && (( $(date) >= 1800000320 )); then printf '456\n'
+                elif (( $(date) >= delivered )); then printf '234\n'
+                else printf 'absent\n'; fi ;;
+            'dumpsys alarm') printf 'unrelated alarm\n*job.delay*\nwindow for jobs\n' ;;
+            'dumpsys jobscheduler %s')
+                [[ $3 == pl.rycerz.wpisnik ]] || return 2
+                printf 'timer state at %s\n' "$(date)" ;;
+            'am kill %s') printf 'kill\n' >>"$driver_log" ;;
+            'cmd connectivity airplane-mode enable') printf 'offline\n' >>"$driver_log" ;;
+            'cmd connectivity airplane-mode disable') printf 'online-again\n' >>"$driver_log" ;;
+            'settings put '*) : ;;
+            *) return 2 ;;
+        esac
+    }
+    setup_read_phase() {
+        printf 'phase %s\n' "$1" >>"$driver_log"
+        case $1 in
+            schedule)
+                printf '%s\n' 'WPISNIK-CHECK 1 PASS later-first: later=1800000300' \
+                    'WPISNIK-CHECK 2 PASS earlier-second: earlier=1800000240' >"$OUT/min-scenario-schedule.txt" ;;
+            resume)
+                if [[ $variant == failed ]]; then printf 'CHECK_FAILED crash\n'; return 1; fi ;;
+            natural)
+                local time=1800001200
+                if [[ $variant == short ]]; then time=1800000420; fi
+                printf 'WPISNIK-CHECK 1 PASS timed-wake: wake=%s\n' "$time" >"$OUT/min-scenario-natural.txt" ;;
+        esac
+        printf 'PASS\n'
+    }
+    delivery_steps
+)
+expect_result delivery-driver 0 '' delivery_case good
+[[ $(wc -l <"$t/delivery-good/out/summary.txt") == 13 ]] || fail_case 'delivery step count'
+delivery_sequence=$'phase read\nphase keyboard\narm\nphase withdraw\noffline\nnone\nphase schedule\nnone\nnone\nphase resume\nnone\nonline-again\nonline\nphase immediate\nimmediate 1800000300 1800000240\noffline\nnone\nnone\nonline-again\nonline\nphase together\ndue 1800000300 1800000240\nphase natural\nkill\nnatural 1800000300 1800000240 1800001200\nphase arrived\ndisconnected\nnatural 1800000300 1800000240 1800001200'
+[[ $(<"$t/delivery-good.trace") == "$delivery_sequence" ]] || fail_case 'delivery timing and phase order'
+expect_result delivery-batched 0 '' delivery_case batched
+expect_result delivery-server-early 1 '' delivery_case early
+grep -qx 'min-scenario-natural CHECK_FAILED wake-process' "$t/delivery-early/out/summary.txt" ||
+    fail_case 'early wake process'
+for variant in changed cached skew short late; do
+    case $variant in
+        changed) reason='CHECK_FAILED early' status=1 ;;
+        cached) reason='HARNESS_ERROR wake-cached' status=2 ;;
+        skew) reason='HARNESS_ERROR clock-skew' status=2 ;;
+        short) reason='HARNESS_ERROR wake-lead' status=2 ;;
+        late) reason='CHECK_FAILED wake-timeout' status=1 ;;
+    esac
+    expect_result "delivery-$variant" "$status" '' delivery_case "$variant"
+    grep -qx "min-scenario-natural $reason" "$t/delivery-$variant/out/summary.txt" ||
+        fail_case "wrong delivery result for $variant"
+done
+# A scheduler dump can evaluate the delay itself. Take just one while
+# the process is absent and the job is still well before its due time.
+for variant in good batched late; do
+    jobs="$t/delivery-$variant/out/min-scenario-jobs.txt"
+    [[ $(grep '^timer state at ' "$jobs") == 'timer state at 1800000303' ]] ||
+        fail_case "unexpected scheduler inspection during $variant delivery"
+done
+grep -qx 'window for jobs' "$t/delivery-late/out/min-scenario-jobs.txt" &&
+    ! grep -q 'unrelated alarm' "$t/delivery-late/out/min-scenario-jobs.txt" ||
+    fail_case 'missing or unrelated alarm state'
+expect_result delivery-resume-failed 1 '' delivery_case failed
+[[ $(tail -1 "$t/delivery-failed.trace") == online-again ]] &&
+    [[ $(tail -1 "$t/delivery-failed/out/summary.txt") == 'min-scenario-resume CHECK_FAILED crash' ]] ||
+    fail_case 'resume result and network cleanup'
 
 # A disposable server and the real stage runner. Only the device and its pushes
 # are simulated. No dependent phase can run on a missing or unverified parent.
@@ -464,5 +575,42 @@ write_send_bundle() (
 expect_result write-send-bundle 0 "BUNDLE OK $write_send_run" write_send_bundle
 for fault in no-done wrong-count no-full no-output empty-full; do
     expect_result "write-send-bundle-$fault" 1 'BUNDLE BAD 5: '* write_send_bundle "$fault"
+done
+# Reuse the synthetic install and first three instrumented phases. Seal the
+# independent delivery history with them, including the system process record.
+scheduled_bundle() (
+    local fault=${1:-good} src=$t/write-send-bundle/good/$write_send_run
+    local bundle=$t/scheduled-bundle/$fault/$write_send_run phase count file
+    local steps='scenario-install scenario-compile scenario-key scenario-read scenario-send'
+    mkdir -p -- "$bundle" || return 99
+    cd -- "$bundle" || return 99
+    cp -- "$src"/{provenance.txt,http.log,sshd.log,newest-scenario-{dexopt,key,read,send}*.txt} . || return 99
+    for file in "$t"/delivery-history/*.txt; do
+        cp -- "$file" "newest-${file##*/}" || return 99
+    done
+    for phase in keyboard withdraw schedule resume immediate together natural arrived; do
+        steps+=" scenario-$phase"
+        case $phase in
+            keyboard) count=8 ;;
+            withdraw) count=3 ;;
+            *) count=2 ;;
+        esac
+        file=newest-scenario-$phase
+        printf '12-20 10:00:00.001  331  331 I WpisnikCheck: WPISNIK-DONE %d/%d\n' "$count" "$count" >>"$file.txt"
+        cp -- "$file.txt" "$file.full.txt"
+        printf 'OK (1 test)\n' >"$file.instrument.txt"
+    done
+    for phase in $steps; do printf 'newest-%s PASS\n' "$phase"; done >summary.txt
+    case $fault in
+        no-start) : >newest-scenario-processes.txt ;;
+        wrong-start) sed -i 's/,service,/,activity,/' newest-scenario-processes.txt ;;
+        no-arrival) : >newest-scenario-arrived.instrument.txt ;;
+    esac
+    sha256sum -- ./*.txt ./*.log | sed 's@  \./@  @' >SHA256SUMS
+    bundle_ok "$bundle" newest "$commit" "$steps" 'app devicetest instr'
+)
+expect_result scheduled-bundle 0 "BUNDLE OK $write_send_run" scheduled_bundle
+for fault in no-start wrong-start no-arrival; do
+    expect_result "scheduled-bundle-$fault" 1 'BUNDLE BAD 5: '* scheduled_bundle "$fault"
 done
 finish_check
