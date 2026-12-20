@@ -16,7 +16,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.TextButton
@@ -86,6 +85,7 @@ import pl.rycerz.wpisnik.ui.composer.LocalPhoto
 import pl.rycerz.wpisnik.ui.composer.PhotoActions
 import pl.rycerz.wpisnik.ui.composer.PhotoPicker
 import pl.rycerz.wpisnik.ui.composer.PhotoRequestState
+import pl.rycerz.wpisnik.ui.composer.RemoveTimeQuestion
 import pl.rycerz.wpisnik.ui.composer.EditorEntry
 import pl.rycerz.wpisnik.ui.composer.OpenNotice
 import pl.rycerz.wpisnik.ui.composer.OpenPost
@@ -764,7 +764,9 @@ private fun ComposerRoute(
         model.close()
     }
     fun askToClose(next: ShareInbox.Result? = null) {
-        if (state.dueAt == null) close(next)
+        val current = model.state.value
+        if (current.busy != null || current.closed) return
+        if (current.dueAt == null) close(next)
         else {
             sharedDraft = next?.draftId
             confirmingClose = true
@@ -773,20 +775,10 @@ private fun ComposerRoute(
     BackHandler { askToClose() }
     if (confirmingClose && !state.closed) {
         val stay = { confirmingClose = false }
-        AlertDialog(
-            onDismissRequest = stay,
-            title = { Text(stringResource(R.string.send_leave_title)) },
-            text = { Text(stringResource(R.string.send_leave_help)) },
-            confirmButton = {
-                TextButton(onClick = {
-                    stay()
-                    close(incoming?.takeIf { it.draftId == sharedDraft })
-                }) { Text(stringResource(R.string.send_leave)) }
-            },
-            dismissButton = {
-                TextButton(onClick = stay) { Text(stringResource(R.string.send_stay)) }
-            },
-        )
+        RemoveTimeQuestion(stay) {
+            stay()
+            close(incoming?.takeIf { it.draftId == sharedDraft })
+        }
     }
     LaunchedEffect(nav, owner) {
         if (nav.consumeReturn(owner)) model.reloadFolders()

@@ -24,15 +24,19 @@ import java.time.ZonedDateTime
 
 /** Invalidate a visible choice when the phone clock changes, including while the screen was stopped. */
 @Composable
-internal fun deliveryClock(onChange: () -> Unit = {}): ZonedDateTime {
+internal fun deliveryClock(
+    read: () -> ZonedDateTime = ZonedDateTime::now,
+    onChange: () -> Unit = {},
+): ZonedDateTime {
     val context = LocalContext.current
-    var now by remember { mutableStateOf(ZonedDateTime.now()) }
+    val clock by rememberUpdatedState(read)
+    var now by remember { mutableStateOf(clock()) }
     val changed by rememberUpdatedState(onChange)
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { now = ZonedDateTime.now() }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { now = clock() }
     DisposableEffect(context) {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
-                now = ZonedDateTime.now()
+                now = clock()
                 if (intent.action != Intent.ACTION_TIME_TICK) changed()
             }
         }

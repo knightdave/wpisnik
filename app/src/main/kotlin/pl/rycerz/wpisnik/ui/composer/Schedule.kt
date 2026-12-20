@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.text.format.DateFormat
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -38,6 +39,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
@@ -47,10 +49,30 @@ import pl.rycerz.wpisnik.ui.deliveryShortcuts
 import pl.rycerz.wpisnik.ui.deliveryTimes
 import pl.rycerz.wpisnik.ui.enoughTimeFrom
 import pl.rycerz.wpisnik.ui.onPhone
+import pl.rycerz.wpisnik.ui.parts.DialogButton
+import pl.rycerz.wpisnik.ui.parts.WpisnikDialog
 import pl.rycerz.wpisnik.ui.parts.WpisnikIcons
 import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.time.ZonedDateTime
+
+@Composable
+internal fun RemoveTimeQuestion(stay: () -> Unit, leave: () -> Unit) {
+    val title = stringResource(R.string.send_leave_title)
+    WpisnikDialog(stay) {
+        Column(Modifier.semantics { paneTitle = title }, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(title, modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
+            Text(
+                stringResource(R.string.send_leave_help), color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                DialogButton(R.string.send_stay, stay)
+                DialogButton(R.string.send_leave, leave)
+            }
+        }
+    }
+}
 
 @Composable
 internal fun ScheduleButton(enabled: Boolean, draft: Boolean, selected: Boolean, open: () -> Unit) {

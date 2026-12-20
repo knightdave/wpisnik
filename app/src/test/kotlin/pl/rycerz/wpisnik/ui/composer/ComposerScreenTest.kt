@@ -216,6 +216,7 @@ class ComposerScreenTest {
         description: TextFieldState = noDescription,
         gate: InputTransformation = open,
         originalPreview: OriginalPreview = { OriginalImage.Unavailable },
+        clock: @Composable () -> ZonedDateTime = { friday },
     ) {
         colors = MaterialTheme.colorScheme
         view = LocalView.current
@@ -233,7 +234,7 @@ class ComposerScreenTest {
             onMessageShown = { calls += "shown" },
             onRetrySave = { calls += "retry" },
             onTime = { calls += "time:$it" },
-            timeSource = { friday },
+            timeSource = clock,
             photoActions = PhotoActions(
                 choose = { calls += if (it) "camera" else "choose" },
                 describeOriginal = { i, caption -> calls += "original:$i:$caption" },
@@ -2165,6 +2166,41 @@ class ComposerScreenTest {
         rule.runOnIdle { org.robolectric.shadows.ShadowDialog.getLatestDialog().cancel() }
         rule.onNodeWithText("Pick date and time").assertIsDisplayed()
         assertTrue(calls.isEmpty())
+    }
+
+    @Test fun aMinuteTickExpiresAChosenTimeWithoutEditingOrReopeningThePost() {
+        var now = friday
+        val body = field(FOG)
+        val state = fogState.copy(dueAt = friday.plusMinutes(1).plusSeconds(10).toOffsetDateTime())
+        rule.setContent {
+            WpisnikTheme {
+                Screen(state, body, clock = { pl.rycerz.wpisnik.ui.deliveryClock(read = { now }) })
+            }
+        }
+        node("composer-send").assertIsEnabled()
+        rule.runOnIdle {
+            now = friday.plusMinutes(1)
+            view.context.sendBroadcast(android.content.Intent(android.content.Intent.ACTION_TIME_TICK))
+        }
+        node("composer-send").assertIsNotEnabled()
+        rule.onNodeWithText("Choose a time at least a minute from now.").assertIsDisplayed()
+        assertTrue(calls.isEmpty())
+    }
+
+    @Test @Config(qualifiers = "pl-w320dp-h560dp-xhdpi", fontScale = 2f)
+    fun goldenScheduleLeavePolish() {
+        val body = field(FERRY)
+        rule.setContent {
+            WpisnikTheme(dark = false, dynamicColor = false) {
+                Screen(polish.copy(dueAt = friday.plusHours(1).toOffsetDateTime()), body)
+                RemoveTimeQuestion({ calls += "stay" }) { calls += "leave" }
+            }
+        }
+        rule.assertNamedDialog("Usunąć godzinę i zamknąć?")
+        rule.captureWindows("composer-time-leave-pl-large")
+        rule.target("Pisz dalej").performScrollTo().assertTarget48().assertIsDisplayed()
+        rule.target("Usuń godzinę i zamknij").performScrollTo().assertTarget48().performClick()
+        assertEquals(listOf("leave"), calls)
     }
 
     @Test fun goldenScheduleChoices() {

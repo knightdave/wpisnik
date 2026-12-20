@@ -1514,6 +1514,60 @@ class HomeRouteTest {
 
     private val undo = hasText("Undo") and hasClickAction()
 
+    @Test @Config(qualifiers = PHONE) fun closingWhileSavingDoesNotPromiseToCancelTheSend() {
+        val saving = CountDownLatch(1)
+        val finish = CountDownLatch(1)
+        assertTrue(c.siteStore.save(Site(address, "main", workedExample, Identity("Ola", "ola@example.org"))))
+        ActivityScenario.launch(MainActivity::class.java).use {
+            waitFor(hasContentDescription("New post"))
+            rule.target("New post").performClick()
+            awaitComposer()
+            rule.onNodeWithTag("composer-text").performTextInput("A quiet afternoon.")
+            rule.onNodeWithTag("composer-time").performClick()
+            rule.onNodeWithText("In an hour").performClick()
+            waitFor(hasTestTag("composer-send") and isEnabled())
+            app.scheduler.onAfterSend = {
+                saving.countDown()
+                finish.await(30, TimeUnit.SECONDS)
+            }
+            try {
+                rule.onNodeWithTag("composer-send").performClick()
+                rule.waitUntil(10_000) {
+                    rule.waitForIdle()
+                    saving.count == 0L
+                }
+                rule.target("Close").performClick()
+                rule.onNodeWithText("Remove time and close?").assertDoesNotExist()
+            } finally {
+                finish.countDown()
+            }
+            waitFor(hasText("Scheduled for later"))
+        }
+    }
+
+    @Test @Config(qualifiers = PHONE) fun restoringThePhotoRequestReopensTheDraftWithTheSameExpiredTime() {
+        val draft = post("Ferries in the morning.")
+        val id = c.outbox.saveDraft(null, draft)!!
+        val due = OffsetDateTime.now().minusMinutes(1)
+        launchHome().use { scenario ->
+            waitFor(hasTestTag("route-Home"))
+            scenario.onActivity { activity ->
+                val models = ViewModelProvider(activity)
+                // Keep only what a returning activity can recover, without its navigation stack or editor.
+                models[NavHolder::class.java].nav = null
+                val request = pl.rycerz.wpisnik.ui.composer.PickerRequest(id, camera = false, room = 1, chosenTime = due)
+                models[pl.rycerz.wpisnik.ui.composer.PhotoRequestState::class.java].start(request, null)
+            }
+            scenario.recreate()
+            awaitComposer()
+            assertEquals(due, (scenario.nav().top as Route.Composer).restoredTime)
+            assertEquals(draft.text, composerText())
+            rule.onNodeWithText("Choose a time at least a minute from now.").assertIsDisplayed()
+            rule.onNodeWithTag("composer-send").assertIsNotEnabled()
+            assertEquals(OutboxState.Unfinished, state(id))
+        }
+    }
+
     @Test @Config(qualifiers = PHONE) fun closingWithAChosenTimeRequiresAChoiceBeforeSavingWithoutIt() {
         launchHome().use { scenario ->
             waitFor(hasText("New post") or hasContentDescription("New post"))
