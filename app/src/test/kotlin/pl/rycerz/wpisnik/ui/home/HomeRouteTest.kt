@@ -1580,10 +1580,15 @@ class HomeRouteTest {
             rule.target("Close").performClick()
             rule.onNodeWithText("Remove time and close?").assertIsDisplayed()
             scenario.recreate()
-            rule.target("Keep editing").performClick()
+            // The dialog has its own window, which can attach after the activity resumes.
+            waitFor(row("Keep editing") and isEnabled())
+            rule.assertNamedDialog("Remove time and close?")
+            rule.target("Keep editing").assertIsDisplayed().performClick()
             rule.onNodeWithText("Send later").assertIsDisplayed()
+            assertEquals("A quiet afternoon.", composerText())
             pressBack()
-            rule.target("Remove time and close").performClick()
+            waitFor(row("Remove time and close") and isEnabled())
+            rule.target("Remove time and close").assertIsDisplayed().performClick()
             waitFor(hasTestTag("route-Home"))
             assertEquals(OutboxState.Unfinished, c.outbox.items.value.single().state)
         }
