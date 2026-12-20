@@ -897,13 +897,40 @@ class ComposerScreenTest {
         rule.target("Quote").assertIsNotEnabled()
     }
 
-    private fun assertWholeEditingLine() {
-        val text = node("composer-text").performScrollTo().assertIsDisplayed()
+    private fun assertWholeEditingLine(scroll: Boolean = true) {
+        val text = node("composer-text")
+        if (scroll) text.performScrollTo()
+        text.assertIsDisplayed()
         val line = text.textLayout()
         val area = bounds(node("composer-fields"))
         val top = text.fetchSemanticsNode().positionInRoot.y + dp(14f) + line.getLineTop(0)
         val bottom = top + line.getLineBottom(0) - line.getLineTop(0)
         assertTrue("line $top..$bottom in $area", top >= area.top - 1f && bottom <= area.bottom + 1f)
+    }
+
+    @Test @Config(qualifiers = "w814dp-h160dp-land-xhdpi")
+    fun goldenFormattingWithLandscapeKeyboard() {
+        rule.shot("composer-formatted-short-land") {
+            Screen(base.copy(formatted = true, canSend = true, autoTitle = "See the map"),
+                TextFieldState("[See the map](https://example.org/pier)", TextRange(6)))
+        }
+        assertWholeEditingLine(scroll = false)
+    }
+
+    // On the landscape phone the keyboard and status bar left 422 px at 420 dpi.
+    @Test @Config(qualifiers = "w814dp-h160dp-land-xhdpi")
+    fun formattingAboveLandscapeKeyboardKeepsThePostAndActionsVisible() {
+        setScreen(base.copy(formatted = true, canSend = true, autoTitle = "W"), field("[W](b)"))
+        assertWholeEditingLine(scroll = false)
+        for (name in listOf("Bold", "Italic", "Heading", "Link", "List", "Quote")) {
+            rule.target(name).assertTarget48().assertIsDisplayed()
+        }
+        node("composer-send").assertIsDisplayed()
+        node("composer-add-photo").assertIsDisplayed()
+        node("composer-format").assertIsDisplayed()
+        node("composer-header").performScrollTo().assertIsDisplayed()
+        rule.target("Close").assertIsDisplayed()
+        assertWholeEditingLine()
     }
 
     // Available height with the keyboard taking the bottom of a landscape window.

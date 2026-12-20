@@ -1,10 +1,12 @@
 package pl.rycerz.wpisnik.ui.composer
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -149,50 +151,62 @@ internal fun ComposerScreen(
     val expired = state.dueAt != null && !state.dueAt.enoughTimeFrom(requireNotNull(now).toInstant())
     val clockEnabled = !readOnly && !state.importing && !state.draft && !state.updating
     val keyboard = LocalSoftwareKeyboardController.current
-    Scaffold(
-        modifier = Modifier.fillMaxSize().imePadding(),
-        containerColor = colors.background,
-        topBar = { Header(state, onClose, onFolder, onLanguage, onDraft) },
-        bottomBar = {
-            Column {
-                if (state.suggestions.isNotEmpty()) Suggestions(state.suggestions, onSuggestion)
-                state.dueAt?.let { due ->
-                    ScheduleBand(due, requireNotNull(now), expired, clockEnabled) { onTime(null) }
-                }
-                if (state.formatted) {
-                    if (state.suggestions.isEmpty() && state.dueAt == null) {
+    // With a landscape keyboard, the header and two rows of actions can fill
+    // the entire window. Scroll the header with the title and share one row.
+    BoxWithConstraints(Modifier.fillMaxSize().imePadding()) {
+        val compact = maxHeight < 224.dp && maxWidth >= 600.dp
+        val header: @Composable () -> Unit = { Header(state, onClose, onFolder, onLanguage, onDraft) }
+        Scaffold(
+            containerColor = colors.background,
+            topBar = { if (!compact) header() },
+            bottomBar = {
+                Column {
+                    if (state.suggestions.isNotEmpty()) Suggestions(state.suggestions, onSuggestion)
+                    state.dueAt?.let { due ->
+                        ScheduleBand(due, requireNotNull(now), expired, clockEnabled) { onTime(null) }
+                    }
+                    val formats: @Composable () -> Unit = {
+                        FormattingBar(text, !readOnly, editingBody) { kind, target ->
+                            if (editingBody) onFormat(kind, target)
+                        }
+                    }
+                    if (state.formatted && state.suggestions.isEmpty() && state.dueAt == null) {
                         HorizontalDivider(thickness = 1.dp, color = colors.outlineVariant)
                     }
-                    FormattingBar(text, !readOnly, editingBody) { kind, target ->
-                        if (editingBody) onFormat(kind, target)
+                    if (state.formatted && !compact) formats()
+                    Row(Modifier.background(colors.surfaceContainer), verticalAlignment = Alignment.CenterVertically) {
+                        if (state.formatted && compact) Box(Modifier.width(304.dp)) { formats() }
+                        BottomRow(
+                            state, hairline = !state.formatted && state.suggestions.isEmpty() && state.dueAt == null, onSend,
+                            onPhotos = { sources = true }, expired, clockEnabled,
+                            onToggleFormatting = onToggleFormatting,
+                            onClock = {
+                                keyboard?.hide()
+                                choosing = true
+                            },
+                        )
                     }
                 }
-                BottomRow(
-                    state, hairline = !state.formatted && state.suggestions.isEmpty() && state.dueAt == null, onSend,
-                    onPhotos = { sources = true }, expired, clockEnabled,
-                    onToggleFormatting = onToggleFormatting,
-                    onClock = {
-                        keyboard?.hide()
-                        choosing = true
-                    },
-                )
-            }
-        },
-        snackbarHost = {
-            if (state.message == null && state.removalId != null) RemovalBar(state.removalId, photoActions)
-            else MessageBar(state.message, state.messageId, retryEnabled = state.busy == null, onRetrySave, onMessageShown)
-        },
-    ) { padding ->
-        Fields(state, text, title, description, lock, onToggleFields, { editingBody = it }, Modifier.padding(padding)) {
-            PhotoStrip(state, !readOnly && !state.importing, photoActions, preview, originalPreview)
-            val warning = state.updateIssue?.sentence()
-            if (warning != null || state.literalTags) {
-                Text(
-                    warning ?: stringResource(R.string.composer_literal_tags),
-                    Modifier.padding(horizontal = 16.dp, vertical = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
-                    color = if (warning == null) colors.onSurfaceVariant else colors.error,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
+            },
+            snackbarHost = {
+                if (state.message == null && state.removalId != null) RemovalBar(state.removalId, photoActions)
+                else MessageBar(state.message, state.messageId, retryEnabled = state.busy == null, onRetrySave, onMessageShown)
+            },
+        ) { padding ->
+            Fields(
+                state, text, title, description, lock, onToggleFields, { editingBody = it }, Modifier.padding(padding),
+                scrollingHeader = if (compact) header else null,
+            ) {
+                PhotoStrip(state, !readOnly && !state.importing, photoActions, preview, originalPreview)
+                val warning = state.updateIssue?.sentence()
+                if (warning != null || state.literalTags) {
+                    Text(
+                        warning ?: stringResource(R.string.composer_literal_tags),
+                        Modifier.padding(horizontal = 16.dp, vertical = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                        color = if (warning == null) colors.onSurfaceVariant else colors.error,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
             }
         }
     }
@@ -503,6 +517,7 @@ private fun Fields(
     onToggleFields: () -> Unit,
     onBodyFocus: (Boolean) -> Unit,
     modifier: Modifier,
+    scrollingHeader: (@Composable () -> Unit)?,
     attachments: @Composable () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -535,6 +550,7 @@ private fun Fields(
             .verticalScroll(scroll)
             .testTag("composer-fields"),
     ) {
+        scrollingHeader?.invoke()
         if (state.fieldsOpen || !state.hasTitle) {
             if (state.hasTitle) TitleBlock(state, title, lock, onToggleFields) { onBodyFocus(false) }
             if (state.hasDescription) DescriptionBlock(state, description, lock) { onBodyFocus(false) }
