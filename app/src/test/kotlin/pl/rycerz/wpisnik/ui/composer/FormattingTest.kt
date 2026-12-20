@@ -256,4 +256,46 @@ class FormattingTest {
             assertNull(line, analysis(line).format(Bold, TextRange(line.length)))
         }
     }
+
+    @Test fun quotePreservesTheRelativeIndentationOfBulletsAndParagraphs() {
+        for (next in listOf("  - b", "    - b", "\n  more", "\n    more")) {
+            val raw = "- a\n$next"
+            val quoted = raw.lines().joinToString("\n") { "> $it" }
+            edit(raw, 0, raw.length, Quote, quoted, 2, quoted.length)
+            edit(quoted, 0, quoted.length, Quote, raw, 0, raw.length)
+        }
+        edit("  a\n   b", 3, 8, Quote, "  > a\n  >  b", 5, 12)
+        val raw = "a\n    b"
+        val change = requireNotNull(analysis(raw).format(Heading, TextRange(raw.length)))
+        val after = raw.replaceRange(change.from, change.to, change.replacement)
+        assertTrue(after, analysis(after).marked(Heading, change.selection))
+    }
+
+    @Test fun aQuotedSeparatorStaysEmptyWhenAddingHeadingsOrBullets() {
+        val raw = "> a\n> \n> b"
+        for ((kind, prefix) in listOf(ListItem to "- ", Heading to "## ")) {
+            val applied = "> " + prefix + "a\n> \n> " + prefix + "b"
+            edit(raw, 0, raw.length, kind, applied, 0, applied.length)
+            edit(applied, 0, applied.length, kind, raw, 0, raw.length)
+        }
+    }
+
+    @Test fun aTypingPositionDoesNotMakeAHeadingOrRule() {
+        val raw = "Sea\n"
+        val change = requireNotNull(analysis(raw).format(ListItem, TextRange(raw.length)))
+        val after = raw.replaceRange(change.from, change.to, change.replacement)
+        // An empty bullet cannot interrupt a paragraph. It becomes a list when the first word arrives.
+        assertEquals("Sea\n* ", after)
+        assertTrue(analysis(after).spans.none { it.role == MarkdownRole.Heading })
+        assertTrue(analysis(after + "pier").marked(ListItem, change.selection))
+        assertNull(analysis("* ").format(Italic, TextRange(2)))
+    }
+
+    @Test fun activeStylesIgnoreTheSameBlockMarksAndWhitespaceAsTheCommand() {
+        for ((kind, raw) in listOf(Bold to "## **boat**", Italic to " _boat_ ", Link to "> [pier](./pier)")) {
+            val selection = TextRange(raw.length, 0)
+            assertTrue(raw, analysis(raw).marked(kind, selection))
+            assertTrue(analysis(raw).format(kind, selection) != null)
+        }
+    }
 }
