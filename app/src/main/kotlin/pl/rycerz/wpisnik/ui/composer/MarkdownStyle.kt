@@ -103,7 +103,12 @@ internal class PostAnalysis(
     val paragraphStarts: Map<Int, Int> = emptyMap(),
     val blocks: Map<Int, ParagraphLine> = emptyMap(),
     val protectedShapes: Map<Int, BlockShape> = emptyMap(),
-)
+    private val lineStarts: IntArray = intArrayOf(),
+) {
+    // Empty list items have no paragraph, but still open on a source line.
+    fun startsIn(line: Int, lines: TextRange): Boolean =
+        line in lineStarts.indices && lineStarts[line] in lines.start..lines.end
+}
 
 private val styleParser = Parser.builder().includeSourceSpans(IncludeSourceSpans.BLOCKS_AND_INLINES).build()
 
@@ -142,7 +147,7 @@ private fun analyze(text: String): PostAnalysis = try {
     val tags = PostRules.tagBlock(text, document)
     val finder = SpanFinder(text)
     PostAnalysis(text, finder.find(document, tags), tags, finder.formats, finder.protectedRanges,
-        finder.protectedBlocks, finder.prefixes, finder.paragraphs, finder.paragraphStarts, finder.blocks, finder.protectedShapes)
+        finder.protectedBlocks, finder.prefixes, finder.paragraphs, finder.paragraphStarts, finder.blocks, finder.protectedShapes, finder.lineStarts)
 } catch (_: RuntimeException) {
     PostAnalysis(text, emptyList(), PostRules.TagBlock(null, text.length, emptyList()))
 } catch (_: StackOverflowError) {
@@ -179,7 +184,7 @@ private class SpanFinder(private val text: String) {
         } else protectedRanges.add(range)
         protectedUntil = maxOf(protectedUntil, range.end)
     }
-    private val lineStarts = lineStarts(text)
+    val lineStarts = lineStarts(text)
 
     fun find(document: Node, block: PostRules.TagBlock): List<MarkdownSpan> {
         walk(document)

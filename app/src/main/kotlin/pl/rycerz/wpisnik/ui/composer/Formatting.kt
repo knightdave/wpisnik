@@ -319,8 +319,6 @@ private fun PostAnalysis.lineEdit(kind: Format, lines: TextRange, selection: Tex
     } else {
         // Only a list item opened on the edited lines can change around a
         // neighbouring paragraph. Keep its own bullets, quotes and heading.
-        val marked = if (remove) this else after
-        val changed = lines.start..(if (remove) lines.end else shift(lines.end))
         for ((line, before) in blocks) {
             if (before.offset in lines.start..lines.end) continue
             val next = after.blocks[line] ?: return null
@@ -330,7 +328,7 @@ private fun PostAnalysis.lineEdit(kind: Format, lines: TextRange, selection: Tex
             val withItem = if (remove) before else next
             val withoutItem = if (remove) next else before
             val others = withItem.containers.filterNot { item ->
-                item != null && marked.blocks[item]?.offset?.let { it in changed } == true
+                item != null && startsIn(item, lines)
             }
             if (others != withoutItem.containers) return null
         }

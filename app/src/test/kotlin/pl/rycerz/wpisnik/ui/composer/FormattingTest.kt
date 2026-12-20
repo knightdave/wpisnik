@@ -488,6 +488,20 @@ class FormattingTest {
         assertNull(analysis("- sea\n    - pier").format(ListItem, TextRange(3)))
     }
 
+    @Test fun anEmptyBulletCanWrapTheFollowingIndentedItemAndBeRemoved() {
+        for (end in listOf("\n", "\r\n", "\r")) {
+            val prefix = "Dock$end$end"
+            val child = "$end  - pier"
+            val at = prefix.length
+            edit(prefix + child, at, at, ListItem, "$prefix- $child", at + 2)
+            edit("$prefix- $child", at + 2, at + 2, ListItem, prefix + child, at)
+        }
+    }
+
+    @Test fun removingABulletCannotMoveItsChildUnderAnotherBullet() {
+        assertNull(analysis("- a\n- b\n  - c").format(ListItem, TextRange(6)))
+    }
+
     @Test fun anIndependentCodeBlockDoesNotPreventEditingThePrecedingText() {
         val raw = "sea\n\n~~~\nwords\n~~~"
         edit(raw, 0, 3, Quote, "> $raw", 2, 5)
