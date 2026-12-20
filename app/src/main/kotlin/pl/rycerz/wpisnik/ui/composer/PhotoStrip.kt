@@ -64,7 +64,7 @@ class PhotoActions(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PhotoSheet(close: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+internal fun ComposerSheet(close: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     ModalBottomSheet(
         onDismissRequest = close,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -80,7 +80,7 @@ private fun PhotoSheet(close: () -> Unit, content: @Composable ColumnScope.() ->
 
 @Composable
 internal fun PhotoSources(actions: PhotoActions, close: () -> Unit) {
-    PhotoSheet(close) {
+    ComposerSheet(close) {
         @Composable
         fun Source(name: String, icon: ImageVector, camera: Boolean) {
             Row(
@@ -331,7 +331,7 @@ private fun DescriptionSheet(
     var description by rememberSaveable(id) { mutableStateOf(initial) }
     val focus = remember { FocusRequester() }
     val finish = { describe(description); close() }
-    PhotoSheet(finish) {
+    ComposerSheet(finish) {
         LaunchedEffect(focus) { focus.requestFocus() }
         preview(Modifier.fillMaxWidth().height(144.dp).clip(RoundedCornerShape(12.dp)))
         OutlinedTextField(

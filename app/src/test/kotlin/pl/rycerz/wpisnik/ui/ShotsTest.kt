@@ -19,6 +19,8 @@ class ShotsTest {
         image.eraseColor(Color.rgb(250, 250, 250))
         val failure = assertThrows(AssertionError::class.java) { checkDrawn(image, "landscape") }
         assertTrue(failure.message.orEmpty().contains("landscape"))
+        assertTrue(failure.message.orEmpty().contains("fffafafa"))
+        assertTrue(Regex("png=[0-9a-f]{64}").containsMatchIn(failure.message.orEmpty()))
         image.setPixel(1519, 719, Color.BLACK)
         checkDrawn(image, "landscape")
     }

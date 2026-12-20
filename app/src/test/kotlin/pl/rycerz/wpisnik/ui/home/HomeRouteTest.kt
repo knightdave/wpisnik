@@ -373,10 +373,11 @@ class HomeRouteTest {
     }
 
     private fun stoppedEdit(
-        delete: Boolean = false, photo: String? = null, postAlsoMissing: Boolean = false,
+        delete: Boolean = false, photo: String? = null, postAlsoMissing: Boolean = false, keptPhoto: Boolean = false,
     ): Pair<String, Attention.Stale> {
         val path = "src/content/post/weather.md"
-        val source = "---\ntitle: Harbour notes\nlanguage: en\n---\n\nRain.\n"
+        val source = "---\ntitle: Harbour notes\nlanguage: en\n---\n\nRain.\n" +
+            if (keptPhoto) "\n![Pier](/media/pier.webp)\n" else ""
         val other = source.replace("Rain.", "Different weather.")
         val siteFiles = if (postAlsoMissing) emptyMap() else mapOf(path to if (photo == null) other else source)
         app.publisherFactory = { FakeSite(siteFiles, { true }, offer) }
@@ -385,7 +386,9 @@ class HomeRouteTest {
         val entry = TreeEntry(path, Publishers.blobId(bytes), 0x81a4)
         val box = c.outbox
         val dest = Destination(address, "main")
-        val key = box.revisions.capture(dest, workedExample, entry, bytes, listOf(entry))!!
+        val files = if (keptPhoto) listOf(entry, TreeEntry("public/media/pier.webp",
+            Publishers.blobId("Pier".encodeToByteArray()), entry.mode)) else listOf(entry)
+        val key = box.revisions.capture(dest, workedExample, entry, bytes, files)!!
         val original = box.revisions.open(key)!!.post.initial
         val words = "Fresh words." + if (photo == null) "" else "\n\n![Sail](/media/$photo)"
         val id = box.saveEdit(null, key, original.copy(draft = original.draft.copy(text = words)))!!
@@ -431,6 +434,50 @@ class HomeRouteTest {
             waitFor(hasText(words))
             assertEquals(OutboxState.Unfinished, state(id))
             assertEquals(words, c.outbox.loadEdit(id)!!.draft.text)
+        }
+    }
+
+    @Test @Config(qualifiers = PHONE) fun siteActionCopyAsksForAuthorWithoutDroppingTheEdit() {
+        val (id, changed) = stoppedEdit()
+        assertTrue(c.siteStore.update { it.copy(author = null) })
+        ActivityScenario.launch(MainActivity::class.java).use {
+            waitFor(hasText("Resolve"))
+            rule.target("Resolve").performClick()
+            rule.target("Keep as a new post").performClick()
+            waitFor(hasText("Author") or hasText("Could not make a new post"))
+            rule.onNodeWithText("Author").assertIsDisplayed()
+            pressBack()
+            assertEquals(OutboxState.NeedsAttention(changed), state(id))
+        }
+    }
+
+    @Test @Config(qualifiers = PHONE) fun siteActionCopyRefusedBySchedulerDoesNotBlamePhotos() {
+        val (id, changed) = stoppedEdit()
+        app.scheduler.confirms = false
+        ActivityScenario.launch(MainActivity::class.java).use {
+            waitFor(hasText("Resolve"))
+            rule.target("Resolve").performClick()
+            rule.target("Keep as a new post").performClick()
+            val issue = "Could not save your choice. Check the post and try again."
+            waitFor(hasText(issue) or hasText("Could not make a new post"))
+            rule.onNodeWithText(issue).assertIsDisplayed()
+            rule.onNodeWithText("Edit").assertDoesNotExist()
+            assertEquals(OutboxState.NeedsAttention(changed), state(id))
+        }
+    }
+
+    @Test @Config(qualifiers = PHONE) fun siteActionOfflineCopyExplainsRetryAndStillAllowsEditing() {
+        val (id, changed) = stoppedEdit(photo = "sail.webp", postAlsoMissing = true)
+        app.online.value = false
+        ActivityScenario.launch(MainActivity::class.java).use {
+            waitFor(hasText("Resolve"))
+            rule.target("Resolve").performClick()
+            rule.target("Keep as a new post").performClick()
+            waitFor(hasText("Check your connection and try again.", substring = true))
+            assertEquals(OutboxState.NeedsAttention(changed), state(id))
+            rule.target("Edit").performClick()
+            awaitComposer()
+            assertEquals(OutboxState.Unfinished, state(id))
         }
     }
 
@@ -1466,6 +1513,159 @@ class HomeRouteTest {
     }
 
     private val undo = hasText("Undo") and hasClickAction()
+
+    @Test @Config(qualifiers = PHONE) fun closingWhileSavingDoesNotPromiseToCancelTheSend() {
+        val saving = CountDownLatch(1)
+        val finish = CountDownLatch(1)
+        assertTrue(c.siteStore.save(Site(address, "main", workedExample, Identity("Ola", "ola@example.org"))))
+        ActivityScenario.launch(MainActivity::class.java).use {
+            waitFor(hasContentDescription("New post"))
+            rule.target("New post").performClick()
+            awaitComposer()
+            rule.onNodeWithTag("composer-text").performTextInput("A quiet afternoon.")
+            rule.onNodeWithTag("composer-time").performClick()
+            rule.onNodeWithText("In an hour").performClick()
+            waitFor(hasTestTag("composer-send") and isEnabled())
+            app.scheduler.onAfterSend = {
+                saving.countDown()
+                finish.await(30, TimeUnit.SECONDS)
+            }
+            try {
+                rule.onNodeWithTag("composer-send").performClick()
+                rule.waitUntil(10_000) {
+                    rule.waitForIdle()
+                    saving.count == 0L
+                }
+                rule.target("Close").performClick()
+                rule.onNodeWithText("Remove time and close?").assertDoesNotExist()
+            } finally {
+                finish.countDown()
+            }
+            waitFor(hasText("Scheduled for later"))
+        }
+    }
+
+    @Test @Config(qualifiers = PHONE) fun restoringThePhotoRequestReopensTheDraftWithTheSameExpiredTime() {
+        val draft = post("Ferries in the morning.")
+        val id = c.outbox.saveDraft(null, draft)!!
+        val due = OffsetDateTime.now().minusMinutes(1)
+        launchHome().use { scenario ->
+            waitFor(hasTestTag("route-Home"))
+            scenario.onActivity { activity ->
+                val models = ViewModelProvider(activity)
+                // Keep only what a returning activity can recover, without its navigation stack or editor.
+                models[NavHolder::class.java].nav = null
+                val request = pl.rycerz.wpisnik.ui.composer.PickerRequest(id, camera = false, room = 1, chosenTime = due)
+                models[pl.rycerz.wpisnik.ui.composer.PhotoRequestState::class.java].start(request, null)
+            }
+            scenario.recreate()
+            awaitComposer()
+            assertEquals(due, (scenario.nav().top as Route.Composer).restoredTime)
+            assertEquals(draft.text, composerText())
+            rule.onNodeWithText("Choose a time at least a minute from now.").assertIsDisplayed()
+            rule.onNodeWithTag("composer-send").assertIsNotEnabled()
+            assertEquals(OutboxState.Unfinished, state(id))
+        }
+    }
+
+    @Test @Config(qualifiers = PHONE) fun closingWithAChosenTimeRequiresAChoiceBeforeSavingWithoutIt() {
+        launchHome().use { scenario ->
+            waitFor(hasText("New post") or hasContentDescription("New post"))
+            rule.target("New post").performClick()
+            awaitComposer()
+            rule.onNodeWithTag("composer-text").performTextInput("A quiet afternoon.")
+            rule.onNodeWithTag("composer-time").performClick()
+            rule.onNodeWithText("In an hour").performClick()
+            waitFor(hasContentDescription("Remove time") or hasText("Remove time"))
+            rule.target("Close").performClick()
+            rule.onNodeWithText("Remove time and close?").assertIsDisplayed()
+            scenario.recreate()
+            rule.target("Keep editing").performClick()
+            rule.onNodeWithText("Send later").assertIsDisplayed()
+            pressBack()
+            rule.target("Remove time and close").performClick()
+            waitFor(hasTestTag("route-Home"))
+            assertEquals(OutboxState.Unfinished, c.outbox.items.value.single().state)
+        }
+    }
+
+    @Test @Config(qualifiers = PHONE) fun scheduledRowUsesTheNewZoneAfterClockAndZoneBroadcasts() {
+        val original = java.util.TimeZone.getDefault()
+        try {
+            java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("UTC"))
+            val draft = post("Ferries in the morning.")
+            val due = OffsetDateTime.now().plusDays(2)
+            val id = c.outbox.saveDraft(null, draft)!!
+            assertTrue(c.outbox.queue(id, draft, PostFile.prepare(workedExample, draft, due), due,
+                Destination(address, "main"), emptyList(), scheduled = true) is QueueResult.Queued)
+            launchHome().use { scenario ->
+                waitFor(hasText("around", substring = true))
+                val home = scenario.homeModel()
+                fun change(zone: String, action: String) {
+                    scenario.onActivity {
+                        java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone(zone))
+                        it.sendBroadcast(android.content.Intent(action))
+                    }
+                    rule.waitUntil(10_000) {
+                        settled(home).outbox.singleOrNull()?.displayZone == java.time.ZoneId.of(zone)
+                    }
+                }
+                change("America/Los_Angeles", android.content.Intent.ACTION_TIMEZONE_CHANGED)
+                waitFor(hasText("Post date on the site will be", substring = true))
+                change("Asia/Tokyo", android.content.Intent.ACTION_TIME_CHANGED)
+            }
+        } finally {
+            java.util.TimeZone.setDefault(original)
+        }
+    }
+
+    @Test @Config(qualifiers = PHONE) fun siteActionRefusedAccessDoesNotBlamePhotos() {
+        val (id, changed) = stoppedEdit(keptPhoto = true)
+        app.publisherFactory = {
+            object : Publisher by FakeSite(emptyMap(), { true }, offer) {
+                override fun sync(allowFullTip: Boolean, progress: (SyncProgress) -> Unit): SyncResult =
+                    throw GitError.AuthRefused(null)
+            }
+        }
+        ActivityScenario.launch(MainActivity::class.java).use {
+            waitFor(hasText("Resolve"))
+            rule.target("Resolve").performClick()
+            rule.target("Keep as a new post").performClick()
+            val issue = "Could not read the site. Check access and try again."
+            waitFor(hasText(issue) or hasText("Could not make a new post"))
+            rule.onNodeWithText(issue).assertIsDisplayed()
+            assertEquals(OutboxState.NeedsAttention(changed), state(id))
+        }
+    }
+
+    @Test @Config(qualifiers = PHONE) fun scheduleUndoReopensWithoutATime() = reopenScheduled(undoNow = true)
+
+    @Test @Config(qualifiers = PHONE) fun scheduleEditReopensWithoutATime() = reopenScheduled(undoNow = false)
+
+    private fun reopenScheduled(undoNow: Boolean) {
+        val text = "Fog on the pass this morning."
+        val draft = post(text)
+        val due = OffsetDateTime.now().plusDays(1)
+        val id = c.outbox.saveDraft(null, draft)!!
+        assertTrue(c.outbox.queue(id, draft, PostFile.prepare(workedExample, draft, due), due,
+            Destination(address, "main"), emptyList(), scheduled = true) is QueueResult.Queued)
+        if (!undoNow) ShadowSystemClock.advanceBy(Outbox.UNDO_WINDOW)
+        launchHome().use {
+            waitFor(hasText("around", substring = true))
+            if (undoNow) {
+                rule.onNodeWithText("Scheduled for later").assertIsDisplayed()
+                rule.onNode(undo).performClick()
+            } else {
+                rule.onNode(row(text)).performClick()
+            }
+            awaitComposer()
+            waitFor(hasText("Time removed. Choose a new time to send later."))
+            assertEquals(OutboxState.Unfinished, state(id))
+            assertNull(items().single().queued)
+            assertEquals("$text\n", composerText())
+            rule.onNodeWithText("Send").assertIsDisplayed()
+        }
+    }
 
     /**
      * Undo opens the same record in the composer, once: two taps before the screen draws again and a rotation while the

@@ -84,7 +84,7 @@ data class HomeState(
 )
 
 /** The Undo Home offers for the item [id] until [until], its Undo deadline on `OutboxActions.elapsed()`. */
-data class UndoOffer(val id: String, val until: Long, val deleting: Boolean = false)
+data class UndoOffer(val id: String, val until: Long, val deleting: Boolean = false, val scheduled: Boolean = false)
 
 data class CopyFailure(val id: String, val conflict: Attention.Stale)
 
@@ -92,6 +92,7 @@ enum class Resolution { KeepAsNew, DropMine, Overwrite }
 
 // Saving the author must not resume a destructive action. Ask the writer to choose Delete again.
 private const val DELETE_AUTHOR = "author:delete"
+private const val COPY_AUTHOR = "author:copy"
 
 internal fun PostMeta.deleteKey() = "delete:$path"
 
@@ -133,7 +134,7 @@ class HomeViewModel(
 
     /**
      * What a projection publishes, and the moments the next one is due: the nearest Undo deadline on the elapsed clock and
-     * the nearest Sent expiry on the wall clock. [undoSeq] is the store's sequence of the offered item.
+     * the nearest scheduled time or Sent expiry on the wall clock. [undoSeq] is the store's sequence of the offered item.
      */
     private class Projection(
         val rows: List<OnPhoneRow>, val undo: UndoOffer?, val undoSeq: Long, val sentPaths: Set<String>, val deadline: Long?,
@@ -142,7 +143,7 @@ class HomeViewModel(
 
     // One projection of the outbox at a time, in order; requests made while one runs conflate into the next, and one
     // made before a projection starts (two timers due at the same moment) is served by it. The inputs and the timers for
-    // the nearest Undo deadline and the nearest Sent expiry, which every projection replaces, are touched on the main
+    // the nearest Undo deadline and the nearest wall clock change, which every projection replaces, are touched on the main
     // thread only.
     private val projectRequests = Channel<Unit>(Channel.CONFLATED)
     private var inputs: Inputs? = null
@@ -227,13 +228,17 @@ class HomeViewModel(
             val mismatch = { host: String, port: Int -> hostKeys.mismatch(host, port) != null }
             val marked = sentHere(inputs.sent, wall)
             val offered = offeredItem(inputs.items, elapsed)
+            val rows = onPhoneRows(inputs.items, inputs.online, inputs.problem, mismatch, elapsed, wall)
+            val due = rows.mapNotNull { it.dueAt?.toInstant()?.toEpochMilli() }.filter { it > wall }.minOrNull()
             Projection(
-                rows = onPhoneRows(inputs.items, inputs.online, inputs.problem, mismatch, elapsed),
-                undo = offered?.let { (item, until) -> UndoOffer(item.id, until, deleting = item.queued?.deleting == true) },
+                rows = rows,
+                undo = offered?.let { (item, until) ->
+                    UndoOffer(item.id, until, deleting = item.queued?.deleting == true, scheduled = item.queued?.dueAt != null)
+                },
                 undoSeq = offered?.first?.seq ?: -1L,
                 sentPaths = marked.mapTo(HashSet()) { it.path },
                 deadline = nearestDeadline(inputs.items, elapsed),
-                expiry = marked.minOfOrNull { it.expiresAt() },
+                expiry = listOfNotNull(due, marked.minOfOrNull { it.expiresAt() }).minOrNull(),
             )
         }
         val offer = projection.undo?.takeIf { it.until - actions.elapsed() > 0 }
@@ -455,7 +460,10 @@ class HomeViewModel(
             }
             mutableState.update {
                 if (it.author?.editId != editId) it
-                else if (row == DELETE_AUTHOR) it.copy(author = null, actionMessage = R.string.home_author_saved, failedCopy = null)
+                else if (row == DELETE_AUTHOR || row == COPY_AUTHOR) it.copy(
+                    author = null, failedCopy = null,
+                    actionMessage = if (row == COPY_AUTHOR) R.string.home_copy_author_saved else R.string.home_author_saved,
+                )
                 else it.copy(author = null)
             }
             withContext(io) {
@@ -544,24 +552,45 @@ class HomeViewModel(
         if (choice == Resolution.Overwrite && !row.canOverwrite || row.deleting && choice != Resolution.DropMine) return
         val copy = if (choice == Resolution.KeepAsNew) CopyFailure(row.id, expected) else null
         siteAction(row.id, copy) {
-            val changed = when (choice) {
-                Resolution.DropMine -> actions.dropMine(row.id, expected)
-                Resolution.Overwrite -> actions.overwrite(row.id, expected)
-                Resolution.KeepAsNew -> actions.keepAsNew(row.id, expected, shared = {
-                    // This runs outside the outbox lock. Resolve shared images against a fresh tree.
-                    val publisher = open() ?: throw IOException("Site unavailable")
-                    publisher.use { p ->
-                        if (profile() == null) throw IOException("Site changed")
-                        p.sync()
-                        p.list().associateBy { it.path }
-                    }
-                }, fetch = photo) is SendOutcome.Queued
+            when (choice) {
+                Resolution.DropMine -> if (actions.dropMine(row.id, expected)) null else R.string.home_action_failed
+                Resolution.Overwrite -> if (actions.overwrite(row.id, expected)) null else R.string.home_action_failed
+                Resolution.KeepAsNew -> copyPost(row.id, expected, photo)
             }
-            when {
-                changed -> null
-                choice == Resolution.KeepAsNew -> R.string.home_conflict_copy
-                else -> R.string.home_action_failed
+        }
+    }
+
+    private fun copyPost(id: String, expected: Attention.Stale, photo: (Site, TreeEntry) -> ByteArray?): Int? {
+        // The store treats an unreadable original as a failed copy. Keep the connection advice when
+        // the read itself failed, and leave the saved text available even if the site stays offline.
+        var readProblem: Int? = null
+        fun <T> read(block: () -> T): T = try {
+            block()
+        } catch (e: GitError) {
+            readProblem = if (e is GitError.NoConnection) R.string.home_copy_offline else R.string.home_copy_access
+            throw e
+        } catch (e: PostChanged) {
+            readProblem = R.string.home_open_changed
+            throw e
+        }
+        if (profile() == null) return R.string.home_open_changed
+        val outcome = actions.keepAsNew(id, expected, shared = {
+            read {
+                val publisher = open() ?: throw SiteStore.StaleGeneration()
+                publisher.use { p ->
+                    if (profile() == null) throw SiteStore.StaleGeneration()
+                    p.sync()
+                    p.list().associateBy { it.path }
+                }
             }
+        }, fetch = { site, image -> read { photo(site, image) } })
+        return when (outcome) {
+            is SendOutcome.Queued -> null
+            SendOutcome.NoAuthor -> R.string.home_need_author
+            SendOutcome.NotADraft, SendOutcome.NoSite -> R.string.home_open_changed
+            SendOutcome.WriteFailed -> readProblem ?:
+                if (!online.value) R.string.home_copy_offline else R.string.home_conflict_copy
+            else -> R.string.home_action_failed
         }
     }
 
@@ -582,8 +611,10 @@ class HomeViewModel(
         }
         when {
             problem == null -> Unit
-            copy != null -> mutableState.update { it.copy(actionMessage = R.string.home_conflict_copy, failedCopy = copy) }
-            problem == R.string.home_need_author && state.value.author == null -> openAuthor(DELETE_AUTHOR)
+            copy != null && (problem == R.string.home_conflict_copy || problem == R.string.home_copy_offline) ->
+                mutableState.update { it.copy(actionMessage = problem, failedCopy = copy) }
+            problem == R.string.home_need_author && state.value.author == null ->
+                openAuthor(if (copy == null) DELETE_AUTHOR else COPY_AUTHOR)
             else -> message(problem)
         }
     }

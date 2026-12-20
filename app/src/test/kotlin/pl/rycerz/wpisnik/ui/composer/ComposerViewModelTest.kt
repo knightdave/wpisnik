@@ -149,6 +149,8 @@ class ComposerViewModelTest {
         store: ViewModelStore = ViewModelStore(),
         usedTags: List<String> = emptyList(),
         conflict: String? = null,
+        clock: () -> java.time.Instant = java.time.Instant::now,
+        restoredTime: OffsetDateTime? = null,
     ): ComposerViewModel {
         stores += store
         if (!::settings.isInitialized) {
@@ -183,6 +185,8 @@ class ComposerViewModelTest {
                     id = id,
                     io = io,
                     photoConflict = conflict,
+                    clock = clock,
+                    restoredTime = restoredTime,
                 )
             }
         }
@@ -2393,5 +2397,119 @@ class ComposerViewModelTest {
         assertFalse(two.now.loaded)
         assertTrue(env.actions.items.value.none { it.id == x })
         assertEquals(emptyList<String>(), records(env.dir))
+    }
+
+    @Test fun returningFromPhotosAfterProcessDeathKeepsTheTimeEvenIfItExpired() = composerTest {
+        val due = OffsetDateTime.parse("2028-10-29T02:30:00+02:00")
+        for (camera in listOf(true, false)) {
+            val fake = FakeOutbox()
+            val m = vm(fake, clock = { due.minusHours(1).toInstant() })
+            type(m.text, rain)
+            checked()
+            m.chooseTime(due)
+            m.preparePicker(camera)
+            runCurrent()
+            val request = requireNotNull(m.now.picker)
+            val saved = androidx.lifecycle.SavedStateHandle()
+            PhotoRequestState(saved).start(request, if (camera) "camera" else null)
+            val restored = PhotoRequestState(androidx.lifecycle.SavedStateHandle(
+                saved.keys().associateWith { saved.get<String>(it) }
+            ))
+            restored.receive(ok = false)
+            assertEquals(due, restored.chosenTime)
+            val editor = vm(fake, restored.draftId, clock = { due.toInstant() }, restoredTime = restored.chosenTime)
+            restored.consume()
+            assertNull(restored.chosenTime)
+            checked()
+            assertEquals(due, editor.now.dueAt)
+            assertEquals(rain, editor.text.text.toString())
+            editor.send()
+            runCurrent()
+            assertEquals(ComposerMessage.InvalidTime, editor.now.message)
+            assertTrue(fake.sends.isEmpty())
+            assertFalse(editor.now.closed)
+        }
+    }
+
+    @Test fun scheduledChoiceSurvivesAuthorEntryAndCannotBeChangedWhileSending() = composerTest {
+        val fake = FakeOutbox { currentTime }
+        fake.sendAnswer = { _, _ -> SendOutcome.NoAuthor }
+        val model = written(fake)
+        val due = OffsetDateTime.now().plusHours(1)
+        model.chooseTime(due)
+        assertEquals(due, model.now.dueAt)
+        assertTrue(fake.sends.isEmpty())
+        model.send()
+        model.chooseTime(null)
+        runCurrent()
+        assertTrue(model.now.author != null)
+        model.chooseTime(due.plusDays(3))
+        assertEquals(due, model.now.dueAt)
+        fake.sendAnswer = { id, _ -> SendOutcome.Queued(id, "src/content/post/rain.md") }
+        model.saveAuthorAndSend("Ola Nowak", "ola@example.org")
+        runCurrent()
+        assertTrue(model.now.closed)
+        assertEquals(listOf(due, due), fake.times)
+    }
+
+    @Test fun scheduledTimeExpiringDuringAuthorEntryKeepsTheDraftAndDoesNotSendNow() = composerTest {
+        val due = OffsetDateTime.parse("2028-03-26T14:00:00+02:00")
+        var time = due.minusMinutes(2)
+        val fake = FakeOutbox { currentTime }
+        fake.sendAnswer = { _, _ -> SendOutcome.NoAuthor }
+        val model = vm(fake, clock = { time.toInstant() })
+        type(model.text, rain)
+        checked()
+        model.chooseTime(due)
+        model.send()
+        runCurrent()
+        time = due.minusSeconds(59)
+        model.saveAuthorAndSend("Ola Nowak", "ola@example.org")
+        runCurrent()
+        model.send()
+        runCurrent()
+        assertEquals(listOf(due), fake.times)
+        assertEquals(due, model.now.dueAt)
+        assertEquals(ComposerMessage.InvalidTime, model.now.message)
+        assertNull(model.now.busy)
+        assertFalse(model.now.closed)
+        assertEquals(rain, model.text.text.toString())
+        model.chooseTime(null)
+        assertTrue(model.now.canSend)
+    }
+
+    @Test fun scheduledTimeIsRemovedForDraftsAndNeverOfferedOnAnUpdate() = composerTest {
+        val due = OffsetDateTime.now().plusDays(2)
+        val model = written(FakeOutbox(), site(withDraftRule))
+        model.chooseTime(due)
+        model.chooseDraft(true)
+        assertTrue(model.now.draft)
+        assertNull(model.now.dueAt)
+        assertEquals(ComposerMessage.DraftTimeRemoved, model.now.message)
+        model.chooseTime(due)
+        model.chooseDraft(false)
+        assertNull(model.now.dueAt)
+        val existing = vm(real().existing())
+        existing.chooseTime(due)
+        assertNull(existing.now.dueAt)
+    }
+
+    @Test fun scheduledRetryOnlySendsIfTheSameTimeIsStillSelected() = composerTest {
+        val due = OffsetDateTime.now().plusDays(1)
+        for (remove in listOf(false, true)) {
+            val fake = FakeOutbox()
+            val m = written(fake)
+            m.chooseTime(due)
+            fake.failSave = { true }
+            m.send()
+            runCurrent()
+            assertEquals(ComposerMessage.SaveFailed, m.now.message)
+            fake.failSave = { false }
+            if (remove) m.chooseTime(null)
+            m.retrySave()
+            runCurrent()
+            assertEquals(if (remove) emptyList() else listOf(due), fake.times)
+            assertEquals(!remove, m.now.closed)
+        }
     }
 }
