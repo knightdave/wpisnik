@@ -105,8 +105,14 @@ class RecordingScheduler : OutboxScheduler {
         return confirms
     }
 
-    override fun onAppOpened() {
+    override fun keepConnected(): Boolean {
+        calls += "keepConnected"
+        return confirms
+    }
+
+    override fun onAppOpened(): Boolean {
         calls += "onAppOpened"
+        return confirms
     }
 }
 

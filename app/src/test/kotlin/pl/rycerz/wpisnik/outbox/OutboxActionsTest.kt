@@ -441,6 +441,9 @@ class OutboxActionsTest {
         scheduler.confirms = false
         assertFalse(box.onWake(scheduler))
         assertEquals(listOf("afterSend PT0S"), scheduler.calls)
+        scheduler.calls.clear()
+        box.recoverDelivery { scheduler }
+        assertEquals(listOf("onAppOpened"), scheduler.calls)
         scheduler.confirms = true
         scheduler.calls.clear()
         assertTrue(box.onWake(scheduler))
@@ -452,5 +455,23 @@ class OutboxActionsTest {
         scheduler.calls.clear()
         assertTrue(box.restoreAfterRun(box.wallTime()) { scheduler })
         assertEquals(listOf("wake PT1H false"), scheduler.calls)
+    }
+
+    @Test fun aTimerStillHandsOffWhileAnOpportunityHasThePostClaimed() {
+        var wall = time.toInstant().toEpochMilli()
+        val box = Outbox(dir, { now }, now = { wall })
+        val api = OutboxActions(box, sites, { cache }, scheduler) { time }
+        assertTrue(sites.create(site()))
+        val id = api.saveDraft(null, draft)!!
+        assertTrue(api.send(id, draft, time.plusHours(1)) is SendOutcome.Queued)
+        wall += 3_600_000L
+        now += Outbox.UNDO_WINDOW.toNanos()
+        val run = box.beginRun()!!
+        assertEquals(id, box.claim(run, 1, Long.MAX_VALUE).single().id)
+        scheduler.calls.clear()
+        assertTrue(box.onWake(scheduler))
+        assertEquals(listOf("afterSend PT0S"), scheduler.calls)
+        box.endRun(run)
+        assertTrue(box.hasReady())
     }
 }

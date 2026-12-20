@@ -219,6 +219,7 @@ class OutboxWorkTest {
         override fun cancelTimer() = real.cancelTimer()
 
         override fun onAppOpened() = real.onAppOpened()
+        override fun keepConnected() = real.keepConnected()
     }
 
     @Test fun afterSendConfirmsOneConnectedRunWithItsDelay() {
@@ -590,6 +591,42 @@ class OutboxWorkTest {
         // The timer already handed off, but the wall clock now puts the post two hours ahead.
         assertEquals(ListenableWorker.Result.success(), outcome { SendRun.Finished })
         assertTrue(app.scheduler.calls.single().startsWith("wake "))
+        app.scheduler.confirms = false
+        assertEquals(ListenableWorker.Result.retry(), outcome { SendRun.Finished })
         assertFalse(box.hasReady())
+    }
+
+    @Test fun anOpportunityThatOutlivesTheDurableChainLeavesOneRetryOnFailure() {
+        app.useWorkManager = true
+        val manager = WorkManager.getInstance(app)
+        val name = "$OUTBOX_WORK.opportunity"
+        repeat(2) { index ->
+            if (index == 0) app.runOutbox = { error("the store broke") } else app.runOutbox = { SendRun.Retry }
+            val request = OneTimeWorkRequest.Builder(OutboxWorker::class.java).addTag(name)
+                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+                .build()
+            manager.enqueueUniqueWork(name, ExistingWorkPolicy.APPEND_OR_REPLACE, request).result.get()
+            finishOpportunity(opportunities().single { it.id == request.id })
+            assertEquals(WorkInfo.State.ENQUEUED, work().single().state)
+        }
+        assertTrue(opportunities().all { it.state == WorkInfo.State.SUCCEEDED })
+    }
+
+    @Test fun openingsWithOverdueAndLaterPostsCoalesceEvenDuringBackoff() {
+        var wall = time.toInstant().toEpochMilli()
+        val box = Outbox(File(app.filesDir, "mixed"), { now }, now = { wall })
+        val scheduler = WorkOutboxScheduler(app)
+        val api = OutboxActions(box, sites, { cache }, scheduler) { time }
+        for (hours in 1L..2L) {
+            val id = api.saveDraft(null, draft)!!
+            assertTrue(api.send(id, draft, time.plusHours(hours)) is SendOutcome.Queued)
+        }
+        wall += 3_600_000L
+        val original = delayedRequest()
+        repeat(10) { box.recoverDelivery { scheduler } }
+        assertEquals(listOf(original), work())
+        assertEquals(WorkInfo.State.ENQUEUED, opportunities().single().state)
+        val timers = WorkManager.getInstance(app).getWorkInfosForUniqueWork("$OUTBOX_WORK.wake").get()
+        assertEquals(3_600_000L, timers.single { !it.state.isFinished }.initialDelayMillis)
     }
 }

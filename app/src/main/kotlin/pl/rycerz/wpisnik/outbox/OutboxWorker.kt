@@ -42,7 +42,10 @@ interface OutboxScheduler {
     }
 
     /** Check for pending work when the screen starts or a default network becomes available. */
-    fun onAppOpened()
+    fun onAppOpened(): Boolean
+
+    /** Leave one connected run after an unsuccessful opportunity without starting another opportunity. */
+    fun keepConnected(): Boolean
 }
 
 /**
@@ -98,13 +101,14 @@ class WorkOutboxScheduler internal constructor(
         tryOpportunity(afterWrite = true)
     }
 
-    override fun onAppOpened() {
-        try {
-            enqueue(OUTBOX_WORK, ExistingWorkPolicy.KEEP, request(Duration.ZERO))
-        } catch (_: Exception) {
-            // Nothing to tell: the next start of the screen, a Send or a Retry asks again.
-        }
+    override fun keepConnected(): Boolean = confirm {
+        enqueue(OUTBOX_WORK, ExistingWorkPolicy.KEEP, request(Duration.ZERO))
+    }
+
+    override fun onAppOpened(): Boolean {
+        val confirmed = keepConnected()
         tryOpportunity(afterWrite = false)
+        return confirmed
     }
 
     // A connected network can still fail DNS or lose the server. Appending to the durable chain alone can then leave
@@ -183,9 +187,20 @@ class OutboxWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             withContext(Dispatchers.IO) {
                 val container = (applicationContext as WpisnikApp).container
                 val start = container.outbox.wallTime()
-                val result = container.runOutbox()
-                // The wall clock may have gone back between the wake and this connected run.
-                if (container.outbox.restoreAfterRun(start) { container.outboxScheduler }) result else SendRun.Retry
+                val result = try {
+                    val sent = container.runOutbox()
+                    // The wall clock may have gone back between the wake and this connected run.
+                    if (container.outbox.restoreAfterRun(start) { container.outboxScheduler }) sent else SendRun.Retry
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    SendRun.Retry
+                }
+                if (OPPORTUNITY in tags && result == SendRun.Retry) {
+                    // This attempt can outlive the durable worker. Never spend the last retry on a one-off.
+                    container.outboxScheduler.keepConnected()
+                }
+                result
             }
         }
         when (run) {

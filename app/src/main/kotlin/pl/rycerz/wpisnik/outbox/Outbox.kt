@@ -635,7 +635,8 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
 
     // Each queued record owns its time. Android has a limited number of scheduled jobs, so only the
     // earliest deadline occupies a timer slot. A timer has no payload and always rereads the queue.
-    private fun schedules(): Sequence<Instant> = records.values.asSequence().filter(::isWaiting)
+    // A one-off run can have the post claimed when the timer fires. It still needs durable work.
+    private fun schedules(): Sequence<Instant> = records.values.asSequence().filter { it.attention == null }
         .mapNotNull { it.queued?.dueAt?.let(::parseSentAt)?.toInstant() }
 
     /** Serialize the timer request with the record write, including a replacement after Edit or Undo. */
@@ -662,10 +663,9 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         if (!hasWaiting()) return
         val now = wallTime()
         val next = schedules().filter { it > now }.minOrNull()
-        if (next != null && schedules().any { it <= now }) {
-            // Never replace a timer that may already be due without confirming its handoff.
-            if (!scheduler().onDue()) return
-        } else if (hasReady()) scheduler().onAppOpened()
+        // A foreground or network signal can repeat. Keep the existing chain and request at most one
+        // fresh opportunity, confirming the durable work before replacing a timer that may be due.
+        if ((hasReady() || schedules().any { it <= now }) && !scheduler().onAppOpened()) return
         if (next != null) scheduler().wake(Duration.between(now, next))
     }
 
