@@ -337,9 +337,11 @@ times are checked separately from the commit dates and post bytes.
 For the last post, the runner backgrounds the app and ends its cached
 process without force-stopping it. It watches the server, both clocks and
 the app process until delivery, with no relaunch or network change. Allow
-at least 20 minutes for the deadlines alone. The evidence check rejects
-an early arrival or a wake without a fresh process. To diagnose late
-delivery, the runner records the app's jobs and the system job timer
+at least 20 minutes for the deadlines alone. Android can batch background
+jobs. The runner reports the actual delay and watches for up to 15 minutes
+past the chosen time. The evidence check rejects an early arrival, a wake
+without a fresh process or an observation outside that window. To diagnose
+late delivery, the runner records the app's jobs and the system job timer
 after the process exits and again if the server is still waiting.
 
 ```bash

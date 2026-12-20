@@ -400,11 +400,13 @@ delivery_case() (
         SECONDS=$((SECONDS + $1))
         printf '%s\n' "$(( $(date) + $1 ))" >"$base/time"
     }
+    local delivered=1800001200
+    if [[ $variant == batched ]]; then delivered=$((delivered + 420)); fi
     _gate_server_tip() {
         if (( $(date) == 1800000000 )); then printf '%040d\n' 2
         elif [[ $variant == late ]]; then printf '%040d\n' 5
         elif [[ $variant == changed ]] && (( $(date) >= 1800000320 )); then printf '%040d\n' 6
-        elif (( $(date) >= 1800001200 )); then printf '%040d\n' 6
+        elif (( $(date) >= delivered )); then printf '%040d\n' 6
         else printf '%040d\n' 5; fi
     }
     dadb() {
@@ -415,7 +417,7 @@ delivery_case() (
             'pidof %s || echo absent')
                 if [[ $variant == cached ]]; then printf '123\n'
                 elif [[ $variant == early ]] && (( $(date) >= 1800000320 )); then printf '456\n'
-                elif (( $(date) >= 1800001200 )); then printf '234\n'
+                elif (( $(date) >= delivered )); then printf '234\n'
                 else printf 'absent\n'; fi ;;
             'dumpsys alarm') printf 'unrelated alarm\n*job.delay*\nwindow for jobs\n' ;;
             'dumpsys jobscheduler %s')
@@ -449,6 +451,7 @@ expect_result delivery-driver 0 '' delivery_case good
 [[ $(wc -l <"$t/delivery-good/out/summary.txt") == 13 ]] || fail_case 'delivery step count'
 delivery_sequence=$'phase read\nphase keyboard\narm\nphase withdraw\noffline\nnone\nphase schedule\nnone\nnone\nphase resume\nnone\nonline-again\nonline\nphase immediate\nimmediate 1800000300 1800000240\noffline\nnone\nnone\nonline-again\nonline\nphase together\ndue 1800000300 1800000240\nphase natural\nkill\nnatural 1800000300 1800000240 1800001200\nphase arrived\ndisconnected\nnatural 1800000300 1800000240 1800001200'
 [[ $(<"$t/delivery-good.trace") == "$delivery_sequence" ]] || fail_case 'delivery timing and phase order'
+expect_result delivery-batched 0 '' delivery_case batched
 expect_result delivery-server-early 1 '' delivery_case early
 grep -qx 'min-scenario-natural CHECK_FAILED wake-process' "$t/delivery-early/out/summary.txt" ||
     fail_case 'early wake process'

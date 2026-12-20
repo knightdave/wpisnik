@@ -120,9 +120,12 @@ with tempfile.TemporaryDirectory() as work:
                      f"WPISNIK-CHECK 2 PASS earlier-second: earlier={earlier}\n")
     save("natural", f"WPISNIK-CHECK 1 PASS timed-wake: wake={natural}\n")
     start = natural - 800
-    trace = f"{natural} {start} 123 {before}\n"
-    trace += "".join(f"{t} {t} absent {before}\n" for t in range(start, natural, 4))
-    trace += f"{natural+4} {natural+4} 234 {site.tip()}\n"
+
+    def observation(at):
+        samples = "".join(f"{t} {t} absent {before}\n" for t in range(start, at, 4))
+        return f"{natural} {start} 123 {before}\n" + samples + f"{at} {at} 234 {site.tip()}\n"
+
+    trace = observation(natural+4)
     save("wake", trace)
     verify(prefix)
 
@@ -136,6 +139,21 @@ with tempfile.TemporaryDirectory() as work:
         else:
             raise RuntimeError(f"accepted {reason}")
         save(name, good)
+
+    # Android can batch the job past five minutes. Check the last permitted
+    # sample and reject an otherwise valid trace one sample later.
+    at = natural + 900
+    delayed = proof.replace(str(natural+3), str(at))
+    save("natural-server", delayed)
+    save("awake-server", delayed)
+    save("processes", process.replace(str(natural), str(at-1)))
+    save("wake", observation(at))
+    verify(prefix)
+    rejected("wake", observation(at), observation(at+4), "no fresh delivery")
+    save("natural-server", proof)
+    save("awake-server", proof)
+    save("processes", process)
+    save("wake", trace)
 
     rejected("wake", trace, trace.replace(" 234 ", " 123 "), "process alive before wake")
     rejected("wake", trace, trace.replace("absent", "123"), "original process not stopped")

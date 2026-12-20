@@ -87,7 +87,7 @@ def verify(prefix):
             else:
                 require(pid == old and host - int(start) <= 60, "original process not stopped")
         if final:
-            require(absent_at is not None and pid != "absent" and previous <= host <= wake + 305, "no fresh delivery")
+            require(absent_at is not None and pid != "absent" and previous <= host <= wake + 900, "no fresh delivery")
     require(samples, "no observations")
     require(lines("awake-server") == [last, *changes], "site changed after wake")
     logs = "\n".join(lines("wake-log"))

@@ -40,9 +40,12 @@ _delivery_online() {
 # clocks, the process ID and the remote tip together for independent inspection.
 _delivery_observe() {
     local due=$1 app=pl.rycerz.wpisnik trace=$OUT/$IMAGE-scenario-wake.txt
-    local old pid tip start device host limit=$((SECONDS + 1200)) gone=no
+    # Android can batch the job for several minutes after its minimum delay.
+    # Bound the whole observation separately in case either clock moves back.
+    local old pid tip start device host limit=$((SECONDS + 1800)) gone=no
+    local stop_by=$((SECONDS + 60))
     local snapshot=0
-    local -a times=(0 "$((due + 30))" "$((due + 240))")
+    local -a times=(0 "$((due + 30))" "$((due + 240))" "$((due + 300))" "$((due + 720))")
     start=$(_gate_server_tip) && old=$(dadb shell 'pidof %s' "$app") &&
         [[ $old =~ ^[1-9][0-9]*$ ]] || { _gate_harness wake-start; return; }
     printf '%s %s %s %s\n' "$due" "$(date +%s)" "$old" "$start" >"$trace" ||
@@ -57,6 +60,7 @@ _delivery_observe() {
         printf '%s %s %s %s\n' "$host" "$device" "$pid" "$tip" >>"$trace" ||
             { _gate_harness evidence; return; }
         (( device - host <= 5 && host - device <= 5 )) || { _gate_harness clock-skew; return; }
+        (( host <= due + 900 )) || break
         if [[ $tip != "$start" ]]; then
             (( host >= due && device >= due )) || { _gate_check_failed early; return; }
             [[ $gone == yes && $pid != absent && $pid != "$old" ]] ||
@@ -66,7 +70,7 @@ _delivery_observe() {
         if [[ $pid == absent && $device -lt $due ]]; then
             gone=yes
         elif [[ $gone == no && $pid == "$old" ]]; then
-            (( SECONDS < limit - 1140 )) || { _gate_harness wake-cached; return; }
+            (( SECONDS < stop_by )) || { _gate_harness wake-cached; return; }
             dadb shell 'am kill %s' "$app" >/dev/null || { _gate_harness wake-kill; return; }
         elif [[ $pid != absent && ( $pid == "$old" || $device -lt $due ) ]]; then
             _gate_check_failed wake-process
@@ -82,7 +86,6 @@ _delivery_observe() {
             } >>"$OUT/$IMAGE-scenario-jobs.txt" || { _gate_harness wake-jobs; return; }
             snapshot=$((snapshot + 1))
         fi
-        (( host <= due + 300 )) || break
         sleep 4
     done
     _gate_check_failed wake-timeout
