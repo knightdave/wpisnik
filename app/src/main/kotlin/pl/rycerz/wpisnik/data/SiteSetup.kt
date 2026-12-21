@@ -30,6 +30,7 @@ sealed interface ConnectOutcome {
         val mediaDirs: List<String>,
         val generation: String,
         val credentialId: String? = null,
+        val replacesTip: String? = null,
     ) : ConnectOutcome
 
     data class TrustNeeded(val challenge: HostKeyStore.Challenge) : ConnectOutcome
@@ -108,6 +109,14 @@ open class SiteSetup(
         stage: (SetupStage) -> Unit,
     ): ConnectOutcome = attempt(address, key, branch, download, stage, saveAccess = true)
 
+    /** This repair keeps the existing credential, requested branch and site settings. */
+    internal fun rebuild(
+        original: Site, auth: Auth, download: SetupDownload, stage: (SetupStage) -> Unit,
+    ): ConnectOutcome {
+        val address = RemoteAddress.parse(original.address) ?: return ConnectOutcome.Failed
+        return attempt(address, auth, original.branch, download, stage, saveAccess = false, original)
+    }
+
     @OptIn(ExperimentalPathApi::class)
     private fun attempt(
         address: RemoteAddress,
@@ -116,6 +125,7 @@ open class SiteSetup(
         download: SetupDownload?,
         stage: (SetupStage) -> Unit,
         saveAccess: Boolean,
+        rebuild: Site? = null,
     ): ConnectOutcome {
         if ((auth is Auth.Password) != (address.kind == RemoteAddress.Kind.HTTPS)) return ConnectOutcome.Failed
         val trust = SetupTrust(hostKeys)
@@ -124,12 +134,22 @@ open class SiteSetup(
             try {
                 stage(SetupStage.CONNECTING)
                 download?.transfer?.ensureActive()
+                val previousTip = rebuild?.let(sites::savedTip)
                 val dir = sites.newGeneration()
                 val remote = RemoteSpec(address.url, branch, auth)
 
                 fun read(publisher: Publisher, effective: String): ConnectOutcome.Ready {
                     download?.transfer?.ensureActive()
                     stage(SetupStage.READING)
+                    if (rebuild != null) {
+                        val previews = PostCache(File(sites.generationDir(rebuild), "post-cache.json"))
+                            .posts().mapNotNull { post -> post.thumbnail?.let { (post.path to post.blobId) to it } }.toMap()
+                        val file = File(dir, "post-cache.json")
+                        PostCache(file).update(publisher, rebuild.profile, previews)
+                        check(file.isFile)
+                        return ConnectOutcome.Ready(address, effective, rebuild.profile, emptyMap(), emptyList(),
+                            dir.name, rebuild.credentialId, previousTip)
+                    }
                     val entries = publisher.list("")
                     val preset = SiteDetect.detect(entries.mapTo(mutableSetOf()) { it.path })
                     val profile = SiteLearn.learn(preset, entries, publisher::read)
@@ -142,16 +162,18 @@ open class SiteSetup(
                         val first = if (download == null) publisher.check() else publisher.check(download.transfer)
                         if (!first.canPush) return ConnectOutcome.ReadOnly
                         val target = branch ?: first.headBranch
+                        if (rebuild != null) check(target == (rebuild.branch ?: rebuild.resolvedBranch))
                         if (first.filterSupported) return read(publisher, target)
                         target
                     }
                     if (download == null) return ConnectOutcome.NoFilter
-                    val original = sites.load()
+                    val original = rebuild ?: sites.load()
                     lease.release()
                     download.awaitApproval(effective)
                     lease = sites.lease()
                     download.transfer.ensureActive()
                     check(sites.stillStaged(dir, original))
+                    if (rebuild != null) check(sites.savedTip(rebuild) == previousTip)
                     return open(repoDir(dir), remote, trust).use { publisher ->
                         val next = publisher.check(download.transfer)
                         if (!next.canPush) return ConnectOutcome.ReadOnly

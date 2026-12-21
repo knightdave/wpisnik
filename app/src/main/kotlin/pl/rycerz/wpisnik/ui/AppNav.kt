@@ -77,6 +77,7 @@ import pl.rycerz.wpisnik.outbox.Attention
 import pl.rycerz.wpisnik.outbox.Destination
 import pl.rycerz.wpisnik.outbox.retryAccess
 import pl.rycerz.wpisnik.outbox.retryCured
+import pl.rycerz.wpisnik.outbox.retryDownload
 import pl.rycerz.wpisnik.photos.ShareInbox
 import pl.rycerz.wpisnik.ui.composer.ComposerScreen
 import pl.rycerz.wpisnik.ui.composer.ComposerViewModel
@@ -92,6 +93,7 @@ import pl.rycerz.wpisnik.ui.composer.OpenNotice
 import pl.rycerz.wpisnik.ui.composer.OpenPost
 import pl.rycerz.wpisnik.ui.composer.rememberPhotoPicker
 import pl.rycerz.wpisnik.ui.home.CopyQuestion
+import pl.rycerz.wpisnik.ui.home.HomeProblem
 import pl.rycerz.wpisnik.ui.home.HomeScreen
 import pl.rycerz.wpisnik.ui.home.HomeState
 import pl.rycerz.wpisnik.ui.home.HomeViewModel
@@ -115,6 +117,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 sealed interface Route {
     data object AddSite : Route
     data object Repair : Route
+    data class Download(val generation: String, val destination: Destination) : Route
     data object Home : Route
     data class Folders(val ready: ConnectOutcome.Ready? = null) : Route
     data class Composer(
@@ -214,7 +217,7 @@ private fun AppContainer.saveAuthor(author: Identity): Deferred<Boolean> =
 fun guard(top: Route, hasSite: Boolean): Route = when (top) {
     Route.AddSite -> top
     is Route.Folders -> if (top.ready != null || hasSite) top else Route.AddSite
-    Route.Repair, Route.Home, is Route.Composer, Route.Settings -> if (hasSite) top else Route.AddSite
+    Route.Repair, is Route.Download, Route.Home, is Route.Composer, Route.Settings -> if (hasSite) top else Route.AddSite
 }
 
 @OptIn(ExperimentalComposeUiApi::class)
@@ -272,6 +275,7 @@ fun AppNav(container: AppContainer) {
                     val routeTag = if (route == Route.Home) Modifier else Modifier.testTag("route-$name")
                     Box(entryModifier.then(routeTag)) {
                         when (route) {
+                            is Route.Download -> SetupRoute(container, nav, owner, repair = true, download = route)
                             Route.AddSite, Route.Repair -> SetupRoute(container, nav, owner, repair = route == Route.Repair)
                             Route.Home -> homeState.SaveableStateProvider("home") { HomeRoute(container, nav, owner) }
                             is Route.Composer -> ComposerRoute(container, nav, owner, route, picker, inbox, incoming)
@@ -329,6 +333,11 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
             (context.applicationContext as WpisnikApp).checkOutbox()
         }
     }
+    fun download() {
+        val branch = site.branch ?: site.resolvedBranch
+        if (branch == null) model.message(R.string.setup_failed)
+        else nav.go(Route.Download(site.generation, Destination(site.address, branch)))
+    }
     val savePhoto = rememberSavePhoto(container.outbox)
     val opener = viewModel { OpenPost(container) }
     val version = nav.revision
@@ -365,7 +374,11 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
             onCloseSearch = model::closeSearch,
             onQuery = model::onQuery,
             onSettings = { if (nav.isTop(owner)) nav.go(Route.Settings) },
-            onFix = { if (nav.isTop(owner)) nav.go(Route.Repair) },
+            onFix = {
+                if (nav.isTop(owner)) {
+                    if (state.problem == HomeProblem.NoFilter) download() else nav.go(Route.Repair)
+                }
+            },
             onNewPost = { if (nav.isTop(owner)) nav.go(Route.Composer()) },
             onPost = {
                 if (nav.isTop(owner) && !model.isWorking(it.deleteKey())) {
@@ -403,7 +416,10 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
                 when (row.action) {
                     // Like every other entry of a row, these two do nothing while a call holds it: a second input can
                     // reach the drawn control before the frame that disables it.
-                    RowAction.Fix -> if (!model.isWorking(row.id) && nav.isTop(owner)) nav.go(Route.Repair)
+                    RowAction.Fix -> if (!model.isWorking(row.id) && nav.isTop(owner)) {
+                        if (row.reason != Attention.NoFilter) nav.go(Route.Repair)
+                        else if (model.needsDownload(row.id)) download()
+                    }
                     RowAction.Settings -> if (!model.isWorking(row.id) && nav.isTop(owner)) nav.go(Route.Settings)
                     RowAction.Author -> model.openAuthor(row.id)
                     RowAction.Retry -> model.retry(row.id, row.reason)
@@ -473,11 +489,21 @@ private fun SettingsRoute(container: AppContainer, nav: NavState, owner: ViewMod
 }
 
 @Composable
-private fun SetupRoute(container: AppContainer, nav: NavState, owner: ViewModelStoreOwner, repair: Boolean) {
+private fun SetupRoute(
+    container: AppContainer, nav: NavState, owner: ViewModelStoreOwner, repair: Boolean, download: Route.Download? = null,
+) {
     val repairSite = if (repair) {
         val stored by produceState<Site?>(null, container, owner) {
-            value = withContext(Dispatchers.IO) { container.siteStore.load() }
-            if (value == null && nav.isTop(owner)) nav.replaceAll(Route.AddSite)
+            val site = withContext(Dispatchers.IO) { container.siteStore.load() }
+            when {
+                site == null && nav.isTop(owner) -> nav.replaceAll(Route.AddSite)
+                download != null && (site?.generation != download.generation ||
+                    site.address != download.destination.address ||
+                    (site.branch ?: site.resolvedBranch) != download.destination.branch) -> {
+                    if (nav.isTop(owner)) nav.replaceAll(Route.Home)
+                }
+                else -> value = site
+            }
         }
         stored ?: return
     } else null
@@ -491,20 +517,25 @@ private fun SetupRoute(container: AppContainer, nav: NavState, owner: ViewModelS
             setup = container::siteSetup,
             onReady = { if (nav.isTop(owner)) nav.go(Route.Folders(it)) },
             repairSite = repairSite,
+            reuseAccess = download != null,
             repaired = { ready, base ->
                 val adopted = nav.isTop(owner) && withContext(Dispatchers.IO) {
-                    val stored = container.siteStore.update {
+                    val stored = if (download != null) {
+                        container.siteStore.adoptDownload(checkNotNull(repairSite), ready) { isActive }
+                    } else container.siteStore.update {
                         // The store lock can outlive a Back press. Recheck at the adoption boundary.
                         if (isActive && it.generation == base && it.address == ready.address.url &&
                             it.branch == repairSite?.branch && it.credentialId == repairSite?.credentialId) {
                             it.copy(generation = ready.generation, resolvedBranch = ready.branch, credentialId = ready.credentialId)
                         } else null
                     }
-                    // The repair cured what the key, the sign-in or the server's trust held: those items go out again.
+                    // Only retry the cause this repair can clear.
                     // Handed to the process as soon as the adoption is stored (not in the transform, which can run twice),
                     // so a Back that clears this entry before the return cannot lose it.
                     if (stored) process.launch {
-                        container.outboxActions.retryAccess(Destination(ready.address.url, ready.branch))
+                        val destination = Destination(ready.address.url, ready.branch)
+                        if (download != null) container.outboxActions.retryDownload(destination)
+                        else container.outboxActions.retryAccess(destination)
                     }
                     stored
                 }
@@ -864,6 +895,7 @@ private fun ComposerRoute(
 private fun routeName(route: Route): String = when (route) {
     Route.AddSite -> "AddSite"
     Route.Repair -> "Repair"
+    is Route.Download -> "Download"
     Route.Home -> "Home"
     is Route.Folders -> "Folders"
     is Route.Composer -> "Composer"

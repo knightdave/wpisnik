@@ -591,6 +591,14 @@ private inline fun <T> readCache(dir: File, url: String, branch: String?, read: 
 /** The entries belong to a single immutable commit, even if a concurrent sync moves the ref. */
 class LocalTree internal constructor(val branch: String, val entries: List<TreeEntry>)
 
+/** Read only the pinned ref when a staged replacement must still match the active cache. */
+fun Publishers.localTip(dir: File, url: String, branch: String?, expected: String): String =
+    readCache(dir, url, branch) { repo ->
+        check(branch == null || branch == expected)
+        check(repo.config.getStringList(WPISNIK, null, "branch").contentEquals(arrayOf(expected)))
+        checkNotNull(repo.exactRef(trackingRef(expected))?.objectId).name()
+    }
+
 fun Publishers.localTree(dir: File, url: String, branch: String?): LocalTree = readCache(dir, url, branch) { repo ->
     val resolved = checkNotNull(repo.config.getString(WPISNIK, null, "branch"))
     check(branch == null || branch == resolved)

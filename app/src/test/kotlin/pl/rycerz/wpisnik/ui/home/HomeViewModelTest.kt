@@ -383,10 +383,14 @@ class HomeViewModelTest {
         advanceUntilIdle()
         assertEquals(HomeProblem.Redirected("other.example.org"), m.state.value.problem)
         assertFalse(m.state.value.toString().contains("SENTINEL"))
+        fake.syncError = GitError.NoFilter()
+        m.refresh()
+        advanceUntilIdle()
+        assertEquals(HomeProblem.NoFilter, m.state.value.problem)
+        assertEquals(2, m.state.value.posts.size)
         val failures = listOf(
             GitError.Unexpected(IllegalStateException("SENTINEL-detail")),
             GitError.NoSuchRepository(null),
-            GitError.NoFilter(),
             GitError.PushRefused("SENTINEL"),
             GitError.NotLocal("SENTINEL.md"),
         )
@@ -625,17 +629,17 @@ class HomeViewModelTest {
     private fun unfinished(text: String) = outbox.saveDraft(null, draft(text))!!
 
     /** Queued now: its Undo period ends five seconds from now on the outbox's clock. */
-    private fun waiting(text: String): String {
+    private fun waiting(text: String, to: Destination = destination): String {
         val draft = draft(text)
         val id = outbox.saveDraft(null, draft)!!
-        val queued = outbox.queue(id, draft, PostFile.prepare(workedExample, draft, sentAt), sentAt, destination, emptyList())
+        val queued = outbox.queue(id, draft, PostFile.prepare(workedExample, draft, sentAt), sentAt, to, emptyList())
         assertTrue(queued is QueueResult.Queued)
         return id
     }
 
     /** Queued, then stopped by a run with [reason]; the clock jumps past its Undo period. Make these before waiting ones. */
-    private fun failed(text: String, reason: Attention): String {
-        val id = waiting(text)
+    private fun failed(text: String, reason: Attention, to: Destination = destination): String {
+        val id = waiting(text, to)
         jump += Outbox.UNDO_WINDOW.toNanos()
         val run = outbox.beginRun()!!
         assertEquals(listOf(id), outbox.claim(run, 20, Long.MAX_VALUE).map { it.id })
@@ -1087,7 +1091,13 @@ class HomeViewModelTest {
         val tapped = failed("Fog over the harbour.", hook)
         val peer = failed("Rain over the old bridge.", hook)
         val newPeer = failed("Wind on the pier.", Attention.SignInRefused)
+        val local = failed("Clouds.", Attention.NoFilter)
+        val other = failed("Waves.", Attention.NoFilter, destination.copy(branch = "elsewhere"))
         cardVm()
+        assertTrue(m.needsDownload(local))
+        assertFalse(m.needsDownload(other))
+        restop(local, Attention.NoFilter, Attention.Failed)
+        assertFalse(m.needsDownload(local))
         val shown = row(tapped).reason
         assertEquals(hook, shown)
         restop(tapped, hook, Attention.SignInRefused)

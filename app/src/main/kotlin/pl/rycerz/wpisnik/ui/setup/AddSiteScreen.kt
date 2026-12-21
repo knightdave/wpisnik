@@ -116,7 +116,13 @@ fun AddSiteScreen(
         contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
             TopAppBar(
-                title = { BarTitle(stringResource(if (state.repair) R.string.setup_sign_in else R.string.setup_add_site)) },
+                title = {
+                    BarTitle(stringResource(when {
+                        state.reuseAccess -> R.string.setup_refresh_files
+                        state.repair -> R.string.setup_sign_in
+                        else -> R.string.setup_add_site
+                    }))
+                },
                 navigationIcon = {
                     if (onBack != null) {
                         IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
@@ -187,7 +193,7 @@ fun AddSiteScreen(
                     Text(stringResource(R.string.setup_retry))
                 }
             }
-            if (isSsh && (state.publicKey != null || state.keyUnreadable)) {
+            if (!state.reuseAccess && isSsh && (state.publicKey != null || state.keyUnreadable)) {
                 PublicKeyCard(
                     state.publicKey, state.keyUnreadable, onCopy, onShare,
                     onNewKey.takeUnless { state.usesImportedKey },

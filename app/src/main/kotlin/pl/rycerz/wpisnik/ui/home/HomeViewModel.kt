@@ -62,6 +62,7 @@ sealed interface HomeProblem {
     data object ServerNotTrusted : HomeProblem
     data object KeyUnreadable : HomeProblem
     data object SignInRefused : HomeProblem
+    data object NoFilter : HomeProblem
     data class Redirected(val host: String?) : HomeProblem
     data object Failed : HomeProblem
 }
@@ -351,6 +352,14 @@ class HomeViewModel(
      */
     fun edit(id: String, expected: Attention.Stale? = null, open: (String) -> Unit) = call(id) {
         if (withContext(io) { actions.edit(id, expected) } is EditResult.Opened) open(id)
+    }
+
+    internal fun needsDownload(id: String): Boolean {
+        val item = actions.items.value.firstOrNull { it.id == id } ?: return false
+        if (reasonOf(item) != Attention.NoFilter || isWorking(id)) return false
+        if (destination != null && item.queued?.destination == destination) return true
+        message(R.string.home_att_other_site_help)
+        return false
     }
 
     /**
@@ -723,7 +732,8 @@ class HomeViewModel(
         }
         is GitError.AuthRefused -> HomeProblem.SignInRefused
         is GitError.Redirected -> HomeProblem.Redirected(redirectHost(error.target))
-        is GitError.NoSuchRepository, is GitError.NoFilter, is GitError.NotLocal,
+        is GitError.NoFilter -> HomeProblem.NoFilter
+        is GitError.NoSuchRepository, is GitError.NotLocal,
         is GitError.PushRefused, is GitError.Unexpected -> HomeProblem.Failed
     }
 }

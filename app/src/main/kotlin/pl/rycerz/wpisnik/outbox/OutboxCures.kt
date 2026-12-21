@@ -10,6 +10,15 @@ import kotlin.coroutines.cancellation.CancellationException
  */
 fun OutboxActions.retryCured() = eachCured { id, reason -> retry(id, reason) }
 
+/** A new cache can clear only the matching destination's download holds. */
+internal fun OutboxActions.retryDownload(destination: Destination) {
+    eachCured { id, reason ->
+        if (reason == Attention.NoFilter && items.value.firstOrNull { it.id == id }?.queued?.destination == destination) {
+            retry(id, reason)
+        }
+    }
+}
+
 /** A sign-in repair cannot correct the author, a conflicting file or a rejected commit. */
 internal fun OutboxActions.retryAccess(destination: Destination) {
     eachCured { id, reason ->

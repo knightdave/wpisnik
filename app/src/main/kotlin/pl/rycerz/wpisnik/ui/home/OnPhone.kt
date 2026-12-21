@@ -191,7 +191,7 @@ private fun reasonOf(attention: Attention, address: String?, hasMismatch: (Strin
         Reason(R.string.home_server_refused, words?.let { says(R.string.home_att_refused_help) }, RowAction.Retry, server = words)
     }
     Attention.NotFound -> Reason(R.string.home_att_not_found, says(R.string.setup_not_found), RowAction.Retry)
-    Attention.NoFilter -> Reason(R.string.home_att_no_filter, says(R.string.setup_no_filter), RowAction.Retry)
+    Attention.NoFilter -> Reason(R.string.home_att_no_filter, says(R.string.setup_no_filter), RowAction.Fix)
     Attention.Failed -> Reason(R.string.home_att_failed, null, RowAction.Retry)
     is Attention.Stale -> if (attention.missingFromPost) Reason(
         R.string.home_att_photo_missing, says(R.string.home_att_photo_missing_help), RowAction.SavePhoto, server = attention.path,
@@ -209,6 +209,7 @@ private fun reasonOf(attention: Attention, address: String?, hasMismatch: (Strin
  * the key of its own host and port only, which cures a row that would offer that pin. Its Retry only refreshes Home.
  */
 private fun bannerCures(problem: HomeProblem?, reason: Attention, action: RowAction?): Boolean = when (problem) {
+    HomeProblem.NoFilter -> reason == Attention.NoFilter
     HomeProblem.SignInRefused, HomeProblem.ServerNotTrusted, HomeProblem.KeyUnreadable ->
         reason == Attention.KeyNotOnServer || reason == Attention.SignInRefused || reason == Attention.ServerNotTrusted ||
             reason == Attention.KeyUnreadable

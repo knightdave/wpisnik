@@ -9,7 +9,9 @@ import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import pl.rycerz.wpisnik.core.git.Auth
 import pl.rycerz.wpisnik.core.git.Identity
+import pl.rycerz.wpisnik.core.git.Publishers
 import pl.rycerz.wpisnik.core.git.RemoteAddress
+import pl.rycerz.wpisnik.core.git.localTip
 import pl.rycerz.wpisnik.core.site.SiteProfile
 import java.io.File
 import java.io.IOException
@@ -153,6 +155,32 @@ class SiteStore internal constructor(
                 val current = load() ?: return false
                 val changed = change(current) ?: return false
                 write(changed, current)
+            }
+        }
+    }
+
+    /** The caller holds the repository permit, so the tip cannot move while it is read. */
+    internal fun savedTip(site: Site): String {
+        check(load() == site)
+        return Publishers.localTip(repoDir(generationDir(site)), site.address, site.branch,
+            checkNotNull(site.branch ?: site.resolvedBranch))
+    }
+
+    /** Recheck after the last user has closed the old cache. Settings can change without the permit. */
+    internal fun adoptDownload(original: Site, ready: ConnectOutcome.Ready, active: () -> Boolean): Boolean {
+        val expected = ready.replacesTip ?: return false
+        if (ready.address.url != original.address || ready.branch != (original.branch ?: original.resolvedBranch) ||
+            ready.credentialId != original.credentialId || ready.generation == original.generation) return false
+        return withPermit {
+            val same = try {
+                savedTip(original) == expected
+            } catch (_: Exception) {
+                false
+            }
+            if (!same) return@withPermit false
+            synchronized(this) {
+                val fresh = original.copy(generation = ready.generation)
+                stillStaged(generationDir(fresh), original) && active() && write(fresh, original)
             }
         }
     }

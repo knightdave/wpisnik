@@ -1441,11 +1441,20 @@ class HomeRouteTest {
 
     @Test @Config(qualifiers = PHONE) fun fixOpensRepair() {
         stopped("Fog on the pass.", Attention.KeyNotOnServer)
-        launchHome().use { scenario ->
+        assertTrue(c.siteStore.save(Site(address, "main", workedExample)))
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             waitFor(row("Fog on the pass."))
             rule.target("Fix").performScrollTo().performClick()
             waitFor(hasTestTag("route-Repair"))
             assertEquals(listOf(Route.Home, Route.Repair), scenario.nav().routes)
+            scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+            waitFor(hasTestTag("route-Home"))
+            val held = stopped("Wind on the pier.", Attention.NoFilter)
+            val fix = inRow("Wind on the pier.", hasText("Fix"))
+            waitFor(fix)
+            rule.onNode(fix).performScrollTo().performClick()
+            waitFor(hasTestTag("route-Download"))
+            assertEquals(OutboxState.NeedsAttention(Attention.NoFilter), state(held))
         }
     }
 

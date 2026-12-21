@@ -70,6 +70,7 @@ class OutboxCuresTest {
         scheduler.calls.clear()
 
         val destination = claims.getValue(ids.first()).destination
+        actions.retryDownload(destination.copy(branch = "other"))
         actions.retryAccess(destination.copy(branch = "other"))
         assertTrue(scheduler.calls.isEmpty())
         actions.retryAccess(destination)
@@ -78,6 +79,9 @@ class OutboxCuresTest {
         assertEquals(stored.filter { it.second in access }.map { it.first }.toSet(),
             actions.items.value.filter { it.id in ids.take(reasons.size) && it.state == OutboxState.Waiting(null) }.map { it.id }.toSet())
 
+        actions.retryDownload(destination)
+        assertEquals(stored.filter { it.second in access || it.second == Attention.NoFilter }.map { it.first }.toSet(),
+            actions.items.value.filter { it.id in ids.take(reasons.size) && it.state == OutboxState.Waiting(null) }.map { it.id }.toSet())
         actions.retryCured()
 
         val notCured = setOf(Attention.OtherDestination, Attention.DraftRuleChanged, Attention.NoFreeName, Attention.Damaged)

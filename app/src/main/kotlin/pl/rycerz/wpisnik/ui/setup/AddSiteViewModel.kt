@@ -24,6 +24,7 @@ import pl.rycerz.wpisnik.data.SetupDownload
 import pl.rycerz.wpisnik.data.SetupStage
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteSetup
+import pl.rycerz.wpisnik.data.erase
 import java.io.IOException
 
 /** Lives only in this setup entry, never in navigation state or a saved-state handle. */
@@ -57,6 +58,7 @@ data class AddSiteState(
     val address: String = "",
     val parsed: RemoteAddress? = null,
     val repair: Boolean = false,
+    val reuseAccess: Boolean = false,
     val publicKey: String? = null,
     val keyUnreadable: Boolean = false,
     val usesImportedKey: Boolean = false,
@@ -64,15 +66,15 @@ data class AddSiteState(
     val busy: SetupStage? = null,
     val download: Download? = null,
     val outcome: ConnectOutcome? = null,
-    val signIn: SiteSignIn? = if (parsed?.kind == RemoteAddress.Kind.HTTPS) SiteSignIn() else null,
+    val signIn: SiteSignIn? = if (!reuseAccess && parsed?.kind == RemoteAddress.Kind.HTTPS) SiteSignIn() else null,
 ) {
-    val canConnect: Boolean get() = busy == null && keyPrompt == null && when (parsed?.kind) {
+    val canConnect: Boolean get() = busy == null && keyPrompt == null && (reuseAccess || when (parsed?.kind) {
         RemoteAddress.Kind.HTTPS -> signIn?.complete == true
         RemoteAddress.Kind.SSH -> publicKey != null
         null -> false
-    }
+    })
 
-    val canRetryKey: Boolean get() = parsed?.kind == RemoteAddress.Kind.SSH &&
+    val canRetryKey: Boolean get() = !reuseAccess && parsed?.kind == RemoteAddress.Kind.SSH &&
         publicKey == null && !keyUnreadable && outcome == ConnectOutcome.Failed
 
     // The edit buffer may contain a pasted password or token which the parser refused.
@@ -90,12 +92,14 @@ class AddSiteViewModel(
     private val repairSite: Site? = null,
     private val repaired: suspend (ready: ConnectOutcome.Ready, base: String) -> Boolean = { _, _ -> false },
     private val io: CoroutineDispatcher = Dispatchers.IO,
+    private val reuseAccess: Boolean = false,
 ) : ViewModel() {
     private val _state = MutableStateFlow(
         AddSiteState(
             address = repairSite?.address.orEmpty(),
             parsed = repairSite?.let { RemoteAddress.parse(it.address) },
             repair = repairSite != null,
+            reuseAccess = reuseAccess,
             usesImportedKey = repairSite?.credentialId != null &&
                 RemoteAddress.parse(repairSite.address)?.kind == RemoteAddress.Kind.SSH,
         ),
@@ -119,7 +123,8 @@ class AddSiteViewModel(
     }
 
     init {
-        if (_state.value.parsed?.kind == RemoteAddress.Kind.SSH) loadKey()
+        if (reuseAccess) startAttempt()
+        else if (_state.value.parsed?.kind == RemoteAddress.Kind.SSH) loadKey()
     }
 
     fun onAddress(text: String) {
@@ -303,6 +308,19 @@ class AddSiteViewModel(
                 }
             }
             when {
+                reuseAccess -> {
+                    val site = checkNotNull(repairSite)
+                    val auth = try {
+                        credentials.auth(site)
+                    } catch (_: CredentialsUnreadable) {
+                        return@withContext Attempt.Answer(ConnectOutcome.Failed)
+                    }
+                    try {
+                        Attempt.Answer(setup().rebuild(site, auth, transfer, report))
+                    } finally {
+                        auth.erase()
+                    }
+                }
                 password != null -> Attempt.Answer(setup().connect(address, password, repairSite?.branch, transfer, report))
                 imported != null -> Attempt.Answer(
                     setup().connectWithKey(address, Auth.SshKey(imported), repairSite?.branch, transfer, report),
