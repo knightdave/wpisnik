@@ -65,6 +65,7 @@ class SetupDownload internal constructor(
     internal val transfer = GitTransfer()
     private val answer = CompletableFuture<Boolean>()
     internal var discard: (() -> Unit)? = null
+    internal var onConnectionFailure: ((GitError.NoConnection) -> Unit)? = null
 
     internal fun awaitApproval(branch: String) {
         transfer.ensureActive()
@@ -204,6 +205,7 @@ open class SiteSetup(
                 lease.release()
             }
         } catch (error: GitError) {
+            if (error is GitError.NoConnection) download?.onConnectionFailure?.invoke(error)
             runCatching { outcomeFor(error, address.kind, trust) }.getOrDefault(ConnectOutcome.Failed)
         } catch (_: Throwable) {
             ConnectOutcome.Failed

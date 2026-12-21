@@ -299,6 +299,7 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
         if (value == null && nav.isTop(owner)) nav.replaceAll(Route.AddSite)
     }
     val (site, cache, online) = stored ?: return
+    val app = LocalContext.current.applicationContext as WpisnikApp
     val model = viewModel {
         HomeViewModel(
             profile = { container.siteStore.load()?.takeIf { it.generation == site.generation }?.profile },
@@ -308,10 +309,13 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
             siteName = container.siteName(site),
             actions = container.outboxActions,
             online = online,
+            needsLocalAccess = app::needsLocalAccess,
+            recover = app::checkOutbox,
             destination = (site.branch ?: site.resolvedBranch)?.let { Destination(site.address, it) },
             saveAuthor = container::saveAuthor,
         )
     }
+    LocalAccessPrompt(model.localAccess)
     // The clock may have run while no timer could fire.
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) { model.onResume() }
     LaunchedEffect(nav, owner, model) {
@@ -369,7 +373,7 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
     Box(Modifier.fillMaxSize().testTag("route-Home")) {
         HomeScreen(
             state = state,
-            onRefresh = model::refresh,
+            onRefresh = model::userRefresh,
             onSearch = model::openSearch,
             onCloseSearch = model::closeSearch,
             onQuery = model::onQuery,
@@ -509,9 +513,11 @@ private fun SetupRoute(
     } else null
 
     // Work of the process: a cure started at an adoption outlives this entry, which the adoption replaces.
-    val process = (LocalContext.current.applicationContext as WpisnikApp).processScope
+    val app = LocalContext.current.applicationContext as WpisnikApp
+    val process = app.processScope
     val model = viewModel {
         AddSiteViewModel(
+            needsLocalAccess = app::needsLocalAccess,
             credentials = container.credentials,
             hostKeys = container.hostKeys,
             setup = container::siteSetup,
@@ -550,6 +556,7 @@ private fun SetupRoute(
     val state by model.state.collectAsState()
     val context = LocalContext.current
     val clipLabel = stringResource(R.string.app_name)
+    LocalAccessPrompt(model.localAccess)
     AddSiteScreen(
         state = state,
         onBack = if (repair) ({ nav.back() }) else null,
