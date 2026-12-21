@@ -93,7 +93,7 @@ class OnPhoneTest {
         Case(Attention.NoFilter, R.string.home_att_no_filter, text(R.string.setup_no_filter), null, RowAction.Fix),
         Case(Attention.Failed, R.string.home_att_failed, null, null, RowAction.Retry),
         Case(Attention.PhotoUpload(LfsProblem.Missing), R.string.home_lfs_missing,
-            text(R.string.home_lfs_missing_help), null, null, attemptHelp),
+            text(R.string.home_lfs_missing_help), null, null, attemptHelp, RowAction.Retry),
         Case(Attention.PhotoUpload(LfsProblem.Access), R.string.home_lfs_access,
             text(R.string.home_lfs_access_help), null, RowAction.Retry, attemptHelp),
         Case(Attention.PhotoUpload(LfsProblem.Trust), R.string.home_lfs_trust,

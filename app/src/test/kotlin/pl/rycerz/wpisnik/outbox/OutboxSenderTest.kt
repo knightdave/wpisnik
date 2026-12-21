@@ -29,6 +29,7 @@ import pl.rycerz.wpisnik.core.git.CheckResult
 import pl.rycerz.wpisnik.core.git.GitError
 import pl.rycerz.wpisnik.core.git.HostKeyOffer
 import pl.rycerz.wpisnik.core.git.Identity
+import pl.rycerz.wpisnik.core.git.LfsProblem
 import pl.rycerz.wpisnik.core.git.Preparation
 import pl.rycerz.wpisnik.core.git.PreparedCommit
 import pl.rycerz.wpisnik.core.git.PublishResult
@@ -248,8 +249,9 @@ class OutboxSenderTest {
             if (site != null) assertTrue(sites.create(site))
         }
 
+        var restricted = false
         fun sender() = OutboxSender(outbox, sites, keys, { onAuth(); authFailure?.let { throw it }; Auth.SshKey(ByteArray(0)) }, { cache },
-            { _, _, _ -> opened++; publisher }, limits) { sleeps += it; now += it.toNanos(); onSleep() }
+            { _, _, _ -> opened++; publisher }, limits, { restricted }) { sleeps += it; now += it.toNanos(); onSleep() }
 
         /** One run; afterwards no item is claimed and the publisher it opened is closed. */
         fun run(): SendRun = sender().run().also { settled() }
@@ -1333,6 +1335,46 @@ class OutboxSenderTest {
         assertEquals(Attempt(e.tip, path(1, "-2"), blob(1)), e.attempt(id))
         assertTrue(e.outbox.discard(parked))         // the reservation of p is gone before the replay
         return e to id
+    }
+
+    @Test fun deniedLocalPermissionDoesNotEraseAPossiblyLandedPush() {
+        val e = Env("permission", site(address = "git@192.168.1.3:ola/blog.git"))
+        val id = e.queuedPastGrace(1).single()
+        e.publisher.script += { changes ->
+            e.publisher.land(changes)
+            throw Death()
+        }
+        assertThrows(Death::class.java) { e.sender().run() }
+        val receipt = requireNotNull(e.storedAttempt(id))
+        e.restricted = true
+        assertEquals(SendRun.Finished, e.run())
+        val reason = Attention.PhotoUpload(LfsProblem.LocalNetwork)
+        assertEquals(NeedsAttention(reason), e.state(id))
+        assertEquals(receipt, e.storedAttempt(id))
+        assertEquals(1, e.publisher.calls.count { it.startsWith("sync") })
+        e.restricted = false
+        assertTrue(e.outbox.retry(id, reason))
+        assertEquals(SendRun.Finished, e.run())
+        assertTrue(e.gone(id))
+        assertEquals(1, e.publisher.published.size)
+    }
+
+    @Test fun aNewlyReadyOlderPostDoesNotChangeTheParentOfAnInterruptedPush() {
+        val e = Env("older")
+        val older = e.queuedPastGrace(2).single()
+        e.park(older)
+        val id = e.queuedPastGrace(1).single()
+        e.publisher.script += { throw Death() }
+        assertThrows(Death::class.java) { e.sender().run() }
+        val receipt = requireNotNull(e.storedAttempt(id))
+        assertTrue(e.outbox.retry(older, Attention.KeyNotOnServer))
+        e.publisher.script += { changes ->
+            assertEquals(receipt, e.storedAttempt(id))
+            e.publisher.land(changes)
+        }
+        assertEquals(SendRun.Finished, e.run())
+        assertTrue(e.gone(id) && e.gone(older))
+        assertEquals(listOf(path(1), path(2)), e.publisher.published.drop(1).flatten().map { it.path() })
     }
 
     @Test fun replayGuardsTheWholeBatchButDoesNotStrandAFreshPost() {

@@ -204,8 +204,19 @@ class OutboxSenderGitTest {
         assertEquals(before, server.git("site", "rev-parse", "main~3"))
         assertArrayEquals(pointerFor(picture), serverBytes(first.photos.single().path))
         for (post in listOf(first, secondPost)) assertArrayEquals(post.bytes, serverBytes(post.renderedPath))
-        val next = server.commitDirect("site", ".gitattributes", "*.webp -filter\n".encodeToByteArray())
+        // A temporary replacement is not evidence that the earlier push failed. A deliberate Send again
+        // after the exact pointer returned should find the existing posts without relying on today's rules.
+        val path = first.photos.single().path
+        server.commitDirect("site", ".gitattributes", "*.webp -filter\n".encodeToByteArray())
+        server.commitDirect("site", path, picture.bytes)
         val restarted = photoService { _, _ -> error("The exact push already landed") }
+        assertEquals(SendRun.Finished, restarted.sender.run())
+        assertEquals(2, restarted.outbox.items.value.size)
+        val next = server.commitDirect("site", path, pointerFor(picture))
+        for (item in restarted.outbox.items.value) {
+            assertTrue((item.state as NeedsAttention).reason is Attention.Uncertain)
+            assertTrue(restarted.outbox.sendAgain(item.id))
+        }
         assertEquals(SendRun.Finished, restarted.sender.run())
         assertTrue(restarted.outbox.items.value.isEmpty())
         assertEquals(next, main())
@@ -574,6 +585,7 @@ class OutboxSenderGitTest {
         remove: Boolean = false,
         source: ByteArray = originalBytes,
         media: MediaRule = sharded,
+        extra: String = "",
     ): String {
         server.commitDirect("site", "docs/at-limit.md", "Index\n".encodeToByteArray())
         server.commitDirect("site", media.originalImage, picture.bytes)
@@ -586,11 +598,46 @@ class OutboxSenderGitTest {
             outbox.revisions.capture(target, profile, tree.single { it.path == rain }, source, tree)!!
         }
         val original = outbox.revisions.open(key)!!.post.initial
-        val draft = original.draft.copy(text = original.draft.text.replace("square", "pier"))
+        val draft = original.draft.copy(text = original.draft.text.replace("square", "pier") + extra)
         val edit = original.copy(draft = draft, strip = if (remove) emptyList() else original.strip)
         val id = outbox.saveEdit(null, key, edit)!!
         assertEquals(QueueResult.Queued(rain), outbox.queueEdit(id, sentAt, target, delete))
         return id
+    }
+
+    @Test fun anEditWaitsForItsQueuedPhotoBeforeAndAfterAnInterruptedPush() {
+        server.commitDirect("site", ".gitattributes", "*.webp filter=lfs\n".encodeToByteArray())
+        val first = App()
+        val earlier = first.queue("Wind", "src/content/post/wind.md")
+        now += 5 * second
+        first.park(earlier)
+        val (provider, prepared) = first.queuePicture("A silver mast")
+        val path = prepared.photos.single().path
+        val link = "![Mast](${path.removePrefix("public")})"
+        val dependent = first.existingPost(delete = false, extra = "\n$link\n")
+        val other = first.queue("Fog", fog)
+        val before = main()
+        now += 5 * second
+        val offline = photoService { _, _ -> throw LfsFailure(LfsProblem.Retry) }
+        assertEquals(SendRun.Retry, offline.sender.run())
+        assertTrue(offline.state(provider) is OutboxState.Waiting)
+        assertTrue(offline.state(dependent) is OutboxState.Waiting)
+        assertTrue(offline.outbox.items.value.none { it.id == other })
+        assertEquals(before, server.git("site", "rev-parse", "main~1"))
+        val cold = photoService(dyingBeforeThePush) { _, _ -> }
+        assertTrue(cold.outbox.retry(earlier, Attention.KeyNotOnServer))
+        assertThrows(Death::class.java) { cold.sender.run() }
+        val paused = photoService { _, _ -> throw LfsFailure(LfsProblem.Retry) }
+        assertEquals(SendRun.Retry, paused.sender.run())
+        assertTrue(paused.state(dependent) is OutboxState.Waiting)
+        assertTrue(paused.state(earlier) is OutboxState.Waiting)
+        assertEquals(before, server.git("site", "rev-parse", "main~1"))
+        val last = photoService { _, _ -> }
+        assertEquals(SendRun.Finished, last.sender.run())
+        assertTrue(last.outbox.items.value.isEmpty())
+        assertTrue(link in serverBytes(rain).decodeToString())
+        assertArrayEquals(pointerFor(picture), serverBytes(path))
+        assertEquals(before, server.git("site", "rev-parse", "main~4"))
     }
 
     @Test fun existingUpdateCanRecoverItsWordsWhenTheSiteReplacedAPhoto() {

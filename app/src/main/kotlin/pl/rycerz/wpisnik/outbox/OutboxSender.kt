@@ -12,6 +12,7 @@ import pl.rycerz.wpisnik.core.git.LfsProblem
 import pl.rycerz.wpisnik.core.git.PhotoWrite
 import pl.rycerz.wpisnik.core.git.Preparation
 import pl.rycerz.wpisnik.core.git.planPhotos
+import pl.rycerz.wpisnik.core.git.uploadedPhotoBlob
 import pl.rycerz.wpisnik.core.git.PublishResult
 import pl.rycerz.wpisnik.core.git.Publisher
 import pl.rycerz.wpisnik.core.git.Publishers
@@ -117,6 +118,8 @@ class OutboxSender(
         private val renames = HashMap<String, Int>()
         private var moves = 0
         private var deferred = false
+        private val waitingPhotos = hashSetOf<String>()
+        private val waitingCommits = hashSetOf<String>()
 
         fun send(): SendRun {
             val answer = try {
@@ -246,13 +249,27 @@ class OutboxSender(
             }
         }
 
+        private fun defer(claim: Claim) {
+            deferred = true
+            claim.attempt?.prepared?.let { waitingCommits += it.commit }
+            for (file in claim.files) if (file.photo != null) waitingPhotos += file.path
+        }
+
+        private fun dependsOnDeferred(claim: Claim, snapshot: Snapshot): Boolean =
+            claim.attempt?.prepared?.parent in waitingCommits ||
+                claim.change?.required.orEmpty().any { it in waitingPhotos && snapshot[it] == null }
+
         private fun retryPhoto(claim: Claim) {
-            if (stored(outbox.countFailure(run, claim.id, MAX_FAILURES)) < MAX_FAILURES) deferred = true
+            if (stored(outbox.countFailure(run, claim.id, MAX_FAILURES)) < MAX_FAILURES) defer(claim)
         }
 
         /** A failed photo must never keep another post from being sent. A retry stays claimed until endRun. */
         private fun withPhotos(items: List<Item>, site: Site, publisher: Publisher, snapshot: Snapshot): List<Item> =
             items.mapNotNull { item ->
+                if (dependsOnDeferred(item.claim, snapshot)) {
+                    defer(item.claim)
+                    return@mapNotNull null
+                }
                 try {
                     val planned = plan(item, site, publisher, snapshot)
                     val attempt = item.claim.attempt.takeIf { item.replay }
@@ -263,7 +280,7 @@ class OutboxSender(
                         }
                         upload(planned, site, publisher, snapshot) -> planned
                         else -> {
-                            deferred = true
+                            defer(item.claim)
                             null
                         }
                     }
@@ -277,11 +294,27 @@ class OutboxSender(
                     else when (val outcome = outcomeOf(failed(e), site)) {
                         is Outcome.Hold -> hold(item.claim, outcome.reason, clearMark = false)
                         Outcome.Count -> retryPhoto(item.claim)
-                        Outcome.Release -> deferred = true
+                        Outcome.Release -> defer(item.claim)
                     }
                     null
                 }
             }
+
+        // Every member of a prepared push was marked at the same tip. Publishing a prefix
+        // while a later upload waits would change that tip and prevent an exact replay.
+        private fun keepChainTogether(before: List<Item>, ready: List<Item>): List<Item> {
+            if (waitingCommits.isEmpty()) return ready
+            val postponed = waitingCommits.toMutableSet()
+            for (item in before.asReversed()) {
+                val receipt = item.claim.attempt?.prepared ?: continue
+                if (receipt.commit in postponed) postponed += receipt.parent
+            }
+            return ready.filterNot { item ->
+                val blocked = item.claim.attempt?.prepared?.commit in postponed
+                if (blocked) defer(item.claim)
+                blocked
+            }
+        }
 
         /** Null: the batch is settled and the run goes on. Otherwise the run ends with that answer. */
         private fun batch(claims: List<Claim>): SendRun? {
@@ -338,7 +371,7 @@ class OutboxSender(
             for (claim in here) {
                 val attempt = claim.attempt
                 when {
-                    snapshot.holds(claim) -> delivered += claim
+                    snapshot.holds(claim) || alreadyPosted(snapshot, claim) -> delivered += claim
                     snapshot.hasPostOnly(claim) -> partial(claim, snapshot, replay = attempt != null)
                     attempt == null -> sendable += claim
                     attempt.base == openingTip && attempt.base == snapshot.tip && snapshot.canReplay(claim) -> sendable += claim
@@ -358,6 +391,10 @@ class OutboxSender(
             val items = ArrayList<Item>()
             val added = hashSetOf<String>()
             for (claim in safe) {
+                if (dependsOnDeferred(claim, snapshot)) {
+                    defer(claim)
+                    continue
+                }
                 val conflict = snapshot.conflict(claim, added)
                 if (conflict != null) {
                     if (claim.attempt == null) hold(claim, conflict, clearMark = false)
@@ -387,6 +424,21 @@ class OutboxSender(
                 }
             }
             return publish(site, author, publisher, snapshot, items)
+        }
+
+        /** Send again clears a mark. A verified photo can still be present as its exact pointer. */
+        private fun alreadyPosted(snapshot: Snapshot, claim: Claim): Boolean {
+            if (claim.attempt != null || claim.files.size < 2 || snapshot[claim.path]?.blobId != claim.blob) return false
+            val data = try {
+                outbox.payload(run, claim)
+            } catch (e: IOException) {
+                throw storeFailure(e)
+            } ?: return false
+            val outputs = claim.files.mapIndexed { index, file ->
+                if (file.photo == null || snapshot.matches(file)) file.blob
+                else uploadedPhotoBlob(data[index].bytes) ?: return false
+            }
+            return snapshot.holds(claim, outputs)
         }
 
         /** Claims for another address than the record's never reach the repository: OtherDestination, before anything opens. */
@@ -478,11 +530,15 @@ class OutboxSender(
             }
             var snapshot = base
             while (items.isNotEmpty()) {
-                items = withPhotos(items, site, publisher, snapshot)
+                items = keepChainTogether(items, withPhotos(items, site, publisher, snapshot))
                 // A failed upload or stale write may have removed a queued image provider.
                 val supplied = hashSetOf<String>()
                 items = items.filter { item ->
                     val claim = item.claim
+                    if (dependsOnDeferred(claim, snapshot)) {
+                        defer(claim)
+                        return@filter false
+                    }
                     val conflict = snapshot.conflict(claim, supplied)
                     if (conflict == null) {
                         claim.files.drop(1).forEach { supplied += it.path }
@@ -692,7 +748,7 @@ class OutboxSender(
             val error = failure.error
             val refused = error is GitError.AuthRefused || error is GitError.NoSuchRepository ||
                 error is GitError.PushRefused || error is GitError.Unexpected
-            if (error is LfsFailure) return Outcome.Hold(Attention.PhotoUpload(error.problem), clearMark = true)
+            if (error is LfsFailure) return Outcome.Hold(Attention.PhotoUpload(error.problem), clearMark = failure.afterPublish)
             if (error is GitError && needsLocalAccess() && RemoteAddress.parse(site.address)?.failedLocally(error) == true)
                 return Outcome.Hold(Attention.PhotoUpload(LfsProblem.LocalNetwork))
             val current = publisher
@@ -764,8 +820,7 @@ private class Snapshot(val tip: String, val tree: Map<String, TreeEntry>) {
     }
 
     /** A delete has no post payload. Only a marked attempt can use its complete set of absences as evidence. */
-    fun holds(claim: Claim): Boolean {
-        val outputs = claim.attempt?.prepared?.blobs
+    fun holds(claim: Claim, outputs: List<String>? = claim.attempt?.prepared?.blobs): Boolean {
         val change = claim.change ?: return claim.files.withIndex().all { (i, file) ->
             matches(file, outputs?.get(i) ?: file.blob)
         }

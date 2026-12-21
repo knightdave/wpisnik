@@ -5,6 +5,10 @@ class PhotoWrite internal constructor(val bytes: ByteArray, val upload: ByteArra
     val blob = Publishers.blobId(bytes)
 }
 
+/** An explicit retry can outlive a rule change. Recognise only the exact pointer for these verified bytes. */
+fun uploadedPhotoBlob(bytes: ByteArray): String? =
+    LfsPointer.forUpload(bytes)?.let { Publishers.blobId(it.bytes()) }
+
 /** The outbox calls this after choosing final paths. Only verified copies from this repository may reuse a pointer. */
 fun Publisher.planPhotos(
     tree: Map<String, TreeEntry>,

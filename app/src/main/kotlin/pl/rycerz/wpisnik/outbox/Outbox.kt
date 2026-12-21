@@ -742,7 +742,8 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         val taken = mutableListOf<Claim>()
         var total = 0L
         try {
-            for (record in ordered()) {
+            // The parents in a prepared chain are fixed. A newly due post cannot be inserted ahead of it.
+            for (record in ordered().sortedBy { it.queued?.attempt?.prepared == null }) {
                 if (taken.size >= maxItems) break
                 if (!ready(record) || inGrace(record.id, now)) continue
                 val size = if (!validRevision(record)) null else

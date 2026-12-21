@@ -153,7 +153,10 @@ private fun rowOf(item: OutboxItem, online: Boolean, hasMismatch: (String, Int) 
                 else -> reason.sentence
             }
             val row = base.copy(chip = ChipKind.Failed, chipLabel = reason.label, sentence = advice,
-                server = reason.server, action = reason.action, phoneOnlyDiscard = base.phoneOnlyDiscard || locked, reason = state.reason)
+                server = reason.server,
+                action = if (attempted && state.reason == Attention.PhotoUpload(LfsProblem.Missing))
+                    RowAction.Retry else reason.action,
+                phoneOnlyDiscard = base.phoneOnlyDiscard || locked, reason = state.reason)
             when {
                 // After a possible push, check the operation's outcome on the original site before acting.
                 attempted && reason.action == RowAction.Edit ->
