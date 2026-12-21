@@ -15,10 +15,13 @@ import org.junit.rules.TemporaryFolder
 import org.junit.rules.Timeout
 import pl.rycerz.wpisnik.OfflinePublisher
 import pl.rycerz.wpisnik.core.git.Auth
+import pl.rycerz.wpisnik.core.git.Change
 import pl.rycerz.wpisnik.core.git.CheckResult
 import pl.rycerz.wpisnik.core.git.GitError
 import pl.rycerz.wpisnik.core.git.GitTestServer
 import pl.rycerz.wpisnik.core.git.HostKeyOffer
+import pl.rycerz.wpisnik.core.git.Identity
+import pl.rycerz.wpisnik.core.git.PublishResult
 import pl.rycerz.wpisnik.core.git.Publisher
 import pl.rycerz.wpisnik.core.git.Publishers
 import pl.rycerz.wpisnik.core.git.RemoteAddress
@@ -31,6 +34,7 @@ import java.io.File
 import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.time.OffsetDateTime
 import java.util.concurrent.Callable
 import java.util.concurrent.CancellationException
 import java.util.concurrent.CountDownLatch
@@ -38,6 +42,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit.SECONDS
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import javax.crypto.KeyGenerator
 
 class SiteSetupTest {
     @get:Rule val tmp = TemporaryFolder()
@@ -238,6 +243,59 @@ class SiteSetupTest {
         assertEquals(before, snapshot())
         SiteStore(File(tmp.root, "site")).sweep()
         assertEquals(listOf(g1.name), gens())
+    }
+
+    @Test fun importedKeyPublishesOnlyAfterAdoptionAndReopensWithoutTheOriginalFile() {
+        pinServer()
+        val aes = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        val dir = tmp.newFolder("credentials")
+        fun access() = CredentialStore(dir) { aes }
+        fun records() = SiteStore(File(tmp.root, "site"), {}, credentials = access())
+        val old = access().ensureSshKey()
+        val previous = Site(ssh().url, null, workedExample, resolvedBranch = "main", generation = sites.newGeneration().name)
+        val store = records()
+        assertTrue(store.create(previous))
+        val setup = SiteSetup(store, keys)
+        val refused = Auth.SshKey(old.privateKey)
+        try {
+            assertEquals(ConnectOutcome.KeyNotOnServer, setup.connectWithKey(ssh(), refused, null) {})
+        } finally {
+            refused.erase()
+        }
+        assertEquals(listOf("ssh-key.enc"), dir.list()!!.toList())
+
+        val imported = SshKeys.import(key.privateKey, null) as SshKeys.Imported.Ok
+        val candidate = Auth.SshKey(imported.privateKey)
+        val ready = try {
+            setup.connectWithKey(ssh(), candidate, null) {} as ConnectOutcome.Ready
+        } finally {
+            candidate.erase()
+        }
+        val slot = checkNotNull(ready.credentialId)
+        val file = File(dir, "$slot.enc")
+        assertFalse(file.readBytes().decodeToString().contains("OPENSSH PRIVATE KEY"))
+        assertEquals(previous, store.load())
+        val current = previous.copy(generation = ready.generation, credentialId = slot)
+        assertTrue(store.save(current))
+
+        val cold = records()
+        cold.sweep()
+        val saved = checkNotNull(cold.load())
+        val loaded = access().sshKey(saved) as CredentialStore.KeyRead.Present
+        assertEquals(imported.publicLine, loaded.key.publicLine)
+        loaded.key.privateKey.fill(0)
+        assertThrows(CredentialsUnreadable::class.java) { access().auth(saved.copy(address = ssh("other").url)) }
+        cold.open(saved, access().auth(saved), keys).use { publisher ->
+            publisher.sync()
+            val path = "post.md"
+            val change = Change("Publish", mapOf(path to "Hello".encodeToByteArray()), emptySet(),
+                mapOf(path to null), OffsetDateTime.parse("2026-03-19T13:00:00Z"))
+            val result = publisher.publish(listOf(change), Identity("Ola", "ola@example.org"))
+            assertTrue(result is PublishResult.Done)
+            assertEquals((result as PublishResult.Done).tip, server.git("site", "rev-parse", "main"))
+        }
+        assertTrue(file.delete())
+        assertThrows(CredentialsUnreadable::class.java) { access().auth(saved) }
     }
 
     @Test fun savedSiteReadsItsPostsOfflineAfterRestart() {

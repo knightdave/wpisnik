@@ -43,19 +43,31 @@ class CredentialStore(private val dir: File, private val key: () -> SecretKey = 
     private val passwordFile = File(dir, "password.enc")
 
     @Synchronized
-    fun sshKey(): KeyRead = storageOperation {
-        val path = sshFile.toPath()
+    fun sshKey(site: Site? = null): KeyRead {
+        val id = site?.credentialId
+        if (site == null) return readKey(sshFile, null)
+        val address = RemoteAddress.parse(site.address) ?: return KeyRead.Unreadable
+        if (address.kind != RemoteAddress.Kind.SSH) return KeyRead.Unreadable
+        if (id == null) return readKey(sshFile, null)
+        if (!credentialIdPattern.matches(id)) return KeyRead.Unreadable
+        val read = readKey(File(dir, "$id.enc"), binding(id, address))
+        return if (read == KeyRead.Missing) KeyRead.Unreadable else read
+    }
+
+    private fun readKey(file: File, binding: ByteArray?): KeyRead = storageOperation {
+        val path = file.toPath()
         val attrs = try {
             Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
         } catch (_: NoSuchFileException) {
             return KeyRead.Missing
         }
         if (!attrs.isRegularFile) return KeyRead.Unreadable
-        val privateKey = decrypt(Files.readAllBytes(path)) ?: return KeyRead.Unreadable
+        val privateKey = decrypt(Files.readAllBytes(path), binding) ?: return KeyRead.Unreadable
         when (val imported = SshKeys.import(privateKey, null)) {
             is SshKeys.Imported.Ok -> {
                 imported.privateKey.fill(0) // The original decrypted bytes are the ones we return.
-                KeyRead.Present(SshKey(privateKey, "${imported.publicLine} $COMMENT"))
+                val line = if (binding == null) "${imported.publicLine} $COMMENT" else imported.publicLine
+                KeyRead.Present(SshKey(privateKey, line))
             }
             else -> {
                 privateKey.fill(0)
@@ -87,13 +99,15 @@ class CredentialStore(private val dir: File, private val key: () -> SecretKey = 
 
     /** A slot belongs to one exact repository. Its file name and address are authenticated too. */
     @Synchronized
-    internal fun stage(address: RemoteAddress, auth: Auth.Password): String {
-        require(address.kind == RemoteAddress.Kind.HTTPS)
+    internal fun stage(address: RemoteAddress, auth: Auth): String {
+        require((auth is Auth.Password) == (address.kind == RemoteAddress.Kind.HTTPS))
         val id = ByteArray(16).also { SecureRandom().nextBytes(it) }.toHexString()
         val file = File(dir, "$id.enc")
         val saved = storageOperation {
-            Files.notExists(file.toPath(), NOFOLLOW_LINKS) &&
-                writePassword(file, auth.user, auth.secret, binding(id, address))
+            Files.notExists(file.toPath(), NOFOLLOW_LINKS) && when (auth) {
+                is Auth.Password -> writePassword(file, auth.user, auth.secret, binding(id, address))
+                is Auth.SshKey -> save(file, auth.privateKey, binding = binding(id, address))
+            }
         }
         if (saved != true) throw IOException("Could not save credentials")
         return id
@@ -104,12 +118,11 @@ class CredentialStore(private val dir: File, private val key: () -> SecretKey = 
     internal fun auth(site: Site): Auth {
         val address = RemoteAddress.parse(site.address) ?: throw CredentialsUnreadable()
         val id = site.credentialId
-        if (id == null) {
-            if (address.kind != RemoteAddress.Kind.SSH) throw CredentialsUnreadable()
-            val key = sshKey() as? KeyRead.Present ?: throw CredentialsUnreadable()
+        if (address.kind == RemoteAddress.Kind.SSH) {
+            val key = sshKey(site) as? KeyRead.Present ?: throw CredentialsUnreadable()
             return Auth.SshKey(key.key.privateKey)
         }
-        if (!credentialIdPattern.matches(id) || address.kind != RemoteAddress.Kind.HTTPS) throw CredentialsUnreadable()
+        if (id == null || !credentialIdPattern.matches(id)) throw CredentialsUnreadable()
         return storageOperation { readPassword(File(dir, "$id.enc"), binding(id, address)) }
             ?: throw CredentialsUnreadable()
     }

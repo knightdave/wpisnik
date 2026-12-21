@@ -158,7 +158,7 @@ class SiteStore internal constructor(
     }
 
     /** Setup holds the repository permit here. An unfinished connection never changes the active slot. */
-    internal fun stage(address: RemoteAddress, access: Auth.Password): String =
+    internal fun stage(address: RemoteAddress, access: Auth): String =
         checkNotNull(credentials).stage(address, access)
 
     @Synchronized
