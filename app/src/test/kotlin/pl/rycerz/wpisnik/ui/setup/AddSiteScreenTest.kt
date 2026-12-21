@@ -117,6 +117,7 @@ class AddSiteScreenTest {
             onNewKey = { calls += "newkey" },
             onRetryKey = { calls += "retrykey" },
             onImportKey = { calls += "import" },
+            onSignIn = { calls += "sign-in" },
             onOpenSettings = { calls += "settings" },
         )
     }
@@ -177,8 +178,11 @@ class AddSiteScreenTest {
     fun fullDownloadProgress() {
         RuntimeEnvironment.setFontScale(2f)
         val active = downloading(18_400_000)
-        rule.windowShot("addsite-full-download-pl-large", hasText("Pobieranie plików"), dark = true) { Screen(active) }
-        inDialog("Anuluj").performScrollTo().assertTarget48().assertIsDisplayed()
+        val calls = mutableListOf<String>()
+        rule.windowShot("addsite-full-download-pl-large", hasText("Pobieranie plików"), dark = true) { Screen(active, calls) }
+        rule.onNode(isDialog()).performTouchInput { click(Offset(10f, center.y)) }
+        inDialog("Anuluj").performScrollTo().assertTarget48().assertIsDisplayed().performClick()
+        assertEquals(listOf("cancel"), calls)
     }
 
     @Test fun importChoice() = rule.windowShot("addsite-key-source", hasText("Use my own key")) {

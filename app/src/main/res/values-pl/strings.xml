@@ -247,6 +247,7 @@
     <string name="setup_trust">Zaufaj</string>
     <string name="setup_key_not_on_server">Serwer nie zna jeszcze tego klucza. Dodaj go na serwerze i połącz się ponownie.</string>
     <string name="setup_read_only">Ten klucz pozwala odczytywać stronę, ale nie pozwala na niej publikować.</string>
+    <string name="setup_sign_in_unreadable">Nie udało się odczytać zapisanych danych logowania. Zaloguj się ponownie.</string>
     <string name="setup_sign_in_refused">Serwer odrzucił tę nazwę użytkownika lub hasło.</string>
     <string name="setup_key_changed">Klucz serwera się zmienił.</string>
     <string name="setup_key_before">Poprzedni: %1$s</string>

@@ -77,6 +77,12 @@ data class AddSiteState(
         null -> false
     })
 
+    val canRepairAccess: Boolean get() = reuseAccess && busy == null && when (outcome) {
+        ConnectOutcome.SignInRefused, ConnectOutcome.SignInUnreadable, ConnectOutcome.KeyNotOnServer,
+        ConnectOutcome.ReadOnly -> true
+        else -> false
+    }
+
     val canRetryKey: Boolean get() = !reuseAccess && parsed?.kind == RemoteAddress.Kind.SSH &&
         publicKey == null && !keyUnreadable && outcome == ConnectOutcome.Failed
 
@@ -327,7 +333,7 @@ class AddSiteViewModel(
                     val auth = try {
                         credentials.auth(site)
                     } catch (_: CredentialsUnreadable) {
-                        return@withContext Attempt.Answer(ConnectOutcome.Failed)
+                        return@withContext Attempt.Answer(ConnectOutcome.SignInUnreadable)
                     }
                     try {
                         Attempt.Answer(setup().rebuild(site, auth, transfer, report))

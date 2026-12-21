@@ -241,6 +241,7 @@
     <string name="setup_trust">Trust</string>
     <string name="setup_key_not_on_server">The server does not know this key yet. Add it there, then connect again.</string>
     <string name="setup_read_only">This key can read the site but not publish to it.</string>
+    <string name="setup_sign_in_unreadable">Could not read the saved sign-in details. Sign in again.</string>
     <string name="setup_sign_in_refused">The server refused this user name or password.</string>
     <string name="setup_key_changed">The server\'s key changed.</string>
     <string name="setup_key_before">Before: %1$s</string>

@@ -105,6 +105,7 @@ fun AddSiteScreen(
     onNewKey: () -> Unit,
     onRetryKey: () -> Unit,
     onImportKey: () -> Unit,
+    onSignIn: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -188,6 +189,11 @@ fun AddSiteScreen(
                 }
             }
             SetupOutcome(state.outcome, state.parsed?.host.orEmpty(), state.repair, isSsh, onTrust, onOpenSettings)
+            if (state.canRepairAccess) {
+                TextButton(onClick = onSignIn, modifier = Modifier.sizeIn(minHeight = 48.dp)) {
+                    Text(stringResource(R.string.setup_sign_in))
+                }
+            }
             if (state.canRetryKey) {
                 TextButton(onClick = onRetryKey, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
                     Text(stringResource(R.string.setup_retry))
@@ -216,7 +222,7 @@ fun AddSiteScreen(
 private fun DownloadDialog(active: Download, approve: () -> Unit, cancel: () -> Unit) {
     val bytes = active.received
     val title = stringResource(if (bytes == null) R.string.setup_download_title else R.string.setup_downloading)
-    WpisnikDialog(cancel) {
+    WpisnikDialog(cancel, dismissOnClickOutside = bytes == null) {
         Column(Modifier.semantics { paneTitle = title }, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
             if (bytes == null) {
@@ -408,6 +414,7 @@ private fun SetupOutcome(
         ConnectOutcome.ReadOnly -> NoticeText(stringResource(if (ssh) R.string.setup_read_only else R.string.setup_https_read_only))
         ConnectOutcome.NoConnection -> NoticeText(stringResource(R.string.setup_no_connection, host))
         ConnectOutcome.NoFilter -> NoticeText(stringResource(R.string.setup_no_filter))
+        ConnectOutcome.SignInUnreadable -> NoticeText(stringResource(R.string.setup_sign_in_unreadable), error = true)
         ConnectOutcome.SignInRefused -> NoticeText(stringResource(R.string.setup_sign_in_refused), error = true)
         ConnectOutcome.NotFound -> NoticeText(stringResource(R.string.setup_not_found), error = true)
         is ConnectOutcome.Redirected -> NoticeText(

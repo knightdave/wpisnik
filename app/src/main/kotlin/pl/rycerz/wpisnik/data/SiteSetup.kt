@@ -41,6 +41,7 @@ sealed interface ConnectOutcome {
 
     data object KeyNotOnServer : ConnectOutcome
     data object SignInRefused : ConnectOutcome
+    data object SignInUnreadable : ConnectOutcome
     data object ReadOnly : ConnectOutcome
     data object NoConnection : ConnectOutcome
     data object NotFound : ConnectOutcome
