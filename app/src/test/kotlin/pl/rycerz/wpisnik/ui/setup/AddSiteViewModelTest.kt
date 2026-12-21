@@ -522,6 +522,53 @@ class AddSiteViewModelTest {
         assertFalse(model.state.value.canRetryKey)
     }
 
+    @Test fun localAccessResumesOnlyTheConnectionThatAsked() = runTest {
+        val keys = keys()
+        var attempts = 0
+        var missing = true
+        val model = AddSiteViewModel(newCredentials(), keys, {
+            SiteSetup(sites, keys) { _, _, _ ->
+                attempts++
+                throw GitError.AuthRefused(null)
+            }
+        }, { error("unexpected Ready") }, io = UnconfinedTestDispatcher(testScheduler), needsLocalAccess = { missing })
+        fun enter(host: String) {
+            model.onAddress("https://$host/site")
+            val fields = checkNotNull(model.state.value.signIn)
+            fields.user.setTextAndPlaceCursorAtEnd("ola")
+            fields.password.setTextAndPlaceCursorAtEnd("SENTINEL")
+        }
+        enter("blog.local")
+        assertNull(model.localAccess.step)
+        model.connect()
+        val access = model.localAccess
+        assertEquals(0, attempts)
+        assertTrue(access.launch())
+        access.returned()
+        assertTrue(access.denied)
+        assertEquals(0, attempts)
+        assertTrue(access.launch())
+        missing = false
+        access.returned()
+        access.returned()
+        advanceUntilIdle()
+        assertEquals(1, attempts)
+        assertEquals(ConnectOutcome.SignInRefused, model.state.value.outcome)
+        missing = true
+        model.connect()
+        assertTrue(access.launch())
+        enter("git.example.org")
+        missing = false
+        access.returned()
+        advanceUntilIdle()
+        assertEquals(1, attempts)
+        missing = true
+        model.connect()
+        advanceUntilIdle()
+        assertEquals(2, attempts)
+        assertNull(access.step)
+    }
+
     @Test fun aChangedAddressDropsTheSignInAndCancelsThePendingConnection() = runTest {
         val model = vm(keys(), { error("must not connect") }, io = StandardTestDispatcher(testScheduler))
         model.onAddress("https://git.example.org/ola/blog.git")

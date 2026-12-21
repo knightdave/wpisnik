@@ -255,6 +255,8 @@ class HomeViewModelTest {
         io: CoroutineDispatcher = Counting(StandardTestDispatcher(testScheduler)).also { counting = it },
         actions: OutboxActions = this@HomeViewModelTest.actions,
         destination: Destination? = this@HomeViewModelTest.destination,
+        needsLocalAccess: () -> Boolean = { false },
+        recover: () -> Unit = {},
         open: () -> Publisher? = { fake },
     ) = HomeViewModel(
         profile = { profile },
@@ -268,6 +270,8 @@ class HomeViewModelTest {
         actions = actions,
         online = online,
         destination = destination,
+        needsLocalAccess = needsLocalAccess,
+        recover = recover,
         // Handed on in the Save handler; the answer comes later, as the settings queue's would.
         saveAuthor = { author ->
             authorWrites += author
@@ -353,13 +357,32 @@ class HomeViewModelTest {
         assertTrue(PostCache(File(tmp.root, "c.json")).posts().isEmpty())
     }
 
-    @Test fun offlineRefreshIsQuiet() = runTest {
+    @Test fun offlineRefreshIsQuietUntilTheWriterAsksForLocalAccess() = runTest {
         cache.update(Fake(files), workedExample)
-        vm(Fake(files, GitError.NoConnection(null)))
+        var missing = true
+        var recoveries = 0
+        vm(Fake(files, GitError.NoConnection(null)), destination = Destination("git@192.168.1.15:ola/blog.git", "main"),
+            needsLocalAccess = { missing }, recover = { recoveries++ })
         advanceUntilIdle()
         assertNull(m.state.value.problem)
+        assertNull(m.localAccess.step)
         assertFalse(m.state.value.refreshing)
         assertEquals(2, m.state.value.posts.size)
+        val before = opens
+        m.userRefresh()
+        assertTrue(m.localAccess.launch())
+        m.localAccess.returned()
+        m.localAccess.dismiss()
+        advanceUntilIdle()
+        assertEquals(before, opens)
+        assertEquals(0, recoveries)
+        m.userRefresh()
+        assertTrue(m.localAccess.launch())
+        missing = false
+        m.localAccess.returned()
+        advanceUntilIdle()
+        assertEquals(before + 1, opens)
+        assertEquals(1, recoveries)
     }
     @Test fun trustAndSignInProblemsNeverApproveAKey() = runTest {
         keys.trustForTest(a)

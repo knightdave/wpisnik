@@ -9,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -25,6 +26,8 @@ import pl.rycerz.wpisnik.data.SetupStage
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteSetup
 import pl.rycerz.wpisnik.data.erase
+import pl.rycerz.wpisnik.data.failedLocally
+import pl.rycerz.wpisnik.ui.LocalAccess
 import java.io.IOException
 
 /** Lives only in this setup entry, never in navigation state or a saved-state handle. */
@@ -93,7 +96,9 @@ class AddSiteViewModel(
     private val repaired: suspend (ready: ConnectOutcome.Ready, base: String) -> Boolean = { _, _ -> false },
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val reuseAccess: Boolean = false,
+    private val needsLocalAccess: () -> Boolean = { false },
 ) : ViewModel() {
+    internal val localAccess = LocalAccess(needsLocalAccess)
     private val _state = MutableStateFlow(
         AddSiteState(
             address = repairSite?.address.orEmpty(),
@@ -133,6 +138,7 @@ class AddSiteViewModel(
         val parsed = RemoteAddress.parse(text)
         val ssh = parsed?.kind == RemoteAddress.Kind.SSH
         request++
+        localAccess.dismiss()
         current.download?.attempt?.cancel()
         attempt?.cancel()
         current.signIn?.clear()
@@ -246,6 +252,10 @@ class AddSiteViewModel(
         if (!current.canConnect) return
         if (shown != null && (address.kind != RemoteAddress.Kind.SSH ||
                 shown.offered.host != address.host || shown.offered.port != address.port)) return
+        val before = request
+        if (localAccess.before(address) {
+                if (before == request && _state.value === current) startAttempt(shown)
+            }) return
         val password = current.signIn?.access()
         val imported = keyImport.copyKey()
 
@@ -290,6 +300,10 @@ class AddSiteViewModel(
         transfer: SetupDownload, password: Auth.Password?, imported: ByteArray?,
     ) = kotlinx.coroutines.coroutineScope {
         val attemptScope = this
+        var localFailure = false
+        transfer.onConnectionFailure = { error ->
+            localFailure = attemptScope.isActive && needsLocalAccess() && address.failedLocally(error)
+        }
         val result = withContext(io) {
             if (shown != null && hostKeys.pin(shown) == HostKeyStore.PinResult.WRITE_FAILED) {
                 return@withContext Attempt.Answer(ConnectOutcome.Failed)
@@ -355,6 +369,9 @@ class AddSiteViewModel(
                     }
                 } else {
                     _state.value = latest.copy(outcome = answer)
+                    if (localFailure && needsLocalAccess()) {
+                        localAccess.offer { if (id == request) startAttempt() }
+                    }
                 }
             }
         }
