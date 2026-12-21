@@ -141,6 +141,21 @@ class GitTestServerTest {
         }
     }
 
+    @Test fun standardSitesDoNotShareMutableFilesOrArrays() {
+        val first = SiteRepoBuilder.build(tmp.newFolder(), "site")
+        val config = first.dir.resolve("config").readText()
+        first.dir.resolve("config").appendText("# local change\n")
+        first.dir.resolve("HEAD").writeText("ref: refs/heads/preview\n")
+        fun files(site: SiteRepo) = site.posts + site.images + site.belowLimit + site.atLimit
+        val initial = files(first).map { it.content.first() }
+        files(first).forEach { it.content[0]++ }
+
+        val second = SiteRepoBuilder.build(tmp.newFolder(), "site")
+        assertEquals(config, second.dir.resolve("config").readText())
+        assertEquals("ref: refs/heads/main", second.dir.resolve("HEAD").readText().trim())
+        assertEquals(initial, files(second).map { it.content.first() })
+    }
+
     @Test fun siteNamesWithTheSameJavaHashGetDifferentImages() {
         val root = tmp.newFolder("sites")
         val first = SiteRepoBuilder.build(root, "Aa")

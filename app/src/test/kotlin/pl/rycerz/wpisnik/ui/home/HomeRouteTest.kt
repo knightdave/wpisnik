@@ -672,7 +672,7 @@ class HomeRouteTest {
     private fun savedSite(replaceFirst: Boolean = false) {
         val c = app.container
         val root = c.siteStore.newGeneration()
-        val repo = SiteRepoBuilder.build(root, "fixture")
+        val repo = SiteRepoBuilder.build(root, "site")
         val dir = repoDir(root)
         assertTrue(repo.dir.renameTo(dir))
         File(dir, "config").appendText(
@@ -921,8 +921,6 @@ class HomeRouteTest {
         return model.state.value
     }
 
-    private fun action(model: HomeViewModel) = settled(model).outbox.singleOrNull()?.action
-
     // A store change on disk that nothing announces reaches Home's rows only by a new projection: resume makes one.
     @Test fun resumingTheRouteReprojects() {
         val c = app.container
@@ -946,21 +944,28 @@ class HomeRouteTest {
             scenario.onActivity {
                 model = ViewModelProvider(ViewModelProvider(it)[NavHolder::class.java].nav!!.topOwner)[HomeViewModel::class.java]
             }
-            rule.waitUntil(10_000) { !settled(model).refreshing && action(model) == RowAction.Retry }
+            fun action() = model.state.value.outbox.singleOrNull()?.action
+            rule.waitUntil(10_000) { !settled(model).refreshing && action() == RowAction.Retry }
             scenario.moveToState(Lifecycle.State.STARTED) // paused
             // Projections run one at a time, in order: once the online round trip shows, any asked for before it are done.
-            app.online.value = false
-            rule.waitUntil(10_000) { !settled(model).online }
-            app.online.value = true
-            rule.waitUntil(10_000) { settled(model).online }
+            // The paused activity has no active Compose frame. Wait for the model's updates directly.
+            fun setOnline(online: Boolean) {
+                app.online.value = online
+                rule.waitUntil(10_000) {
+                    org.robolectric.Shadows.shadowOf(app.mainLooper).idle()
+                    model.state.value.online == online
+                }
+            }
+            setOnline(false)
+            setOnline(true)
             // Another store on the same files sees the key change: Home's store announces nothing.
             HostKeyStore(File(c.siteDir, "host-keys.json")).apply {
                 trustForTest(offer)
                 accept(offer.copy(fingerprint = "SHA256:" + "B".repeat(43)))
             }
-            assertEquals(RowAction.Retry, action(model))
+            assertEquals(RowAction.Retry, action())
             scenario.moveToState(Lifecycle.State.RESUMED)
-            rule.waitUntil(10_000) { action(model) == RowAction.Settings }
+            rule.waitUntil(10_000) { settled(model).outbox.singleOrNull()?.action == RowAction.Settings }
         }
     }
 
