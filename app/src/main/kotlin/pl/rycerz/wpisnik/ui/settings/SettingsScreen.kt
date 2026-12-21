@@ -52,6 +52,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import pl.rycerz.wpisnik.R
+import pl.rycerz.wpisnik.core.git.RemoteAddress
 import pl.rycerz.wpisnik.data.HostKeyStore
 import pl.rycerz.wpisnik.data.PHOTO_SIZES
 import pl.rycerz.wpisnik.ui.parts.AuthorDialog
@@ -82,7 +83,8 @@ fun SettingsScreen(
 ) {
     var siteMenuOpen by rememberSaveable { mutableStateOf(false) }
     var dialog by rememberSaveable { mutableStateOf<SettingsDialog?>(null) }
-    var keyDialog by rememberSaveable(stateSaver = KeyDialogSnapshot.Saver) {
+    val isSsh = state.connection == RemoteAddress.Kind.SSH
+    var keyDialog by rememberSaveable(state.connection, stateSaver = KeyDialogSnapshot.Saver) {
         mutableStateOf(if (keyDialogOpen) state.keyDialogSnapshot() else null)
     }
     val colors = MaterialTheme.colorScheme
@@ -114,15 +116,13 @@ fun SettingsScreen(
             Box(Modifier.fillMaxWidth()) {
                 SettingsRow(
                     title = state.siteName,
-                    detail = pluralStringResource(
-                        R.plurals.settings_site_detail, state.listedFolders, state.host, state.listedFolders,
-                    ),
+                    detail = state.siteDetail(),
                     modifier = Modifier.clickable(role = Role.Button) { siteMenuOpen = true },
                     trailing = { Icon(ChevronIcon, contentDescription = null, tint = colors.onSurfaceVariant) },
                 )
                 WpisnikMenu(expanded = siteMenuOpen, onDismiss = { siteMenuOpen = false }) {
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.settings_sign_in)) },
+                        text = { Text(stringResource(if (isSsh) R.string.settings_sign_in else R.string.setup_sign_in)) },
                         onClick = {
                             siteMenuOpen = false
                             onSignIn()
@@ -234,7 +234,7 @@ fun SettingsScreen(
         }
     }
 
-    keyDialog?.let { shown ->
+    keyDialog?.takeIf { isSsh }?.let { shown ->
         KeyChangedDialog(
             shown.change,
             shown.challenge,
@@ -248,6 +248,16 @@ fun SettingsScreen(
 }
 
 private enum class SettingsDialog { Language, PhotoSize }
+
+@Composable
+private fun SettingsState.siteDetail(): String? {
+    val access = when (connection) {
+        RemoteAddress.Kind.SSH -> stringResource(R.string.settings_ssh_key)
+        RemoteAddress.Kind.HTTPS -> "HTTPS"
+        null -> return null
+    }
+    return pluralStringResource(R.plurals.settings_site_detail, listedFolders, host, access, listedFolders)
+}
 
 @Composable
 private fun SettingsRow(
