@@ -97,6 +97,7 @@ fun AddSiteScreen(
     onShare: (String) -> Unit,
     onNewKey: () -> Unit,
     onRetryKey: () -> Unit,
+    onImportKey: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -175,7 +176,8 @@ fun AddSiteScreen(
                 }
             }
             if (isSsh && (state.publicKey != null || state.keyUnreadable)) {
-                PublicKeyCard(state.publicKey, state.keyUnreadable, onCopy, onShare, onNewKey)
+                PublicKeyCard(state.publicKey, state.keyUnreadable, onCopy, onShare, onNewKey,
+                    onImportKey.takeIf { state.busy == null && state.keyPrompt == null })
             }
         }
     }
@@ -249,7 +251,10 @@ private fun ConnectButton(state: AddSiteState, enabled: Boolean, onConnect: () -
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PublicKeyCard(publicKey: String?, unreadable: Boolean, onCopy: (String) -> Unit, onShare: (String) -> Unit, onNewKey: () -> Unit) {
+private fun PublicKeyCard(
+    publicKey: String?, unreadable: Boolean, onCopy: (String) -> Unit, onShare: (String) -> Unit,
+    onNewKey: () -> Unit, onImportKey: (() -> Unit)?,
+) {
     val colors = MaterialTheme.colorScheme
     OutlinedCard(
         modifier = Modifier.fillMaxWidth(),
@@ -263,7 +268,7 @@ private fun PublicKeyCard(publicKey: String?, unreadable: Boolean, onCopy: (Stri
                     modifier = Modifier.weight(1f).padding(vertical = 8.dp),
                     style = MaterialTheme.typography.titleMedium,
                 )
-                KeyMenu()
+                KeyMenu(onImportKey)
             }
             if (unreadable) {
                 Text(
@@ -298,7 +303,7 @@ private fun PublicKeyCard(publicKey: String?, unreadable: Boolean, onCopy: (Stri
 }
 
 @Composable
-private fun KeyMenu() {
+private fun KeyMenu(onImportKey: (() -> Unit)?) {
     var expanded by remember { mutableStateOf(false) }
     Box {
         IconButton(onClick = { expanded = true }, modifier = Modifier.size(48.dp)) {
@@ -306,14 +311,12 @@ private fun KeyMenu() {
         }
         WpisnikMenu(expanded = expanded, onDismiss = { expanded = false }) {
             DropdownMenuItem(
-                text = {
-                    Column {
-                        Text(stringResource(R.string.setup_own_key))
-                        Text(stringResource(R.string.setup_later), style = MaterialTheme.typography.bodySmall)
-                    }
+                text = { Text(stringResource(R.string.setup_own_key)) },
+                onClick = {
+                    expanded = false
+                    onImportKey?.invoke()
                 },
-                onClick = {},
-                enabled = false,
+                enabled = onImportKey != null,
             )
         }
     }
