@@ -133,7 +133,9 @@ internal data class Attempt(val base: String, val path: String, val blob: String
     @OptIn(ExperimentalSerializationApi::class)
     @EncodeDefault(EncodeDefault.Mode.NEVER) val manifest: String? = null,
     @OptIn(ExperimentalSerializationApi::class)
-    @EncodeDefault(EncodeDefault.Mode.NEVER) val removals: List<Int> = emptyList())
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val removals: List<Int> = emptyList(),
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val prepared: PreparedAttempt? = null)
 
 internal class Payload(val path: String, val bytes: ByteArray, val blobId: String)
 
@@ -414,7 +416,12 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         val queued = QueuedRecord(prepared.title, prepared.layout, prepared.renderedPath, path, date,
             prepared.message, destination, prepared.draftRule, entries, attempt = null, failures = 0, change = change,
             dueAt = if (scheduled) date else null)
-        val record = current.copy(version = if (scheduled) SCHEDULED_VERSION else current.version,
+        val version = when {
+            entries.any { it.photo != null } -> guardedVersion(queued)
+            scheduled -> SCHEDULED_VERSION
+            else -> current.version
+        }
+        val record = current.copy(version = version,
             seq = nextSeq(except = id), draft = draft, queued = queued, attention = null)
         val bytes = encode(record, NEW_RECORD_LIMIT) ?: return QueueResult.WriteFailed
         if (change != null) {
@@ -474,7 +481,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     fun undo(id: String): PostDraft? {
         val current = records[id] ?: return null
         val deadline = deadlines[id]
-        if (!isWaiting(current) || deadline == null || deadline.until - clock() <= 0) return null
+        if (!isWaiting(current) || current.queued?.attempt != null || deadline == null || deadline.until - clock() <= 0) return null
         if (deadline.directDelete) return current.draft.takeIf { discard(id) }
         return if (backToUnfinished(current)) current.draft else null
     }
@@ -879,7 +886,8 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
             require(queued.attempt == null || queued.attempt == attempt) { "A pending edit keeps its original outcome" }
             if (!validRevision(current)) return null
         }
-        val record = current.copy(queued = queued.copy(attempt = attempt))
+        val version = if (attempt.prepared != null) guardedVersion(queued) else current.version
+        val record = current.copy(version = version, queued = queued.copy(attempt = attempt))
         if (!writeRecord(record)) return null
         records[id] = record
         val durable = files.sync(dir)
@@ -1299,6 +1307,11 @@ private const val VERSION = 1
 private const val EDIT_VERSION = 2
 // Earlier readers ignore unknown fields. Only a new version stops them sending a scheduled post immediately.
 private const val SCHEDULED_VERSION = 3
+// A reader that ignores new fields must never substitute raw media or lose a chosen time.
+private const val GUARDED_VERSION = 4
+private const val GUARDED_SCHEDULED_VERSION = 5
+private fun guardedVersion(queue: QueuedRecord) =
+    if (queue.dueAt == null) GUARDED_VERSION else GUARDED_SCHEDULED_VERSION
 private const val RECORD = ".json"
 private const val STAGE = ".tmp"
 /** The sent history: not a record, though it ends in [RECORD]. */
@@ -1352,13 +1365,15 @@ private fun encode(record: OutboxRecord, limit: Long): ByteArray? {
 private fun OutboxRecord.isReadable(): Boolean {
     if (!idPattern.matches(id) || seq < 1) return false
     val scheduled = queued?.dueAt != null
+    val guarded = queued != null && version == guardedVersion(queued)
+    if (!guarded && queued?.attempt?.prepared != null) return false
     if (scheduled) {
-        if (version != SCHEDULED_VERSION || editing != null || draft.draft || draft.awaitingSetup ||
+        if ((!guarded && version != SCHEDULED_VERSION) || editing != null || draft.draft || draft.awaitingSetup ||
             queued.draftRule != null || queued.dueAt != queued.sentAt) return false
     } else if (editing == null) {
-        if (version != VERSION) return false
+        if (!guarded && version != VERSION) return false
     } else {
-        if (version != EDIT_VERSION || !editing.valid() || draft.awaitingSetup ||
+        if ((!guarded && version != EDIT_VERSION) || !editing.valid() || draft.awaitingSetup ||
             editing.strip.size + draft.photos.size > PostPhotos.LIMIT) return false
     }
     if (draft.photos.size > PostPhotos.LIMIT || draft.photos.any { !DraftPhotos.valid(it) }) return false
@@ -1463,7 +1478,8 @@ private fun Attempt.fits(queued: QueuedRecord): Boolean {
     }
     return blobPattern.matches(base) && path == queued.path &&
         blob == (queued.files.firstOrNull()?.blob ?: change?.original?.blobId) &&
-        manifest == manifest(queued.files, change, removals, queued.dueAt)
+        manifest == manifest(queued.files, change, removals, queued.dueAt).let { if (prepared == null) it else "v4:" + it.orEmpty() } &&
+        (prepared == null || prepared.matches(this, queued.destination, queued.sentAt, queued.message, queued.files, change))
 }
 
 /** At most [MAX_PATH_UNITS] units, relative, without empty, "." or ".." segments, backslashes or control characters. */

@@ -8,7 +8,9 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import pl.rycerz.wpisnik.RecordingScheduler
 import pl.rycerz.wpisnik.core.git.Identity
+import pl.rycerz.wpisnik.core.git.PreparedCommit
 import pl.rycerz.wpisnik.core.git.Publishers
+import pl.rycerz.wpisnik.core.git.TreeEntry
 import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.core.post.PostFile
 import pl.rycerz.wpisnik.core.post.PostPhotos
@@ -36,6 +38,41 @@ class QueuedPhotosTest {
     private fun actions(box: Outbox) = OutboxActions(box, sites, { PostCache(File(tmp.root, "cache")) },
         RecordingScheduler()) { at }
     private fun record(id: String) = File(dir, "$id.json")
+
+    @Test fun preparedPushBindsTheOriginalPhotoAndThePublishedPointerAcrossRestart() {
+        val box = open()
+        val draft = box.draft(1)
+        val id = box.saveDraft(null, draft)!!
+        val post = PostFile.prepare(numbered, draft, at)
+        assertTrue(box.queue(id, draft, post, at, dest, emptyList()) is QueueResult.Queued)
+        assertTrue(record(id).readText().startsWith("""{"version":4,"""))
+        val restarted = open()
+        val run = restarted.beginRun()!!
+        val claim = restarted.claim(run, 1, Long.MAX_VALUE).single()
+        val base = "a".repeat(40)
+        val pointer = "b".repeat(40)
+        val outputs = listOf(claim.blob, pointer)
+        val entries = claim.files.mapIndexed { i, file -> TreeEntry(file.path, outputs[i], 0x81a4) }
+        val prepared = PreparedCommit(base, "c".repeat(40), Identity("Ada", "ada@example.org"),
+            at, claim.message, entries, emptyList())
+        val mark = claim.bind(claim.attemptOn(base), outputs, prepared)
+        assertNotNull(restarted.markAttempt(run, id, mark))
+        restarted.endRun(run)
+        val original = record(id).readText()
+        for (old in listOf(base, pointer, prepared.id, "ada@example.org", dest.address, claim.files.last().blob)) {
+            val changed = original.replace(old, "d".repeat(old.length))
+            assertNotEquals(original, changed)
+            record(id).writeText(changed)
+            assertEquals(1, open().unreadable.value)
+            assertEquals(changed, record(id).readText())
+        }
+        record(id).writeText(original)
+        val next = open()
+        val retry = next.beginRun()!!
+        val restored = next.claim(retry, 1, Long.MAX_VALUE).single()
+        assertEquals(mark, restored.attempt)
+        assertArrayEquals(photo(1).bytes, next.payload(retry, restored)!!.last().bytes)
+    }
 
     @Test fun queuedPhotosReserveNamesAcrossOfflineRestartAndUndoPreservesContent() {
         assertTrue(sites.create(Site(dest.address, dest.branch, numbered, Identity("A", "a@example.org"))))
