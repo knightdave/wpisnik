@@ -1,7 +1,10 @@
 package pl.rycerz.wpisnik.ui.setup
 
+import android.app.Activity
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.net.Uri
 import android.os.Looper
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
@@ -38,8 +41,10 @@ import pl.rycerz.wpisnik.MainActivity
 import pl.rycerz.wpisnik.TestWpisnikApp
 import pl.rycerz.wpisnik.core.git.Auth
 import pl.rycerz.wpisnik.core.git.GitError
+import pl.rycerz.wpisnik.core.git.GitTestServer
 import pl.rycerz.wpisnik.core.git.HostKeyOffer
 import pl.rycerz.wpisnik.core.git.RemoteAddress
+import pl.rycerz.wpisnik.core.git.SshKeys
 import pl.rycerz.wpisnik.data.ConnectOutcome
 import pl.rycerz.wpisnik.data.CredentialStore
 import pl.rycerz.wpisnik.data.HostKeyStore
@@ -127,6 +132,81 @@ class AddSiteRouteTest {
                 assertEquals("text/plain", send.type)
                 assertEquals(line, send.getStringExtra(Intent.EXTRA_TEXT))
             }
+
+            val candidate = SshKeys.generateEd25519("example")
+            val expected = candidate.publicLine.substringBeforeLast(' ')
+            val clipboard = checkNotNull(app.getSystemService(ClipboardManager::class.java))
+            rule.target("More options").performClick()
+            rule.target("Use my own key").performClick()
+            rule.target("Paste key").performClick()
+            // Read only on Paste. A public line was still on the clipboard while opening the dialog.
+            clipboard.setPrimaryClip(ClipData.newPlainText("example", candidate.privateKey.decodeToString()))
+            candidate.privateKey.fill(0)
+            try {
+                rule.target("Paste").performClick()
+            } finally {
+                clipboard.clearPrimaryClip()
+            }
+            rule.target("Read key").performClick()
+            waitFor(hasText("Use this key?"))
+            scenario.recreate()
+            waitFor(hasText("Use this key?"))
+            rule.onNodeWithText(SshKeys.fingerprint(expected)).assertIsDisplayed()
+            rule.target("Use key").performClick()
+            rule.onNodeWithText(expected).assertIsDisplayed()
+            rule.target("Copy").performClick()
+            assertTrue(expected == clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+            rule.target("Share").performClick()
+            scenario.onActivity { activity ->
+                val chooser = requireNotNull(shadowOf(activity).nextStartedActivity)
+                val sent = chooser.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
+                assertTrue(expected == sent?.getStringExtra(Intent.EXTRA_TEXT))
+            }
+        }
+    }
+
+    @Test fun onlyAGrantedKeyFileReachesUnlockAndCancelKeepsThePublicLine() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            enterSshAddress()
+            val original = (app.container.credentials.sshKey() as CredentialStore.KeyRead.Present).key
+            original.privateKey.fill(0)
+            val file = Uri.parse("content://documents/selected")
+            val encrypted = GitTestServer.lockedClientKey("example")
+            fun select(grant: Boolean, rotate: Boolean) {
+                rule.target("Choose file").performClick()
+                rule.waitForIdle() // The picker launches from the next composition.
+                var code = -1
+                scenario.onActivity {
+                    val request = requireNotNull(shadowOf(it).nextStartedActivityForResult)
+                    assertEquals(Intent.ACTION_OPEN_DOCUMENT, request.intent.action)
+                    code = request.requestCode
+                }
+                if (rotate) {
+                    scenario.recreate()
+                    waitFor(hasTestTag("public-key"))
+                    scenario.onActivity { assertNull(shadowOf(it).nextStartedActivityForResult) }
+                }
+                shadowOf(app.contentResolver).registerInputStream(file, encrypted.inputStream())
+                scenario.onActivity {
+                    val result = Intent().setData(file)
+                    if (grant) result.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    assertTrue(it.activityResultRegistry.dispatchResult(code, Activity.RESULT_OK, result))
+                }
+            }
+            rule.target("More options").performClick()
+            rule.target("Use my own key").performClick()
+            select(grant = false, rotate = false)
+            waitFor(hasText("Try again") or hasText("Unlock this key"))
+            rule.onNodeWithText("Unlock this key").assertDoesNotExist()
+            rule.target("Try again").performClick()
+            app.grantUriPermission(app.packageName, file, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            select(grant = true, rotate = true)
+            waitFor(hasText("Unlock this key"))
+            rule.onNodeWithText("Passphrase").performTextInput("example")
+            rule.target("Unlock").performClick()
+            waitFor(hasText("Use this key?"))
+            rule.target("Cancel").performClick()
+            rule.onNodeWithText(original.publicLine).assertIsDisplayed()
         }
     }
 

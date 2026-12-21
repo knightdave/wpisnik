@@ -4,6 +4,9 @@ import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.Dispatchers
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -108,8 +111,35 @@ class AddSiteScreenTest {
             onShare = { calls += "share:$it" },
             onNewKey = { calls += "newkey" },
             onRetryKey = { calls += "retrykey" },
+            onImportKey = { calls += "import" },
             onOpenSettings = { calls += "settings" },
         )
+    }
+
+    @Composable
+    private fun Import(prompt: KeyPrompt, repair: Boolean = false) {
+        Screen(base.copy(keyPrompt = prompt, repair = repair))
+        val scope = rememberCoroutineScope()
+        val entry = remember { KeyImport(scope, Dispatchers.IO, {}, {}) }
+        KeyImportDialog(prompt, entry, repair)
+    }
+
+    @Test fun importChoice() = rule.windowShot("addsite-key-source", hasText("Use my own key")) {
+        Import(KeyPrompt.Source)
+    }
+
+    @Test fun importBadPassphrase() = rule.windowShot("addsite-key-passphrase-dark", hasText("Unlock this key"), dark = true) {
+        Import(KeyPrompt.Unlock(true))
+    }
+
+    @Test
+    @Config(qualifiers = "pl-w320dp-h560dp-xhdpi")
+    fun importConfirm() {
+        RuntimeEnvironment.setFontScale(2f)
+        rule.windowShot("addsite-key-confirm-pl-large", hasText("Użyć tego klucza?")) {
+            Import(KeyPrompt.Confirm("SHA256:" + "A".repeat(43)), repair = true)
+        }
+        inDialog("Użyj klucza").performScrollTo().assertIsDisplayed()
     }
 
     @Test fun empty() = rule.shot("addsite-empty") { Screen(AddSiteState()) }
@@ -311,8 +341,8 @@ class AddSiteScreenTest {
         assertEquals(listOf("copy:$key", "share:$key"), calls)
         rule.target("Connect").assertTarget48()
         rule.target("More options").assertTarget48().performClick()
-        rule.onNode(hasText("Use my own key") and hasClickAction()).assertIsNotEnabled().assertTarget48()
-        rule.onNodeWithText("Coming in a later version").assertIsDisplayed()
+        rule.onNode(hasText("Use my own key") and hasClickAction()).assertIsEnabled().assertTarget48().performClick()
+        assertEquals("import", calls.last())
     }
 
     private fun inDialog(label: String) = rule.onNode(hasText(label) and hasClickAction() and hasAnyAncestor(isDialog()))
