@@ -13,7 +13,8 @@ class UnusedPhotosTest {
     private val updated = mapOf(source.path to "New post".encodeToByteArray())
 
     @Test fun onlyOriginalRegularPhotosStillAtTheOpenedIdentityCanGo() {
-        val deletable = unreferencedPhotos(scene, setOf(photo), updated, emptySet(), emptySet()) { _, _ ->
+        val prose = mapOf(source.path to "*Dune*.[^1] See **Note**.[link](url)".encodeToByteArray())
+        val deletable = unreferencedPhotos(scene, setOf(photo), prose, emptySet(), emptySet()) { _, _ ->
             error("a filtered photo and the superseded source need no read")
         }
         assertEquals(setOf(photo.path), deletable)
@@ -35,6 +36,7 @@ class UnusedPhotosTest {
             "Some text mentioning bay photo.webp",
             "[bay]: /media/%62ay%20photo%2Ewebp",
             "![bay](./bay%20photo.webp)",
+            "gallery: cover*.[jJ][pP][gG](large)",
             "<image href='../media/bay%20photo.webp' />",
             "a { background: url(../media/bay%20photo.webp); }",
             "a { background: url(/media/bay%2520photo.webp); }",
@@ -93,7 +95,8 @@ class UnusedPhotosTest {
             "{% for image in site.static_files %}", "gallery: *.jpg", "glob('public/media/*')", "os.readdir(path)",
             "files: '%2A.WEBP'", "gallery: *.{avif,png}", "pattern: 'media/*'", "glob (dir)", "files: 'media/**'",
             "glob.sync(pattern)", "photos: *.*", "gallery: *.jpeg", "files: 'public/media/*bay*'",
-            "files: '*.[jp][pn]g'", "files: '*.@(jpg|png)'", "files: '*.jp[e]g'", "files: '*.j?g'")) {
+            "files: '*.[jp][pn]g'", "files: '*.@(jpg|png)'", "files: '*.jp[e]g'", "files: '*.j?g'",
+            "'*.' + ext", "\"*.%s\" % ext", "'*.' . \$ext", "files: '*.[^x]pg'")) {
             assertTrue(text, unreferencedPhotos(tree, setOf(photo), updated, emptySet(), emptySet()) { _, _ ->
                 text.encodeToByteArray()
             }.isEmpty())

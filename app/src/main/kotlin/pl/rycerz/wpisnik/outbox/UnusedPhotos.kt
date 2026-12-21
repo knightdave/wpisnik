@@ -87,11 +87,16 @@ private val escape = Regex("%[0-9A-Fa-f]{2}")
 private val selection = Regex(
     """\.resources\b|\b(?:getmatch|bytype|readdir|resources\.match|site\.static_files)\b|""" +
         """\bglob(?:sync\b|\.\w|\s*[(:<"'`])|""" +
+        // A template can build the extension separately, as in '*.' + ext.
+        """["'`]\*\.["'`%]|""" +
         // A mask can describe the extension itself, as in *.[jp][pn]g or *.@(jpg|png).
         """\*\.(?:(?:${binaryMedia.joinToString("|")})\b|[a-z]*[\[{*?@+!($])|""" +
         """[\w.-]/\*|/\*{1,2}(?=[^\s!*]|$)""",
     RegexOption.IGNORE_CASE,
 )
+
+// An emphasised word may end a sentence immediately before a footnote or a link.
+private val referenceAfterEmphasis = Regex("""\*\.\[(?:\^[\w-]+\](?!\w)|[^\[\]\r\n]*\]\()""")
 
 private fun scanText(path: String, bytes: ByteArray): String? {
     val source = try {
@@ -109,7 +114,16 @@ private fun scanText(path: String, bytes: ByteArray): String? {
     if ('\uFFFD' in decoded || escape.containsMatchIn(decoded)) return null
     // Git's patterns control tracking and attributes, not galleries. Still check literal names.
     val file = path.substringAfterLast('/')
-    if (file != ".gitignore" && file != ".gitattributes" && selection.containsMatchIn(decoded)) return null
+    if (file != ".gitignore" && file != ".gitattributes") {
+        val markdown = file.endsWith(".md", true) || file.endsWith(".mdx", true) || file.endsWith(".markdown", true)
+        for (match in selection.findAll(decoded)) {
+            val at = match.range.first
+            val previous = decoded.getOrNull(at - 1)
+            if (markdown && (previous == '*' || previous?.isLetterOrDigit() == true) &&
+                referenceAfterEmphasis.matchesAt(decoded, at)) continue
+            return null
+        }
+    }
     return Normalizer.normalize(decoded, Normalizer.Form.NFC)
 }
 
