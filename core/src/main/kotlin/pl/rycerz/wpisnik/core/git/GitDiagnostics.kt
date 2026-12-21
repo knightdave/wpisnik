@@ -35,33 +35,37 @@ internal class GitPacketInput(private val source: InputStream) : InputStream() {
 
     private fun nextPacket(): Boolean {
         if (rawPack) return false
-        while (true) {
-            val first = source.read()
-            if (first < 0) return false
-            packet[0] = first.toByte()
-            IO.readFully(source, packet, 1, 3)
-            // Without side-band negotiation the last part of a fetch is an unframed pack.
-            if (RawParseUtils.match(packet, 0, Constants.PACK_SIGNATURE) == 4) {
-                rawPack = true
-                return expose(4)
-            }
-            val length = try {
-                RawParseUtils.parseHexInt16(packet, 0)
-            } catch (e: ArrayIndexOutOfBoundsException) {
-                throw IOException("Invalid Git packet length", e)
-            }
-            if (length <= 4) return expose(4) // Git handles control packets.
-            IO.readFully(source, packet, 4, length - 4)
-            // Only channel 2 can accumulate. Channel 1 carries data and status. A fatal channel 3
-            // packet terminates the operation by itself and is already bounded by the packet size.
-            if (packet[4].toInt() != 2) return expose(length)
-            if (remaining == 0) continue
-            val keep = minOf(length - 5, remaining)
-            remaining -= keep
-            val size = 5 + keep
-            if (size < length) size.toString(16).padStart(4, '0').toByteArray().copyInto(packet)
-            return expose(size)
+        val first = source.read()
+        if (first < 0) return false
+        packet[0] = first.toByte()
+        IO.readFully(source, packet, 1, 3)
+        // Without side-band negotiation the last part of a fetch is an unframed pack.
+        if (RawParseUtils.match(packet, 0, Constants.PACK_SIGNATURE) == 4) {
+            rawPack = true
+            return expose(4)
         }
+        val length = try {
+            RawParseUtils.parseHexInt16(packet, 0)
+        } catch (e: ArrayIndexOutOfBoundsException) {
+            throw IOException("Invalid Git packet length", e)
+        }
+        if (length <= 4) return expose(4) // Git handles control packets.
+        IO.readFully(source, packet, 4, length - 4)
+        // Only channel 2 can accumulate. Channel 1 carries data and status. A fatal channel 3
+        // packet terminates the operation by itself and is already bounded by the packet size.
+        if (packet[4].toInt() != 2) return expose(length)
+        // Keep the frame even with no payload. Each progress packet must still finish a
+        // timed read, and JGit skips empty sideband bodies before decoding them.
+        if (length - 5 <= remaining) {
+            remaining -= length - 5
+            return expose(length)
+        }
+        var size = 5 + remaining
+        remaining = 0
+        // This is a prefix. Never fill unused bytes from a later packet.
+        while (size > 5 && packet[size].toInt() and 0xc0 == 0x80) size--
+        size.toString(16).padStart(4, '0').toByteArray().copyInto(packet)
+        return expose(size)
     }
 
     private fun expose(size: Int): Boolean {
