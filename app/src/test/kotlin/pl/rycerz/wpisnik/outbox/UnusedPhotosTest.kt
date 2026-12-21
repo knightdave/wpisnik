@@ -37,6 +37,7 @@ class UnusedPhotosTest {
             "[bay]: /media/%62ay%20photo%2Ewebp",
             "![bay](./bay%20photo.webp)",
             "gallery: cover*.[jJ][pP][gG](large)",
+            "**Note**.[a [b](c)",
             "<image href='../media/bay%20photo.webp' />",
             "a { background: url(../media/bay%20photo.webp); }",
             "a { background: url(/media/bay%2520photo.webp); }",
@@ -96,13 +97,14 @@ class UnusedPhotosTest {
             "files: '%2A.WEBP'", "gallery: *.{avif,png}", "pattern: 'media/*'", "glob (dir)", "files: 'media/**'",
             "glob.sync(pattern)", "photos: *.*", "gallery: *.jpeg", "files: 'public/media/*bay*'",
             "files: '*.[jp][pn]g'", "files: '*.@(jpg|png)'", "files: '*.jp[e]g'", "files: '*.j?g'",
-            "'*.' + ext", "\"*.%s\" % ext", "'*.' . \$ext", "files: '*.[^x]pg'")) {
+            "'*.' + ext", "\"*.%s\" % ext", "'*.' . \$ext", "files: '*.[^x]pg'",
+            "'cover*.' + ext", "\"IMG_*.\" + ext")) {
             assertTrue(text, unreferencedPhotos(tree, setOf(photo), updated, emptySet(), emptySet()) { _, _ ->
                 text.encodeToByteArray()
             }.isEmpty())
         }
         for ((path, text) in listOf(
-            "posts/story.md" to "A glob of **paint**. More *paint*. Another glob.",
+            "posts/story.md" to "A glob of **paint**. More *paint*. Another glob. \"*Dune*.\"",
             ".gitignore" to "*.log\nassets/**",
             "docs/.gitattributes" to "*.jpg filter=lfs",
             "theme.js" to "/*! licence */\n/** Scale */ const n = a*.5",

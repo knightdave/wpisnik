@@ -88,7 +88,7 @@ private val selection = Regex(
     """\.resources\b|\b(?:getmatch|bytype|readdir|resources\.match|site\.static_files)\b|""" +
         """\bglob(?:sync\b|\.\w|\s*[(:<"'`])|""" +
         // A template can build the extension separately, as in '*.' + ext.
-        """["'`]\*\.["'`%]|""" +
+        """["'`][^"'`*\r\n]*\*\.["'`%#]|""" +
         // A mask can describe the extension itself, as in *.[jp][pn]g or *.@(jpg|png).
         """\*\.(?:(?:${binaryMedia.joinToString("|")})\b|[a-z]*[\[{*?@+!($])|""" +
         """[\w.-]/\*|/\*{1,2}(?=[^\s!*]|$)""",
