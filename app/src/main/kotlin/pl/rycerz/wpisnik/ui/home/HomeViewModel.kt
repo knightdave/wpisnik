@@ -22,12 +22,14 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 import kotlinx.coroutines.time.delay
 import kotlinx.coroutines.withContext
 import pl.rycerz.wpisnik.R
 import pl.rycerz.wpisnik.core.git.GitError
+import pl.rycerz.wpisnik.core.git.GitTransfer
 import pl.rycerz.wpisnik.core.git.TreeEntry
 import pl.rycerz.wpisnik.core.git.HostKeyOffer
 import pl.rycerz.wpisnik.core.git.Identity
@@ -711,7 +713,11 @@ class HomeViewModel(
         shown.first { (shownChange, shownQueries) -> shownChange >= change && shownQueries >= queries }
     }
 
+    private var maintenance: Job? = null
+
     private suspend fun refreshOnce(userRequested: Boolean) {
+        maintenance?.cancel()
+        var rebuild: RebuildWork? = null
         var localFailure = false
         mutableState.update { it.copy(refreshing = true) }
         try {
@@ -719,7 +725,7 @@ class HomeViewModel(
                 try {
                     awaitShown()
                     val publisher = open() ?: return@withContext state.value.problem
-                    val rebuild = publisher.use { p ->
+                    rebuild = publisher.use { p ->
                         // A Home cleared while it waited for the repository leaves the cache alone.
                         currentCoroutineContext().ensureActive()
                         val current = profile() ?: return@withContext state.value.problem
@@ -733,8 +739,6 @@ class HomeViewModel(
                             if (result.filtered) prepareRebuild(result) else null
                         }
                     }
-                    val context = currentCoroutineContext()
-                    rebuild?.invoke { context.isActive }
                     null
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -754,6 +758,16 @@ class HomeViewModel(
             if (localFailure && needsLocalAccess()) localAccess.offer(::afterGrant)
         } finally {
             mutableState.update { it.copy(refreshing = false) }
+        }
+        // A new refresh or leaving Home can stop the detached transfer, even during a blocking read.
+        val work = rebuild ?: return
+        maintenance = viewModelScope.launch(io) {
+            suspendCancellableCoroutine<Unit> { continuation ->
+                val transfer = GitTransfer()
+                continuation.invokeOnCancellation { transfer.cancel() }
+                work(transfer)
+                continuation.resume(Unit)
+            }
         }
     }
 

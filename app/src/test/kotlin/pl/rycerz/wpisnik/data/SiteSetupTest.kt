@@ -363,7 +363,7 @@ class SiteSetupTest {
         }
         val rows = cache.posts()
         val before = cache.changes.value
-        work { true }
+        work(GitTransfer())
         val next = checkNotNull(installed)
         val fresh = sites.generationDir(next)
         assertEquals(initial.copy(generation = fresh.name, rebuiltBytes = CacheSize().measure(fresh)), next)
@@ -402,7 +402,7 @@ class SiteSetupTest {
                 if (ran.compareAndSet(false, true)) during()
             }
             try {
-                work { true }
+                work(GitTransfer())
             } finally {
                 server.afterResponseWrite = null
             }
@@ -447,7 +447,7 @@ class SiteSetupTest {
             val tip = SyncResult(checkNotNull(p.syncedTip()), true)
             checkNotNull(rebuild().prepare(original, tip, cache) { fail("followed the new default") })
         }
-        work { true }
+        work(GitTransfer())
         assertEquals(original, sites.load())
         val followed = setup().connect(ssh(), auth, sites.load()!!.branch) as ConnectOutcome.Ready
         assertEquals("preview", followed.branch)

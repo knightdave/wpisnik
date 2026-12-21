@@ -9,7 +9,7 @@ import pl.rycerz.wpisnik.core.git.SyncResult
 import pl.rycerz.wpisnik.outbox.Outbox
 import java.io.File
 
-internal typealias RebuildWork = (active: () -> Boolean) -> Unit
+internal typealias RebuildWork = (transfer: GitTransfer) -> Unit
 
 /** A successful filtered sync can offer an idle repository for replacement. No periodic job. */
 internal class CacheRebuild(
@@ -34,18 +34,15 @@ internal class CacheRebuild(
         } catch (_: Exception) {
             return null
         }
-        val previews = cache.posts().mapNotNull { post ->
-            post.thumbnail?.let { (post.path to post.blobId) to it }
-        }.toMap()
-        return work@{ active ->
+        return work@{ transfer ->
             try {
-                if (!active() || sites.revision != version || outbox.emptyRevision() != queue) return@work
+                if (transfer.cancelled || sites.revision != version || outbox.emptyRevision() != queue) return@work
                 val fresh = sites.newGeneration()
                 try {
-                    val replacement = fetch(site, fresh, branch, result, previews, active) ?: return@work
+                    val replacement = fetch(site, fresh, branch, result, cache, transfer) ?: return@work
                     val bytes = size.measure(fresh)
                     sites.adoptRebuild(site, version, result.tip, fresh, bytes, commit = { write ->
-                        outbox.whileEmpty(queue) { active() && write() }
+                        outbox.whileEmpty(queue) { !transfer.cancelled && write() }
                     }) { next ->
                         cache.adopt(replacement, next.generation)
                         installed(next)
@@ -63,17 +60,16 @@ internal class CacheRebuild(
 
     private fun fetch(
         site: Site, fresh: File, branch: String, result: SyncResult,
-        previews: Map<Pair<String, String>, LocalPhotoRef>, active: () -> Boolean,
+        cache: PostCache, transfer: GitTransfer,
     ): PostCache? {
         val auth = access(site)
         try {
             val remote = RemoteSpec(site.address, site.branch, auth)
             Publishers.open(repoDir(fresh), remote, trust).use { publisher ->
-                val fetched = publisher.sync(GitTransfer(), branch, allowFullTip = false) {}
-                if (fetched != result || !active()) return null
+                val fetched = publisher.sync(transfer, branch, allowFullTip = false) {}
+                if (fetched != result || transfer.cancelled) return null
                 val file = File(fresh, "post-cache.json")
-                val replacement = PostCache(file)
-                replacement.update(publisher, site.profile, previews)
+                val replacement = cache.reproject(file, publisher, site.profile)
                 return replacement.takeIf { file.isFile }
             }
         } finally {

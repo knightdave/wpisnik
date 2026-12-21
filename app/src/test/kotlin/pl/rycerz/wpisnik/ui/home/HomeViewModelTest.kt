@@ -314,9 +314,17 @@ class HomeViewModelTest {
         }
         var measured = false
         var fetched = false
+        var stopped = false
         vm(fake, prepareRebuild = { result ->
             measured = !fake.closed && result.tip == "t" && cache.posts().size == 3
-            val work: RebuildWork = { active -> fetched = fake.closed && active() }
+            val work: RebuildWork = { transfer ->
+                if (fetched) {
+                    m.viewModelScope.cancel()
+                    stopped = transfer.cancelled
+                } else {
+                    fetched = fake.closed && !transfer.cancelled && !m.state.value.refreshing
+                }
+            }
             work
         })
         advanceUntilIdle()
@@ -325,6 +333,9 @@ class HomeViewModelTest {
         assertEquals(listOf("Ferry day", "Źródło pod lasem"), titlesAtSync)
         assertEquals(listOf("Ferry day", "Źródło pod lasem", "Lighthouse walk"), m.state.value.posts.map { it.title })
         assertEquals(m.state.value.posts, PostCache(File(tmp.root, "c.json")).posts())
+        m.refresh()
+        advanceUntilIdle()
+        assertTrue(stopped)
     }
 
     @Test fun reloadUsesTheProfileSettingsChanged() = runTest {
