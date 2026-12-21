@@ -145,7 +145,9 @@ class SetupAndReadScenario {
         }
         check(2, "decline-download") {
             ui.tap("Cancel")
-            ui.waitText("Refresh site files")
+            require(ui.await(10_000) {
+                ui.hasText("Refresh site files") && !ui.hasText("Download all files?")
+            }) { "download question did not close on Cancel" }
             "choice cancelled"
         }
         check(3, "approve-download") {
