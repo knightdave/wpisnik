@@ -149,12 +149,46 @@ internal class AppDriver(private val device: UiDevice) {
         }) { "missing editable field: $label" }
     }
 
+    private fun clickTarget(node: AccessibilityNodeInfo) =
+        requireNotNull(generateSequence(node) { it.parent }.firstOrNull { it.isClickable && it.isEnabled }) {
+            "no enabled clickable ancestor"
+        }
+
     private fun click(node: AccessibilityNodeInfo) {
-        val target = generateSequence(node) { it.parent }.firstOrNull { it.isClickable && it.isEnabled }
-        requireNotNull(target) { "no enabled clickable ancestor" }
+        val target = clickTarget(node)
         val bounds = Rect().also(target::getBoundsInScreen)
         check(!bounds.isEmpty)
         device.executeShellCommand("input tap ${bounds.centerX()} ${bounds.centerY()}")
+    }
+
+    fun tapSystem(component: String, text: String? = null, button: String? = null) {
+        var match: AccessibilityNodeInfo? = null
+        check(await(8_000) {
+            match = device.windowRoots.asSequence()
+                .filter { it.packageName?.toString()?.endsWith(".$component") == true }
+                .flatMap { it.descendants().asSequence() }
+                .firstOrNull {
+                    it.isVisibleToUser && if (button != null) {
+                        it.viewIdResourceName?.endsWith(":id/$button") == true
+                    } else it.text?.toString() == text
+                }
+            match != null
+        }) { "missing system control in $component" }
+        val node = checkNotNull(match)
+        if (component == "documentsui") {
+            // The picker can expose its rows before the opening animation settles.
+            check(clickTarget(node).performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                "document row refused selection"
+            }
+        } else {
+            click(node)
+        }
+    }
+
+    fun waitForReceivedBytes(): String {
+        val count = Regex("[1-9][0-9,]* bytes received")
+        val progress = find(8_000, "positive transfer count") { count.matches(it.text?.toString().orEmpty()) }
+        return progress.text.toString()
     }
 
     fun tap(text: String) = click(waitText(text))

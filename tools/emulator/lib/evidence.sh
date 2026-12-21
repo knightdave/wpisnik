@@ -338,6 +338,22 @@ _gate_edit_history() {
     done
 }
 
+# Cross-check the receipt against the granted scenario, including the cold read,
+# a single new publication on the changed tip and the post-install time limit.
+_gate_access_history() {
+    local prefix=$1 sdk=$2 answer='no permission needed'
+    if (( sdk >= 37 )); then answer='denied then allowed'; fi
+    grep -Fq "WPISNIK-CHECK 2 PASS local-access: $answer" "$prefix-enrol.txt" &&
+        LC_ALL=C awk '
+            function oid(x) { return length(x) == 40 && x ~ /^[a-f0-9]+$/ }
+            NR == 1 && NF == 2 && $1 == "seconds" && $2 ~ /^[1-9][0-9]*$/ && $2 <= 600 { ok++ }
+            NR == 2 && NF == 3 && $1 == "advance" && oid($2) && oid($3) && $2 != $3 { ok++; initial=$2; parent=$3 }
+            NR == 3 && NF == 3 && $1 == "publish" && $2 == parent && oid($3) && $3 != parent && $3 != initial { ok++ }
+            NR == 4 && NF == 3 && $1 == "100644" && oid($2) && $3 == "src/content/post/ferry-at-dawn.md" { ok++ }
+            END { exit !(NR == 4 && ok == 4) }
+        ' "$prefix-send-server.txt"
+}
+
 bundle_ok() (
     local LC_ALL=C IFS=$' \t\n' dir=$1 img=$2 sha=$3 run detail line key value expected_image sdk tree
     local entry label step file n build phase_count provenance=''
@@ -423,6 +439,15 @@ bundle_ok() (
             scenario-install)
                 if [[ ${count[BYTES_app]:-0} != 1 || ! ${field[BYTES_app]-} =~ ^[1-9][0-9]*$ ]]; then
                     _gate_bundle_bad 5 'BYTES_app must be a single positive byte count'
+                    return
+                fi ;;
+            scenario-identity) phase_count=1 ;;
+            scenario-enrol) phase_count=3 ;;
+            scenario-repair)
+                phase_count=3
+                if ! printf 'verified %s\n' "${field[INSTALLED_app]-}" | cmp -s - "$dir/$img-scenario-audit.txt" ||
+                    ! _gate_access_history "$dir/$img-scenario" "$sdk" 2>/dev/null; then
+                    _gate_bundle_bad 5 'incomplete site access evidence'
                     return
                 fi ;;
             scenario-key) phase_count=4 ;;

@@ -121,9 +121,7 @@ full_pixel_evidence=$pixel_evidence
 cp -- "$t/adb.calls" "$t/full-pixel-adb.calls"
 cp -- "$t/pixel.out" "$t/full-pixel.out"
 python3 - "$t" "$pixel_evidence" "$app" <<'PY_PIXEL_FULL' || fail_case full-pixel-sequence
-from base64 import b64decode
 from pathlib import Path
-import shlex
 import sys
 
 root, evidence = map(Path, sys.argv[1:3])
@@ -154,10 +152,9 @@ compile_call, = [c for c in adb if c[0] == 'shell' and c[1].startswith('cmd pack
 assert sequence.index(['-s', 'PX1', *compile_call]) > sequence.index(['-s', 'PX1', *installs[2]])
 run_count = 0
 for c in adb:
-    if c[0] != 'shell' or ' --es sshUrl ' not in c[1]:
+    if c[0] != 'push':
         continue
-    tokens = shlex.split(c[1])
-    urls = [b64decode(tokens[tokens.index(k) + 1]).decode() for k in ('sshUrl', 'httpUrl', 'noFilterUrl')]
+    urls = (root / 'device' / ('urls-' + Path(c[-1]).name)).read_text().splitlines()
     assert urls[0].startswith(f'ssh://fixture@127.0.0.1:{ssh}/') and urls[0].endswith('/site.git')
     assert urls[1:] == [f'https://127.0.0.1:{http}/{p}.git' for p in ('site', 'nofilter')]
     run_count += 1

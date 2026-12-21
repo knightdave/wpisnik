@@ -52,7 +52,7 @@ scenario_write_send() {
     EVIDENCE+=('*-scenario-frame-*.png')
 }
 
-_gate_scenario_valid() { [[ $1 == gate || $1 == setup-read || $1 == write-send || $1 == share-photos || $1 == edit-posts || $1 == scheduled-writing ]]; }
+_gate_scenario_valid() { [[ $1 == gate || $1 == setup-read || $1 == write-send || $1 == share-photos || $1 == edit-posts || $1 == site-access || $1 == scheduled-writing ]]; }
 
 _gate_select_scenario() {
     case $1 in
@@ -61,6 +61,7 @@ _gate_select_scenario() {
         write-send) scenario_write_send ;;
         share-photos) scenario_setup_read; STEPS=share_photo_steps ;;
         edit-posts) scenario_setup_read; STEPS=edit_post_steps ;;
+        site-access) scenario_setup_read; STEPS=site_access_steps ;;
         scheduled-writing) scenario_setup_read; STEPS=delivery_steps ;;
         *) return 2 ;;
     esac
@@ -1034,7 +1035,7 @@ main() {
                 IMAGE=$2 ;;
             --scenario)
                 if [[ -n $SCENARIO ]] || ! _gate_scenario_valid "${2-}"; then
-                    printf '%s\n' 'refused: --scenario needs gate, setup-read, write-send, share-photos, edit-posts or scheduled-writing and may appear once'; return 2
+                    printf '%s\n' 'refused: --scenario needs gate, setup-read, write-send, share-photos, edit-posts, site-access or scheduled-writing and may appear once'; return 2
                 fi
                 SCENARIO=$2 ;;
             --commit)
@@ -1042,7 +1043,7 @@ main() {
                     printf '%s\n' 'refused: --commit needs a full commit id'; return 2
                 fi
                 commit=$2 ;;
-            *) printf '%s\n' 'refused: expected --image min|newest [--scenario gate|setup-read|write-send|share-photos|edit-posts|scheduled-writing] [--commit <sha>]'; return 2 ;;
+            *) printf '%s\n' 'refused: expected --image min|newest [--scenario gate|setup-read|write-send|share-photos|edit-posts|site-access|scheduled-writing] [--commit <sha>]'; return 2 ;;
         esac
         shift 2
     done

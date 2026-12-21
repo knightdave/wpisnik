@@ -183,6 +183,15 @@ if args[0] == 'reverse' and (serial == 'PX1' or exists('scenario-fixture')):
             remove('reverse-' + args[2])
     else:
         sys.exit('unrecognised fake reverse operation')
+elif args[0] == 'push':
+    data = Path(args[1]).read_bytes()
+    nonce = args[2].rsplit('/', 1)[-1]
+    assert re.fullmatch(r'[0-9A-Za-z-]{1,64}', nonce)
+    assert args[2] == f'/sdcard/Android/data/{app}/files/{nonce}'
+    fields = data.splitlines()
+    assert len(fields) == 11 and fields[6] == b'12'
+    put('digest-' + nonce, hashlib.sha256(data).hexdigest())
+    put('urls-' + nonce, '\n'.join(base64.b64decode(value).decode() for value in fields[:3]))
 elif args[0] == 'install':
     apk = Path(args[-1])
     options = ['--no-incremental', '-t'] if apk.name == 'app-scenario.apk' else ['-t']
@@ -420,6 +429,8 @@ elif args[0] == 'shell':
     elif tokens[:4] == ['am', 'start', '-W', '-n']:
         assert tokens[4] in (f'{app}/.CheckActivity', f'{probe}/.ProbeActivity'), tokens[:5]
         nonce = tokens[tokens.index('nonce') + 1]
+        if tokens[4] == f'{app}/.CheckActivity' and tokens[tokens.index('phase') + 1] == 'run':
+            assert tokens[-2:] == ['digest', read('digest-' + nonce)]
         if serial == 'PX1':
             run_id, build, label = nonce.rsplit('-', 2)
             pid = {'keygen1': '4001', 'run1': '4002', 'keygen2': '4003', 'run2': '4004'}[label]

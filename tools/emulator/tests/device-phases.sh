@@ -329,11 +329,12 @@ phase_calls = [
     shell(f'am start -W -n {app}/.CheckActivity --es phase {kind} --es nonce r1-debug-{label}')
     for kind, label in [('keygen', 'keygen1'), ('run', 'run1'), ('keygen', 'keygen2'), ('run', 'run2')]
 ]
+# No fixture password or key may be visible in process arguments, even in base64.
+for call in reads('adb.calls'):
+    assert all('--es httpPassword ' not in arg and '--es ppKey ' not in arg for arg in call)
 for launch in (phase_calls[1], phase_calls[3]):
-    launch[3] = next(call[3] for call in reads('adb.calls') if call[:3] == launch[:3] and call[3].startswith(launch[3] + ' --es sshUrl '))
-    assert launch[3].split()[12::3] == ['sshUrl', 'httpUrl', 'noFilterUrl', 'httpUser', 'httpPassword',
-                                      'hostFp', 'posts', 'caPem', 'otherCaPem', 'ppKey', 'ppPub']
-    assert '--ei posts 12' in launch[3]
+    nonce = launch[3].split()[-1]
+    launch[3] += ' --es digest ' + (root / 'device' / ('digest-' + nonce)).read_text()
 
 def phase(i, label):
     return [phase_calls[i], ['tag-done', f'r1-debug-{label}'], shell(f'am force-stop {app}'),
