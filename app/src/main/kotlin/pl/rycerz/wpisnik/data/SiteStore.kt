@@ -232,7 +232,7 @@ class SiteStore internal constructor(
     internal fun lease(site: Site): Lease {
         val lease = lease()
         try {
-            synchronized(this) { if (load()?.generation != site.generation) throw StaleGeneration() }
+            requireCurrent(site)
         } catch (error: Throwable) {
             lease.release()
             throw error
@@ -272,13 +272,17 @@ class SiteStore internal constructor(
         val read = lifetime.readLock()
         read.lockInterruptibly()
         try {
-            val current = load()
-            if (current == null || current.generation != site.generation ||
-                current.address != site.address || current.branch != site.branch) throw StaleGeneration()
+            requireCurrent(site)
             return block(generationDir(site))
         } finally {
             read.unlock()
         }
+    }
+
+    private fun requireCurrent(site: Site) {
+        val current = load()
+        if (current == null || current.generation != site.generation || current.address != site.address ||
+            current.branch != site.branch || current.credentialId != site.credentialId) throw StaleGeneration()
     }
 
     private fun acquirePermit() {

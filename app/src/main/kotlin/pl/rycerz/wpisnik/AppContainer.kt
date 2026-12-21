@@ -14,7 +14,6 @@ import pl.rycerz.wpisnik.core.git.Publisher
 import pl.rycerz.wpisnik.core.git.RemoteAddress
 import pl.rycerz.wpisnik.data.AppPrefs
 import pl.rycerz.wpisnik.data.CredentialStore
-import pl.rycerz.wpisnik.data.CredentialsUnreadable
 import pl.rycerz.wpisnik.data.HostKeyStore
 import pl.rycerz.wpisnik.data.PostCache
 import pl.rycerz.wpisnik.data.SITE_DIR
@@ -55,7 +54,7 @@ open class AppContainer(
     val outbox = Outbox(File(siteDir, "outbox"), SystemClock::elapsedRealtimeNanos)
     internal val photoInputs = PhotoInputs(context, outbox.photos) { prefs.photoSize.value }
 
-    internal val postReader = pl.rycerz.wpisnik.data.PostReader(siteStore, outbox, hostKeys, context.cacheDir, ::storedKeyAuth)
+    internal val postReader = pl.rycerz.wpisnik.data.PostReader(siteStore, outbox, hostKeys, context.cacheDir, ::access)
 
     // Both made on first use, so creating the container never touches WorkManager.
     val outboxScheduler: OutboxScheduler by lazy { createOutboxScheduler() }
@@ -151,13 +150,10 @@ open class AppContainer(
     protected open fun createOutboxScheduler(): OutboxScheduler = WorkOutboxScheduler(context)
 
     /** One blocking run of the sender, for the worker; call off the main thread. */
-    open fun runOutbox(): SendRun = OutboxSender(outbox, siteStore, hostKeys, ::storedKeyAuth, ::postCache).run()
+    open fun runOutbox(): SendRun = OutboxSender(outbox, siteStore, hostKeys, ::access, ::postCache).run()
 
-    // Never generates a key (Decision 24): missing or unreadable throws; the sender turns that into KeyUnreadable.
-    private fun storedKeyAuth(): Auth = when (val read = credentials.sshKey()) {
-        CredentialStore.KeyRead.Missing, CredentialStore.KeyRead.Unreadable -> throw CredentialsUnreadable()
-        is CredentialStore.KeyRead.Present -> Auth.SshKey(read.key.privateKey)
-    }
+    // Read a private copy while the slot is still current. Never generate a key for background work.
+    private fun access(site: Site): Auth = siteStore.readGeneration(site) { credentials.auth(site) }
 
     /** Recheck a waiting queue on foreground return or a new network. Call off the main thread. */
     fun onAppOpened() {
@@ -168,12 +164,12 @@ open class AppContainer(
 
     open fun openPublisher(): Publisher? {
         val site = siteStore.load() ?: return null
-        val auth = storedKeyAuth()
         return try {
-            siteStore.open(site, auth, hostKeys)
+            siteStore.open(site, access(site), hostKeys)
         } catch (_: SiteStore.StaleGeneration) {
             // Repair adopted another generation while this caller waited. A second change propagates.
-            siteStore.open(siteStore.load() ?: return null, auth, hostKeys)
+            val repaired = siteStore.load() ?: return null
+            siteStore.open(repaired, access(repaired), hostKeys)
         }
     }
 

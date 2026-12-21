@@ -511,13 +511,16 @@ class OutboxSenderTest {
         for ((name, address) in listOf("adopted" to address, "adopted-elsewhere" to "git@git.example.org:ola/other.git")) {
             val f = Env(name)
             val item = f.queuedPastGrace(1).single()
+            var reads = 0
             f.onAuth = {
-                f.onAuth = {}
+                reads++
+                f.onAuth = { reads++ }
                 val generation = f.sites.newGeneration().name
                 assertTrue(f.sites.save(site(address = address).copy(generation = generation)))
             }
             assertEquals(name, SendRun.Finished, f.run())
-            // The same address opens the new generation; another address is held before anything opens.
+            // A replacement at the same address may have adopted new credentials.
+            assertEquals(name, if (address == this.address) 2 else 1, reads)
             if (address == this.address) {
                 assertEquals(name, 1, f.opened)
                 assertTrue(name, f.gone(item))
@@ -821,6 +824,9 @@ class OutboxSenderTest {
             Env("no-site", site = null) to Attention.OtherDestination,
             Env("no-author", site = site().copy(author = null)) to Attention.NoAuthor,
             Env("no-key").apply { authFailure = CredentialsUnreadable() } to Attention.KeyUnreadable,
+            Env("no-token", site(address = "https://git.example.org/ola/blog.git")).apply {
+                authFailure = CredentialsUnreadable()
+            } to Attention.SignInRefused,
         )
         for ((e, reason) in cases) {
             val id = e.queuedPastGrace(1).single()

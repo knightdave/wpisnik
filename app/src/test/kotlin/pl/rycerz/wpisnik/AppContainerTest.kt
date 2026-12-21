@@ -125,6 +125,7 @@ class AppContainerTest {
             val adoption = pool.waitingForThePermit { c.siteStore.save(next) }
             val refresh = pool.waitingForThePermit { c.openPublisher() }
             user.close()
+            assertTrue(auth.privateKey.all { it == 0.toByte() })
             assertTrue(adoption.get(10, SECONDS))
             checkNotNull(refresh.get(10, SECONDS)).use { assertTrue(it.list().isEmpty()) }
             assertFalse(c.siteStore.generationDir(old).exists())

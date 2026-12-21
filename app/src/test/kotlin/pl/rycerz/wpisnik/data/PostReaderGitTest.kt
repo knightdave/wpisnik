@@ -31,7 +31,7 @@ class PostReaderGitTest {
     private val keys by lazy { HostKeyStore(File(siteDir, "keys.json")) }
     private val outbox by lazy { Outbox(File(siteDir, "outbox")) { 0L } }
     private val pair = SshKeys.generateEd25519("ola@example.org")
-    private val auth get() = Auth.SshKey(pair.privateKey)
+    private val auth get() = Auth.SshKey(pair.privateKey.copyOf())
     private var requests = 0
     private val reader by lazy { PostReader(store, outbox, keys, folder.root) { requests++; auth } }
     private val path = "src/content/post/bridge.md"
@@ -85,6 +85,9 @@ class PostReaderGitTest {
         assertThrows(PostChanged::class.java) { reader.open(site, path, id) }
         assertNull(reader.photo(site, revision, "https://example.org/other.jpg"))
         assertEquals(0, requests)
+        // A sign-in repair between opening the post and reading its photo changes the generation.
+        val next = SiteSetup(store, keys).connect(RemoteAddress.parse(site.address)!!, auth) as ConnectOutcome.Ready
+        assertTrue(store.save(site.copy(generation = next.generation)))
         assertArrayEquals(original, reader.photo(site, revision, image))
         assertEquals(1, requests)
         assertTrue(outbox.items.value.isEmpty())

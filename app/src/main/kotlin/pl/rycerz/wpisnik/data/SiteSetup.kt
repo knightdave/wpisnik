@@ -150,7 +150,7 @@ private class SetupTrust(private val hostKeys: HostKeyStore) : HostKeyTrust {
 /**
  * Reopen the cached repository with its requested branch, not the last resolved HEAD. Waits, never on the main thread, for the
  * site's one repository permit, then throws [SiteStore.StaleGeneration], releasing the permit and creating nothing, unless
- * site.generation is the stored one. The returned publisher releases the permit once when closed, from any thread.
+ * the stored site still matches. Takes ownership of [auth] and erases it on failure or close.
  */
 fun SiteStore.open(
     site: Site,
@@ -158,18 +158,24 @@ fun SiteStore.open(
     trust: HostKeyTrust,
     open: (File, RemoteSpec, HostKeyTrust) -> Publisher = Publishers::open,
 ): Publisher {
-    val lease = lease(site)
-    val publisher = try {
-        open(repoDir(generationDir(site)), RemoteSpec(site.address, site.branch, auth), trust)
+    var held: SiteStore.Lease? = null
+    try {
+        held = lease(site)
+        val publisher = open(repoDir(generationDir(site)), RemoteSpec(site.address, site.branch, auth), trust)
+        return LeasedPublisher(publisher, held, auth)
     } catch (error: Throwable) {
-        lease.release()
+        auth.erase()
+        held?.release()
         throw error
     }
-    return LeasedPublisher(publisher, lease)
 }
 
 /** Delegates every member. Closing releases the permit exactly once, also when the inner close throws. */
-private class LeasedPublisher(private val inner: Publisher, private val lease: SiteStore.Lease) : Publisher by inner {
+private class LeasedPublisher(
+    private val inner: Publisher,
+    private val lease: SiteStore.Lease,
+    private val auth: Auth,
+) : Publisher by inner {
     private val closed = AtomicBoolean(false)
 
     override fun close() {
@@ -177,6 +183,7 @@ private class LeasedPublisher(private val inner: Publisher, private val lease: S
         try {
             inner.close()
         } finally {
+            auth.erase()
             lease.release()
         }
     }
