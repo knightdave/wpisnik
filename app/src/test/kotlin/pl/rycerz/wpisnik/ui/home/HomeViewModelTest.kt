@@ -456,6 +456,7 @@ class HomeViewModelTest {
         assertEquals(2, m.state.value.posts.size)
         val failures = listOf(
             GitError.Unexpected(IllegalStateException("SENTINEL-detail")),
+            GitError.Unexpected(javax.net.ssl.SSLProtocolException("SENTINEL connection reset")),
             GitError.NoSuchRepository(null),
             GitError.PushRefused("SENTINEL"),
             GitError.NotLocal("SENTINEL.md"),

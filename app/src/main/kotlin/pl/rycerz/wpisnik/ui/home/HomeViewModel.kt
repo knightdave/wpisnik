@@ -48,7 +48,7 @@ import pl.rycerz.wpisnik.data.SiteStore
 import pl.rycerz.wpisnik.data.RebuildWork
 import pl.rycerz.wpisnik.outbox.SendOutcome
 import pl.rycerz.wpisnik.data.failedLocally
-import pl.rycerz.wpisnik.data.isTlsFailure
+import pl.rycerz.wpisnik.data.isTlsHandshakeFailure
 import pl.rycerz.wpisnik.data.redirectHost
 import pl.rycerz.wpisnik.data.syncSaved
 import pl.rycerz.wpisnik.outbox.Attention
@@ -790,7 +790,7 @@ class HomeViewModel(
         is GitError.AuthRefused -> HomeProblem.SignInRefused
         is GitError.Redirected -> HomeProblem.Redirected(redirectHost(error.target))
         is GitError.NoFilter -> HomeProblem.NoFilter
-        is GitError.Unexpected -> if (error.isTlsFailure()) HomeProblem.SecureConnectionFailed else HomeProblem.Failed
+        is GitError.Unexpected -> if (error.isTlsHandshakeFailure()) HomeProblem.SecureConnectionFailed else HomeProblem.Failed
         is GitError.NoSuchRepository, is GitError.NotLocal, is GitError.PushRefused -> HomeProblem.Failed
     }
 }
