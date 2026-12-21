@@ -16,6 +16,7 @@ import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import java.net.URI
 import java.time.Instant
+import java.time.OffsetDateTime
 
 internal const val LFS_JSON = "application/vnd.git-lfs+json"
 internal const val LFS_RESPONSE_LIMIT = 1024 * 1024
@@ -84,7 +85,10 @@ private fun JsonElement.number(): Long {
 
 private val headerName = Regex("(?:authorization|accept|content-type|x-(?:amz|goog|ms|lfs)-[a-z0-9-]+)")
 
-private fun JsonObject.action(started: Instant, discovery: Boolean = false): LfsAction {
+private enum class Action { Discovery, Upload, Verify }
+
+private fun JsonObject.action(started: Instant, kind: Action): LfsAction {
+    val discovery = kind == Action.Discovery
     val uri = lfsAddress(getValue("href").string(), discovery)
     val headers = mutableMapOf<String, String>()
     val fields = get("header")?.jsonObject.orEmpty()
@@ -92,21 +96,26 @@ private fun JsonObject.action(started: Instant, discovery: Boolean = false): Lfs
     for ((name, value) in fields) {
         val key = name.lowercase()
         val text = value.string()
-        validLfs(name.length <= 128 && headerName.matches(key) && key !in headers &&
-            text.length in 1..8192 && text.all { it in ' '..'~' })
+        validLfs(name.length <= 128 && key !in headers && text.length in 1..8192 && text.all { it in ' '..'~' })
+        // GitLab can suggest chunked uploads. We already know the length and own the framing.
+        val chunked = kind == Action.Upload && key == "transfer-encoding" && text == "chunked"
+        validLfs(chunked || headerName.matches(key))
         headers[key] = text
     }
+    headers.remove("transfer-encoding")
     if (discovery) validLfs(headers.isNotEmpty())
-    val until = get("expires_at")?.let { Instant.parse(it.string()) }
+    // The reference client treats Go's zero time and a zero duration as unset.
+    val until = get("expires_at")?.let { OffsetDateTime.parse(it.string()).toInstant() }
+        ?.takeUnless { it == Instant.parse("0001-01-01T00:00:00Z") }
     val relative = get("expires_in")?.let {
         val seconds = it.number()
         validLfs(seconds in -2147483647L..2147483647L)
-        started.plusSeconds(seconds)
+        if (seconds == 0L) null else started.plusSeconds(seconds)
     }
     return LfsAction(uri, headers, relative ?: until).also { it.checkTime() }
 }
 
-internal fun sshGrant(bytes: ByteArray, started: Instant) = document(bytes).action(started, discovery = true)
+internal fun sshGrant(bytes: ByteArray, started: Instant) = document(bytes).action(started, Action.Discovery)
 
 internal fun batchResponse(bytes: ByteArray, expected: Set<LfsPointer>, started: Instant): List<LfsObject> {
     val response = document(bytes)
@@ -126,8 +135,8 @@ internal fun batchResponse(bytes: ByteArray, expected: Set<LfsPointer>, started:
         }
         row["authenticated"]?.let { validLfs(!it.jsonPrimitive.isString && it.jsonPrimitive.booleanOrNull != null) }
         val actions = row["actions"]?.jsonObject ?: return@mapNotNull null
-        val upload = actions.getValue("upload").jsonObject.action(started)
-        val verify = actions["verify"]?.jsonObject?.action(started)
+        val upload = actions.getValue("upload").jsonObject.action(started, Action.Upload)
+        val verify = actions["verify"]?.jsonObject?.action(started, Action.Verify)
         LfsObject(pointer, upload, verify)
     }
 }

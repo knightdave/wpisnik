@@ -12,6 +12,9 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.URI
+import java.security.cert.CertificateException
+import java.util.concurrent.ExecutionException
+import javax.net.ssl.SSLHandshakeException
 import java.net.SocketTimeoutException
 import java.util.concurrent.CancellationException
 
@@ -64,10 +67,12 @@ class LfsUploadTest {
                     assertEquals("refs/heads/main", request.getValue("ref").jsonObject.getValue("name").jsonPrimitive.content)
                     assertEquals("basic", request.getValue("transfers").jsonArray.single().jsonPrimitive.content)
                     assertEquals(Json.parseToJsonElement("{$identity}"), request.getValue("objects").jsonArray.single())
-                    accepted(if (saved == null) batch("$upload,$verify") else present)
+                    val chunked = upload.replace("{\"Authorization\"", "{\"Transfer-Encoding\":\"chunked\",\"Authorization\"")
+                    accepted(if (saved == null) batch("$chunked,$verify") else present)
                 }
                 "/write" -> {
                     assertEquals("signature=temporary", uri.rawQuery)
+                    assertFalse("transfer-encoding" in headers)
                     assertEquals("upload only", headers["authorization"])
                     assertFalse("x-lfs-token" in headers)
                     saved = bytes.copyOf()
@@ -130,16 +135,34 @@ class LfsUploadTest {
         val target = LfsTarget(ssh.url, endpoint, origin)
         assertEquals(target, refuses(LfsProblem.Consent) { send(wire, ssh) }.target)
         var calls = 0
-        wire.discovery = { if (++calls == 1) grant("first", 0) else grant("second", 300) }
+        wire.discovery = { if (++calls == 1) grant("first", -1) else grant("second", 300) }
         send(wire, ssh, approvals = setOf(target))
         assertEquals(2, calls)
-        wire.discovery = { calls++; grant("expired", 0) }
+        wire.discovery = { calls++; grant("expired", -1) }
         refuses(LfsProblem.Access) { send(wire, ssh, approvals = setOf(target)) }
         assertEquals(4, calls)
         assertEquals(1, wire.requests)
         val invalid = grant("invalid", 60).decodeToString().replace("60}", "2147483648}")
         wire.discovery = { invalid.encodeToByteArray() }
         refuses(LfsProblem.Invalid) { send(wire, ssh, approvals = setOf(target)) }
+    }
+
+    @Test fun expirationFollowsTheServerOffsetAndUsesNonzeroRelativeTimeFirst() {
+        val old = """"expires_at":"2000-01-01T10:00:00+01:00""""
+        val future = """"expires_at":"2100-01-01T10:00:00+01:00""""
+        val unset = """"expires_at":"0001-01-01T00:00:00Z""""
+        fun attempt(expiry: String) {
+            val action = upload.dropLast(1) + ",$expiry}"
+            val wire = Wire { _, uri, _, _ -> if (uri.path == "/write") accepted() else accepted(batch(action)) }
+            send(wire, approvals = setOf(consent))
+            assertEquals(2, wire.requests)
+        }
+        attempt(future)
+        attempt("$old,\"expires_in\":300")
+        attempt(unset)
+        attempt("\"expires_in\":0")
+        refuses(LfsProblem.Access) { attempt("$old,\"expires_in\":0") }
+        refuses(LfsProblem.Access) { attempt(old) }
     }
 
     @Test fun missingServiceIsSpecificToDiscoveryAndBatch() {
@@ -167,8 +190,25 @@ class LfsUploadTest {
         refuses(LfsProblem.Invalid) { send(pending, approvals = setOf(consent)) }
         assertEquals(LfsProblem.Missing, sshProblem(127, ""))
         assertEquals(LfsProblem.Missing, sshProblem(1, "Unknown command: git-lfs-authenticate"))
+        assertEquals(LfsProblem.Missing, sshProblem(128, "fatal: unrecognized command 'git-lfs-authenticate 'repo' upload'"))
+        assertEquals(LfsProblem.Missing, sshProblem(1, "FATAL: unknown git/gitolite command: 'git-lfs-authenticate repo upload'"))
+        assertEquals(LfsProblem.Access, sshProblem(1, "FATAL: unknown git/gitolite command: 'other git-lfs-authenticate'"))
+        assertEquals(LfsProblem.Access, sshProblem(1, "Unknown command: git-lfs-authenticate-extra"))
         assertEquals(LfsProblem.Access, sshProblem(1, "Permission denied"))
         assertThrows(CancellationException::class.java) { send(Wire { _, _, _, _ -> throw CancellationException() }) }
+    }
+
+    @Test fun distinguishVerificationFailuresFromInterruptedTransport() {
+        val untrusted = SSLHandshakeException("certificate").apply { initCause(CertificateException()) }
+        val mismatch = Wire { _, _, _, _ -> throw untrusted }
+        refuses(LfsProblem.Trust) { send(mismatch) }
+        assertEquals(1, mismatch.requests)
+        val lost = SSLHandshakeException("connection closed").apply { initCause(java.io.EOFException()) }
+        for (error in listOf(lost, ExecutionException(java.io.IOException()))) {
+            val wire = Wire { _, _, _, _ -> throw error }
+            refuses(LfsProblem.Retry) { send(wire) }
+            assertEquals(2, wire.requests)
+        }
     }
 
     @Test fun malformedCorrespondenceNeverCountsAsAnExistingObject() {

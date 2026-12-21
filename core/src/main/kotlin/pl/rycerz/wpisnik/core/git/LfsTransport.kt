@@ -41,7 +41,7 @@ internal fun uploadLfs(
         transfer.onCancel(unblockReader = true, close = ::stop)
         if (remainingMillis <= 0) throw LfsFailure(LfsProblem.Retry)
         thread(isDaemon = true, name = "wpisnik-lfs") { task.run() }
-        task.get(minOf(remainingMillis, 120_000L), TimeUnit.MILLISECONDS)
+        task.get(remainingMillis, TimeUnit.MILLISECONDS)
         transfer.ensureActive()
     } catch (_: TimeoutException) {
         stop()
@@ -69,7 +69,7 @@ private class LfsTransport(
     override fun request(method: String, uri: URI, headers: Map<String, String>, body: ByteArray): LfsReply {
         io.ensureActive()
         validLfs(CookieHandler.getDefault() == null)
-        val address = uri.toURL()
+        val address = URI(uri.toASCIIString()).toURL()
         var connection: HttpsURLConnection? = null
         // JGit opens the URL itself. Retain the platform connection only for cancellation and cleanup.
         val url = URL(null, uri.toASCIIString(), object : URLStreamHandler() {
@@ -123,7 +123,12 @@ private class LfsTransport(
                     val data = process.inputStream.use { it.bounded(64 * 1024) }
                     if (!process.waitFor(30, TimeUnit.SECONDS)) throw LfsFailure(LfsProblem.Retry)
                     val error = diagnostic.get(30, TimeUnit.SECONDS)
-                    val code = process.exitValue()
+                    val code = try {
+                        process.exitValue()
+                    } catch (_: IllegalThreadStateException) {
+                        // A closed channel alone gives no command result.
+                        throw LfsFailure(LfsProblem.Retry)
+                    }
                     if (code != 0) throw LfsFailure(sshProblem(code, error.decodeToString()))
                     return data
                 } finally {
@@ -145,15 +150,14 @@ private class LfsTransport(
     }
 }
 
-internal fun sshProblem(exit: Int, diagnostic: String): LfsProblem {
-    val text = diagnostic.trim().lowercase()
-    return when {
-        exit == 127 -> LfsProblem.Missing
-        text.startsWith("unknown command: git-lfs-authenticate") ||
-            text.startsWith("unsupported command: git-lfs-authenticate") -> LfsProblem.Missing
-        else -> LfsProblem.Access
-    }
-}
+private val unavailableCommand = Regex(
+    """^(?:fatal: )?(?:(?:unknown|unsupported) (?:git/gitolite )?command:|unrecognized command) ['"]?git-lfs-authenticate(?:[ '"\r\n]|$)""",
+    RegexOption.IGNORE_CASE,
+)
+
+internal fun sshProblem(exit: Int, diagnostic: String): LfsProblem =
+    if (exit == 127 || unavailableCommand.containsMatchIn(diagnostic.trim())) LfsProblem.Missing
+    else LfsProblem.Access
 
 private fun InputStream.bounded(limit: Int): ByteArray {
     val buffer = ByteArray(8192)

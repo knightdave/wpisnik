@@ -4,9 +4,11 @@ import org.eclipse.jgit.lib.Config
 import org.eclipse.jgit.lib.Repository
 import java.io.IOException
 import java.net.URI
+import java.security.cert.CertPathValidatorException
+import java.security.cert.CertificateException
 import java.time.Instant
 import java.util.concurrent.CancellationException
-import javax.net.ssl.SSLHandshakeException
+import java.util.concurrent.ExecutionException
 import javax.net.ssl.SSLPeerUnverifiedException
 
 internal class LfsReply(val code: Int, val body: ByteArray)
@@ -58,8 +60,11 @@ internal class LfsUpload(
             throw CancellationException()
         }
         failure is LfsFailure -> failure
-        failure.causeChain().any { it is SSLHandshakeException || it is SSLPeerUnverifiedException } ->
-            LfsFailure(LfsProblem.Trust)
+        failure is ExecutionException && failure.cause is Exception -> classify(failure.cause as Exception)
+        // A peer closing the socket during the handshake is also an SSLHandshakeException.
+        failure.causeChain().any {
+            it is CertificateException || it is CertPathValidatorException || it is SSLPeerUnverifiedException
+        } -> LfsFailure(LfsProblem.Trust)
         failure is java.net.URISyntaxException || failure is java.nio.charset.CharacterCodingException ->
             LfsFailure(LfsProblem.Invalid)
         failure is IOException -> LfsFailure(LfsProblem.Retry)
