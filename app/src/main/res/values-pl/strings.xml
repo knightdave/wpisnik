@@ -219,7 +219,7 @@
     <string name="setup_private">Klucz prywatny</string>
     <string name="setup_pasted">Klucz wklejony</string>
     <string name="setup_read_key">Odczytaj klucz</string>
-    <string name="setup_key_loading">Odczytywanie klucza…</string>
+    <string name="setup_key_loading">Odczytywanie klucza...</string>
     <string name="setup_unlock_title">Odblokuj klucz</string>
     <string name="setup_unlock_help">Wpisnik użyje hasła tylko raz i go nie zapisze.</string>
     <string name="setup_passphrase">Hasło do klucza</string>

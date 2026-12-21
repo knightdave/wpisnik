@@ -213,7 +213,7 @@
     <string name="setup_private">Private key</string>
     <string name="setup_pasted">Key pasted</string>
     <string name="setup_read_key">Read key</string>
-    <string name="setup_key_loading">Reading key…</string>
+    <string name="setup_key_loading">Reading key...</string>
     <string name="setup_unlock_title">Unlock this key</string>
     <string name="setup_unlock_help">The passphrase is used once and never saved.</string>
     <string name="setup_passphrase">Passphrase</string>
