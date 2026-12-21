@@ -1385,6 +1385,26 @@ class OutboxSenderTest {
         }
     }
 
+    @Test fun twoInterruptedPushesFromTheSameTipRecoverIndependently() {
+        for (differentAuthor in listOf(false, true)) {
+            val e = Env("separate-$differentAuthor")
+            val first = e.queuedPastGrace(1).single()
+            e.publisher.script += { throw Death() }
+            assertThrows(Death::class.java) { e.sender().run() }
+            e.park(first)
+            if (differentAuthor) assertTrue(e.sites.update { it.copy(author = Identity("Eva", "eva@example.org")) })
+            val second = e.queuedPastGrace(2).single()
+            e.publisher.script += { throw Death() }
+            assertThrows(Death::class.java) { e.sender().run() }
+            assertEquals(e.tip, e.storedAttempt(first)!!.prepared!!.parent)
+            assertEquals(e.tip, e.storedAttempt(second)!!.prepared!!.parent)
+            assertTrue(e.outbox.retry(first, Attention.KeyNotOnServer))
+            assertEquals(SendRun.Finished, e.run())
+            assertTrue(e.gone(first) && e.gone(second))
+            assertEquals(listOf(path(1), path(2)), e.publisher.published.drop(2).map { it.single().path() })
+        }
+    }
+
     @Test fun replayGuardsTheWholeBatchButDoesNotStrandAFreshPost() {
         val (e, id) = replayStart("mixed-replay")
         val fresh = e.queuedPastGrace(2).single()

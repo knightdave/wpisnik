@@ -733,19 +733,20 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         val queue = ordered()
         val (prepared, fresh) = queue.partition { it.queued?.attempt?.prepared != null }
         if (prepared.isEmpty()) return queue
-        val byCommit = prepared.associateBy { it.queued!!.attempt!!.prepared!!.commit }
+        fun OutboxRecord.receipt() = checkNotNull(queued?.attempt?.prepared)
+        val byParent = prepared.groupBy { it.receipt().parent }
         val seen = hashSetOf<String>()
-        val chain = ArrayDeque<OutboxRecord>()
         return buildList(queue.size) {
             for (record in prepared) {
+                if (record.receipt().parent != record.queued?.attempt?.base) continue
                 var current = record
                 while (seen.add(current.id)) {
-                    chain.addFirst(current)
-                    current = byCommit[current.queued!!.attempt!!.prepared!!.parent] ?: break
+                    add(current)
+                    current = byParent[current.receipt().commit]?.singleOrNull() ?: break
                 }
-                addAll(chain)
-                chain.clear()
             }
+            // An incomplete chain still needs reconciliation, even when its first post is gone.
+            prepared.filterTo(this) { it.id !in seen }
             addAll(fresh)
         }
     }
@@ -930,6 +931,34 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     internal fun clearAttempt(run: Run, id: String): Claim? {
         val (current, held) = held(run, id)
         return update(current.copy(queued = current.queued!!.copy(attempt = null)), held)
+    }
+
+    /**
+     * A confirmed guarded push prevents another push from the same base. Retire only receipts
+     * verified absent on that tree, including a photo still waiting for the writer to restore access.
+     * Check the tree outside the lock and compare the record again before changing it.
+     */
+    internal fun retireAttempts(run: Run, base: String, sent: List<Claim>, absent: (Claim) -> Boolean): Boolean {
+        val destination = sent.first().destination
+        val published = sent.mapTo(hashSetOf()) { it.id }
+        val candidates = synchronized(this) {
+            checkActive(run)
+            records.values.filter { record ->
+                val queued = record.queued
+                queued?.destination == destination && record.id !in published &&
+                    queued.attempt?.base == base && queued.attempt.prepared != null &&
+                    (record.attention == null || record.attention is Attention.PhotoUpload)
+            }
+        }
+        for (record in candidates) {
+            if (!absent(claimOf(record, 0))) continue
+            synchronized(this) {
+                checkActive(run)
+                if (records[record.id] === record &&
+                    !rewrite(record.copy(queued = record.queued!!.copy(attempt = null)))) return false
+            }
+        }
+        return true
     }
 
     /**

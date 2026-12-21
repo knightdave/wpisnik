@@ -120,7 +120,6 @@ class OutboxSender(
         private var deferred = false
         private val waitingPhotos = hashSetOf<String>()
         private val waitingCommits = hashSetOf<String>()
-        private val waitingBases = hashMapOf<String, String>()
 
         fun send(): SendRun {
             val answer = try {
@@ -252,10 +251,7 @@ class OutboxSender(
 
         private fun defer(claim: Claim) {
             deferred = true
-            claim.attempt?.let { attempt ->
-                waitingBases[claim.id] = attempt.base
-                attempt.prepared?.let { waitingCommits += it.commit }
-            }
+            claim.attempt?.prepared?.let { waitingCommits += it.commit }
             for (file in claim.files) if (file.photo != null) waitingPhotos += file.path
         }
 
@@ -527,7 +523,16 @@ class OutboxSender(
             if (start.isEmpty()) return null
             // A replay uses the author of its prepared commit. Later work can use the current setting.
             val signer = start.first().claim.attempt?.prepared?.author ?: author
-            var items = start.takeWhile { (it.claim.attempt?.prepared?.author ?: author) == signer }
+            // Two interrupted pushes can start at the same tip. A second root cannot be
+            // appended to the first push without changing its identity. Claim it again afterwards.
+            var parent: String? = null
+            var items = start.takeWhile { item ->
+                val previous = item.claim.attempt?.prepared
+                val fits = (previous?.author ?: author) == signer &&
+                    (parent == null || previous == null || previous.parent == parent)
+                parent = previous?.commit
+                fits
+            }
             for (item in start.drop(items.size)) {
                 chosen.remove(item.claim.path)
                 outbox.release(run, item.claim.id)
@@ -602,12 +607,12 @@ class OutboxSender(
                     }
                     when (result) {
                         is PublishResult.Done -> {
-                            // This guarded push advanced the exact base of the waiting attempts.
-                            // Their old push can no longer land, so the next run can plan them anew.
-                            for ((id, tip) in waitingBases) {
-                                if (tip == snapshot.tip) stored(outbox.clearAttempt(run, id))
+                            val sent = items.map { it.claim }
+                            val retired = outbox.retireAttempts(run, snapshot.tip, sent) { claim ->
+                                snapshot.canReplay(claim) && !snapshot.holds(claim) && !snapshot.hasPostOnly(claim)
                             }
-                            deliver(site, publisher, items.map { it.claim })
+                            if (!retired) storeFailed()
+                            deliver(site, publisher, sent)
                             return null
                         }
                         is PublishResult.Moved -> return reconsider(items)

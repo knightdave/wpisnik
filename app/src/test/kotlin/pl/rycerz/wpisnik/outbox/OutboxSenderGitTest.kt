@@ -225,14 +225,24 @@ class OutboxSenderGitTest {
 
     @Test fun uploadRefusalOnlyStopsThePostThatNeedsIt() {
         val before = server.commitDirect("site", ".gitattributes", "*.webp filter=lfs\n".encodeToByteArray())
+        val interrupted = photoService(dyingBeforeThePush) { _, _ -> }
+        val (id, prepared) = interrupted.queuePicture("Pier")
+        now += 5 * second
+        assertThrows(Death::class.java) { interrupted.sender.run() }
         val app = photoService { _, _ -> throw LfsFailure(LfsProblem.Missing) }
-        val (id, _) = app.queuePicture("Pier")
         app.queue("Rain", rain)
         now += 5 * second
         assertEquals(SendRun.Finished, app.sender.run())
-        assertEquals(NeedsAttention(Attention.PhotoUpload(LfsProblem.Missing)), app.state(id))
+        val reason = Attention.PhotoUpload(LfsProblem.Missing)
+        assertEquals(NeedsAttention(reason), app.state(id))
         assertEquals(before, server.git("site", "rev-parse", "main~1"))
         assertArrayEquals(post("Rain"), serverBytes(rain))
+        val repaired = photoService { _, _ -> }
+        assertTrue(repaired.outbox.retry(id, reason))
+        assertEquals(SendRun.Finished, repaired.sender.run())
+        assertTrue(repaired.outbox.items.value.isEmpty())
+        assertArrayEquals(pointerFor(picture), serverBytes(prepared.photos.single().path))
+        assertEquals(before, server.git("site", "rev-parse", "main~2"))
     }
 
     @Test fun scheduledPhotosKeepTheirDatesAndQueueOrderThroughAnInterruptedPush() {
