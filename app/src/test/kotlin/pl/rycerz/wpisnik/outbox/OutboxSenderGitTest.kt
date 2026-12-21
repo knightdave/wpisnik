@@ -175,8 +175,8 @@ class OutboxSenderGitTest {
         }
     }
 
-    private val pointer get() = ("version https://git-lfs.github.com/spec/v1\n" +
-        "oid sha256:${picture.sha256}\nsize ${picture.bytes.size}\n").encodeToByteArray()
+    private fun pointerFor(photo: ImportedPhoto) = ("version https://git-lfs.github.com/spec/v1\n" +
+        "oid sha256:${photo.sha256}\nsize ${photo.bytes.size}\n").encodeToByteArray()
 
     @Test fun delayedPhotoServiceLeavesTimeForTextAndTheSharedPhotoCanLandOnlyOnce() {
         val before = server.commitDirect("site", ".gitattributes", "*.webp filter=lfs\n".encodeToByteArray())
@@ -191,7 +191,8 @@ class OutboxSenderGitTest {
         offline.queue("Fog", fog)
         now += 5 * second
         assertEquals(SendRun.Retry, offline.sender.run())
-        assertTrue(waited in 1..280_000L)
+        // The small shared object gets one network allowance, including all internal retries.
+        assertEquals(30_000L, waited)
         assertEquals(before, server.git("site", "rev-parse", "main~1"))
         assertArrayEquals(post("Fog"), serverBytes(fog))
         assertEquals(2, offline.outbox.items.value.size)
@@ -201,14 +202,14 @@ class OutboxSenderGitTest {
         assertThrows(Death::class.java) { retry.sender.run() }
         assertArrayEquals(picture.bytes, saved.single())
         assertEquals(before, server.git("site", "rev-parse", "main~3"))
-        assertArrayEquals(pointer, serverBytes(first.photos.single().path))
+        assertArrayEquals(pointerFor(picture), serverBytes(first.photos.single().path))
         for (post in listOf(first, secondPost)) assertArrayEquals(post.bytes, serverBytes(post.renderedPath))
         val next = server.commitDirect("site", ".gitattributes", "*.webp -filter\n".encodeToByteArray())
         val restarted = photoService { _, _ -> error("The exact push already landed") }
         assertEquals(SendRun.Finished, restarted.sender.run())
         assertTrue(restarted.outbox.items.value.isEmpty())
         assertEquals(next, main())
-        assertArrayEquals(pointer, serverBytes(first.photos.single().path))
+        assertArrayEquals(pointerFor(picture), serverBytes(first.photos.single().path))
     }
 
     @Test fun uploadRefusalOnlyStopsThePostThatNeedsIt() {
@@ -337,7 +338,8 @@ class OutboxSenderGitTest {
     }
 
     @Test fun photosFollowTheRenamedBundleInOneRealCommit() {
-        val app = App()
+        val stored = mutableListOf<ByteArray>()
+        val app = photoService { photos, _ -> stored.addAll(photos) }
         val profile = site.profile.copy(media = MediaRule("", "", "beside-post"),
             folders = site.profile.folders.map {
                 if (it.path == layout.folder) it.copy(bundle = true, fileName = "{slug}/index.md") else it
@@ -351,15 +353,21 @@ class OutboxSenderGitTest {
         val prepared = PostFile.prepare(profile, draft, sentAt)
         assertTrue(app.outbox.queue(id, draft, prepared, sentAt, Destination(site.address, "main"),
             emptyList()) is QueueResult.Queued)
+        // Only one destination in the renamed folder uses LFS. No policy from the original path can be reused.
+        val renamed = "${layout.folder}/ferry-2/index.md"
+        val tracked = prepared.photos.first().atPost(renamed)
+        server.commitDirect("site", ".gitattributes", "/$tracked filter=lfs\n".encodeToByteArray())
         val other = server.moveMainDuringNextPush("site", prepared.renderedPath, byteArrayOf(2))
         now += 5 * second
         assertEquals(SendRun.Finished, app.sender.run())
         assertEquals(other, server.git("site", "rev-parse", "main~1"))
-        val renamed = "${layout.folder}/ferry-2/index.md"
+        assertArrayEquals(inputs.first().bytes, stored.single())
         assertArrayEquals(prepared.bytes, serverBytes(renamed))
         assertArrayEquals(byteArrayOf(2), serverBytes(prepared.renderedPath))
         prepared.photos.forEachIndexed { index, photo ->
-            assertArrayEquals(inputs[index].bytes, serverBytes(photo.atPost(renamed)))
+            val input = inputs[index]
+            val expected = if (index == 0) pointerFor(input) else input.bytes
+            assertArrayEquals(expected, serverBytes(photo.atPost(renamed)))
         }
         assertEquals(11, server.git("site", "diff", "--name-only", other, "main").lines().size)
     }
@@ -824,7 +832,10 @@ class OutboxSenderGitTest {
         val app = App()
         val path = layout.folder + "/bridge/index.md"
         val image = layout.folder + "/bridge/photo.jpg"
-        val bytes = post("Bridge") + "\n![Dock](./photo.jpg)\n".encodeToByteArray()
+        val otherImage = layout.folder + "/bridge/light.webp"
+        val bytes = post("Bridge") + "\n![Dock](./photo.jpg)\n![Light](./light.webp)\n".encodeToByteArray()
+        server.commitDirect("site", ".gitattributes", "*.webp filter=lfs\n".encodeToByteArray())
+        server.commitDirect("site", otherImage, pointerFor(picture))
         val original = ByteArray(140000) { (it % 239).toByte() }
         server.commitDirect("site", image, original)
         server.commitDirect("site", path, bytes)
@@ -838,7 +849,7 @@ class OutboxSenderGitTest {
             app.outbox.revisions.capture(target, profile, tree.single { it.path == path }, bytes, tree)!!
         }
         val opened = app.outbox.revisions.open(key)!!.post.initial
-        val edit = opened.copy(strip = listOf(opened.strip.single().copy(description = "New description")))
+        val edit = opened.copy(strip = listOf(opened.strip.first().copy(description = "New description"), opened.strip.last()))
         val id = app.outbox.saveEdit(null, key, edit)!!
         assertEquals(QueueResult.Queued(path), app.outbox.queueEdit(id, sentAt, target))
         val replacement = post("Another post")
@@ -846,7 +857,7 @@ class OutboxSenderGitTest {
         now += 5 * second
         assertEquals(SendRun.Finished, app.sender.run())
         val warned = (app.state(id) as NeedsAttention).reason as Attention.Stale
-        val taken = setOf(path, image)
+        val taken = setOf(path, image, otherImage)
         for (bad in listOf(null, byteArrayOf(1, 2))) {
             assertEquals(QueueResult.WriteFailed, app.outbox.keepAsNew(id, warned, sentAt, target, taken, { error("bundle") }) { bad })
             assertEquals(NeedsAttention(warned), app.state(id))
@@ -856,7 +867,7 @@ class OutboxSenderGitTest {
         val copy = app.sites.open(site, auth(), keys()).use { publisher ->
             app.outbox.keepAsNew(id, warned, sentAt, target, taken, { error("bundle") }) { entry ->
                 assertTrue(!Thread.holdsLock(app.outbox))
-                assertEquals(image, entry.path)
+                assertTrue(entry.path == image || entry.path == otherImage)
                 publisher.fetchBlob(entry, 1 shl 20)
             }
         } as QueueResult.Queued
@@ -870,7 +881,12 @@ class OutboxSenderGitTest {
         assertArrayEquals(original, serverBytes(image))
         assertArrayEquals(replacement, serverBytes(path))
         assertTrue("![New description](./photo.jpg)" in serverBytes(copy.path).decodeToString())
-        assertEquals(setOf(copy.path, targetImage), server.git("site", "diff", "--name-only", tip, "main").lines().toSet())
+        val copiedPointer = copy.path.substringBeforeLast('/') + "/light.webp"
+        assertArrayEquals(pointerFor(picture), serverBytes(copiedPointer))
+        assertArrayEquals(pointerFor(picture), serverBytes(otherImage))
+        assertTrue("![Light](./light.webp)" in serverBytes(copy.path).decodeToString())
+        assertEquals(setOf(copy.path, targetImage, copiedPointer),
+            server.git("site", "diff", "--name-only", tip, "main").lines().toSet())
     }
 
     @Test fun existingInterruptedDeleteNeedsEveryMarkedAbsence() {

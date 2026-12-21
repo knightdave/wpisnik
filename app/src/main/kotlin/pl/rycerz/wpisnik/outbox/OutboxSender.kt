@@ -184,6 +184,7 @@ class OutboxSender(
             Long.MAX_VALUE
         }
         private val uploaded = HashSet<String>()
+        private val failures = HashMap<Set<String>, LfsProblem>()
         private var uploadedAt: String? = null
         private var uploadNanos = 0L
 
@@ -213,14 +214,19 @@ class OutboxSender(
             if (uploadedAt != snapshot.tip) {
                 uploadedAt = snapshot.tip
                 uploaded.clear()
+                failures.clear()
             }
             val wanted = linkedMapOf<String, ByteArray>()
             for (photo in item.photos.values) if (photo.blob !in uploaded)
                 photo.upload?.let { wanted[photo.blob] = it }
             if (wanted.isEmpty()) return true
             val available = remaining()
-            val total = budgetNanos
-            val allowance = minOf(available - available / 3, total / 3 * 2 - uploadNanos) / NANOS_PER_MILLI
+            // The identical group shares one failure too. Never retain a server reply or a temporary URL.
+            failures[wanted.keys]?.let { throw LfsFailure(it) }
+            // Allow 30 seconds for negotiation and 25 seconds per MiB. Keep a third of the run for Git.
+            val transferMillis = 30_000L + wanted.values.sumOf { it.size.toLong() } * 25_000L / (1 shl 20)
+            val share = minOf(available - available / 3, budgetNanos / 3 * 2 - uploadNanos)
+            val allowance = minOf(transferMillis, share / NANOS_PER_MILLI)
             if (allowance <= 0) return false
             val access = LfsAccess(emptySet(), deniedLocally = { host, port, failure ->
                 needsLocalAccess() && failedLocally(host, port, failure)
@@ -232,6 +238,9 @@ class OutboxSender(
                 stopCheck()
                 uploaded.addAll(wanted.keys)
                 return true
+            } catch (e: LfsFailure) {
+                failures[wanted.keys.toSet()] = e.problem
+                throw e
             } finally {
                 uploadNanos += outbox.elapsed() - before
             }
