@@ -437,7 +437,7 @@ class HomeScreenTest {
 
     @Test @Config(qualifiers = "pl-w320dp-h560dp-xhdpi")
     fun largePolishKeyUnreadableBannerKeepsWholeWords() =
-        assertLargePolishBanner(HomeProblem.KeyUnreadable, "Nie udało się odczytać klucza tego telefonu", "Napraw", "fix")
+        assertLargePolishBanner(HomeProblem.KeyUnreadable, "Nie udało się odczytać klucza SSH tej strony", "Napraw", "fix")
 
     @Test @Config(qualifiers = "pl-w320dp-h560dp-xhdpi")
     fun largePolishSignInRefusedBannerKeepsWholeWords() =

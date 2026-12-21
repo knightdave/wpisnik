@@ -82,7 +82,7 @@ class OnPhoneTest {
         Case(Attention.KeyChanged("git.example.org", 22), R.string.home_key_changed, null, null, RowAction.Settings),
         Case(Attention.ServerNotTrusted, R.string.home_att_unknown_server, text(R.string.home_server_not_trusted), null,
             RowAction.Fix),
-        Case(Attention.KeyUnreadable, R.string.home_att_key_unreadable, text(R.string.setup_key_unreadable), null, RowAction.Fix),
+        Case(Attention.KeyUnreadable, R.string.home_att_key_unreadable, text(R.string.home_key_unreadable), null, RowAction.Fix),
         Case(Attention.NoAuthor, R.string.home_att_no_author, text(R.string.composer_author_help), null, RowAction.Author),
         Case(Attention.Redirected("blog.example.org"), R.string.home_att_redirected,
             text(R.string.home_redirected_host, "blog.example.org"), null, RowAction.Retry),

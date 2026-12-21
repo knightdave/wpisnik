@@ -37,6 +37,7 @@ import pl.rycerz.wpisnik.core.git.GitTestServer
 import pl.rycerz.wpisnik.core.git.HostKeyOffer
 import pl.rycerz.wpisnik.core.git.RemoteAddress
 import pl.rycerz.wpisnik.core.git.SiteRepoBuilder
+import pl.rycerz.wpisnik.core.git.SshKeys
 import pl.rycerz.wpisnik.data.ConnectOutcome
 import pl.rycerz.wpisnik.data.CredentialStore
 import pl.rycerz.wpisnik.data.HostKeyStore
@@ -92,7 +93,8 @@ class AddSiteViewModelTest {
             val credentials = newCredentials()
             val keys = keys()
             var ready: ConnectOutcome.Ready? = null
-            val model = vm(keys, { SiteSetup(sites, keys) }, credentials, onReady = { ready = it })
+            val records = SiteStore(File(tmp.root, "site"), {}, credentials = credentials)
+            val model = vm(keys, { SiteSetup(records, keys) }, credentials, onReady = { ready = it })
             model.onAddress("not an address")
             assertNull(model.state.value.parsed)
             model.onAddress("https://ola:SENTINEL-pw@git.example.org/x.git")
@@ -118,7 +120,108 @@ class AddSiteViewModelTest {
             advanceUntilIdle()
             assertEquals("astro", ready!!.profile.generator)
             assertNull(model.state.value.busy)
+            assertNull(ready.credentialId)
+
+            // Require a second identity. The phone key remains readable even after this site switches.
+            ready = null
+            val locked = GitTestServer.lockedClientKey("example")
+            model.importKey()
+            val entry = model.keyImport
+            entry.choosePaste()
+            entry.paste(locked.decodeToString())
+            entry.readPaste()
+            advanceUntilIdle()
+            assertFalse((model.state.value.keyPrompt as KeyPrompt.Unlock).wrong)
+            val wrong = "other".toCharArray()
+            entry.unlock(wrong)
+            advanceUntilIdle()
+            assertTrue(wrong.all { it == '\u0000' })
+            assertTrue((model.state.value.keyPrompt as KeyPrompt.Unlock).wrong)
+            val right = "example".toCharArray()
+            entry.unlock(right)
+            advanceUntilIdle()
+            assertTrue(right.all { it == '\u0000' })
+            val shownKey = model.state.value.keyPrompt as KeyPrompt.Confirm
+            assertEquals(publicKey, model.state.value.publicKey)
+            assertFalse(model.state.value.canConnect)
+            entry.confirm(shownKey)
+            val chosen = checkNotNull(model.state.value.publicKey)
+            assertEquals(shownKey.fingerprint, SshKeys.fingerprint(chosen))
+            model.connect()
+            advanceUntilIdle()
+            assertNull(ready)
+            assertEquals(ConnectOutcome.KeyNotOnServer, model.state.value.outcome)
+            server.authorize(chosen)
+            model.connect()
+            advanceUntilIdle()
+            val verified = checkNotNull(ready)
+            val saved = Site(verified.address.url, null, verified.profile, generation = verified.generation,
+                credentialId = checkNotNull(verified.credentialId))
+            assertTrue(records.create(saved))
+            val keeper = vm(keys, { SiteSetup(records, keys) }, credentials, site = saved, repaired = { answer, _ ->
+                assertEquals(saved.credentialId, answer.credentialId)
+                true
+            })
+            advanceUntilIdle()
+            assertEquals(chosen, keeper.state.value.publicKey)
+            keeper.connect()
+            advanceUntilIdle()
+            assertNull(keeper.state.value.outcome)
+            model.onAddress(address)
+            advanceUntilIdle()
+            assertEquals(publicKey, model.state.value.publicKey)
         }
+    }
+
+    @Test fun keyFilesAndPasteHaveOneLimitAndAnOldChoiceCannotReplaceTheKey() = runTest {
+        val model = vm(keys(), { error("no connection during import") }, io = StandardTestDispatcher(testScheduler))
+        model.onAddress(address)
+        advanceUntilIdle()
+        val previous = model.state.value.publicKey
+        val entry = model.keyImport
+        model.importKey()
+        val stale = entry.chooseFile()!!
+        model.onAddress("git@other.example.org:ola/blog.git")
+        model.importKey()
+        val request = entry.chooseFile()!!
+        entry.file(stale) { error("an old picker must not be read") }
+        assertTrue(model.state.value.keyPrompt === request)
+        entry.file(request) { ByteArray(65537).inputStream() }
+        advanceUntilIdle()
+        assertEquals(KeyPrompt.TooLarge, model.state.value.keyPrompt)
+        entry.dismiss()
+        model.importKey()
+        entry.choosePaste()
+        entry.paste("ą".repeat(32768))
+        assertTrue((model.state.value.keyPrompt as KeyPrompt.Paste).filled)
+        entry.paste("ą".repeat(32768) + "a")
+        assertEquals(KeyPrompt.TooLarge, model.state.value.keyPrompt)
+        entry.dismiss()
+        model.importKey()
+        entry.file(entry.chooseFile()!!) { throw SecurityException() }
+        advanceUntilIdle()
+        assertEquals(KeyPrompt.Failed, model.state.value.keyPrompt)
+        entry.dismiss()
+
+        val key = SshKeys.generateEd25519("test")
+        fun choose() {
+            model.importKey()
+            entry.file(entry.chooseFile()!!) { key.privateKey.inputStream() }
+        }
+        choose()
+        entry.dismiss()
+        advanceUntilIdle()
+        assertNull(model.state.value.keyPrompt)
+        choose()
+        advanceUntilIdle()
+        val dropped = model.state.value.keyPrompt as KeyPrompt.Confirm
+        entry.dismiss()
+        choose()
+        advanceUntilIdle()
+        entry.confirm(dropped)
+        assertEquals(previous, model.state.value.publicKey)
+        entry.confirm(model.state.value.keyPrompt as KeyPrompt.Confirm)
+        assertEquals(SshKeys.fingerprint(key.publicLine), SshKeys.fingerprint(model.state.value.publicKey!!))
     }
 
     @Test fun cancelledOrStaleTrustPinsNothingAcrossRestart() = runTest {
@@ -364,6 +467,17 @@ class AddSiteViewModelTest {
         advanceUntilIdle()
         assertFalse(model.state.value.keyUnreadable)
         assertNotNull(model.state.value.publicKey)
+
+        // A missing imported key must never be replaced with a temporary identity.
+        val imported = Site(address, null, workedExample, credentialId = "a".repeat(32))
+        val repair = vm(keys(), { error("must not connect") }, credentials, site = imported)
+        advanceUntilIdle()
+        assertTrue(repair.state.value.keyUnreadable)
+        repair.newKey()
+        advanceUntilIdle()
+        assertNull(repair.state.value.keyPrompt)
+        repair.importKey()
+        assertEquals(KeyPrompt.Source, repair.state.value.keyPrompt)
     }
 
     @Test fun repairCanRetryInitialKeyCreationWithoutReplacingAnExistingIdentity() = runTest {

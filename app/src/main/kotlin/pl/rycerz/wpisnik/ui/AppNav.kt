@@ -105,6 +105,7 @@ import pl.rycerz.wpisnik.ui.setup.AddSiteViewModel
 import pl.rycerz.wpisnik.ui.setup.FolderScan
 import pl.rycerz.wpisnik.ui.setup.FoldersScreen
 import pl.rycerz.wpisnik.ui.setup.FoldersViewModel
+import pl.rycerz.wpisnik.ui.setup.KeyImportDialog
 import pl.rycerz.wpisnik.ui.setup.generatorName
 import pl.rycerz.wpisnik.ui.setup.mediaChoices
 import pl.rycerz.wpisnik.ui.setup.scanFolders
@@ -535,8 +536,10 @@ private fun SetupRoute(container: AppContainer, nav: NavState, owner: ViewModelS
         },
         onNewKey = model::newKey,
         onRetryKey = model::retryKey,
+        onImportKey = model::importKey,
         onOpenSettings = { nav.go(Route.Settings) },
     )
+    state.keyPrompt?.let { KeyImportDialog(it, model.keyImport, state.repair) }
 }
 
 /** What "Where posts go" starts from: the site to edit, its post counts and the photo folder choices. */

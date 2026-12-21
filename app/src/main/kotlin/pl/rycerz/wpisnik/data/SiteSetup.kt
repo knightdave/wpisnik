@@ -65,12 +65,28 @@ open class SiteSetup(
      * [stage] hears CONNECTING once the permit is held, before anything is allocated or contacted: a caller that was
      * cancelled while this attempt waited throws from it, and the attempt ends as Failed.
      */
-    @OptIn(ExperimentalPathApi::class)
     open fun connect(
         address: RemoteAddress,
         auth: Auth,
         branch: String? = null,
         stage: (SetupStage) -> Unit = {},
+    ): ConnectOutcome = attempt(address, auth, branch, stage, saveAccess = auth is Auth.Password)
+
+    /** The caller supplies only the normalized key returned by the importer. */
+    internal fun connectWithKey(
+        address: RemoteAddress,
+        key: Auth.SshKey,
+        branch: String?,
+        stage: (SetupStage) -> Unit,
+    ): ConnectOutcome = attempt(address, key, branch, stage, saveAccess = true)
+
+    @OptIn(ExperimentalPathApi::class)
+    private fun attempt(
+        address: RemoteAddress,
+        auth: Auth,
+        branch: String?,
+        stage: (SetupStage) -> Unit,
+        saveAccess: Boolean,
     ): ConnectOutcome {
         if ((auth is Auth.Password) != (address.kind == RemoteAddress.Kind.HTTPS)) return ConnectOutcome.Failed
         val trust = SetupTrust(hostKeys)
@@ -98,7 +114,7 @@ open class SiteSetup(
                             }
                         }
                     }.let { answer ->
-                        if (answer is ConnectOutcome.Ready && auth is Auth.Password) {
+                        if (answer is ConnectOutcome.Ready && saveAccess) {
                             answer.copy(credentialId = sites.stage(address, auth))
                         } else answer
                     }.also { keepGeneration = it is ConnectOutcome.Ready }
