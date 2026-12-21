@@ -30,6 +30,7 @@ import kotlinx.coroutines.withContext
 import pl.rycerz.wpisnik.R
 import pl.rycerz.wpisnik.core.git.GitError
 import pl.rycerz.wpisnik.core.git.GitTransfer
+import pl.rycerz.wpisnik.core.git.LfsProblem
 import pl.rycerz.wpisnik.core.git.TreeEntry
 import pl.rycerz.wpisnik.core.git.HostKeyOffer
 import pl.rycerz.wpisnik.core.git.Identity
@@ -399,6 +400,10 @@ class HomeViewModel(
      */
     fun retry(id: String, shown: Attention?) {
         if (shown == null) return
+        if (shown is Attention.PhotoUpload && shown.problem == LfsProblem.LocalNetwork && needsLocalAccess()) {
+            localAccess.offer { retry(id, shown) }
+            return
+        }
         val owner = Any()
         val taken = reserve(actions.items.value.filter { it.id == id || reasonOf(it) == shown }.map { it.id }, owner, id)
         if (taken.isEmpty()) return

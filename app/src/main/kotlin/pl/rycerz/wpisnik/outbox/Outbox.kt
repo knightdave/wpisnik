@@ -9,6 +9,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import pl.rycerz.wpisnik.core.git.GitError
+import pl.rycerz.wpisnik.core.git.LfsProblem
 import pl.rycerz.wpisnik.core.git.Publishers
 import pl.rycerz.wpisnik.core.git.TreeEntry
 import pl.rycerz.wpisnik.core.post.PostDraft
@@ -122,6 +123,7 @@ sealed interface Attention {                  // @SerialName values are the pers
     @Serializable @SerialName("no-author") data object NoAuthor : Attention
     @Serializable @SerialName("damaged") data object Damaged : Attention
     @Serializable @SerialName("failed") data object Failed : Attention
+    @Serializable @SerialName("photo-upload") data class PhotoUpload(val problem: LfsProblem) : Attention
 }
 
 /** A run's token: only the active run may claim, change or release items. */

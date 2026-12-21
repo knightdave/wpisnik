@@ -48,6 +48,7 @@ import pl.rycerz.wpisnik.core.git.CheckResult
 import pl.rycerz.wpisnik.core.git.GitError
 import pl.rycerz.wpisnik.core.git.HostKeyOffer
 import pl.rycerz.wpisnik.core.git.Identity
+import pl.rycerz.wpisnik.core.git.LfsProblem
 import pl.rycerz.wpisnik.core.git.PublishResult
 import pl.rycerz.wpisnik.core.git.Publisher
 import pl.rycerz.wpisnik.core.git.Publishers
@@ -713,6 +714,25 @@ class HomeViewModelTest {
         assertTrue(outbox.attention(run, id, reason, clearMark = false))
         outbox.endRun(run)
         return id
+    }
+
+    @Test fun localPhotoRetryKeepsTheItemUntilPermissionIsGranted() = outboxTest {
+        val reason = Attention.PhotoUpload(LfsProblem.LocalNetwork)
+        val id = failed("Fog over the harbour.", reason)
+        var missing = true
+        vm(Fake(files), needsLocalAccess = { missing })
+        advanceUntilIdle()
+        m.retry(id, reason)
+        advanceUntilIdle()
+        assertTrue(m.localAccess.launch())
+        m.localAccess.returned()
+        assertTrue(m.localAccess.denied)
+        assertEquals(OutboxState.NeedsAttention(reason), state(id))
+        assertTrue(m.localAccess.launch())
+        missing = false
+        m.localAccess.returned()
+        advanceUntilIdle()
+        assertTrue(state(id) is OutboxState.Waiting)
     }
 
     @Test fun scheduledRowTurnsIntoDeliveryAtTheDeadlineAndReturnsOnClockRollback() = outboxTest {

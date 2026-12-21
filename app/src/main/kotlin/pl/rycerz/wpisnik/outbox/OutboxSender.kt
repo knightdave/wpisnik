@@ -63,6 +63,7 @@ class OutboxSender(
     private val postCache: (Site) -> PostCache,
     private val open: (File, RemoteSpec, HostKeyTrust) -> Publisher = Publishers::open,
     private val limits: SendLimits = SendLimits(),
+    private val needsLocalAccess: () -> Boolean = { false },
     private val sleep: (Duration) -> Unit = { Thread.sleep(it.toMillis()) },
 ) {
     /**
