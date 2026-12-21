@@ -255,6 +255,11 @@
     <string name="setup_trust_new">Zaufaj nowemu kluczowi</string>
     <string name="setup_check_in_settings">Sprawdź klucz i zastąp go w ustawieniach.</string>
     <string name="setup_settings">Ustawienia</string>
+    <string name="local_access_title">Połączyć się w sieci lokalnej?</string>
+    <string name="local_access_reason">Ta strona ma adres w sieci lokalnej. Aby się połączyć, zezwól na dostęp na następnym ekranie.</string>
+    <string name="local_access_off">Sieć lokalna</string>
+    <string name="local_access_settings">Aby się połączyć, zezwól na dostęp do urządzeń w pobliżu.</string>
+    <string name="local_open_settings">Ustawienia aplikacji</string>
     <string name="setup_no_connection">Nie udało się połączyć z %1$s. Sprawdź adres i połączenie.</string>
     <string name="setup_not_found">Pod tym adresem nie ma repozytorium.</string>
     <string name="setup_refresh_files">Odśwież pliki strony</string>

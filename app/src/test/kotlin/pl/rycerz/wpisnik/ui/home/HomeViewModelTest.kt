@@ -2,6 +2,7 @@ package pl.rycerz.wpisnik.ui.home
 
 import androidx.lifecycle.viewModelScope
 import java.io.File
+import java.net.ConnectException
 import java.nio.file.Path
 import java.time.OffsetDateTime
 import java.util.Collections
@@ -255,6 +256,8 @@ class HomeViewModelTest {
         io: CoroutineDispatcher = Counting(StandardTestDispatcher(testScheduler)).also { counting = it },
         actions: OutboxActions = this@HomeViewModelTest.actions,
         destination: Destination? = this@HomeViewModelTest.destination,
+        needsLocalAccess: () -> Boolean = { false },
+        recover: () -> Unit = {},
         open: () -> Publisher? = { fake },
     ) = HomeViewModel(
         profile = { profile },
@@ -268,6 +271,8 @@ class HomeViewModelTest {
         actions = actions,
         online = online,
         destination = destination,
+        needsLocalAccess = needsLocalAccess,
+        recover = recover,
         // Handed on in the Save handler; the answer comes later, as the settings queue's would.
         saveAuthor = { author ->
             authorWrites += author
@@ -353,13 +358,44 @@ class HomeViewModelTest {
         assertTrue(PostCache(File(tmp.root, "c.json")).posts().isEmpty())
     }
 
-    @Test fun offlineRefreshIsQuiet() = runTest {
+    @Test fun offlineRefreshIsQuietUntilTheWriterAsksForLocalAccess() = runTest {
         cache.update(Fake(files), workedExample)
-        vm(Fake(files, GitError.NoConnection(null)))
-        advanceUntilIdle()
-        assertNull(m.state.value.problem)
-        assertFalse(m.state.value.refreshing)
-        assertEquals(2, m.state.value.posts.size)
+        val failure = GitError.NoConnection(ConnectException("failed to connect to blog.lan/192.168.1.15 (port 22)"))
+        for ((host, attempts) in listOf("192.168.1.15" to 0, "blog.lan" to 1)) {
+            var missing = true
+            var recoveries = 0
+            val fake = Fake(files, failure)
+            vm(fake, destination = Destination("git@$host:ola/blog.git", "main"),
+                needsLocalAccess = { missing }, recover = { recoveries++ })
+            advanceUntilIdle()
+            assertNull(m.state.value.problem)
+            assertNull(m.localAccess.step)
+            assertFalse(m.state.value.refreshing)
+            assertEquals(2, m.state.value.posts.size)
+            fun requestAccess() {
+                val before = opens
+                m.userRefresh()
+                advanceUntilIdle()
+                assertEquals(before + attempts, opens)
+                assertTrue(m.localAccess.launch())
+            }
+            requestAccess()
+            val denied = opens
+            m.localAccess.returned()
+            m.localAccess.dismiss()
+            advanceUntilIdle()
+            assertEquals(denied, opens)
+            assertEquals(0, recoveries)
+            requestAccess()
+            val granted = opens
+            missing = false
+            fake.syncError = null
+            m.localAccess.returned()
+            advanceUntilIdle()
+            assertEquals(granted + 1, opens)
+            assertEquals(1, recoveries)
+            m.viewModelScope.cancel()
+        }
     }
     @Test fun trustAndSignInProblemsNeverApproveAKey() = runTest {
         keys.trustForTest(a)

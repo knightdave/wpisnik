@@ -42,6 +42,7 @@ import pl.rycerz.wpisnik.data.PostChanged
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteStore
 import pl.rycerz.wpisnik.outbox.SendOutcome
+import pl.rycerz.wpisnik.data.failedLocally
 import pl.rycerz.wpisnik.data.redirectHost
 import pl.rycerz.wpisnik.data.syncSaved
 import pl.rycerz.wpisnik.outbox.Attention
@@ -53,6 +54,7 @@ import pl.rycerz.wpisnik.outbox.OutboxState
 import pl.rycerz.wpisnik.outbox.SentEntry
 import pl.rycerz.wpisnik.outbox.eachCured
 import pl.rycerz.wpisnik.outbox.forEachThenThrow
+import pl.rycerz.wpisnik.ui.LocalAccess
 import pl.rycerz.wpisnik.ui.composer.AuthorAsk
 
 private val PROJECTION = CoroutineName("HomeProjection")
@@ -114,7 +116,10 @@ class HomeViewModel(
     private val now: () -> Long = System::currentTimeMillis, // the wall clock the sent history's entries are on
     private val undoPost: (String) -> PostDraft? = actions::undo, // blocking: the store's Undo (E.4)
     private val io: CoroutineDispatcher = Dispatchers.IO,
+    private val needsLocalAccess: () -> Boolean = { false },
+    private val recover: () -> Unit = {},
 ) : ViewModel() {
+    internal val localAccess = LocalAccess(needsLocalAccess)
     private val mutableState = MutableStateFlow(HomeState(siteName, emptyList()))
     val state: StateFlow<HomeState> = mutableState.asStateFlow()
     private var allPosts = emptyList<PostMeta>()
@@ -123,7 +128,7 @@ class HomeViewModel(
     private var searchJob: Job? = null
 
     // Serialize writes to this generation's cache. A return during sync still queues one reload.
-    private val refreshRequests = Channel<Unit>(Channel.CONFLATED)
+    private val refreshRequests = Channel<Boolean>(Channel.CONFLATED)
 
     // The rows in the state: the cache change they came from and the query changes they were filtered for, kept apart so
     // that neither can stand in for the other. Only the collector below publishes cached rows.
@@ -167,7 +172,7 @@ class HomeViewModel(
 
     init {
         viewModelScope.launch {
-            for (request in refreshRequests) refreshOnce()
+            for (request in refreshRequests) refreshOnce(request)
         }
         viewModelScope.launch {
             // Other writers share this cache. Each new snapshot, the first included, reaches the list and an active search.
@@ -192,7 +197,22 @@ class HomeViewModel(
     }
 
     fun refresh() {
-        refreshRequests.trySend(Unit)
+        refreshRequests.trySend(false)
+    }
+
+    fun userRefresh() {
+        if (!localAccess.before(destination?.address?.let(RemoteAddress::parse), ::afterGrant)) {
+            refreshRequests.trySend(true)
+        }
+    }
+
+    private fun afterGrant() {
+        viewModelScope.launch {
+            if (withContext(io) { profile() != null }) {
+                refresh()
+                recover()
+            }
+        }
     }
 
     fun reload(siteName: String = state.value.siteName) {
@@ -687,7 +707,8 @@ class HomeViewModel(
         shown.first { (shownChange, shownQueries) -> shownChange >= change && shownQueries >= queries }
     }
 
-    private suspend fun refreshOnce() {
+    private suspend fun refreshOnce(userRequested: Boolean) {
+        var localFailure = false
         mutableState.update { it.copy(refreshing = true) }
         try {
             val problem = withContext(io) {
@@ -709,6 +730,9 @@ class HomeViewModel(
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: GitError) {
+                    if (userRequested && needsLocalAccess()) {
+                        localFailure = destination?.address?.let(RemoteAddress::parse)?.failedLocally(error) == true
+                    }
                     problemFor(error)
                 } catch (_: CredentialsUnreadable) {
                     val address = destination?.address?.let(RemoteAddress::parse)
@@ -718,6 +742,7 @@ class HomeViewModel(
                 }
             }
             mutableState.update { it.copy(problem = problem) }
+            if (localFailure && needsLocalAccess()) localAccess.offer(::afterGrant)
         } finally {
             mutableState.update { it.copy(refreshing = false) }
         }

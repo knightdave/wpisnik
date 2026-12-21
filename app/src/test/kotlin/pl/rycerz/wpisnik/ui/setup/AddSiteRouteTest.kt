@@ -92,6 +92,39 @@ class AddSiteRouteTest {
 
     private fun MainActivity.nav() = ViewModelProvider(this)[NavHolder::class.java].nav!!
 
+    @Test fun onlyAnApprovedLocalConnectionSurvivesTheTripToAppSettings() {
+        val permission = "android.permission.ACCESS_LOCAL_NETWORK"
+        shadowOf(app).denyPermissions(permission)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitFor(hasTestTag("address-field"))
+            rule.onNodeWithTag("address-field").performTextInput("git@blog.local:ola/blog.git")
+            waitFor(hasTestTag("public-key"))
+            scenario.onActivity { assertNull(shadowOf(it).lastRequestedPermission) }
+            rule.target("Connect").performClick()
+            waitFor(hasText("Connect on the local network?"))
+            scenario.recreate()
+            waitFor(hasText("Continue"))
+            rule.target("Continue").performClick()
+            scenario.onActivity {
+                val ask = checkNotNull(shadowOf(it).lastRequestedPermission)
+                assertEquals(listOf(permission), ask.requestedPermissions.toList())
+                it.onRequestPermissionsResult(ask.requestCode, arrayOf(permission),
+                    intArrayOf(android.content.pm.PackageManager.PERMISSION_DENIED))
+            }
+            waitFor(hasText("Open app settings"))
+            rule.target("Open app settings").performClick()
+            scenario.onActivity {
+                val request = checkNotNull(shadowOf(it).nextStartedActivityForResult)
+                assertEquals(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, request.intent.action)
+                assertEquals("package:${app.packageName}", request.intent.dataString)
+                shadowOf(app).grantPermissions(permission)
+                assertTrue(it.activityResultRegistry.dispatchResult(request.requestCode, Activity.RESULT_CANCELED, null))
+            }
+            waitFor(hasText("Could not reach blog.local. Check the address and your connection."))
+            rule.onNodeWithText("Open app settings").assertDoesNotExist()
+        }
+    }
+
     @Test fun trustDialogSurvivesRecreationAndCancelPinsNothing() {
         val app = app
         app.setupFactory = { container ->
