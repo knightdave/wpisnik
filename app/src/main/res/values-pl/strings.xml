@@ -206,6 +206,9 @@
     <string name="setup_hide">Ukryj</string>
     <string name="setup_show_password">Pokaż hasło na 5 sekund</string>
     <string name="setup_hide_password">Ukryj hasło</string>
+    <string name="setup_https_failed">Nie udało się połączyć przez HTTPS. Sprawdź adres i certyfikat serwera.</string>
+    <string name="setup_user_invalid">Wpisz nazwę bez dwukropków i znaków sterujących.</string>
+    <string name="setup_secret_invalid">Usuń podziały wiersza, tabulatory i inne znaki sterujące.</string>
     <string name="setup_https_read_only">Możesz odczytać stronę. Aby publikować, zaloguj się na konto z prawem zapisu lub użyj tokenu z takim dostępem.</string>
     <string name="setup_public_key">Klucz publiczny tego telefonu</string>
     <string name="setup_more_options">Więcej opcji</string>
@@ -247,6 +250,7 @@
     <string name="setup_trust">Zaufaj</string>
     <string name="setup_key_not_on_server">Serwer nie zna jeszcze tego klucza. Dodaj go na serwerze i połącz się ponownie.</string>
     <string name="setup_read_only">Ten klucz pozwala odczytywać stronę, ale nie pozwala na niej publikować.</string>
+    <string name="setup_sign_in_unreadable">Nie udało się odczytać zapisanych danych logowania. Zaloguj się ponownie.</string>
     <string name="setup_sign_in_refused">Serwer odrzucił tę nazwę użytkownika lub hasło.</string>
     <string name="setup_key_changed">Klucz serwera się zmienił.</string>
     <string name="setup_key_before">Poprzedni: %1$s</string>

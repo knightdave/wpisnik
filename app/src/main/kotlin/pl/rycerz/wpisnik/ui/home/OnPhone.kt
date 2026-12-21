@@ -216,7 +216,7 @@ private fun bannerCures(problem: HomeProblem?, reason: Attention, action: RowAct
     is HomeProblem.KeyChanged ->
         reason is Attention.KeyChanged && action == RowAction.Settings && reason.host == problem.offered.host &&
             reason.port == problem.offered.port
-    is HomeProblem.Redirected, HomeProblem.Failed, null -> false
+    is HomeProblem.Redirected, HomeProblem.SecureConnectionFailed, HomeProblem.Failed, null -> false
 }
 
 /** At most 200 UTF-16 units of the text, never cut inside a surrogate pair, plus three dots after a cut (trimmed first). */

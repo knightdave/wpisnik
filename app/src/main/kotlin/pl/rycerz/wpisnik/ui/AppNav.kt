@@ -584,6 +584,10 @@ private fun SetupRoute(
         onNewKey = model::newKey,
         onRetryKey = model::retryKey,
         onImportKey = model::importKey,
+        onSignIn = {
+            // Back from sign-in returns to Home without retrying the failed download.
+            if (nav.isTop(owner) && model.state.value.canRepairAccess && nav.back()) nav.go(Route.Repair)
+        },
         onOpenSettings = { nav.go(Route.Settings) },
     )
     state.keyPrompt?.let { KeyImportDialog(it, model.keyImport, state.repair) }

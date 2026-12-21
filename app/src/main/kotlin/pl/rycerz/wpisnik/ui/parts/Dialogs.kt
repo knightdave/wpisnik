@@ -54,12 +54,19 @@ import pl.rycerz.wpisnik.R
 /** The app's dialog (D.15): on surfaceContainerLowest with extraLarge corners, scrolling at large text. */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-fun WpisnikDialog(onDismiss: () -> Unit, content: @Composable () -> Unit) {
+fun WpisnikDialog(
+    onDismiss: () -> Unit,
+    dismissOnClickOutside: Boolean = true,
+    content: @Composable () -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    val properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = dismissOnClickOutside)
+    Dialog(onDismissRequest = onDismiss, properties = properties) {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             // The native dialog owns this whole strip, including the gutters beside the panel.
-            Spacer(Modifier.matchParentSize().pointerInput(onDismiss) { detectTapGestures { onDismiss() } })
+            if (dismissOnClickOutside) {
+                Spacer(Modifier.matchParentSize().pointerInput(onDismiss) { detectTapGestures { onDismiss() } })
+            }
             Surface(
                 // A Dialog is its own window, so the activity's tag export does not reach it.
                 modifier = Modifier.padding(horizontal = 20.dp).widthIn(max = 560.dp).fillMaxWidth()

@@ -72,6 +72,7 @@ import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -105,6 +106,7 @@ fun AddSiteScreen(
     onNewKey: () -> Unit,
     onRetryKey: () -> Unit,
     onImportKey: () -> Unit,
+    onSignIn: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -135,11 +137,18 @@ fun AddSiteScreen(
             )
         },
         bottomBar = {
-            Box(
+            Row(
                 Modifier.fillMaxWidth()
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
                     .padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
+                state.download?.takeIf { it.branch == null }?.let { active ->
+                    TextButton(onClick = { onCancelDownload(active) }, modifier = Modifier.sizeIn(minHeight = 48.dp)) {
+                        Text(stringResource(R.string.setup_cancel))
+                    }
+                }
                 ConnectButton(state, enabled = state.canConnect) {
                     focus.clearFocus()
                     onConnect()
@@ -182,12 +191,12 @@ fun AddSiteScreen(
             state.signIn?.let { fields ->
                 SignInFields(fields, state.busy == null, state.outcome == ConnectOutcome.SignInRefused)
             }
-            state.download?.takeIf { it.branch == null }?.let { active ->
-                TextButton(onClick = { onCancelDownload(active) }, modifier = Modifier.sizeIn(minHeight = 48.dp)) {
-                    Text(stringResource(R.string.setup_cancel))
+            SetupOutcome(state.outcome, state.parsed?.host.orEmpty(), state.repair, isSsh, onTrust, onOpenSettings)
+            if (state.canRepairAccess) {
+                TextButton(onClick = onSignIn, modifier = Modifier.sizeIn(minHeight = 48.dp)) {
+                    Text(stringResource(R.string.setup_sign_in))
                 }
             }
-            SetupOutcome(state.outcome, state.parsed?.host.orEmpty(), state.repair, isSsh, onTrust, onOpenSettings)
             if (state.canRetryKey) {
                 TextButton(onClick = onRetryKey, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
                     Text(stringResource(R.string.setup_retry))
@@ -216,7 +225,7 @@ fun AddSiteScreen(
 private fun DownloadDialog(active: Download, approve: () -> Unit, cancel: () -> Unit) {
     val bytes = active.received
     val title = stringResource(if (bytes == null) R.string.setup_download_title else R.string.setup_downloading)
-    WpisnikDialog(cancel) {
+    WpisnikDialog(cancel, dismissOnClickOutside = bytes == null) {
         Column(Modifier.semantics { paneTitle = title }, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
             if (bytes == null) {
@@ -249,6 +258,8 @@ private fun SignInFields(fields: SiteSignIn, enabled: Boolean, refused: Boolean)
         state = fields.user,
         modifier = Modifier.fillMaxWidth().testTag("sign-in-user"),
         enabled = enabled,
+        isError = fields.invalidUser,
+        supportingText = if (fields.invalidUser) ({ Text(stringResource(R.string.setup_user_invalid)) }) else null,
         label = { Text(stringResource(R.string.setup_user)) },
         lineLimits = TextFieldLineLimits.SingleLine,
         keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Next),
@@ -257,7 +268,8 @@ private fun SignInFields(fields: SiteSignIn, enabled: Boolean, refused: Boolean)
         state = fields.password,
         modifier = Modifier.fillMaxWidth().testTag("sign-in-secret"),
         enabled = enabled,
-        isError = refused,
+        isError = refused || fields.invalidSecret,
+        supportingText = if (fields.invalidSecret) ({ Text(stringResource(R.string.setup_secret_invalid)) }) else null,
         label = { Text(stringResource(R.string.setup_password)) },
         textObfuscationMode = if (visible) TextObfuscationMode.Visible else TextObfuscationMode.Hidden,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = ImeAction.Done),
@@ -291,7 +303,10 @@ private fun ConnectButton(state: AddSiteState, enabled: Boolean, onConnect: () -
                     strokeWidth = 2.dp,
                 )
             }
-            Text(label, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            Text(
+                label, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -407,7 +422,9 @@ private fun SetupOutcome(
         ConnectOutcome.KeyNotOnServer -> NoticeText(stringResource(R.string.setup_key_not_on_server))
         ConnectOutcome.ReadOnly -> NoticeText(stringResource(if (ssh) R.string.setup_read_only else R.string.setup_https_read_only))
         ConnectOutcome.NoConnection -> NoticeText(stringResource(R.string.setup_no_connection, host))
+        ConnectOutcome.SecureConnectionFailed -> NoticeText(stringResource(R.string.setup_https_failed), error = true)
         ConnectOutcome.NoFilter -> NoticeText(stringResource(R.string.setup_no_filter))
+        ConnectOutcome.SignInUnreadable -> NoticeText(stringResource(R.string.setup_sign_in_unreadable), error = true)
         ConnectOutcome.SignInRefused -> NoticeText(stringResource(R.string.setup_sign_in_refused), error = true)
         ConnectOutcome.NotFound -> NoticeText(stringResource(R.string.setup_not_found), error = true)
         is ConnectOutcome.Redirected -> NoticeText(
