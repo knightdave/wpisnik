@@ -44,6 +44,7 @@ class LfsTest {
                 item[!a-b].dat filter=lfs
                 [z-a].tif filter=lfs
                 [[:].tif filter=lfs
+                [[:x]*[[:digit:]].heic filter=lfs
                 *multi*part*.pic filter=lfs
                 *a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a.scan filter=lfs
                 icons/*.svg filter=lfs
@@ -63,7 +64,7 @@ class LfsTest {
             "x.jpg", "x.JPG", "img.png", "media/a.jpg", "media/b.gif", "media/x.jpeg", "media/odd",
             "media/inner/skip.jpg", "media/inner/new/a.jpg", "original.raw",
             "a.bin", "ł.bin", "ł.data", "x.large", "x.small", "x.keep", "art/foo.txt",
-            "z.tif", "a.tif", "[.tif", ":.tif",
+            "z.tif", "a.tif", "[.tif", ":.tif", "xmas1.heic", "xmasA.heic",
             "a.off", "album/photo", "album/first/second/photo", "red fox.raw2", "redXfox.raw2",
             "a".repeat(36) + ".scan", "a".repeat(36) + ".other",
             "itema.dat", "itemc.dat", "a-multi-b-part-c.pic",
