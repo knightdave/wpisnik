@@ -50,6 +50,7 @@ import pl.rycerz.wpisnik.data.open
 import pl.rycerz.wpisnik.data.trustForTest
 import pl.rycerz.wpisnik.workedExample
 import java.io.File
+import java.net.ConnectException
 import java.time.OffsetDateTime
 import javax.crypto.KeyGenerator
 
@@ -527,8 +528,11 @@ class AddSiteViewModelTest {
         var attempts = 0
         var missing = true
         val model = AddSiteViewModel(newCredentials(), keys, {
-            SiteSetup(sites, keys) { _, _, _ ->
+            SiteSetup(sites, keys) { _, remote, _ ->
                 attempts++
+                if (missing && remote.url == "https://blog.lan/site") {
+                    throw GitError.NoConnection(ConnectException("failed to connect to blog.lan/192.168.1.15 (port 443)"))
+                }
                 throw GitError.AuthRefused(null)
             }
         }, { error("unexpected Ready") }, io = UnconfinedTestDispatcher(testScheduler), needsLocalAccess = { missing })
@@ -538,34 +542,44 @@ class AddSiteViewModelTest {
             fields.user.setTextAndPlaceCursorAtEnd("ola")
             fields.password.setTextAndPlaceCursorAtEnd("SENTINEL")
         }
-        enter("blog.local")
-        assertNull(model.localAccess.step)
-        model.connect()
         val access = model.localAccess
-        assertEquals(0, attempts)
-        assertTrue(access.launch())
-        access.returned()
-        assertTrue(access.denied)
-        assertEquals(0, attempts)
-        assertTrue(access.launch())
-        missing = false
-        access.returned()
-        access.returned()
-        advanceUntilIdle()
-        assertEquals(1, attempts)
-        assertEquals(ConnectOutcome.SignInRefused, model.state.value.outcome)
+        for ((host, beforeOffer) in listOf("blog.local" to 0, "blog.lan" to 1)) {
+            fun requestAccess() {
+                missing = true
+                val before = attempts
+                model.connect()
+                advanceUntilIdle()
+                assertEquals(before + beforeOffer, attempts)
+                assertTrue(access.launch())
+            }
+            enter(host)
+            assertNull(access.step)
+            requestAccess()
+            val denied = attempts
+            access.returned()
+            assertTrue(access.denied)
+            assertEquals(denied, attempts)
+            assertTrue(access.launch())
+            missing = false
+            access.returned()
+            access.returned()
+            advanceUntilIdle()
+            assertEquals(denied + 1, attempts)
+            assertEquals(ConnectOutcome.SignInRefused, model.state.value.outcome)
+
+            requestAccess()
+            val stale = attempts
+            enter("git.example.org")
+            missing = false
+            access.returned()
+            advanceUntilIdle()
+            assertEquals(stale, attempts)
+        }
         missing = true
-        model.connect()
-        assertTrue(access.launch())
-        enter("git.example.org")
-        missing = false
-        access.returned()
-        advanceUntilIdle()
-        assertEquals(1, attempts)
-        missing = true
+        val before = attempts
         model.connect()
         advanceUntilIdle()
-        assertEquals(2, attempts)
+        assertEquals(before + 1, attempts)
         assertNull(access.step)
     }
 
