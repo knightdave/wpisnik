@@ -61,6 +61,7 @@ import pl.rycerz.wpisnik.core.site.SiteProfile
 import pl.rycerz.wpisnik.data.CredentialsUnreadable
 import pl.rycerz.wpisnik.data.HostKeyStore
 import pl.rycerz.wpisnik.data.PostCache
+import pl.rycerz.wpisnik.data.RebuildWork
 import pl.rycerz.wpisnik.data.SiteStore
 import pl.rycerz.wpisnik.data.trustForTest
 import pl.rycerz.wpisnik.R
@@ -100,7 +101,8 @@ class HomeViewModelTest {
         override fun check(): CheckResult = error("unexpected call: check")
         override fun fetch(paths: List<String>): Map<String, ByteArray> = error("unexpected call: fetch")
         override fun publish(changes: List<Change>, author: Identity): PublishResult = error("unexpected call: publish")
-        override fun close() = Unit
+        var closed = false
+        override fun close() { closed = true }
     }
     private val files = mapOf(
         "src/content/post/a.md" to "---\ntitle: \"Źródło pod lasem\"\npublishDate: \"2025-11-13\"\n---\n\nWoda.\n",
@@ -258,6 +260,7 @@ class HomeViewModelTest {
         destination: Destination? = this@HomeViewModelTest.destination,
         needsLocalAccess: () -> Boolean = { false },
         recover: () -> Unit = {},
+        prepareRebuild: (SyncResult) -> RebuildWork? = { null },
         open: () -> Publisher? = { fake },
     ) = HomeViewModel(
         profile = { profile },
@@ -273,6 +276,7 @@ class HomeViewModelTest {
         destination = destination,
         needsLocalAccess = needsLocalAccess,
         recover = recover,
+        prepareRebuild = prepareRebuild,
         // Handed on in the Save handler; the answer comes later, as the settings queue's would.
         saveAuthor = { author ->
             authorWrites += author
@@ -304,11 +308,20 @@ class HomeViewModelTest {
     @Test fun firstHomePublishesLocalTipBeforeSyncAndShowsTheUpdatedTipAfterward() = runTest {
         val added = "src/content/post/c.md"
         var titlesAtSync = emptyList<String?>()
-        vm(Fake(files) { publisher ->
+        val fake = Fake(files) { publisher ->
             titlesAtSync = m.state.value.posts.map { it.title }
             publisher.files = files + (added to "---\ntitle: Lighthouse walk\n---\n\nWind.\n")
+        }
+        var measured = false
+        var fetched = false
+        vm(fake, prepareRebuild = { result ->
+            measured = !fake.closed && result.tip == "t" && cache.posts().size == 3
+            val work: RebuildWork = { active -> fetched = fake.closed && active() }
+            work
         })
         advanceUntilIdle()
+        assertTrue(measured)
+        assertTrue(fetched)
         assertEquals(listOf("Ferry day", "Źródło pod lasem"), titlesAtSync)
         assertEquals(listOf("Ferry day", "Źródło pod lasem", "Lighthouse walk"), m.state.value.posts.map { it.title })
         assertEquals(m.state.value.posts, PostCache(File(tmp.root, "c.json")).posts())

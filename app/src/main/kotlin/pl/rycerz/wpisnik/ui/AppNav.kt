@@ -299,10 +299,12 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
         if (value == null && nav.isTop(owner)) nav.replaceAll(Route.AddSite)
     }
     val (site, cache, online) = stored ?: return
+    fun generation() = cache.rebuiltGeneration ?: site.generation
     val app = LocalContext.current.applicationContext as WpisnikApp
     val model = viewModel {
         HomeViewModel(
-            profile = { container.siteStore.load()?.takeIf { it.generation == site.generation }?.profile },
+            profile = { container.siteStore.load()?.takeIf { it.generation == generation() }?.profile },
+            prepareRebuild = { container.prepareRebuild(cache, it) },
             cache = cache,
             hostKeys = container.hostKeys,
             open = container::openPublisher,
@@ -340,7 +342,7 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
     fun download() {
         val branch = site.branch ?: site.resolvedBranch
         if (branch == null) model.message(R.string.setup_failed)
-        else nav.go(Route.Download(site.generation, Destination(site.address, branch)))
+        else nav.go(Route.Download(generation(), Destination(site.address, branch)))
     }
     val savePhoto = rememberSavePhoto(container.outbox)
     val opener = viewModel { OpenPost(container) }

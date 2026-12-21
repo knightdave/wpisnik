@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.time.delay
 import kotlinx.coroutines.withContext
@@ -32,6 +33,7 @@ import pl.rycerz.wpisnik.core.git.HostKeyOffer
 import pl.rycerz.wpisnik.core.git.Identity
 import pl.rycerz.wpisnik.core.git.Publisher
 import pl.rycerz.wpisnik.core.git.RemoteAddress
+import pl.rycerz.wpisnik.core.git.SyncResult
 import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.core.site.SiteProfile
 import pl.rycerz.wpisnik.data.CredentialsUnreadable
@@ -41,6 +43,7 @@ import pl.rycerz.wpisnik.data.PostMeta
 import pl.rycerz.wpisnik.data.PostChanged
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteStore
+import pl.rycerz.wpisnik.data.RebuildWork
 import pl.rycerz.wpisnik.outbox.SendOutcome
 import pl.rycerz.wpisnik.data.failedLocally
 import pl.rycerz.wpisnik.data.redirectHost
@@ -118,6 +121,7 @@ class HomeViewModel(
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val needsLocalAccess: () -> Boolean = { false },
     private val recover: () -> Unit = {},
+    private val prepareRebuild: (SyncResult) -> RebuildWork? = { null },
 ) : ViewModel() {
     internal val localAccess = LocalAccess(needsLocalAccess)
     private val mutableState = MutableStateFlow(HomeState(siteName, emptyList()))
@@ -715,17 +719,22 @@ class HomeViewModel(
                 try {
                     awaitShown()
                     val publisher = open() ?: return@withContext state.value.problem
-                    publisher.use { p ->
+                    val rebuild = publisher.use { p ->
                         // A Home cleared while it waited for the repository leaves the cache alone.
                         currentCoroutineContext().ensureActive()
                         val current = profile() ?: return@withContext state.value.problem
                         cache.update(p, current)
                         awaitShown()
-                        p.syncSaved()
+                        val result = p.syncSaved()
                         // The sync call may finish after this navigation entry has been discarded.
                         currentCoroutineContext().ensureActive()
-                        profile()?.let { cache.update(p, it) }
+                        profile()?.let {
+                            cache.update(p, it)
+                            if (result.filtered) prepareRebuild(result) else null
+                        }
                     }
+                    val context = currentCoroutineContext()
+                    rebuild?.invoke { context.isActive }
                     null
                 } catch (cancelled: CancellationException) {
                     throw cancelled
