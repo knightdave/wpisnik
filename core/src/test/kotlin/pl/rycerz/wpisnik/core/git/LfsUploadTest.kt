@@ -194,6 +194,8 @@ class LfsUploadTest {
         assertEquals(LfsProblem.Missing, sshProblem(1, "FATAL: unknown git/gitolite command: 'git-lfs-authenticate repo upload'"))
         assertEquals(LfsProblem.Access, sshProblem(1, "FATAL: unknown git/gitolite command: 'other git-lfs-authenticate'"))
         assertEquals(LfsProblem.Access, sshProblem(1, "Unknown command: git-lfs-authenticate-extra"))
+        assertEquals(LfsProblem.Missing, sshProblem(1, "Forgejo: Unknown git command\n"))
+        assertEquals(LfsProblem.Access, sshProblem(1, "Forgejo: Permission denied"))
         assertEquals(LfsProblem.Access, sshProblem(1, "Permission denied"))
         assertThrows(CancellationException::class.java) { send(Wire { _, _, _, _ -> throw CancellationException() }) }
     }

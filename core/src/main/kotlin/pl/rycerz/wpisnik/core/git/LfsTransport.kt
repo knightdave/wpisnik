@@ -30,7 +30,7 @@ internal fun uploadLfs(
 ) {
     val io = GitTransfer()
     val task = FutureTask {
-        val wire = LfsTransport(remote, home, fs, key, trust, io)
+        val wire = LfsTransport(remote, home, fs, key, trust, io, remainingMillis)
         LfsUpload(remote, branch, access, wire).send(photos, local, tip)
     }
     fun stop() {
@@ -65,6 +65,7 @@ private class LfsTransport(
     private val key: KeyPair?,
     private val trust: HostKeyTrust,
     private val io: GitTransfer,
+    private val budgetMillis: Long,
 ) : LfsWire {
     override fun request(method: String, uri: URI, headers: Map<String, String>, body: ByteArray): LfsReply {
         io.ensureActive()
@@ -85,7 +86,10 @@ private class LfsTransport(
             http.setInstanceFollowRedirects(false)
             http.setUseCaches(false)
             http.setConnectTimeout(30_000)
-            http.setReadTimeout(30_000)
+            // The final bytes may still be buffered locally while we wait for the PUT reply.
+            // Keep the whole upload under the caller's deadline, including that wait.
+            val readMillis = if (method == "PUT") budgetMillis.coerceAtMost(Int.MAX_VALUE.toLong()).toInt() else 30_000
+            http.setReadTimeout(readMillis)
             http.setRequestMethod(method)
             http.setDoOutput(true)
             headers.forEach { (name, value) -> http.setRequestProperty(name, value) }
@@ -155,9 +159,11 @@ private val unavailableCommand = Regex(
     RegexOption.IGNORE_CASE,
 )
 
-internal fun sshProblem(exit: Int, diagnostic: String): LfsProblem =
-    if (exit == 127 || unavailableCommand.containsMatchIn(diagnostic.trim())) LfsProblem.Missing
-    else LfsProblem.Access
+internal fun sshProblem(exit: Int, diagnostic: String): LfsProblem {
+    val reply = diagnostic.trim()
+    return if (exit == 127 || reply == "Forgejo: Unknown git command" || unavailableCommand.containsMatchIn(reply))
+        LfsProblem.Missing else LfsProblem.Access
+}
 
 private fun InputStream.bounded(limit: Int): ByteArray {
     val buffer = ByteArray(8192)
