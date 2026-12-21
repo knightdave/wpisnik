@@ -274,11 +274,12 @@
     <string name="setup_failed">Coś poszło nie tak. Spróbuj ponownie.</string>
 
     <string name="settings_site">Strona</string>
+    <string name="settings_ssh_key">klucz SSH</string>
     <plurals name="settings_site_detail">
-        <item quantity="one">%1$s, klucz SSH, %2$d folder</item>
-        <item quantity="few">%1$s, klucz SSH, %2$d foldery</item>
-        <item quantity="many">%1$s, klucz SSH, %2$d folderów</item>
-        <item quantity="other">%1$s, klucz SSH, %2$d folderu</item>
+        <item quantity="one">%1$s, %2$s, %3$d folder</item>
+        <item quantity="few">%1$s, %2$s, %3$d foldery</item>
+        <item quantity="many">%1$s, %2$s, %3$d folderów</item>
+        <item quantity="other">%1$s, %2$s, %3$d folderu</item>
     </plurals>
     <string name="settings_sign_in">Logowanie i klucz</string>
     <string name="settings_folders">Gdzie trafiają wpisy</string>

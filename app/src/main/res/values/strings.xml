@@ -268,9 +268,10 @@
     <string name="setup_failed">Something went wrong. Try again.</string>
 
     <string name="settings_site">Site</string>
+    <string name="settings_ssh_key">SSH key</string>
     <plurals name="settings_site_detail">
-        <item quantity="one">%1$s, SSH key, %2$d folder</item>
-        <item quantity="other">%1$s, SSH key, %2$d folders</item>
+        <item quantity="one">%1$s, %2$s, %3$d folder</item>
+        <item quantity="other">%1$s, %2$s, %3$d folders</item>
     </plurals>
     <string name="settings_sign_in">Sign-in and key</string>
     <string name="settings_folders">Where posts go</string>

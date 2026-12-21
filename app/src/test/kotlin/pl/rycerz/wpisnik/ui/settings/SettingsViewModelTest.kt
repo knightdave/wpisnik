@@ -32,6 +32,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import pl.rycerz.wpisnik.core.git.HostKeyOffer
 import pl.rycerz.wpisnik.core.git.Identity
+import pl.rycerz.wpisnik.core.git.RemoteAddress
 import pl.rycerz.wpisnik.data.AppPrefs
 import pl.rycerz.wpisnik.data.HostKeyStore
 import pl.rycerz.wpisnik.data.SettingsStorageQueue
@@ -150,8 +151,10 @@ class SettingsViewModelTest {
     }
 
     @Test fun stateReflectsSiteKeysAndPrefs() = runTest {
-        val s = vm().loaded
+        val model = vm()
+        val s = model.loaded
         assertEquals("git.example.org", s.host)
+        assertEquals(RemoteAddress.Kind.SSH, s.connection)
         assertEquals(2, s.listedFolders)
         assertEquals(listOf("en", "pl"), s.languages)
         assertEquals(HostKeyStore.Mismatch(a, b), s.keyChanged)
@@ -160,6 +163,16 @@ class SettingsViewModelTest {
         assertEquals(2048, s.photoSize)
         assertFalse(s.dynamicColor)
         assertNull(s.author)
+
+        // An earlier SSH connection can have used the same host and port as HTTPS.
+        keys.trustForTest(a.copy(port = 443))
+        assertFalse(keys.accept(b.copy(port = 443)))
+        assertTrue(sites.update { it.copy(address = "https://git.example.org/ola/blog.git") })
+        model.reload()
+        runCurrent()
+        assertEquals(RemoteAddress.Kind.HTTPS, model.loaded.connection)
+        assertNull(model.loaded.keyChanged)
+        assertNull(model.loaded.keyChallenge)
     }
     @Test fun editsPersist() = runTest {
         val m = vm()

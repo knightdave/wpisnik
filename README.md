@@ -1,6 +1,6 @@
 # Wpisnik
 
-Wpisnik is an Android app for reading, searching and publishing posts on a static site. It connects to the site's Git repository over SSH.
+Wpisnik is an Android app for reading, searching and publishing posts on a static site. It connects to the site's Git repository over SSH or HTTPS.
 
 Write a new post in Markdown and choose where it goes. Wpisnik saves unfinished posts on your phone. After you tap **Send**, you have five seconds to undo. If you're offline, the post waits on your phone until it can be sent.
 
@@ -28,6 +28,28 @@ Each push to `main` is eligible for a pre-release named `X.Y.Z-pre.N` with tag `
 Until the first `vX.Y.Z` release exists there are only pre-releases, so the badge adds the app with "Include prereleases" on and "Verify the latest tag" off. From the first normal release on it will add normal releases only, with the latest tag verified.
 
 To switch an existing subscription, edit Wpisnik's settings in Obtainium. For normal releases only, turn **Include prereleases** off and **Verify the latest tag** on. To include pre-releases, turn **Include prereleases** on and **Verify the latest tag** off. If the installed pre-release has a higher versionCode than the latest normal release, Android will keep it installed until a normal release with a higher code is available.
+
+## Connect your site
+
+In **Add your site**, paste the SSH or HTTPS clone address from your Git server. Use the repository address even if readers visit your site at a different address. Keep passwords and tokens out of the address.
+
+- For **HTTPS**, enter your user name and a password or access token. To publish, use an account or token with write access to this repository.
+- For **SSH with a new key**, copy **This phone's public key** and add it to your Git account. When you tap **Connect**, check the server fingerprint against the one your host provides before you tap **Trust**.
+- For **SSH with an existing key**, open **More options** and choose **Use my own key**. Choose a file or paste one OpenSSH private key, up to 64 KiB. Unlock it if asked and check the fingerprint of your public key before you tap **Use key**.
+
+Wpisnik keeps the saved sign-in or private key encrypted on this phone. It uses a key's passphrase once and discards it. Keep your own copy of an imported key.
+
+To update your sign-in details, tap your site in **Settings**. Choose **Sign-in** for HTTPS or **Sign-in and key** for SSH.
+
+On Android 17 or newer, Wpisnik may ask for permission to access nearby devices when you connect to a site on your local network. If access is off, tap **Open app settings**, allow access and connect again.
+
+### When the server needs to send every file
+
+Some Git servers cannot leave large files out of a download. **Download all files?** asks before Wpisnik downloads the current version of the whole branch, including photos and files outside your post folders. This can use a lot of data and phone storage. You can cancel during the download.
+
+After a successful download, Wpisnik remembers your choice for that branch in the saved copy. During a new setup or a repair, it asks again before downloading all files.
+
+If the server stops supporting smaller downloads, tap **Fix** on Home to review the choice. Wpisnik skips automatic cache compaction on servers that require full downloads.
 
 ## Verify a release
 
