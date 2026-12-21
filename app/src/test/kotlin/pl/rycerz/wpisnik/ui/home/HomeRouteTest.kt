@@ -944,17 +944,20 @@ class HomeRouteTest {
             scenario.onActivity {
                 model = ViewModelProvider(ViewModelProvider(it)[NavHolder::class.java].nav!!.topOwner)[HomeViewModel::class.java]
             }
-            fun action() = model.state.value.outbox.singleOrNull()?.action
-            rule.waitUntil(10_000) { !settled(model).refreshing && action() == RowAction.Retry }
+            rule.waitUntil(10_000) {
+                val state = settled(model)
+                !state.refreshing && state.outbox.singleOrNull()?.action == RowAction.Retry
+            }
             scenario.moveToState(Lifecycle.State.STARTED) // paused
             // Projections run one at a time, in order: once the online round trip shows, any asked for before it are done.
             // The paused activity has no active Compose frame. Wait for the model's updates directly.
+            fun pausedState(): HomeState {
+                org.robolectric.Shadows.shadowOf(app.mainLooper).idle()
+                return model.state.value
+            }
             fun setOnline(online: Boolean) {
                 app.online.value = online
-                rule.waitUntil(10_000) {
-                    org.robolectric.Shadows.shadowOf(app.mainLooper).idle()
-                    model.state.value.online == online
-                }
+                rule.waitUntil(10_000) { pausedState().online == online }
             }
             setOnline(false)
             setOnline(true)
@@ -963,7 +966,7 @@ class HomeRouteTest {
                 trustForTest(offer)
                 accept(offer.copy(fingerprint = "SHA256:" + "B".repeat(43)))
             }
-            assertEquals(RowAction.Retry, action())
+            assertEquals(RowAction.Retry, pausedState().outbox.singleOrNull()?.action)
             scenario.moveToState(Lifecycle.State.RESUMED)
             rule.waitUntil(10_000) { settled(model).outbox.singleOrNull()?.action == RowAction.Settings }
         }
