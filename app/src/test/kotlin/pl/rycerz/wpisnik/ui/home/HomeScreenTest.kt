@@ -271,8 +271,12 @@ class HomeScreenTest {
     }
     @Test fun problemActionsGoWhereTheySay() {
         val calls = mutableListOf<String>()
-        var s by mutableStateOf(home.copy(problem = HomeProblem.SignInRefused))
+        var s by mutableStateOf(home)
         rule.setContent { WpisnikTheme { Screen(s, calls) } }
+        // A refresh can report the problem after the cached rows have filled the screen.
+        rule.runOnIdle { s = home.copy(problem = HomeProblem.NoFilter) }
+        rule.target("Fix").assertIsDisplayed().assertTarget48().performClick()
+        s = home.copy(problem = HomeProblem.SignInRefused)
         rule.target("Fix").assertTarget48().performClick()
         s = home.copy(problem = HomeProblem.KeyChanged(null, offered))
         rule.onNodeWithText("Before: could not be read").assertIsDisplayed()
@@ -283,7 +287,7 @@ class HomeScreenTest {
         s = home.copy(problem = HomeProblem.Failed)
         rule.onNodeWithText("Could not refresh.").assertIsDisplayed()
         rule.target("Retry").performClick()
-        assertEquals(listOf("fix", "settings", "refresh", "refresh"), calls)
+        assertEquals(listOf("fix", "fix", "settings", "refresh", "refresh"), calls)
     }
     @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi") fun polishPlurals() {
         rule.setContent { WpisnikTheme { Screen(home.copy(posts = listOf(posts[5], posts[0], posts[2].copy(photos = 5)))) } }
