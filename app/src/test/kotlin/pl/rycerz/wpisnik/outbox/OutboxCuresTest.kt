@@ -69,6 +69,15 @@ class OutboxCuresTest {
         }
         scheduler.calls.clear()
 
+        val destination = claims.getValue(ids.first()).destination
+        actions.retryAccess(destination.copy(branch = "other"))
+        assertTrue(scheduler.calls.isEmpty())
+        actions.retryAccess(destination)
+        val access = setOf(Attention.KeyNotOnServer, Attention.SignInRefused, Attention.ReadOnly,
+            Attention.KeyChanged("git.example.org", 22), Attention.ServerNotTrusted, Attention.NotFound, Attention.KeyUnreadable)
+        assertEquals(stored.filter { it.second in access }.map { it.first }.toSet(),
+            actions.items.value.filter { it.id in ids.take(reasons.size) && it.state == OutboxState.Waiting(null) }.map { it.id }.toSet())
+
         actions.retryCured()
 
         val notCured = setOf(Attention.OtherDestination, Attention.DraftRuleChanged, Attention.NoFreeName, Attention.Damaged)

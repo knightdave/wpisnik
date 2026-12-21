@@ -1,5 +1,7 @@
 package pl.rycerz.wpisnik.ui.setup
 
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CoroutineDispatcher
@@ -22,6 +24,27 @@ import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteSetup
 import java.io.IOException
 
+/** Lives only in this setup entry, never in navigation state or a saved-state handle. */
+class SiteSignIn {
+    val user = TextFieldState()
+    val password = TextFieldState()
+
+    val complete: Boolean get() = user.text.isNotBlank() && user.text.none { it == ':' || it.isISOControl() } &&
+        password.text.isNotEmpty() && password.text.none { it.isISOControl() }
+
+    internal fun access(): Auth.Password {
+        val secret = password.text
+        return Auth.Password(user.text.toString(), CharArray(secret.length) { secret[it] })
+    }
+
+    internal fun clear() {
+        user.clearText()
+        password.clearText()
+        user.undoState.clearHistory()
+        password.undoState.clearHistory()
+    }
+}
+
 data class AddSiteState(
     val address: String = "",
     val parsed: RemoteAddress? = null,
@@ -30,7 +53,14 @@ data class AddSiteState(
     val keyUnreadable: Boolean = false,
     val busy: SetupStage? = null,
     val outcome: ConnectOutcome? = null,
+    val signIn: SiteSignIn? = if (parsed?.kind == RemoteAddress.Kind.HTTPS) SiteSignIn() else null,
 ) {
+    val canConnect: Boolean get() = busy == null && when (parsed?.kind) {
+        RemoteAddress.Kind.HTTPS -> signIn?.complete == true
+        RemoteAddress.Kind.SSH -> publicKey != null
+        null -> false
+    }
+
     val canRetryKey: Boolean get() = parsed?.kind == RemoteAddress.Kind.SSH &&
         publicKey == null && !keyUnreadable && outcome == ConnectOutcome.Failed
 
@@ -74,7 +104,9 @@ class AddSiteViewModel(
         val ssh = parsed?.kind == RemoteAddress.Kind.SSH
         request++
         attempt?.cancel()
+        current.signIn?.clear()
         _state.value = current.copy(
+            signIn = if (parsed?.kind == RemoteAddress.Kind.HTTPS) SiteSignIn() else null,
             address = text,
             parsed = parsed,
             publicKey = current.publicKey.takeIf { ssh },
@@ -83,6 +115,10 @@ class AddSiteViewModel(
             outcome = null,
         )
         if (ssh && current.publicKey == null && !current.keyUnreadable) loadKey()
+    }
+
+    override fun onCleared() {
+        _state.value.signIn?.clear()
     }
 
     fun newKey() {
@@ -148,9 +184,10 @@ class AddSiteViewModel(
     private fun startAttempt(shown: HostKeyStore.Challenge? = null) {
         val current = _state.value
         val address = current.parsed ?: return
-        val line = current.publicKey ?: return
-        if (address.kind != RemoteAddress.Kind.SSH || current.busy != null) return
-        if (shown != null && (shown.offered.host != address.host || shown.offered.port != address.port)) return
+        if (!current.canConnect) return
+        if (shown != null && (address.kind != RemoteAddress.Kind.SSH ||
+                shown.offered.host != address.host || shown.offered.port != address.port)) return
+        val password = current.signIn?.access()
 
         val id = ++request
         _state.value = current.copy(busy = SetupStage.CONNECTING, outcome = null)
@@ -163,7 +200,7 @@ class AddSiteViewModel(
                 // SiteSetup isolates each attempt in its own generation. A previous host may
                 // still be unwinding when the next address starts its connection.
                 ensureActive()
-                connectWithShownKey(address, line) { stage ->
+                val report: (SetupStage) -> Unit = { stage ->
                     // An attempt cancelled while it waited for the site's repository ends before it connects.
                     attemptScope.ensureActive()
                     attemptScope.launch {
@@ -173,6 +210,8 @@ class AddSiteViewModel(
                         }
                     }
                 }
+                if (password == null) connectWithShownKey(address, checkNotNull(current.publicKey), report)
+                else Attempt.Answer(setup().connect(address, password, repairSite?.branch, report))
             }
             ensureActive()
             if (id != request) return@launch
@@ -183,12 +222,18 @@ class AddSiteViewModel(
                 is Attempt.Answer -> {
                     val answer = result.outcome
                     if (answer is ConnectOutcome.Ready) {
+                        if (answer.address != address || (password != null && answer.credentialId == null)) {
+                            _state.value = latest.copy(outcome = ConnectOutcome.Failed)
+                            return@launch
+                        }
                         if (repairSite == null) {
+                            latest.signIn?.clear()
                             _state.value = latest
                             onReady(answer)
                         } else {
                             val saved = repaired(answer, repairSite.generation)
                             ensureActive()
+                            if (saved) latest.signIn?.clear()
                             _state.value = if (saved) latest else latest.copy(outcome = ConnectOutcome.Failed)
                         }
                     } else {
@@ -196,6 +241,9 @@ class AddSiteViewModel(
                     }
                 }
             }
+        }.also { job ->
+            // The transport can outlive cancellation. Clear its private copy only after it has returned.
+            job.invokeOnCompletion { password?.secret?.fill('\u0000') }
         }
     }
 

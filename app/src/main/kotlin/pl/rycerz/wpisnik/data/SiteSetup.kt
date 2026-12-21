@@ -27,6 +27,7 @@ sealed interface ConnectOutcome {
         val counts: Map<String, Int>,
         val mediaDirs: List<String>,
         val generation: String,
+        val credentialId: String? = null,
     ) : ConnectOutcome
 
     data class TrustNeeded(val challenge: HostKeyStore.Challenge) : ConnectOutcome
@@ -71,6 +72,7 @@ open class SiteSetup(
         branch: String? = null,
         stage: (SetupStage) -> Unit = {},
     ): ConnectOutcome {
+        if ((auth is Auth.Password) != (address.kind == RemoteAddress.Kind.HTTPS)) return ConnectOutcome.Failed
         val trust = SetupTrust(hostKeys)
         return try {
             val lease = sites.lease()
@@ -95,6 +97,10 @@ open class SiteSetup(
                                 )
                             }
                         }
+                    }.let { answer ->
+                        if (answer is ConnectOutcome.Ready && auth is Auth.Password) {
+                            answer.copy(credentialId = sites.stage(address, auth))
+                        } else answer
                     }.also { keepGeneration = it is ConnectOutcome.Ready }
                 } finally {
                     // Retain a ready cache only after the publisher has closed. Path deletion does not follow symlinks.

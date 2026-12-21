@@ -7,6 +7,7 @@ import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
+import pl.rycerz.wpisnik.core.git.Auth
 import pl.rycerz.wpisnik.core.git.Identity
 import pl.rycerz.wpisnik.core.git.RemoteAddress
 import pl.rycerz.wpisnik.core.site.SiteProfile
@@ -155,6 +156,10 @@ class SiteStore internal constructor(
             }
         }
     }
+
+    /** Setup holds the repository permit here. An unfinished connection never changes the active slot. */
+    internal fun stage(address: RemoteAddress, access: Auth.Password): String =
+        checkNotNull(credentials).stage(address, access)
 
     @Synchronized
     fun create(site: Site): Boolean = recordIsAbsent() && write(site, null)
