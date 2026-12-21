@@ -8,6 +8,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -28,8 +29,11 @@ import pl.rycerz.wpisnik.core.git.Publishers
 import pl.rycerz.wpisnik.core.git.RemoteAddress
 import pl.rycerz.wpisnik.core.git.SiteRepoBuilder
 import pl.rycerz.wpisnik.core.git.SshKeys
+import pl.rycerz.wpisnik.core.git.SyncResult
+import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.core.site.folder
 import pl.rycerz.wpisnik.core.site.PostFiles
+import pl.rycerz.wpisnik.outbox.Outbox
 import pl.rycerz.wpisnik.workedExample
 import java.io.File
 import java.io.IOException
@@ -337,14 +341,42 @@ class SiteSetupTest {
         assertThrows(CredentialsUnreadable::class.java) { access().auth(saved) }
     }
 
+    private val queue by lazy { Outbox(tmp.newFolder("queue"), System::nanoTime) }
+    private var day = 1L
+    private fun rebuild(store: SiteStore = sites, access: (Site) -> Auth = { auth }) =
+        CacheRebuild(store, queue, keys, access, CacheSize(threshold = 1)) { day * 86_400_000 }
+
     @Test fun savedSiteReadsItsPostsOfflineAfterRestart() {
         pinServer()
         val r = setup().connect(ssh(), auth) as ConnectOutcome.Ready
-        assertTrue(sites.create(site(r)))
+        val initial = site(r)
+        assertTrue(sites.create(initial))
+        val old = sites.generationDir(initial)
+        File(old, "repo/objects/obsolete").writeText("unused")
+        val cache = PostCache(File(old, "post-cache.json"))
+        var installed: Site? = null
+        val work = sites.open(initial, auth, keys).use { p ->
+            cache.update(p, initial.profile)
+            val result = SyncResult(checkNotNull(p.syncedTip()), true)
+            assertNull(rebuild().prepare(initial, result.copy(filtered = false), cache) {})
+            checkNotNull(rebuild().prepare(initial, result, cache) { installed = it })
+        }
+        val rows = cache.posts()
+        val before = cache.changes.value
+        work(GitTransfer())
+        val next = checkNotNull(installed)
+        val fresh = sites.generationDir(next)
+        assertEquals(initial.copy(generation = fresh.name, rebuiltBytes = CacheSize().measure(fresh)), next)
+        assertFalse(old.exists())
+        assertFalse(File(fresh, "repo/objects/obsolete").exists())
+        assertEquals(before + 1, cache.changes.value)
+        assertEquals(next.generation, cache.rebuiltGeneration)
+        assertEquals(rows, PostCache(File(fresh, "post-cache.json")).posts())
         server.close()
 
         val again = SiteStore(File(tmp.root, "site"))
         val s = again.load()!!
+        assertEquals(next, s)
         assertNull(s.branch)
         assertEquals("main", s.resolvedBranch)
         again.open(s, auth, HostKeyStore(File(tmp.root, "host-keys.json"))).use { p ->
@@ -354,12 +386,71 @@ class SiteSetupTest {
         }
     }
 
+    @Test fun aRebuildCannotOverwriteAnInterveningWriteOrRepeatAFailedTransfer() {
+        pinServer()
+        val saved = site(setup().connect(ssh(), auth) as ConnectOutcome.Ready)
+        assertTrue(sites.create(saved))
+        val cache = PostCache(File(sites.generationDir(saved), "post-cache.json"))
+        val result = SyncResult(server.git("site", "rev-parse", "main"), true)
+        fun attempt(during: () -> Unit): GitTransfer {
+            day++
+            val work = sites.open(saved, auth, keys).use {
+                checkNotNull(rebuild().prepare(saved, result, cache) { fail("unexpected adoption") })
+            }
+            val ran = AtomicBoolean()
+            server.afterResponseWrite = {
+                if (ran.compareAndSet(false, true)) during()
+            }
+            val transfer = GitTransfer()
+            try {
+                work(transfer)
+            } finally {
+                server.afterResponseWrite = null
+            }
+            assertTrue(ran.get())
+            assertEquals(saved.generation, sites.load()!!.generation)
+            assertEquals(listOf(saved.generation), gens())
+            assertNull(cache.rebuiltGeneration)
+            return transfer
+        }
+
+        attempt {
+            val id = checkNotNull(queue.saveDraft(null, PostDraft("Write", "src/content/post")))
+            assertTrue(queue.discard(id))
+        }
+        assertTrue(attempt { sites.lease(saved).release() }.cancelled)
+        val blocked = File(tmp.root, "site/site.json.tmp")
+        attempt {
+            assertTrue(blocked.mkdir())
+            File(blocked, "keep").writeText("no replace")
+        }
+        assertTrue(File(blocked, "keep").delete())
+        assertTrue(blocked.delete())
+        attempt { assertTrue(sites.update { it.copy(author = Identity("Ola", "ola@example.org")) }) }
+        assertEquals("Ola", sites.load()!!.author!!.name)
+        assertTrue(sites.save(saved))
+        server.git("site", "config", "uploadpack.allowFilter", "false")
+        attempt {}
+        val again = SiteStore(File(tmp.root, "site"))
+        again.open(saved, auth, keys).use {
+            assertNull(rebuild(again).prepare(saved, result, cache) {})
+        }
+    }
+
     @Test fun repairAfterRemoteHeadMoved() {
         pinServer()
         val r = setup().connect(ssh(), auth) as ConnectOutcome.Ready
         assertTrue(sites.create(site(r)))
         server.git("site", "symbolic-ref", "HEAD", "refs/heads/preview")
 
+        val original = site(r)
+        val cache = PostCache(File(sites.generationDir(original), "post-cache.json"))
+        val work = sites.open(original, auth, keys).use { p ->
+            val tip = SyncResult(checkNotNull(p.syncedTip()), true)
+            checkNotNull(rebuild().prepare(original, tip, cache) { fail("followed the new default") })
+        }
+        work(GitTransfer())
+        assertEquals(original, sites.load())
         val followed = setup().connect(ssh(), auth, sites.load()!!.branch) as ConnectOutcome.Ready
         assertEquals("preview", followed.branch)
         assertTrue(sites.update { it.copy(generation = followed.generation, resolvedBranch = followed.branch) })

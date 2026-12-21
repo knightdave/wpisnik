@@ -12,10 +12,13 @@ import kotlinx.coroutines.launch
 import pl.rycerz.wpisnik.core.git.Auth
 import pl.rycerz.wpisnik.core.git.Publisher
 import pl.rycerz.wpisnik.core.git.RemoteAddress
+import pl.rycerz.wpisnik.core.git.SyncResult
 import pl.rycerz.wpisnik.data.AppPrefs
+import pl.rycerz.wpisnik.data.CacheRebuild
 import pl.rycerz.wpisnik.data.CredentialStore
 import pl.rycerz.wpisnik.data.HostKeyStore
 import pl.rycerz.wpisnik.data.PostCache
+import pl.rycerz.wpisnik.data.RebuildWork
 import pl.rycerz.wpisnik.data.SITE_DIR
 import pl.rycerz.wpisnik.data.SettingsStorageQueue
 import pl.rycerz.wpisnik.data.Site
@@ -79,6 +82,16 @@ open class AppContainer(
     fun postCache(site: Site): PostCache {
         val file = File(siteStore.generationDir(site), "post-cache.json")
         return synchronized(postCaches) { postCaches.getOrPut(site.generation) { PostCache(file, photoInputs::keepPreview) } }
+    }
+
+    /** Home calls this before closing its sync lease. The returned transfer runs after close. */
+    internal fun prepareRebuild(cache: PostCache, result: SyncResult): RebuildWork? {
+        val site = siteStore.load() ?: return null
+        if (postCache(site) !== cache) return null
+        return CacheRebuild(siteStore, outbox, hostKeys, ::access).prepare(site, result, cache) { next ->
+            // The site monitor still excludes new readers. Home keeps its existing subscription.
+            synchronized(postCaches) { postCaches[next.generation] = cache }
+        }
     }
 
     // A null generation: clear retired every generation.

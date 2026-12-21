@@ -51,6 +51,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -299,10 +300,12 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
         if (value == null && nav.isTop(owner)) nav.replaceAll(Route.AddSite)
     }
     val (site, cache, online) = stored ?: return
+    fun generation() = cache.rebuiltGeneration ?: site.generation
     val app = LocalContext.current.applicationContext as WpisnikApp
     val model = viewModel {
         HomeViewModel(
-            profile = { container.siteStore.load()?.takeIf { it.generation == site.generation }?.profile },
+            profile = { container.siteStore.load()?.takeIf { it.generation == generation() }?.profile },
+            prepareRebuild = { container.prepareRebuild(cache, it) },
             cache = cache,
             hostKeys = container.hostKeys,
             open = container::openPublisher,
@@ -316,6 +319,10 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
         )
     }
     LocalAccessPrompt(model.localAccess)
+    LifecycleStartEffect(model) {
+        model.setHomeActive(true)
+        onStopOrDispose { model.setHomeActive(false) }
+    }
     // The clock may have run while no timer could fire.
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) { model.onResume() }
     LaunchedEffect(nav, owner, model) {
@@ -340,7 +347,7 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
     fun download() {
         val branch = site.branch ?: site.resolvedBranch
         if (branch == null) model.message(R.string.setup_failed)
-        else nav.go(Route.Download(site.generation, Destination(site.address, branch)))
+        else nav.go(Route.Download(generation(), Destination(site.address, branch)))
     }
     val savePhoto = rememberSavePhoto(container.outbox)
     val opener = viewModel { OpenPost(container) }

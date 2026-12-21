@@ -41,6 +41,7 @@ data class Site(
     val resolvedBranch: String? = null, // The branch pinned when the site was connected.
     val generation: String = "0",
     @EncodeDefault(EncodeDefault.Mode.NEVER) val credentialId: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val rebuiltBytes: Long? = null,
 )
 
 /**
@@ -71,6 +72,10 @@ class SiteStore internal constructor(
     private val lifetime = ReentrantReadWriteLock(true)
 
     // Under the store's lock: how many clears ran, and how many had run when this process allocated each generation.
+    // A competing lease can refresh or send even if its final tip is unchanged.
+    @get:Synchronized
+    internal var revision = 0L
+        private set
     private var clears = 0L
     private val allocatedAt = HashMap<String, Long>()
 
@@ -111,7 +116,10 @@ class SiteStore internal constructor(
      * Under the store's lock. [previous] is the record the caller checked, null when none exists; its generation is deleted
      * when the write replaces it, so a caller passes another generation than [site]'s only while it holds the permit.
      */
-    private fun write(site: Site, previous: Site?): Boolean {
+    private fun write(
+        site: Site, previous: Site?, rebuiltBytes: Long? = null,
+        commit: (() -> Boolean) -> Boolean = { it() },
+    ): Boolean {
         if (!generationId.matches(site.generation) || RemoteAddress.parse(site.address) == null) return false
         if (site.generation != previous?.generation && clearedSinceAllocation(site.generation)) return false
         // A repair switches both references at once. A settings write cannot replace or detach a secret.
@@ -125,15 +133,20 @@ class SiteStore internal constructor(
             }
         }
         val written = try {
-            val bytes = siteJson.encodeToString(site).encodeToByteArray(throwOnInvalidSequence = true)
+            val next = if (previous != null && previous.generation != site.generation)
+                site.copy(rebuiltBytes = rebuiltBytes) else site
+            val bytes = siteJson.encodeToString(next).encodeToByteArray(throwOnInvalidSequence = true)
             Files.createDirectories(dir.toPath())
-            atomicWrite(record, bytes)
+            commit { atomicWrite(record, bytes) }
         } catch (_: IOException) {
             false
         } catch (_: SecurityException) {
             false
         }
-        if (written) presence.value = true
+        if (written) {
+            revision++
+            presence.value = true
+        }
         if (written && previous != null && previous.generation != site.generation) {
             // A cleanup failure cannot undo the write. Startup sweeps any orphan.
             if (isGenerationRootDirectory()) deleteTree(generationDir(previous).toPath())
@@ -185,6 +198,25 @@ class SiteStore internal constructor(
         }
     }
 
+    /**
+     * Lock order matches the sender. Take the repository permit and lifetime lock, then the site
+     * monitor, then the queue only for the atomic write. Retirement runs after the queue is released.
+     */
+    internal fun adoptRebuild(
+        original: Site, expected: Long, tip: String, dir: File, bytes: Long,
+        commit: (() -> Boolean) -> Boolean, adopted: (Site) -> Unit,
+    ): Boolean = withPermit {
+        if (dir.parentFile != generations || dir.name == original.generation) return@withPermit false
+        if (revision != expected || savedTip(original) != tip) return@withPermit false
+        val branch = checkNotNull(original.branch ?: original.resolvedBranch)
+        if (Publishers.localTip(repoDir(dir), original.address, original.branch, branch) != tip) return@withPermit false
+        synchronized(this) {
+            if (revision != expected || !stillStaged(dir, original)) return@synchronized false
+            val next = original.copy(generation = dir.name, rebuiltBytes = bytes)
+            write(next, original, bytes, commit).also { if (it) adopted(next) }
+        }
+    }
+
     /** Setup holds the repository permit here. An unfinished connection never changes the active slot. */
     internal fun stage(address: RemoteAddress, access: Auth): String =
         checkNotNull(credentials).stage(address, access)
@@ -194,9 +226,18 @@ class SiteStore internal constructor(
     internal fun discardStaged(ready: ConnectOutcome.Ready) {
         val current = load()
         if (current == null && !recordIsAbsent()) return
-        if (current?.generation == ready.generation || allocatedAt[ready.generation] != clears) return
-        if (isGenerationRootDirectory()) deleteTree(File(generations, ready.generation).toPath())
+        if (!discardGeneration(ready.generation, current)) return
         ready.credentialId?.takeUnless { it == current?.credentialId }?.let { credentials?.retire(it) }
+    }
+
+    @Synchronized
+    internal fun discardGeneration(id: String) = discardGeneration(id, load())
+
+    private fun discardGeneration(id: String, current: Site?): Boolean {
+        if (current == null && !recordIsAbsent()) return false
+        if (current?.generation == id || allocatedAt[id] != clears) return false
+        if (isGenerationRootDirectory()) deleteTree(File(generations, id).toPath())
+        return true
     }
 
     @Synchronized
@@ -271,6 +312,7 @@ class SiteStore internal constructor(
      */
     internal fun lease(): Lease {
         acquirePermit()
+        synchronized(this) { revision++ }
         val held = AtomicBoolean(true)
         return Lease { if (held.compareAndSet(true, false)) permit.release() }
     }
