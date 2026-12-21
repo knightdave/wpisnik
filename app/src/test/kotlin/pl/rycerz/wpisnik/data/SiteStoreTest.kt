@@ -209,6 +209,7 @@ class SiteStoreTest {
             store.open(site, auth, trust) { _, _, _ -> throw failure }
         }
         assertSame(failure, thrown)
+        assertTrue(auth.secret.all { it == '\u0000' })
         pool.submit(Callable { store.use(site) }).get(10, SECONDS).close()
     }
 

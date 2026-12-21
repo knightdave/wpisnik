@@ -75,6 +75,7 @@ import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteStore
 import pl.rycerz.wpisnik.outbox.Attention
 import pl.rycerz.wpisnik.outbox.Destination
+import pl.rycerz.wpisnik.outbox.retryAccess
 import pl.rycerz.wpisnik.outbox.retryCured
 import pl.rycerz.wpisnik.photos.ShareInbox
 import pl.rycerz.wpisnik.ui.composer.ComposerScreen
@@ -493,14 +494,17 @@ private fun SetupRoute(container: AppContainer, nav: NavState, owner: ViewModelS
                 val adopted = nav.isTop(owner) && withContext(Dispatchers.IO) {
                     val stored = container.siteStore.update {
                         // The store lock can outlive a Back press. Recheck at the adoption boundary.
-                        if (isActive && it.generation == base) {
-                            it.copy(generation = ready.generation, resolvedBranch = ready.branch)
+                        if (isActive && it.generation == base && it.address == ready.address.url &&
+                            it.branch == repairSite?.branch && it.credentialId == repairSite?.credentialId) {
+                            it.copy(generation = ready.generation, resolvedBranch = ready.branch, credentialId = ready.credentialId)
                         } else null
                     }
                     // The repair cured what the key, the sign-in or the server's trust held: those items go out again.
                     // Handed to the process as soon as the adoption is stored (not in the transform, which can run twice),
                     // so a Back that clears this entry before the return cannot lose it.
-                    if (stored) process.launch { container.outboxActions.retryCured() }
+                    if (stored) process.launch {
+                        container.outboxActions.retryAccess(Destination(ready.address.url, ready.branch))
+                    }
                     stored
                 }
                 if (adopted && nav.isTop(owner)) nav.replaceAll(Route.Home)
@@ -559,7 +563,8 @@ private class FoldersEntry(private val container: AppContainer, private val read
     }
 
     private fun fromSetup(ready: ConnectOutcome.Ready) = FoldersStart(
-        Site(ready.address.url, null, ready.profile, resolvedBranch = ready.branch, generation = ready.generation),
+        Site(ready.address.url, null, ready.profile, resolvedBranch = ready.branch, generation = ready.generation,
+            credentialId = ready.credentialId),
         ready.counts,
         mediaChoices(ready.profile.media, ready.mediaDirs),
     )

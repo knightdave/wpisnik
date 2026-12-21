@@ -70,7 +70,7 @@ class OutboxSenderGitTest {
     private fun post(title: String) = ("---\ntitle: \"$title\"\ndescription: \"$title.\"\npublishDate: 2026-12-02T13:05:12Z\n" +
         "tags: [\"microblog\"]\n---\n\n$title. The square was empty.\n").encodeToByteArray()
 
-    private fun auth() = Auth.SshKey(key.privateKey)
+    private fun auth() = Auth.SshKey(key.privateKey.copyOf())
     private fun keys() = HostKeyStore(File(siteDir, "host-keys.json"))
     private fun main() = server.git("site", "rev-parse", "main")
     private fun serverBytes(path: String) = GitProcess.run(repo.dir, "cat-file", "blob", "main:$path")
@@ -99,7 +99,7 @@ class OutboxSenderGitTest {
         private val caches = HashMap<String, PostCache>()
         fun cache(site: Site): PostCache =
             caches.getOrPut(site.generation) { PostCache(File(sites.generationDir(site), "post-cache.json")) }
-        val sender = OutboxSender(outbox, sites, keys(), ::auth, ::cache, open) { now += it.toNanos() }
+        val sender = OutboxSender(outbox, sites, keys(), { auth() }, ::cache, open) { now += it.toNanos() }
 
         fun queue(title: String, path: String, queuedAt: String = path): String {
             val draft = PostDraft("$title. The square was empty.\n", layout.folder)

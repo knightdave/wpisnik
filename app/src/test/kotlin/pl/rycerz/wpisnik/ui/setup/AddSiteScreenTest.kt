@@ -1,5 +1,6 @@
 package pl.rycerz.wpisnik.ui.setup
 
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -146,7 +147,32 @@ class AddSiteScreenTest {
     @Test fun keyChanged() = rule.shot("addsite-key-changed") { Screen(base.copy(outcome = changed(old))) }
     @Test fun repairKeyChanged() = rule.shot("addsite-repair-key-changed") { Screen(base.copy(repair = true, outcome = changed(old))) }
     @Test fun keyUnreadable() = rule.shot("addsite-key-unreadable") { Screen(base.copy(publicKey = null, keyUnreadable = true)) }
-    @Test fun httpsLater() = rule.shot("addsite-https-later") { Screen(AddSiteState(https, RemoteAddress.parse(https))) }
+    private fun signIn(repair: Boolean) = AddSiteState(https, RemoteAddress.parse(https), repair = repair).also {
+        val fields = checkNotNull(it.signIn)
+        fields.user.setTextAndPlaceCursorAtEnd("ola")
+        fields.password.setTextAndPlaceCursorAtEnd("sample")
+    }
+
+    @Test fun httpsSignIn() {
+        val state = signIn(false)
+        rule.shot("addsite-https") { Screen(state) }
+        rule.target("Connect").assertIsEnabled()
+        rule.target("Show password for 5 seconds").assertTarget48()
+        rule.target("Show password for 5 seconds").performClick()
+        rule.target("Hide password").assertIsDisplayed()
+        rule.mainClock.advanceTimeBy(5_100)
+        rule.target("Show password for 5 seconds").assertIsDisplayed()
+    }
+
+    @Test @Config(qualifiers = "pl-w320dp-h760dp-xhdpi")
+    fun httpsRepairInLargePolish() {
+        RuntimeEnvironment.setFontScale(2f)
+        val state = signIn(true).copy(outcome = ConnectOutcome.SignInRefused)
+        rule.shot("addsite-https-repair-pl", dark = true) { Screen(state) }
+        rule.target("Pokaż hasło na 5 sekund").assertTarget48()
+        rule.onNodeWithText("Serwer odrzucił tę nazwę użytkownika lub hasło.").performScrollTo().assertIsDisplayed()
+        rule.target("Połącz").assertIsEnabled()
+    }
     @Test fun trustDialog() = rule.windowShot("addsite-trust", hasText("Trust this server?")) { Screen(base.copy(outcome = trustNeeded)) }
 
     /** First launch, top to bottom: the 64 dp mark at the start edge, the intro sentence, the field, the hint. */
@@ -259,7 +285,7 @@ class AddSiteScreenTest {
         assertTrue(!layout.hasVisualOverflow)
     }
 
-    @Test fun connectIsDisabledWithoutSshAndWhileBusy() {
+    @Test fun connectIsDisabledWithoutAccessAndWhileBusy() {
         var state by mutableStateOf(AddSiteState())
         rule.setContent { WpisnikTheme { Screen(state) } }
         rule.target("Connect").assertIsNotEnabled()

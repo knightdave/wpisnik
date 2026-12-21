@@ -10,6 +10,18 @@ import kotlin.coroutines.cancellation.CancellationException
  */
 fun OutboxActions.retryCured() = eachCured { id, reason -> retry(id, reason) }
 
+/** A sign-in repair cannot correct the author, a conflicting file or a rejected commit. */
+internal fun OutboxActions.retryAccess(destination: Destination) {
+    eachCured { id, reason ->
+        val item = items.value.firstOrNull { it.id == id } ?: return@eachCured
+        if (item.queued?.destination == destination && when (reason) {
+                Attention.KeyNotOnServer, Attention.SignInRefused, Attention.ReadOnly, is Attention.KeyChanged,
+                Attention.ServerNotTrusted, Attention.KeyUnreadable, Attention.NotFound -> true
+                else -> false
+            }) retry(id, reason)
+    }
+}
+
 /**
  * [retry] for every item that holds a curable attention, with that attention as seen right before. An unexpected error
  * in one item does not keep the others from theirs; it is thrown after them (see [forEachThenThrow]).

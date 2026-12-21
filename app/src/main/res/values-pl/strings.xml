@@ -98,6 +98,7 @@
     <string name="home_server_refused">Serwer odrzucił wpis</string>
     <string name="home_att_key_missing">Klucza nie ma na serwerze</string>
     <string name="home_att_read_only">Klucz bez prawa zapisu</string>
+    <string name="home_att_https_read_only">Tylko do odczytu</string>
     <string name="home_att_unknown_server">Nieznany klucz serwera</string>
     <string name="home_att_key_unreadable">Klucz telefonu nieczytelny</string>
     <string name="home_att_no_author">Nie ustawiono autora</string>
@@ -199,7 +200,13 @@
     <string name="setup_repository_address">Adres repozytorium</string>
     <string name="setup_clone_hint">Wklej adres używany w poleceniu git clone</string>
     <string name="setup_intro">Wpisnik publikuje wpisy na stronie przechowywanej w repozytorium git. Zacznij od adresu repozytorium.</string>
-    <string name="setup_https_later">Logowanie nazwą użytkownika i hasłem będzie dostępne w późniejszej wersji.</string>
+    <string name="setup_user">Nazwa użytkownika</string>
+    <string name="setup_password">Hasło lub token</string>
+    <string name="setup_show">Pokaż</string>
+    <string name="setup_hide">Ukryj</string>
+    <string name="setup_show_password">Pokaż hasło na 5 sekund</string>
+    <string name="setup_hide_password">Ukryj hasło</string>
+    <string name="setup_https_read_only">Możesz odczytać stronę. Aby publikować, zaloguj się na konto z prawem zapisu lub użyj tokenu z takim dostępem.</string>
     <string name="setup_public_key">Klucz publiczny tego telefonu</string>
     <string name="setup_more_options">Więcej opcji</string>
     <string name="setup_own_key">Użyj mojego klucza</string>

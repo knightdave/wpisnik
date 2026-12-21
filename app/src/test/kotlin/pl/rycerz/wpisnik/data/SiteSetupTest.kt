@@ -46,7 +46,7 @@ class SiteSetupTest {
     private val key = SshKeys.generateEd25519("t")
     private lateinit var keys: HostKeyStore
     private val sites by lazy { SiteStore(File(tmp.root, "site")) }
-    private val auth get() = Auth.SshKey(key.privateKey)
+    private val auth get() = Auth.SshKey(key.privateKey.copyOf())
 
     @Before fun setUp() {
         server = GitTestServer(tmp.newFolder("srv"))
