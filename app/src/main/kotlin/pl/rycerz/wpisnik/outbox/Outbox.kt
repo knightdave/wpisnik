@@ -933,6 +933,17 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         return update(current.copy(queued = current.queued!!.copy(attempt = null)), held)
     }
 
+    // A transport or access problem remains on the row until repaired. A conflict or a
+    // decision about a possibly delivered post keeps the original evidence for the writer.
+    private fun canRetire(reason: Attention?): Boolean = when (reason) {
+        null, Attention.Failed, is Attention.PhotoUpload, Attention.KeyNotOnServer, Attention.SignInRefused,
+        Attention.ReadOnly, is Attention.KeyChanged, Attention.ServerNotTrusted, is Attention.Redirected,
+        is Attention.PushRefused, Attention.NoFilter, Attention.NotFound, Attention.KeyUnreadable,
+        Attention.NoAuthor -> true
+        is Attention.Uncertain, is Attention.Stale, Attention.Damaged, Attention.OtherDestination,
+        Attention.DraftRuleChanged, Attention.NoFreeName -> false
+    }
+
     /**
      * A confirmed guarded push prevents another push from the same base. Retire only receipts
      * verified absent on that tree, including a photo still waiting for the writer to restore access.
@@ -947,7 +958,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
                 val queued = record.queued
                 queued?.destination == destination && record.id !in published &&
                     queued.attempt?.base == base && queued.attempt.prepared != null &&
-                    (record.attention == null || record.attention is Attention.PhotoUpload)
+                    canRetire(record.attention)
             }
         }
         for (record in candidates) {

@@ -271,11 +271,11 @@ class OutboxSenderTest {
         }
 
         /** A row parked for the user: it keeps its name reserved but is not sent. */
-        fun park(id: String) {
+        fun park(id: String, reason: Attention = Attention.KeyNotOnServer) {
             val run = outbox.beginRun()!!
             try {
                 outbox.claim(run, 100, Long.MAX_VALUE).single { it.id == id }
-                assertTrue(outbox.attention(run, id, Attention.KeyNotOnServer, clearMark = false))
+                assertTrue(outbox.attention(run, id, reason, clearMark = false))
             } finally {
                 outbox.endRun(run)
             }
@@ -1403,6 +1403,29 @@ class OutboxSenderTest {
             assertTrue(e.gone(first) && e.gone(second))
             assertEquals(listOf(path(1), path(2)), e.publisher.published.drop(2).map { it.single().path() })
         }
+    }
+
+    @Test fun aGuardedPushRetiresFailedAndAccessReceiptsButKeepsAnUncertainOne() {
+        val e = Env("held-replay")
+        val reasons = listOf(Attention.Failed, Attention.SignInRefused, Attention.KeyChanged("git.example.org", 22))
+        val ids = e.queuedPastGrace(1, 2, 3, 4)
+        e.publisher.script += { throw Death() }
+        assertThrows(Death::class.java) { e.sender().run() }
+        for ((id, reason) in ids.zip(reasons)) e.park(id, reason)
+        val uncertain = ids.last()
+        e.park(uncertain, Attention.Uncertain(path(4)))
+        val receipt = requireNotNull(e.storedAttempt(uncertain))
+        val other = e.queuedPastGrace(5).single()
+        assertEquals(SendRun.Finished, e.run())
+        assertTrue(e.gone(other))
+        assertEquals(receipt, e.storedAttempt(uncertain))
+        for ((id, reason) in ids.zip(reasons)) {
+            assertEquals(NeedsAttention(reason), e.state(id))
+            assertNull(e.storedAttempt(id))
+            assertTrue(e.outbox.retry(id, reason))
+        }
+        assertEquals(SendRun.Finished, e.run())
+        assertEquals(listOf(uncertain), e.outbox.items.value.map { it.id })
     }
 
     @Test fun replayGuardsTheWholeBatchButDoesNotStrandAFreshPost() {
