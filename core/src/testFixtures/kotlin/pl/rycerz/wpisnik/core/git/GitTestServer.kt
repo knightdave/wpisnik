@@ -2,6 +2,7 @@ package pl.rycerz.wpisnik.core.git
 
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
+import java.io.ByteArrayOutputStream
 import java.io.EOFException
 import java.io.File
 import java.io.FilterOutputStream
@@ -32,6 +33,8 @@ import java.util.zip.GZIPOutputStream
 import org.apache.sshd.common.AttributeRepository.AttributeKey
 import org.apache.sshd.common.config.keys.KeyUtils
 import org.apache.sshd.common.config.keys.PublicKeyEntry
+import org.apache.sshd.common.config.keys.writer.openssh.OpenSSHKeyEncryptionContext
+import org.apache.sshd.common.config.keys.writer.openssh.OpenSSHKeyPairResourceWriter
 import org.apache.sshd.common.digest.BuiltinDigests
 import org.apache.sshd.common.keyprovider.KeyPairProvider
 import org.apache.sshd.core.CoreModuleProperties
@@ -57,6 +60,18 @@ class GitTestServer @JvmOverloads constructor(
         const val WRITER_PASSWORD = "s3cret-w"
         const val READER = "reader"
         const val READER_PASSWORD = "s3cret-r"
+
+        fun lockedClientKey(passphrase: String): ByteArray {
+            val pair = KeyUtils.generateKeyPair(KeyPairProvider.SSH_ED25519, 256)
+            val protection = OpenSSHKeyEncryptionContext().apply {
+                cipherType = "256"
+                password = passphrase
+                kdfRounds = 4
+            }
+            val out = ByteArrayOutputStream()
+            OpenSSHKeyPairResourceWriter.INSTANCE.writePrivateKey(pair, "", protection, out)
+            return out.toByteArray()
+        }
     }
 
     enum class ReceiveFault {

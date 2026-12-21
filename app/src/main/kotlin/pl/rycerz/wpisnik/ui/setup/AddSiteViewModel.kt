@@ -51,11 +51,12 @@ data class AddSiteState(
     val repair: Boolean = false,
     val publicKey: String? = null,
     val keyUnreadable: Boolean = false,
+    val keyPrompt: KeyPrompt? = null,
     val busy: SetupStage? = null,
     val outcome: ConnectOutcome? = null,
     val signIn: SiteSignIn? = if (parsed?.kind == RemoteAddress.Kind.HTTPS) SiteSignIn() else null,
 ) {
-    val canConnect: Boolean get() = busy == null && when (parsed?.kind) {
+    val canConnect: Boolean get() = busy == null && keyPrompt == null && when (parsed?.kind) {
         RemoteAddress.Kind.HTTPS -> signIn?.complete == true
         RemoteAddress.Kind.SSH -> publicKey != null
         null -> false
@@ -92,6 +93,18 @@ class AddSiteViewModel(
     private var request = 0L
     private var attempt: Job? = null
     private var keyOperation: Job? = null
+    internal val keyImport = KeyImport(viewModelScope, io,
+        show = { _state.value = _state.value.copy(keyPrompt = it) },
+        selected = { _state.value = _state.value.copy(publicKey = it, keyUnreadable = false, outcome = null) },
+    )
+
+    fun importKey() {
+        val current = _state.value
+        if (current.parsed?.kind != RemoteAddress.Kind.SSH || current.busy != null ||
+            keyOperation?.isActive == true || current.keyPrompt != null) return
+        _state.value = current.copy(outcome = null)
+        keyImport.begin()
+    }
 
     init {
         if (_state.value.parsed?.kind == RemoteAddress.Kind.SSH) loadKey()
@@ -105,24 +118,29 @@ class AddSiteViewModel(
         request++
         attempt?.cancel()
         current.signIn?.clear()
+        val reload = keyImport.hasKey
+        keyImport.clear()
         _state.value = current.copy(
+            keyPrompt = null,
             signIn = if (parsed?.kind == RemoteAddress.Kind.HTTPS) SiteSignIn() else null,
             address = text,
             parsed = parsed,
-            publicKey = current.publicKey.takeIf { ssh },
+            publicKey = current.publicKey.takeIf { ssh && !reload },
             keyUnreadable = ssh && current.keyUnreadable,
             busy = null,
             outcome = null,
         )
-        if (ssh && current.publicKey == null && !current.keyUnreadable) loadKey()
+        if (ssh && _state.value.publicKey == null && !current.keyUnreadable) loadKey()
     }
 
     override fun onCleared() {
         _state.value.signIn?.clear()
+        keyImport.clear()
     }
 
     fun newKey() {
-        if (_state.value.keyUnreadable) loadKey(replace = true)
+        if (!_state.value.keyUnreadable || _state.value.keyPrompt != null) return
+        if (repairSite?.credentialId != null) keyImport.generate() else loadKey(replace = true)
     }
 
     fun retryKey() {
@@ -134,7 +152,12 @@ class AddSiteViewModel(
         keyOperation = viewModelScope.launch {
             val result = withContext(io) {
                 try {
-                    val key = if (replace) credentials.newSshKey() else credentials.ensureSshKey()
+                    val key = when {
+                        repairSite?.credentialId != null -> (credentials.sshKey(repairSite) as? CredentialStore.KeyRead.Present)
+                            ?.key ?: throw CredentialsUnreadable()
+                        replace -> credentials.newSshKey()
+                        else -> credentials.ensureSshKey()
+                    }
                     KeyLoad.Available(key.publicLine).also { key.privateKey.fill(0) }
                 } catch (_: CredentialsUnreadable) {
                     KeyLoad.Unreadable
@@ -188,6 +211,7 @@ class AddSiteViewModel(
         if (shown != null && (address.kind != RemoteAddress.Kind.SSH ||
                 shown.offered.host != address.host || shown.offered.port != address.port)) return
         val password = current.signIn?.access()
+        val imported = keyImport.copyKey()
 
         val id = ++request
         _state.value = current.copy(busy = SetupStage.CONNECTING, outcome = null)
@@ -210,8 +234,13 @@ class AddSiteViewModel(
                         }
                     }
                 }
-                if (password == null) connectWithShownKey(address, checkNotNull(current.publicKey), report)
-                else Attempt.Answer(setup().connect(address, password, repairSite?.branch, report))
+                when {
+                    password != null -> Attempt.Answer(setup().connect(address, password, repairSite?.branch, report))
+                    imported != null -> Attempt.Answer(
+                        setup().connectWithKey(address, Auth.SshKey(imported), repairSite?.branch, report),
+                    )
+                    else -> connectWithShownKey(address, checkNotNull(current.publicKey), report)
+                }
             }
             ensureActive()
             if (id != request) return@launch
@@ -222,7 +251,7 @@ class AddSiteViewModel(
                 is Attempt.Answer -> {
                     val answer = result.outcome
                     if (answer is ConnectOutcome.Ready) {
-                        if (answer.address != address || (password != null && answer.credentialId == null)) {
+                        if (answer.address != address || ((password != null || imported != null) && answer.credentialId == null)) {
                             _state.value = latest.copy(outcome = ConnectOutcome.Failed)
                             return@launch
                         }
@@ -243,17 +272,23 @@ class AddSiteViewModel(
             }
         }.also { job ->
             // The transport can outlive cancellation. Clear its private copy only after it has returned.
-            job.invokeOnCompletion { password?.secret?.fill('\u0000') }
+            job.invokeOnCompletion {
+                password?.secret?.fill('\u0000')
+                imported?.fill(0)
+            }
         }
     }
 
     private fun connectWithShownKey(address: RemoteAddress, line: String, stage: (SetupStage) -> Unit): Attempt {
-        val read = credentials.sshKey() as? CredentialStore.KeyRead.Present ?: return Attempt.KeyUnreadable
+        val read = credentials.sshKey(repairSite) as? CredentialStore.KeyRead.Present ?: return Attempt.KeyUnreadable
         val key = read.key
         return try {
             // Do not authenticate with a silently replaced identity. Show it and wait for Connect.
             if (key.publicLine != line) Attempt.DifferentClientKey(key.publicLine)
-            else Attempt.Answer(setup().connect(address, Auth.SshKey(key.privateKey), repairSite?.branch, stage))
+            else {
+                val answer = setup().connect(address, Auth.SshKey(key.privateKey), repairSite?.branch, stage)
+                Attempt.Answer(if (answer is ConnectOutcome.Ready) answer.copy(credentialId = repairSite?.credentialId) else answer)
+            }
         } catch (_: IOException) {
             Attempt.Answer(ConnectOutcome.Failed)
         } finally {
