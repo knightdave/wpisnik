@@ -362,10 +362,36 @@ class JGitPublisherWriteTest(transport: String) : JGitPublisherTestBase(transpor
 
     @Test fun serverRefusalCarriesItsMessage() {
         val tip = server.git("site", "rev-parse", "main")
-        server.rejectPushesWithHook("site", "deploy frozen")
-        val e = synced().use { p -> assertThrows(GitError.PushRefused::class.java) { p.publish(listOf(change("post: New 1", mapOf("src/content/post/new-1.md" to post(1)))), author) } }
-        assertEquals("deploy frozen", e.serverMessage)                                           // the server's own text, exactly
-        assertEquals(1, server.pushSessions); assertEquals(tip, server.git("site", "rev-parse", "main"))   // a refusal is not retried
+        val changes = listOf(change("post: New 1", mapOf("src/content/post/new-1.md" to post(1))))
+        synced().use { publisher ->
+            fun refuse(message: String): String {
+                server.rejectPushesWithHook("site", message)
+                val error = assertThrows(GitError.PushRefused::class.java) { publisher.publish(changes, author) }
+                assertEquals(tip, server.git("site", "rev-parse", "main"))
+                return error.serverMessage
+            }
+            assertEquals("deploy frozen", refuse("deploy frozen"))
+            val long = "deploy frozen\n" + "x".repeat(100_000)
+            server.httpPushReply = GitTestServer.PushReply.GZIP
+            val kept = refuse(long)
+            assertEquals(8192, kept.length)
+            assertEquals(long.take(kept.length), kept)
+            assertEquals(2, server.pushSessions)
+
+            // After the hook is removed, an explicit retry must still publish just once.
+            check(site.dir.resolve("hooks/pre-receive").delete())
+            if (transport == "http") {
+                server.httpPushReply = GitTestServer.PushReply.INTERRUPTED
+                assertThrows(GitError.Unexpected::class.java) { publisher.publish(changes, author) }
+                assertEquals(tip, publisher.syncedTip())
+                assertEquals(tip, server.git("site", "rev-parse", "main^"))
+                server.httpPushReply = GitTestServer.PushReply.NORMAL
+            }
+            val sent = publisher.publish(changes, author) as PublishResult.Done
+            assertEquals(sent.tip, server.git("site", "rev-parse", "main"))
+            assertEquals(tip, server.git("site", "rev-parse", "main^"))
+            assertEquals(if (transport == "http") 4 else 3, server.pushSessions)
+        }
     }
 
     // Review 2 finding 15: a refusal stays a refusal when another writer also moved the branch
