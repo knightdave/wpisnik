@@ -524,6 +524,8 @@ private fun SetupRoute(container: AppContainer, nav: NavState, owner: ViewModelS
         onBack = if (repair) ({ nav.back() }) else null,
         onAddress = model::onAddress,
         onConnect = model::connect,
+        onApproveDownload = model::approveDownload,
+        onCancelDownload = model::cancelDownload,
         onTrust = model::trust,
         onCancelTrust = model::dismissTrust,
         onCopy = { text ->

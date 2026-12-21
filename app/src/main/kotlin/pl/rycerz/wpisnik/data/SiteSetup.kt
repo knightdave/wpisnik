@@ -63,6 +63,7 @@ class SetupDownload internal constructor(
 ) {
     internal val transfer = GitTransfer()
     private val answer = CompletableFuture<Boolean>()
+    internal var discard: (() -> Unit)? = null
 
     internal fun awaitApproval(branch: String) {
         transfer.ensureActive()
@@ -170,6 +171,7 @@ open class SiteSetup(
                     if (ready !is ConnectOutcome.Ready) return ready
                     download?.transfer?.ensureActive()
                     val answer = if (saveAccess) ready.copy(credentialId = sites.stage(address, auth)) else ready
+                    if (download != null) download.discard = { sites.discardStaged(answer) }
                     keepGeneration = true
                     answer
                 } finally {

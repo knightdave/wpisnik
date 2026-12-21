@@ -161,6 +161,16 @@ class SiteStore internal constructor(
     internal fun stage(address: RemoteAddress, access: Auth): String =
         checkNotNull(credentials).stage(address, access)
 
+    /** A cancellation can win after setup returned but before the result reached the screen. */
+    @Synchronized
+    internal fun discardStaged(ready: ConnectOutcome.Ready) {
+        val current = load()
+        if (current == null && !recordIsAbsent()) return
+        if (current?.generation == ready.generation || allocatedAt[ready.generation] != clears) return
+        if (isGenerationRootDirectory()) deleteTree(File(generations, ready.generation).toPath())
+        ready.credentialId?.takeUnless { it == current?.credentialId }?.let { credentials?.retire(it) }
+    }
+
     @Synchronized
     fun create(site: Site): Boolean = recordIsAbsent() && write(site, null)
 

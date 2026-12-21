@@ -65,6 +65,7 @@ import pl.rycerz.wpisnik.core.git.HostKeyOffer
 import pl.rycerz.wpisnik.core.git.RemoteAddress
 import pl.rycerz.wpisnik.data.ConnectOutcome
 import pl.rycerz.wpisnik.data.HostKeyStore
+import pl.rycerz.wpisnik.data.SetupDownload
 import pl.rycerz.wpisnik.data.SetupStage
 import pl.rycerz.wpisnik.ui.captureWindows
 import pl.rycerz.wpisnik.ui.assertDialogTitleWhole
@@ -105,6 +106,8 @@ class AddSiteScreenTest {
             onBack = if (state.repair) ({ calls += "back" }) else null,
             onAddress = onAddress,
             onConnect = { calls += "connect" },
+            onApproveDownload = { calls += "continue" },
+            onCancelDownload = { calls += "cancel" },
             onTrust = { calls += "trust:${it.offered.fingerprint}#${it.observation}" },
             onCancelTrust = onCancelTrust,
             onCopy = { calls += "copy:$it" },
@@ -122,6 +125,29 @@ class AddSiteScreenTest {
         val scope = rememberCoroutineScope()
         val entry = remember { KeyImport(scope, Dispatchers.IO, {}, {}) }
         KeyImportDialog(prompt, entry, repair)
+    }
+
+    private fun downloading(bytes: Long? = null) = AddSiteState(
+        https, RemoteAddress.parse(https), busy = SetupStage.CONNECTING,
+        download = Download(SetupDownload({ _, _ -> }, {}), "main", bytes),
+    )
+
+    @Test fun fullDownloadChoice() {
+        val calls = mutableListOf<String>()
+        val pending = downloading()
+        rule.windowShot("addsite-full-download", hasText("Download all files?")) { Screen(pending, calls) }
+        inDialog("Continue").assertTarget48()
+        inDialog("Cancel").assertTarget48().performClick()
+        assertEquals(listOf("cancel"), calls)
+    }
+
+    @Test
+    @Config(qualifiers = "pl-w320dp-h560dp-xhdpi")
+    fun fullDownloadProgress() {
+        RuntimeEnvironment.setFontScale(2f)
+        val active = downloading(18_400_000)
+        rule.windowShot("addsite-full-download-pl-large", hasText("Pobieranie plików"), dark = true) { Screen(active) }
+        inDialog("Anuluj").performScrollTo().assertTarget48().assertIsDisplayed()
     }
 
     @Test fun importChoice() = rule.windowShot("addsite-key-source", hasText("Use my own key")) {

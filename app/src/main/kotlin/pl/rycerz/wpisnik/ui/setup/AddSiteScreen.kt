@@ -35,6 +35,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedSecureTextField
@@ -65,7 +66,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -79,7 +82,9 @@ import pl.rycerz.wpisnik.data.ConnectOutcome
 import pl.rycerz.wpisnik.data.HostKeyStore
 import pl.rycerz.wpisnik.data.SetupStage
 import pl.rycerz.wpisnik.ui.parts.BarTitle
+import pl.rycerz.wpisnik.ui.parts.DialogButton
 import pl.rycerz.wpisnik.ui.parts.Mark
+import pl.rycerz.wpisnik.ui.parts.WpisnikDialog
 import pl.rycerz.wpisnik.ui.parts.WpisnikMenu
 import pl.rycerz.wpisnik.ui.theme.AppBarHeight
 import pl.rycerz.wpisnik.ui.theme.PostType
@@ -91,6 +96,8 @@ fun AddSiteScreen(
     onBack: (() -> Unit)?,
     onAddress: (String) -> Unit,
     onConnect: () -> Unit,
+    onApproveDownload: (Download) -> Unit,
+    onCancelDownload: (Download) -> Unit,
     onTrust: (HostKeyStore.Challenge) -> Unit,
     onCancelTrust: () -> Unit,
     onCopy: (String) -> Unit,
@@ -169,6 +176,11 @@ fun AddSiteScreen(
             state.signIn?.let { fields ->
                 SignInFields(fields, state.busy == null, state.outcome == ConnectOutcome.SignInRefused)
             }
+            state.download?.takeIf { it.branch == null }?.let { active ->
+                TextButton(onClick = { onCancelDownload(active) }, modifier = Modifier.sizeIn(minHeight = 48.dp)) {
+                    Text(stringResource(R.string.setup_cancel))
+                }
+            }
             SetupOutcome(state.outcome, state.parsed?.host.orEmpty(), state.repair, isSsh, onTrust, onOpenSettings)
             if (state.canRetryKey) {
                 TextButton(onClick = onRetryKey, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
@@ -187,6 +199,32 @@ fun AddSiteScreen(
     val outcome = state.outcome
     if (outcome is ConnectOutcome.TrustNeeded) {
         TrustDialog(outcome.challenge, onCopy, onCancelTrust, onTrust)
+    }
+    state.download?.takeIf { it.branch != null }?.let { active ->
+        DownloadDialog(active, { onApproveDownload(active) }, { onCancelDownload(active) })
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DownloadDialog(active: Download, approve: () -> Unit, cancel: () -> Unit) {
+    val bytes = active.received
+    val title = stringResource(if (bytes == null) R.string.setup_download_title else R.string.setup_downloading)
+    WpisnikDialog(cancel) {
+        Column(Modifier.semantics { paneTitle = title }, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
+            if (bytes == null) {
+                Text(stringResource(R.string.setup_download_cost), style = MaterialTheme.typography.bodyMedium)
+                Text(checkNotNull(active.branch), style = PostType.codeSmall)
+            } else {
+                Text(stringResource(R.string.setup_received, bytes), style = MaterialTheme.typography.bodyMedium)
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                DialogButton(R.string.setup_cancel, cancel)
+                if (bytes == null) DialogButton(R.string.setup_continue, approve)
+            }
+        }
     }
 }
 

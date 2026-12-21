@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -19,6 +20,7 @@ import pl.rycerz.wpisnik.data.ConnectOutcome
 import pl.rycerz.wpisnik.data.CredentialStore
 import pl.rycerz.wpisnik.data.CredentialsUnreadable
 import pl.rycerz.wpisnik.data.HostKeyStore
+import pl.rycerz.wpisnik.data.SetupDownload
 import pl.rycerz.wpisnik.data.SetupStage
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteSetup
@@ -45,6 +47,12 @@ class SiteSignIn {
     }
 }
 
+data class Download(
+    val attempt: SetupDownload,
+    val branch: String? = null,
+    val received: Long? = null,
+)
+
 data class AddSiteState(
     val address: String = "",
     val parsed: RemoteAddress? = null,
@@ -54,6 +62,7 @@ data class AddSiteState(
     val usesImportedKey: Boolean = false,
     val keyPrompt: KeyPrompt? = null,
     val busy: SetupStage? = null,
+    val download: Download? = null,
     val outcome: ConnectOutcome? = null,
     val signIn: SiteSignIn? = if (parsed?.kind == RemoteAddress.Kind.HTTPS) SiteSignIn() else null,
 ) {
@@ -119,12 +128,14 @@ class AddSiteViewModel(
         val parsed = RemoteAddress.parse(text)
         val ssh = parsed?.kind == RemoteAddress.Kind.SSH
         request++
+        current.download?.attempt?.cancel()
         attempt?.cancel()
         current.signIn?.clear()
         val reload = keyImport.hasKey
         keyImport.clear()
         _state.value = current.copy(
             keyPrompt = null,
+            download = null,
             signIn = if (parsed?.kind == RemoteAddress.Kind.HTTPS) SiteSignIn() else null,
             address = text,
             parsed = parsed,
@@ -137,6 +148,7 @@ class AddSiteViewModel(
     }
 
     override fun onCleared() {
+        _state.value.download?.attempt?.cancel()
         _state.value.signIn?.clear()
         keyImport.clear()
     }
@@ -180,6 +192,22 @@ class AddSiteViewModel(
 
     fun connect() = startAttempt()
 
+    fun approveDownload(shown: Download) {
+        val current = _state.value
+        if (current.download !== shown || shown.branch == null || shown.received != null) return
+        _state.value = current.copy(download = shown.copy(received = 0))
+        shown.attempt.approve()
+    }
+
+    fun cancelDownload(shown: Download) {
+        val current = _state.value
+        if (current.download?.attempt !== shown.attempt) return
+        request++
+        shown.attempt.cancel()
+        attempt?.cancel()
+        _state.value = current.copy(busy = null, download = null)
+    }
+
     fun trust(shown: HostKeyStore.Challenge) {
         val current = _state.value
         if (current.repair && shown.previous != HostKeyStore.Verdict.Unknown) return
@@ -217,64 +245,34 @@ class AddSiteViewModel(
         val imported = keyImport.copyKey()
 
         val id = ++request
-        _state.value = current.copy(busy = SetupStage.CONNECTING, outcome = null)
+        val transfer = SetupDownload(
+            ask = { pending, branch ->
+                viewModelScope.launch {
+                    val latest = _state.value
+                    if (latest.download?.attempt === pending) {
+                        _state.value = latest.copy(download = Download(pending, branch))
+                    } else pending.cancel()
+                }
+            },
+            progress = { bytes ->
+                viewModelScope.launch {
+                    val latest = _state.value
+                    val active = latest.download
+                    if (id == request && active?.received != null && bytes > active.received) {
+                        _state.value = latest.copy(download = active.copy(received = bytes))
+                    }
+                }
+            },
+        )
+        _state.value = current.copy(busy = SetupStage.CONNECTING, download = Download(transfer), outcome = null)
         attempt = viewModelScope.launch {
-            val attemptScope = this
-            val result = withContext(io) {
-                if (shown != null && hostKeys.pin(shown) == HostKeyStore.PinResult.WRITE_FAILED) {
-                    return@withContext Attempt.Answer(ConnectOutcome.Failed)
-                }
-                // SiteSetup isolates each attempt in its own generation. A previous host may
-                // still be unwinding when the next address starts its connection.
-                ensureActive()
-                val report: (SetupStage) -> Unit = { stage ->
-                    // An attempt cancelled while it waited for the site's repository ends before it connects.
-                    attemptScope.ensureActive()
-                    attemptScope.launch {
-                        val latest = _state.value
-                        if (id == request && latest.busy == SetupStage.CONNECTING && stage == SetupStage.READING) {
-                            _state.value = latest.copy(busy = SetupStage.READING)
-                        }
-                    }
-                }
-                when {
-                    password != null -> Attempt.Answer(setup().connect(address, password, repairSite?.branch, stage = report))
-                    imported != null -> Attempt.Answer(
-                        setup().connectWithKey(address, Auth.SshKey(imported), repairSite?.branch, stage = report),
-                    )
-                    else -> connectWithShownKey(address, checkNotNull(current.publicKey), report)
-                }
-            }
-            ensureActive()
-            if (id != request) return@launch
-            val latest = _state.value.copy(busy = null)
-            when (result) {
-                Attempt.KeyUnreadable -> _state.value = latest.copy(publicKey = null, keyUnreadable = true)
-                is Attempt.DifferentClientKey -> _state.value = latest.copy(publicKey = result.line)
-                is Attempt.Answer -> {
-                    val answer = result.outcome
-                    if (answer is ConnectOutcome.Ready) {
-                        if (answer.address != address || ((password != null || imported != null) && answer.credentialId == null)) {
-                            _state.value = latest.copy(outcome = ConnectOutcome.Failed)
-                            return@launch
-                        }
-                        if (repairSite == null) {
-                            latest.signIn?.clear()
-                            _state.value = latest
-                            onReady(answer)
-                        } else {
-                            val saved = repaired(answer, repairSite.generation)
-                            ensureActive()
-                            if (saved) latest.signIn?.clear()
-                            _state.value = if (saved) latest else latest.copy(outcome = ConnectOutcome.Failed)
-                        }
-                    } else {
-                        _state.value = latest.copy(outcome = answer)
-                    }
-                }
+            try {
+                connect(current, address, shown, id, transfer, password, imported)
+            } finally {
+                // withContext can discard a finished result when its caller is cancelled.
+                transfer.discard?.let { withContext(NonCancellable + io) { it() } }
             }
         }.also { job ->
-            // The transport can outlive cancellation. Clear its private copy only after it has returned.
             job.invokeOnCompletion {
                 password?.secret?.fill('\u0000')
                 imported?.fill(0)
@@ -282,14 +280,78 @@ class AddSiteViewModel(
         }
     }
 
-    private fun connectWithShownKey(address: RemoteAddress, line: String, stage: (SetupStage) -> Unit): Attempt {
+    private suspend fun connect(
+        current: AddSiteState, address: RemoteAddress, shown: HostKeyStore.Challenge?, id: Long,
+        transfer: SetupDownload, password: Auth.Password?, imported: ByteArray?,
+    ) = kotlinx.coroutines.coroutineScope {
+        val attemptScope = this
+        val result = withContext(io) {
+            if (shown != null && hostKeys.pin(shown) == HostKeyStore.PinResult.WRITE_FAILED) {
+                return@withContext Attempt.Answer(ConnectOutcome.Failed)
+            }
+            // SiteSetup isolates each attempt in its own generation. A previous host may
+            // still be unwinding when the next address starts its connection.
+            ensureActive()
+            val report: (SetupStage) -> Unit = { stage ->
+                // An attempt cancelled while it waited for the site's repository ends before it connects.
+                attemptScope.ensureActive()
+                attemptScope.launch {
+                    val latest = _state.value
+                    if (id == request && latest.busy == SetupStage.CONNECTING && stage == SetupStage.READING) {
+                        _state.value = latest.copy(busy = SetupStage.READING, download = null)
+                    }
+                }
+            }
+            when {
+                password != null -> Attempt.Answer(setup().connect(address, password, repairSite?.branch, transfer, report))
+                imported != null -> Attempt.Answer(
+                    setup().connectWithKey(address, Auth.SshKey(imported), repairSite?.branch, transfer, report),
+                )
+                else -> connectWithShownKey(address, checkNotNull(current.publicKey), transfer, report)
+            }
+        }
+        ensureActive()
+        if (id != request) return@coroutineScope
+        val latest = _state.value.copy(busy = null, download = null)
+        when (result) {
+            Attempt.KeyUnreadable -> _state.value = latest.copy(publicKey = null, keyUnreadable = true)
+            is Attempt.DifferentClientKey -> _state.value = latest.copy(publicKey = result.line)
+            is Attempt.Answer -> {
+                val answer = result.outcome
+                if (answer is ConnectOutcome.Ready) {
+                    if (answer.address != address || ((password != null || imported != null) && answer.credentialId == null)) {
+                        _state.value = latest.copy(outcome = ConnectOutcome.Failed)
+                        return@coroutineScope
+                    }
+                    if (repairSite == null) {
+                        latest.signIn?.clear()
+                        _state.value = latest
+                        onReady(answer)
+                        transfer.discard = null
+                    } else {
+                        _state.value = latest.copy(busy = SetupStage.READING)
+                        val saved = repaired(answer, repairSite.generation)
+                        ensureActive()
+                        if (saved) latest.signIn?.clear()
+                        _state.value = if (saved) latest else latest.copy(outcome = ConnectOutcome.Failed)
+                    }
+                } else {
+                    _state.value = latest.copy(outcome = answer)
+                }
+            }
+        }
+    }
+
+    private fun connectWithShownKey(
+        address: RemoteAddress, line: String, transfer: SetupDownload, stage: (SetupStage) -> Unit,
+    ): Attempt {
         val read = credentials.sshKey(repairSite) as? CredentialStore.KeyRead.Present ?: return Attempt.KeyUnreadable
         val key = read.key
         return try {
             // Do not authenticate with a silently replaced identity. Show it and wait for Connect.
             if (key.publicLine != line) Attempt.DifferentClientKey(key.publicLine)
             else {
-                val answer = setup().connect(address, Auth.SshKey(key.privateKey), repairSite?.branch, stage = stage)
+                val answer = setup().connect(address, Auth.SshKey(key.privateKey), repairSite?.branch, transfer, stage)
                 val savedId = repairSite?.credentialId
                 Attempt.Answer(if (answer is ConnectOutcome.Ready && savedId != null) answer.copy(credentialId = savedId) else answer)
             }

@@ -225,6 +225,7 @@ class AddSiteRouteTest {
     @Test fun httpsSignInSurvivesRotationAndChangesAccessOnlyOnSaveOrSuccessfulRepair() {
         val container = app.container
         val remote = RemoteAddress.parse("https://git.example.org/ola/blog.git")!!
+        val finish = CountDownLatch(1)
         app.setupFactory = {
             object : SiteSetup(container.siteStore, container.hostKeys) {
                 override fun connect(
@@ -235,6 +236,11 @@ class AddSiteRouteTest {
                     stage: (SetupStage) -> Unit,
                 ): ConnectOutcome.Ready {
                     check(address == remote && auth is Auth.Password && auth.user == "ola" && auth.secret.isNotEmpty())
+                    if (container.siteStore.load() == null && download != null) {
+                        download.awaitApproval("main")
+                        download.progress(123)
+                        check(finish.await(15, TimeUnit.SECONDS))
+                    }
                     return ConnectOutcome.Ready(remote, "main", workedExample, emptyMap(), emptyList(),
                         container.siteStore.newGeneration().name, container.credentials.stage(remote, auth))
                 }
@@ -254,6 +260,16 @@ class AddSiteRouteTest {
             scenario.recreate()
             waitFor(hasContentDescription("Show password for 5 seconds"))
             rule.target("Connect").performClick()
+            try {
+                waitFor(hasText("Download all files?"))
+                scenario.recreate()
+                waitFor(hasText("Continue"))
+                rule.target("Continue").performClick()
+                waitFor(hasText("123 bytes received"))
+                assertNull(container.siteStore.load())
+            } finally {
+                finish.countDown()
+            }
             waitFor(hasTestTag("route-Folders"))
             assertNull(container.siteStore.load())
             waitFor(hasText("Done"))

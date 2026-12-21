@@ -257,6 +257,11 @@
     <string name="setup_settings">Ustawienia</string>
     <string name="setup_no_connection">Nie udało się połączyć z %1$s. Sprawdź adres i połączenie.</string>
     <string name="setup_not_found">Pod tym adresem nie ma repozytorium.</string>
+    <string name="setup_download_title">Pobrać wszystkie pliki?</string>
+    <string name="setup_download_cost">Ten serwer może wysłać tylko wszystkie pliki bieżącej wersji. Pobieranie może zużyć dużo danych i miejsca. Wpisnik zapamięta wybór dla tej gałęzi.</string>
+    <string name="setup_downloading">Pobieranie plików</string>
+    <string name="setup_received">Pobrano %1$,d B</string>
+    <string name="setup_continue">Dalej</string>
     <string name="setup_no_filter">Ten serwer może wysłać tylko wszystkie pliki bieżącej wersji. Obsługa takich serwerów będzie dostępna w późniejszej wersji.</string>
     <string name="setup_redirected_host">Serwer przekierował Wpisnik na inny adres (%1$s). Wpisnik łączy się tylko z podanym adresem: użyj adresu do klonowania pokazanego przez serwis Git.</string>
     <string name="setup_redirected">Serwer przekierował Wpisnik na inny adres. Wpisnik łączy się tylko z podanym adresem: użyj adresu do klonowania pokazanego przez serwis Git.</string>
