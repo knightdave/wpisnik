@@ -120,6 +120,7 @@ class OutboxSender(
         private var deferred = false
         private val waitingPhotos = hashSetOf<String>()
         private val waitingCommits = hashSetOf<String>()
+        private val waitingBases = hashMapOf<String, String>()
 
         fun send(): SendRun {
             val answer = try {
@@ -251,7 +252,10 @@ class OutboxSender(
 
         private fun defer(claim: Claim) {
             deferred = true
-            claim.attempt?.prepared?.let { waitingCommits += it.commit }
+            claim.attempt?.let { attempt ->
+                waitingBases[claim.id] = attempt.base
+                attempt.prepared?.let { waitingCommits += it.commit }
+            }
             for (file in claim.files) if (file.photo != null) waitingPhotos += file.path
         }
 
@@ -598,6 +602,11 @@ class OutboxSender(
                     }
                     when (result) {
                         is PublishResult.Done -> {
+                            // This guarded push advanced the exact base of the waiting attempts.
+                            // Their old push can no longer land, so the next run can plan them anew.
+                            for ((id, tip) in waitingBases) {
+                                if (tip == snapshot.tip) stored(outbox.clearAttempt(run, id))
+                            }
                             deliver(site, publisher, items.map { it.claim })
                             return null
                         }

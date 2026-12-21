@@ -1368,13 +1368,21 @@ class OutboxSenderTest {
         assertThrows(Death::class.java) { e.sender().run() }
         val receipt = requireNotNull(e.storedAttempt(id))
         assertTrue(e.outbox.retry(older, Attention.KeyNotOnServer))
+        e.publisher.script += { throw Death() }
+        assertThrows(Death::class.java) { e.sender().run() }
+        val added = requireNotNull(e.storedAttempt(older))
+        assertEquals(receipt.prepared!!.commit, added.prepared!!.parent)
         e.publisher.script += { changes ->
+            assertEquals(added, e.storedAttempt(older))
             assertEquals(receipt, e.storedAttempt(id))
             e.publisher.land(changes)
         }
         assertEquals(SendRun.Finished, e.run())
         assertTrue(e.gone(id) && e.gone(older))
-        assertEquals(listOf(path(1), path(2)), e.publisher.published.drop(1).flatten().map { it.path() })
+        assertEquals(3, e.publisher.published.size)
+        e.publisher.published.drop(1).forEach { changes ->
+            assertEquals(listOf(path(1), path(2)), changes.map { it.path() })
+        }
     }
 
     @Test fun replayGuardsTheWholeBatchButDoesNotStrandAFreshPost() {

@@ -727,8 +727,31 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         publish()
     }
 
+    // A prepared push comes before fresh work. A post that became ready later can have a lower
+    // sequence number than its parent, so reconstruct each chain from the recorded Git identities.
+    private fun sendOrder(): List<OutboxRecord> {
+        val queue = ordered()
+        val (prepared, fresh) = queue.partition { it.queued?.attempt?.prepared != null }
+        if (prepared.isEmpty()) return queue
+        val byCommit = prepared.associateBy { it.queued!!.attempt!!.prepared!!.commit }
+        val seen = hashSetOf<String>()
+        val chain = ArrayDeque<OutboxRecord>()
+        return buildList(queue.size) {
+            for (record in prepared) {
+                var current = record
+                while (seen.add(current.id)) {
+                    chain.addFirst(current)
+                    current = byCommit[current.queued!!.attempt!!.prepared!!.parent] ?: break
+                }
+                addAll(chain)
+                chain.clear()
+            }
+            addAll(fresh)
+        }
+    }
+
     /**
-     * Claims due Waiting items outside their grace period in ascending seq, at most [maxItems] and within [maxBytes] of
+     * Claims due Waiting items outside their grace period in [sendOrder], at most [maxItems] and within [maxBytes] of
      * payload, but always at least one. An item without a mark whose payload file is missing gets attention Damaged
      * instead; a marked one is claimed without its bytes (size 0), so the run can reconcile it. Throws IOException,
      * having claimed nothing, when Damaged cannot be written or the outbox cannot be listed.
@@ -742,8 +765,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         val taken = mutableListOf<Claim>()
         var total = 0L
         try {
-            // The parents in a prepared chain are fixed. A newly due post cannot be inserted ahead of it.
-            for (record in ordered().sortedBy { it.queued?.attempt?.prepared == null }) {
+            for (record in sendOrder()) {
                 if (taken.size >= maxItems) break
                 if (!ready(record) || inGrace(record.id, now)) continue
                 val size = if (!validRevision(record)) null else

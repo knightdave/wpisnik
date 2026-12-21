@@ -628,16 +628,20 @@ class OutboxSenderGitTest {
         assertTrue(cold.outbox.retry(earlier, Attention.KeyNotOnServer))
         assertThrows(Death::class.java) { cold.sender.run() }
         val paused = photoService { _, _ -> throw LfsFailure(LfsProblem.Retry) }
+        val frost = "src/content/post/frost.md"
+        paused.queue("Frost", frost)
+        now += 5 * second
         assertEquals(SendRun.Retry, paused.sender.run())
         assertTrue(paused.state(dependent) is OutboxState.Waiting)
         assertTrue(paused.state(earlier) is OutboxState.Waiting)
-        assertEquals(before, server.git("site", "rev-parse", "main~1"))
+        assertArrayEquals(post("Frost"), serverBytes(frost))
+        assertEquals(before, server.git("site", "rev-parse", "main~2"))
         val last = photoService { _, _ -> }
         assertEquals(SendRun.Finished, last.sender.run())
         assertTrue(last.outbox.items.value.isEmpty())
         assertTrue(link in serverBytes(rain).decodeToString())
         assertArrayEquals(pointerFor(picture), serverBytes(path))
-        assertEquals(before, server.git("site", "rev-parse", "main~4"))
+        assertEquals(before, server.git("site", "rev-parse", "main~5"))
     }
 
     @Test fun existingUpdateCanRecoverItsWordsWhenTheSiteReplacedAPhoto() {
