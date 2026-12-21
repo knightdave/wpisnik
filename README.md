@@ -33,7 +33,7 @@ To switch an existing subscription, edit Wpisnik's settings in Obtainium. For no
 
 In **Add your site**, paste the SSH or HTTPS clone address from your Git server. Use the repository address even if readers visit your site at a different address. Keep passwords and tokens out of the address.
 
-- For **HTTPS**, enter your user name and a password or access token. To publish, use an account or token with write access to this repository.
+- For **HTTPS**, enter your user name and a password or access token. To publish, use an account or token with write access to this repository. The server needs a certificate that Android trusts by default for the address you entered. If the server uses a private certificate, you can use its SSH clone address instead.
 - For **SSH with a new key**, copy **This phone's public key** and add it to your Git account. When you tap **Connect**, check the server fingerprint against the one your host provides before you tap **Trust**.
 - For **SSH with an existing key**, open **More options** and choose **Use my own key**. Choose a file or paste one OpenSSH private key, up to 64 KiB. Unlock it if asked and check the fingerprint of your public key before you tap **Use key**.
 
@@ -49,7 +49,7 @@ Some Git servers cannot leave large files out of a download. **Download all file
 
 After a successful download, Wpisnik remembers your choice for that branch in the saved copy. During a new setup or a repair, it asks again before downloading all files.
 
-If the server stops supporting smaller downloads, tap **Fix** on Home to review the choice. Wpisnik skips automatic cache compaction on servers that require full downloads.
+If the server stops supporting smaller downloads, tap **Fix** on Home to review the choice. If your saved sign-in no longer works, tap **Sign-in** to update it. Wpisnik skips automatic cache compaction on servers that require full downloads.
 
 ## Verify a release
 

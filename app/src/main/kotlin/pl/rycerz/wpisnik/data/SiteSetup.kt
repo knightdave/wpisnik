@@ -16,8 +16,12 @@ import pl.rycerz.wpisnik.core.site.SiteLearn
 import pl.rycerz.wpisnik.core.site.SiteProfile
 import java.io.File
 import java.net.URI
+import java.security.cert.CertPathValidatorException
+import java.security.cert.CertificateException
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.atomic.AtomicBoolean
+import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLPeerUnverifiedException
 import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.deleteRecursively
 
@@ -41,13 +45,22 @@ sealed interface ConnectOutcome {
 
     data object KeyNotOnServer : ConnectOutcome
     data object SignInRefused : ConnectOutcome
+    data object SignInUnreadable : ConnectOutcome
     data object ReadOnly : ConnectOutcome
     data object NoConnection : ConnectOutcome
     data object NotFound : ConnectOutcome
+    data object SecureConnectionFailed : ConnectOutcome
     data object NoFilter : ConnectOutcome
     data class Redirected(val host: String?) : ConnectOutcome
     data object Failed : ConnectOutcome
 }
+
+// JGit wraps handshake failures. A later socket reset can also be an SSLException.
+internal fun GitError.Unexpected.isTlsHandshakeFailure(): Boolean =
+    generateSequence(cause) { it.cause }.take(16).any {
+        it is SSLHandshakeException || it is SSLPeerUnverifiedException ||
+            it is CertificateException || it is CertPathValidatorException
+    }
 
 private val redirectHostPattern = Regex("[a-z0-9.-]{1,253}")
 
@@ -222,7 +235,8 @@ open class SiteSetup(
         is GitError.NoSuchRepository -> ConnectOutcome.NotFound
         is GitError.NoFilter -> ConnectOutcome.NoFilter
         is GitError.Redirected -> ConnectOutcome.Redirected(redirectHost(error.target))
-        is GitError.NotLocal, is GitError.PushRefused, is GitError.Unexpected -> ConnectOutcome.Failed
+        is GitError.Unexpected -> if (error.isTlsHandshakeFailure()) ConnectOutcome.SecureConnectionFailed else ConnectOutcome.Failed
+        is GitError.NotLocal, is GitError.PushRefused -> ConnectOutcome.Failed
     }
 }
 

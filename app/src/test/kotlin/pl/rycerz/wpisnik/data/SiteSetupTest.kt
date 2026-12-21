@@ -118,7 +118,12 @@ class SiteSetupTest {
 
     @Test fun wrongPasswordIsSignInRefused() {
         val http = RemoteAddress(server.httpUrl("site"), RemoteAddress.Kind.HTTPS, "127.0.0.1", server.httpPort, "site")
-        assertEquals(ConnectOutcome.SignInRefused, setup().connect(http, Auth.Password(GitTestServer.WRITER, "wrong".toCharArray())))
+        val password = Auth.Password(GitTestServer.WRITER, "wrong".toCharArray())
+        assertEquals(ConnectOutcome.SignInRefused, setup().connect(http, password))
+        val untrusted = SiteSetup(sites, keys) { _, _, _ ->
+            throw GitError.Unexpected(IOException(javax.net.ssl.SSLHandshakeException("SENTINEL")))
+        }
+        assertEquals(ConnectOutcome.SecureConnectionFailed, untrusted.connect(http, password))
     }
 
     @Test fun missingRepositoryIsNotFound() {

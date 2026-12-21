@@ -32,6 +32,7 @@ import java.time.Duration
 import java.time.OffsetDateTime
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
@@ -1454,13 +1455,17 @@ class HomeRouteTest {
             scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
             waitFor(hasTestTag("route-Home"))
             val held = stopped("Wind on the pier.", Attention.NoFilter)
+            val refused = AtomicBoolean(true)
             val attempts = AtomicInteger()
             val resume = CountDownLatch(1)
             val used = AtomicReference<ByteArray>()
             app.setupFactory = { cc -> SiteSetup(cc.siteStore, cc.hostKeys) { _, remote, _ ->
                 used.set((remote.auth as Auth.SshKey).privateKey)
                 object : Publisher by FakeSite(emptyMap(), { true }, offer) {
-                    override fun check(transfer: GitTransfer) = CheckResult("main", listOf("main"), true, false)
+                    override fun check(transfer: GitTransfer): CheckResult {
+                        if (refused.get()) throw GitError.AuthRefused(null)
+                        return CheckResult("main", listOf("main"), true, false)
+                    }
                     override fun sync(
                         transfer: GitTransfer, expectedBranch: String, allowFullTip: Boolean, progress: (SyncProgress) -> Unit,
                     ): SyncResult {
@@ -1475,6 +1480,16 @@ class HomeRouteTest {
             waitFor(fix)
             rule.onNode(fix).performScrollTo().performClick()
             waitFor(hasTestTag("route-Download"))
+            waitFor(hasText("The server does not know this key yet. Add it there, then connect again."))
+            rule.target("Sign-in").performScrollTo().performClick()
+            waitFor(hasTestTag("route-Repair"))
+            assertEquals(listOf(Route.Home, Route.Repair), scenario.nav().routes)
+            scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+            waitFor(fix)
+            assertEquals(original, c.siteStore.load())
+            assertEquals(OutboxState.NeedsAttention(Attention.NoFilter), state(held))
+            refused.set(false)
+            rule.onNode(fix).performScrollTo().performClick()
             waitFor(hasText("Download all files?"))
             try {
                 rule.target("Continue").performClick()

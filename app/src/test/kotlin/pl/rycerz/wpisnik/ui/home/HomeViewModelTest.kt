@@ -444,6 +444,11 @@ class HomeViewModelTest {
         advanceUntilIdle()
         assertEquals(HomeProblem.Redirected("other.example.org"), m.state.value.problem)
         assertFalse(m.state.value.toString().contains("SENTINEL"))
+        fake.syncError = GitError.Unexpected(javax.net.ssl.SSLPeerUnverifiedException("SENTINEL"))
+        m.refresh()
+        advanceUntilIdle()
+        assertEquals(HomeProblem.SecureConnectionFailed, m.state.value.problem)
+        assertFalse(m.state.value.toString().contains("SENTINEL"))
         fake.syncError = GitError.NoFilter()
         m.refresh()
         advanceUntilIdle()
@@ -451,6 +456,7 @@ class HomeViewModelTest {
         assertEquals(2, m.state.value.posts.size)
         val failures = listOf(
             GitError.Unexpected(IllegalStateException("SENTINEL-detail")),
+            GitError.Unexpected(javax.net.ssl.SSLProtocolException("SENTINEL connection reset")),
             GitError.NoSuchRepository(null),
             GitError.PushRefused("SENTINEL"),
             GitError.NotLocal("SENTINEL.md"),

@@ -117,6 +117,7 @@ class AddSiteScreenTest {
             onNewKey = { calls += "newkey" },
             onRetryKey = { calls += "retrykey" },
             onImportKey = { calls += "import" },
+            onSignIn = { calls += "sign-in" },
             onOpenSettings = { calls += "settings" },
         )
     }
@@ -177,8 +178,11 @@ class AddSiteScreenTest {
     fun fullDownloadProgress() {
         RuntimeEnvironment.setFontScale(2f)
         val active = downloading(18_400_000)
-        rule.windowShot("addsite-full-download-pl-large", hasText("Pobieranie plików"), dark = true) { Screen(active) }
-        inDialog("Anuluj").performScrollTo().assertTarget48().assertIsDisplayed()
+        val calls = mutableListOf<String>()
+        rule.windowShot("addsite-full-download-pl-large", hasText("Pobieranie plików"), dark = true) { Screen(active, calls) }
+        rule.onNode(isDialog()).performTouchInput { click(Offset(10f, center.y)) }
+        inDialog("Anuluj").performScrollTo().assertTarget48().assertIsDisplayed().performClick()
+        assertEquals(listOf("cancel"), calls)
     }
 
     @Test fun importChoice() = rule.windowShot("addsite-key-source", hasText("Use my own key")) {
@@ -374,7 +378,8 @@ class AddSiteScreenTest {
 
     @Test fun connectIsDisabledWithoutAccessAndWhileBusy() {
         var state by mutableStateOf(AddSiteState())
-        rule.setContent { WpisnikTheme { Screen(state) } }
+        val calls = mutableListOf<String>()
+        rule.setContent { WpisnikTheme { Screen(state, calls) } }
         rule.target("Connect").assertIsNotEnabled()
         rule.onNodeWithContentDescription("Back").assertDoesNotExist()
         rule.runOnIdle { state = AddSiteState("invalid") }
@@ -382,10 +387,27 @@ class AddSiteScreenTest {
         rule.runOnIdle { state = AddSiteState(https, RemoteAddress.parse(https)) }
         rule.target("Connect").assertIsNotEnabled()
         rule.onNodeWithTag("public-key").assertDoesNotExist()
+        val fields = checkNotNull(state.signIn)
+        rule.runOnIdle {
+            fields.user.setTextAndPlaceCursorAtEnd("ola:one")
+            fields.password.setTextAndPlaceCursorAtEnd("sample\t")
+        }
+        rule.target("Connect").assertIsNotEnabled()
+        rule.onNodeWithText("Use a name without colons or control characters.").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("Remove line breaks, tabs or other control characters.").performScrollTo().assertIsDisplayed()
+        rule.runOnIdle {
+            fields.user.setTextAndPlaceCursorAtEnd("ola")
+            fields.password.setTextAndPlaceCursorAtEnd("sample")
+        }
+        rule.target("Connect").assertIsEnabled()
         rule.runOnIdle { state = base }
         rule.target("Connect").assertIsEnabled()
-        rule.runOnIdle { state = state.copy(busy = SetupStage.CONNECTING) }
+        val keyTop = rule.onNodeWithTag("public-key").fetchSemanticsNode().boundsInRoot.top
+        rule.runOnIdle { state = base.copy(busy = SetupStage.CONNECTING, download = Download(SetupDownload({ _, _ -> }, {}))) }
         rule.target("Connecting to git.example.org...").assertIsNotEnabled()
+        rule.target("Cancel").assertTarget48().assertIsDisplayed().performClick()
+        assertEquals(listOf("cancel"), calls)
+        assertEquals(keyTop, rule.onNodeWithTag("public-key").fetchSemanticsNode().boundsInRoot.top, 1f)
     }
 
     @Test fun keyCardControlsAreNamedLargeEnoughAndShareOnlyThePublicLine() {
