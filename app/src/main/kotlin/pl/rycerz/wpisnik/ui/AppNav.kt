@@ -51,6 +51,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -318,6 +319,10 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
         )
     }
     LocalAccessPrompt(model.localAccess)
+    LifecycleStartEffect(model) {
+        model.setHomeActive(true)
+        onStopOrDispose { model.setHomeActive(false) }
+    }
     // The clock may have run while no timer could fire.
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) { model.onResume() }
     LaunchedEffect(nav, owner, model) {

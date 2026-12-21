@@ -36,10 +36,11 @@ internal class CacheRebuild(
         }
         return work@{ transfer ->
             try {
-                if (transfer.cancelled || sites.revision != version || outbox.emptyRevision() != queue) return@work
+                fun stale() = sites.revision != version || outbox.emptyRevision() != queue
+                if (transfer.cancelled || stale()) return@work
                 val fresh = sites.newGeneration()
                 try {
-                    val replacement = fetch(site, fresh, branch, result, cache, transfer) ?: return@work
+                    val replacement = fetch(site, fresh, branch, result, cache, transfer, ::stale) ?: return@work
                     val bytes = size.measure(fresh)
                     sites.adoptRebuild(site, version, result.tip, fresh, bytes, commit = { write ->
                         outbox.whileEmpty(queue) { !transfer.cancelled && write() }
@@ -60,13 +61,15 @@ internal class CacheRebuild(
 
     private fun fetch(
         site: Site, fresh: File, branch: String, result: SyncResult,
-        cache: PostCache, transfer: GitTransfer,
+        cache: PostCache, transfer: GitTransfer, stale: () -> Boolean,
     ): PostCache? {
         val auth = access(site)
         try {
             val remote = RemoteSpec(site.address, site.branch, auth)
             Publishers.open(repoDir(fresh), remote, trust).use { publisher ->
-                val fetched = publisher.sync(transfer, branch, allowFullTip = false) {}
+                val fetched = publisher.sync(transfer, branch, allowFullTip = false) {
+                    if (stale()) transfer.cancel()
+                }
                 if (fetched != result || transfer.cancelled) return null
                 val file = File(fresh, "post-cache.json")
                 val replacement = cache.reproject(file, publisher, site.profile)

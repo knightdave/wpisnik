@@ -319,7 +319,7 @@ class HomeViewModelTest {
             measured = !fake.closed && result.tip == "t" && cache.posts().size == 3
             val work: RebuildWork = { transfer ->
                 if (fetched) {
-                    m.viewModelScope.cancel()
+                    m.setHomeActive(false)
                     stopped = transfer.cancelled
                 } else {
                     fetched = fake.closed && !transfer.cancelled && !m.state.value.refreshing
@@ -327,6 +327,7 @@ class HomeViewModelTest {
             }
             work
         })
+        m.setHomeActive(true)
         advanceUntilIdle()
         assertTrue(measured)
         assertTrue(fetched)

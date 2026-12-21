@@ -714,6 +714,13 @@ class HomeViewModel(
     }
 
     private var maintenance: Job? = null
+    @Volatile private var homeActive = false
+
+    // Home can stay in the back stack while another screen needs the connection.
+    internal fun setHomeActive(active: Boolean) {
+        homeActive = active
+        if (!active) maintenance?.cancel()
+    }
 
     private suspend fun refreshOnce(userRequested: Boolean) {
         maintenance?.cancel()
@@ -736,7 +743,7 @@ class HomeViewModel(
                         currentCoroutineContext().ensureActive()
                         profile()?.let {
                             cache.update(p, it)
-                            if (result.filtered) prepareRebuild(result) else null
+                            if (result.filtered && homeActive) prepareRebuild(result) else null
                         }
                     }
                     null
@@ -760,7 +767,7 @@ class HomeViewModel(
             mutableState.update { it.copy(refreshing = false) }
         }
         // A new refresh or leaving Home can stop the detached transfer, even during a blocking read.
-        val work = rebuild ?: return
+        val work = rebuild?.takeIf { homeActive } ?: return
         maintenance = viewModelScope.launch(io) {
             suspendCancellableCoroutine<Unit> { continuation ->
                 val transfer = GitTransfer()

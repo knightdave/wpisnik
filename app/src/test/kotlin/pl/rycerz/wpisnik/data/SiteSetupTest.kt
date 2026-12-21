@@ -392,7 +392,7 @@ class SiteSetupTest {
         assertTrue(sites.create(saved))
         val cache = PostCache(File(sites.generationDir(saved), "post-cache.json"))
         val result = SyncResult(server.git("site", "rev-parse", "main"), true)
-        fun attempt(during: () -> Unit) {
+        fun attempt(during: () -> Unit): GitTransfer {
             day++
             val work = sites.open(saved, auth, keys).use {
                 checkNotNull(rebuild().prepare(saved, result, cache) { fail("unexpected adoption") })
@@ -401,8 +401,9 @@ class SiteSetupTest {
             server.afterResponseWrite = {
                 if (ran.compareAndSet(false, true)) during()
             }
+            val transfer = GitTransfer()
             try {
-                work(GitTransfer())
+                work(transfer)
             } finally {
                 server.afterResponseWrite = null
             }
@@ -410,13 +411,14 @@ class SiteSetupTest {
             assertEquals(saved.generation, sites.load()!!.generation)
             assertEquals(listOf(saved.generation), gens())
             assertNull(cache.rebuiltGeneration)
+            return transfer
         }
 
         attempt {
             val id = checkNotNull(queue.saveDraft(null, PostDraft("Write", "src/content/post")))
             assertTrue(queue.discard(id))
         }
-        attempt { sites.lease(saved).release() }
+        assertTrue(attempt { sites.lease(saved).release() }.cancelled)
         val blocked = File(tmp.root, "site/site.json.tmp")
         attempt {
             assertTrue(blocked.mkdir())
