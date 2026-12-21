@@ -3,6 +3,7 @@ package pl.rycerz.wpisnik.core.git
 import java.security.MessageDigest
 
 /** Only newly uploaded content needs encoding. Keep the original bytes of a copied pointer. */
+@ConsistentCopyVisibility
 internal data class LfsPointer private constructor(val oid: String, val size: Long) {
     fun bytes(): ByteArray = "$VERSION\noid sha256:$oid\nsize $size\n".encodeToByteArray()
 
@@ -20,14 +21,16 @@ internal data class LfsPointer private constructor(val oid: String, val size: Lo
         }
 
         fun parse(bytes: ByteArray): LfsPointer? {
-            if (bytes.size !in 1..1023 || bytes.last() != '\n'.code.toByte()) return null
+            if (bytes.size !in 1..1023) return null
             val text = try {
                 bytes.decodeToString(throwOnInvalidSequence = true)
             } catch (_: java.nio.charset.CharacterCodingException) {
                 return null
             }
-            if ('\r' in text) return null
-            val lines = text.dropLast(1).split('\n')
+            // The reference client also accepts CRLF and an absent final line feed.
+            val normalized = text.replace("\r\n", "\n")
+            if ('\r' in normalized) return null
+            val lines = normalized.removeSuffix("\n").split('\n')
             if (lines.first() != VERSION && lines.first() != LEGACY) return null
             var previous = ""
             var oid: String? = null

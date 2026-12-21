@@ -16,6 +16,9 @@ class LfsTest {
             ".gitattributes" to """
                 [attr]large filter=lfs
                 [attr]picture large
+                [attr]off filter=lfs
+                [attr]off
+                *.off off
                 *.jpg picture
                 *.png filter=lfs
                 *.png -filter
@@ -36,10 +39,16 @@ class LfsTest {
                 *.keep filter=lfs
                 *.keep !large
                 art/ filter=lfs
+                album/** filter=lfs
+                red[[:space:]]fox.raw2 filter=lfs
+                item[!a-b].dat filter=lfs
+                *multi*part*.pic filter=lfs
+                *a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a.scan filter=lfs
                 icons/*.svg filter=lfs
                 map\*.pdf filter=lfs
                 *.raw filter=lfs
                 *.raw filter=other bad/name
+                *.raw filter=other builtin_fake
                 !*.jpg -filter
                 *.jpg
             """.trimIndent(),
@@ -52,6 +61,9 @@ class LfsTest {
             "x.jpg", "x.JPG", "img.png", "media/a.jpg", "media/b.gif", "media/x.jpeg", "media/odd",
             "media/inner/skip.jpg", "media/inner/new/a.jpg", "original.raw",
             "a.bin", "ł.bin", "ł.data", "x.large", "x.small", "x.keep", "art/foo.txt",
+            "a.off", "album/photo", "album/first/second/photo", "red fox.raw2", "redXfox.raw2",
+            "a".repeat(36) + ".scan", "a".repeat(36) + ".other",
+            "itema.dat", "itemc.dat", "a-multi-b-part-c.pic",
             "x/icons/a.svg", "icons/a.svg", "map*.pdf", "mapa.pdf",
             "photos/tile1.bmp", "photos/a/b/tile2.bmp", "photos/tiler.bmp", "absent/photo",
         )
@@ -86,9 +98,17 @@ class LfsTest {
                 lfsPhotos(photos, mapOf(path to file)) { _, limit -> read(limit) }
             }
         }
+        val comment = byteArrayOf(35, -1, 10) + bytes
+        assertEquals(photos, lfsPhotos(photos, mapOf(path to entry(path, comment))) { _, _ -> comment })
         blocked(regular) { null }
         assertThrows(InvalidAttributes::class.java) {
             lfsPhotos(setOf("p/".repeat(65) + "a.jpg"), emptyMap()) { _, _ -> error("too deep") }
+        }
+        // Individually small rules can still exceed the work budget across a batch.
+        val rules = ("z".repeat(500) + " filter=lfs\n").repeat(40).encodeToByteArray()
+        val longNames = (0..9).map { "a".repeat(128) + it + ".jpg" }.toSet()
+        assertThrows(InvalidAttributes::class.java) {
+            lfsPhotos(longNames, mapOf(".gitattributes" to entry(".gitattributes", rules))) { _, _ -> rules }
         }
         blocked(regular) { "wrong".encodeToByteArray() }
         blocked(regular.copy(mode = FileMode.SYMLINK.bits)) { error("link") }
@@ -109,13 +129,14 @@ class LfsTest {
         assertEquals(expected, pointer.bytes().decodeToString())
         assertEquals("d256b706895c0ef9ca6db4006b3d7ca006dec70d", Publishers.blobId(pointer.bytes()))
         assertNull(LfsPointer.forUpload(byteArrayOf()))
-        for (text in listOf(expected, expected.replace("git-lfs.", "hawser."),
+        for (text in listOf(expected, expected.trimEnd(), expected.replace("\n", "\r\n"),
+            expected.replace("git-lfs.", "hawser."),
             expected.replace("\noid", "\next-0-media sha256:$oid\noid"))) {
             assertEquals(pointer, LfsPointer.parse(text.encodeToByteArray()))
             assertNull(LfsPointer.forUpload(text.encodeToByteArray()))
         }
-        for (text in listOf(expected.trimEnd(), expected.replace(oid, oid.uppercase()),
-            expected.replace("256\n", "-1\n"), expected + "size 12\n", expected.replace("\n", "\r\n"),
+        for (text in listOf(expected.replace(oid, oid.uppercase()),
+            expected.replace("256\n", "-1\n"), expected + "size 12\n", expected.replace("oid ", "oi\rd "),
             expected.replace("oid ", "oid  "), expected.replace(oid, "x"), "x".repeat(1024))) {
             assertNull(LfsPointer.parse(text.encodeToByteArray()))
             assertNotNull(LfsPointer.forUpload(text.encodeToByteArray()))

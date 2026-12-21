@@ -1,6 +1,5 @@
 package pl.rycerz.wpisnik.core.git
 
-import org.eclipse.jgit.attributes.AttributesRule
 import org.eclipse.jgit.util.QuotedString
 
 internal class InvalidAttributes : Exception("Cannot determine photo storage at this revision")
@@ -23,12 +22,18 @@ private class TipAttributes(
     private val tree: Map<String, TreeEntry>,
     private val read: (TreeEntry, Int) -> ByteArray?,
 ) {
-    private class Rule(val pattern: AttributesRule, val assignments: List<String>)
+    private class Rule(val pattern: AttributePattern, val assignments: List<String>)
 
     private val directories = mutableMapOf<String, List<Rule>>()
     private val macros = mutableMapOf<String, List<String>>()
     private var remainingBytes = 1024 * 1024
     private var remainingRules = 4096
+    private var remainingWork = 16 * 1024 * 1024
+
+    private fun spend(work: Int) {
+        remainingWork -= work
+        if (remainingWork < 0) throw InvalidAttributes()
+    }
 
     fun tracked(path: String): Boolean {
         if (path.length > 4096 || path.count { it == '/' } > 64) throw InvalidAttributes()
@@ -37,9 +42,11 @@ private class TipAttributes(
         while (true) {
             val prefix = path.substring(0, start)
             val rules = directories.getOrPut(prefix) { load(prefix) }
-            val relative = path.substring(start).gitBytes()
-            for (rule in rules) {
-                if (rule.pattern.isMatch(relative, false)) matches.add(rule.assignments)
+            if (rules.isNotEmpty()) {
+                val relative = path.substring(start).gitBytes()
+                for (rule in rules) {
+                    if (rule.pattern.matches(relative, ::spend)) matches.add(rule.assignments)
+                }
             }
             val slash = path.indexOf('/', start)
             if (slash < 0) break
@@ -70,29 +77,28 @@ private class TipAttributes(
         val bytes = read(file, limit) ?: throw InvalidAttributes()
         if (bytes.size > limit || Publishers.blobId(bytes) != file.blobId) throw InvalidAttributes()
         remainingBytes -= bytes.size
-        val text = try {
-            bytes.decodeToString(throwOnInvalidSequence = true)
-        } catch (_: java.nio.charset.CharacterCodingException) {
-            throw InvalidAttributes()
-        }
-        if ('\u0000' in text) throw InvalidAttributes()
+        // Attribute files are byte streams, including comments and non-UTF-8 paths.
+        val text = String(bytes, Charsets.ISO_8859_1)
         val rules = mutableListOf<Rule>()
-        for (raw in text.removePrefix("\uFEFF").split('\n')) {
-            val line = raw.trim(' ', '\t', '\r')
+        for (raw in text.removePrefix("\u00ef\u00bb\u00bf").split('\n')) {
+            val line = raw.substringBefore('\u0000').trim(' ', '\t', '\r')
             if (line.isEmpty() || line[0] == '#') continue
             if (line.length > 2048 || --remainingRules < 0) throw InvalidAttributes()
             val end = patternEnd(line)
-            if (end == line.length) continue
-            val pattern = QuotedString.GIT_PATH.dequote(line.substring(0, end))
+            val token = line.substring(0, end)
+            val pattern = if (token.startsWith('"')) {
+                QuotedString.GIT_PATH.dequote(token.toByteArray(Charsets.ISO_8859_1), 0, end).gitBytes()
+            } else token
             if (pattern.isEmpty() || pattern[0] == '!') continue
-            val assignments = line.substring(end).trimStart(' ', '\t', '\r').split(spaces)
-            if (assignments.any { !attributeName.matches(nameOf(it)) }) continue
+            val tail = line.substring(end).trimStart(' ', '\t', '\r')
+            val assignments = if (tail.isEmpty()) emptyList() else tail.split(spaces)
+            if (assignments.any { !validName(nameOf(it)) }) continue
             if (pattern.startsWith("[attr]")) {
                 val name = pattern.removePrefix("[attr]")
-                if (prefix.isEmpty() && attributeName.matches(name)) macros[name] = assignments
-            } else {
-                if (pattern.length > 512 || pattern.count { it == '*' } > 16) throw InvalidAttributes()
-                rules.add(Rule(AttributesRule(pattern.gitBytes(), ""), assignments))
+                if (prefix.isEmpty() && validName(name)) macros[name] = assignments
+            } else if (assignments.isNotEmpty()) {
+                if (pattern.length > 512) throw InvalidAttributes()
+                rules.add(Rule(AttributePattern(pattern), assignments))
             }
         }
         return rules
@@ -102,10 +108,12 @@ private class TipAttributes(
 // Git's ? consumes one byte. Give the matcher one character per UTF-8 byte on both sides.
 private fun String.gitBytes(): String = String(encodeToByteArray(), Charsets.ISO_8859_1)
 
+private fun validName(name: String): Boolean = !name.startsWith("builtin_") && attributeName.matches(name)
+
 private fun nameOf(token: String): String =
     (if (token.startsWith('-') || token.startsWith('!')) token.drop(1) else token).substringBefore('=')
 
-// AttributesNode splits even a C-quoted path at its first space. Keep the token intact.
+// A C-quoted path may contain spaces before the assignments.
 private fun patternEnd(line: String): Int {
     if (line[0] == '"') {
         var i = 1
