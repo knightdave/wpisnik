@@ -1,10 +1,13 @@
 package pl.rycerz.wpisnik.core.post
 
 import java.time.OffsetDateTime
+import org.eclipse.jgit.lib.FileMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import pl.rycerz.wpisnik.core.git.Publishers
+import pl.rycerz.wpisnik.core.git.TreeEntry
 import pl.rycerz.wpisnik.core.site.DraftRule
 import pl.rycerz.wpisnik.core.site.Field
 import pl.rycerz.wpisnik.core.site.FixtureTree
@@ -166,6 +169,53 @@ class PostFileTest {
         val d = PostFile.render(f, new("X", true, emptyList(), language = null)).text
         assertEquals("---\ntitle: \"X\"\ndraft: true\ndate: 2026-12-02T14:05:12+01:00\n---\n\nBody.\n", d)
         assertEquals(d.replace("draft: true", "draft: false"), PostFile.render(f, new("X", false, emptyList(), language = null)).text)
+    }
+
+    @Test fun generatorDraftsKeepTheirPhotosAndTagsThroughATitleEdit() {
+        val hash = "a".repeat(64)
+        fun check(tree: FixtureTree, generator: String, path: String, header: String, image: String, url: String) {
+            val site = learn(tree)
+            assertEquals(path, generator, site.generator)
+            val folder = site.folder(site.defaultFolder)
+            val draft = PostDraft("Waves.\n\n#bay", folder.path, title = "Sea", draft = true,
+                photos = listOf(DraftPhoto(hash, "webp", "View")))
+            val preview = PostFile.render(folder, PostFile.newPost(folder, draft, time))
+            val post = PostFile.prepare(site, draft, time)
+            val expected = "$header\n\nWaves.\n\n![View]($url)\n"
+            assertEquals(path, preview.path)
+            assertEquals(path, "$header\n\nWaves.\n", preview.text)
+            assertEquals(path, post.renderedPath)
+            assertEquals(path, expected, post.bytes.decodeToString())
+            assertEquals(image, post.photos.single().atPost(path))
+            val entry = TreeEntry(path, Publishers.blobId(post.bytes), FileMode.REGULAR_FILE.bits)
+            val opened = OpenedPost.open(site, entry, post.bytes)
+            assertTrue(path, opened.initial.draft.draft)
+            assertEquals(image, opened.photos.single().path)
+            val edit = opened.initial.copy(draft = opened.initial.draft.copy(title = "Lake"))
+            assertEquals(path, expected.replace("Sea", "Lake"), opened.render(edit)!!.bytes.decodeToString())
+        }
+
+        val yaml = "---\ntitle: Sea\ndate: 2026-12-02\ntags: [bay]\n"
+        val toml = "+++\ntitle = \"Sea\"\ndate = 2026-12-02\ndraft = true\n"
+        val taxonomies = "$toml\n[taxonomies]\ntags = [\"bay\"]\n+++"
+        fun seed(header: String) = header.replace("Sea", "Old").replace("2026-12-02", "2026-01-01")
+            .replace("bay", "lake").replace("draft = true", "draft = false")
+        val hugo = "hugo.toml" to ""
+        val zola = arrayOf("config.toml" to "", "templates/index.html" to "")
+        check(FixtureTree.of(hugo, "content/posts/old.md" to "${seed(yaml)}---\n\n![](/pictures/old.webp)\n",
+            "static/pictures/old.webp" to ""), "hugo", "content/posts/sea.md", yaml + "draft: true\n---",
+            "static/pictures/sea-1.webp", "/pictures/sea-1.webp")
+        val bundle = toml + "tags = [\"bay\"]\n+++"
+        check(FixtureTree.of(hugo, "content/posts/old/index.md" to "${seed(bundle)}\n\n![](old.webp)\n",
+            "content/posts/old/old.webp" to ""), "hugo", "content/posts/sea/index.md", bundle,
+            "content/posts/sea/$hash.webp", "$hash.webp")
+        check(FixtureTree.of("_config.yml" to "", "_posts/2026-01-01-old.md" to "${seed(yaml)}---\n"),
+            "jekyll", "_posts/2026-12-02-sea.md", yaml + "published: false\n---",
+            "assets/images/sea-1.webp", "/assets/images/sea-1.webp")
+        check(FixtureTree.of(*zola, "content/blog/2026-01-01-old.md" to "${seed(taxonomies)}\n"),
+            "zola", "content/blog/2026-12-02-sea.md", taxonomies, "static/images/sea-1.webp", "/images/sea-1.webp")
+        check(FixtureTree.of(*zola, "content/blog/old/index.md" to "${seed(taxonomies)}\n"),
+            "zola", "content/blog/sea/index.md", taxonomies, "content/blog/sea/$hash.webp", "$hash.webp")
     }
 
     @Test fun emptyPresetFolders() {
