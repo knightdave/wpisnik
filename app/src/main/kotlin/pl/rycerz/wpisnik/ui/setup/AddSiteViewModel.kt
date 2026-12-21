@@ -35,8 +35,9 @@ class SiteSignIn {
     val user = TextFieldState()
     val password = TextFieldState()
 
-    val complete: Boolean get() = user.text.isNotBlank() && user.text.none { it == ':' || it.isISOControl() } &&
-        password.text.isNotEmpty() && password.text.none { it.isISOControl() }
+    val invalidUser: Boolean get() = user.text.any { it == ':' || it.isISOControl() }
+    val invalidSecret: Boolean get() = password.text.any { it.isISOControl() }
+    val complete: Boolean get() = user.text.isNotBlank() && !invalidUser && password.text.isNotEmpty() && !invalidSecret
 
     internal fun access(): Auth.Password {
         val secret = password.text

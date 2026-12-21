@@ -18,6 +18,7 @@ import java.io.File
 import java.net.URI
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.atomic.AtomicBoolean
+import javax.net.ssl.SSLException
 import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.deleteRecursively
 
@@ -45,10 +46,15 @@ sealed interface ConnectOutcome {
     data object ReadOnly : ConnectOutcome
     data object NoConnection : ConnectOutcome
     data object NotFound : ConnectOutcome
+    data object SecureConnectionFailed : ConnectOutcome
     data object NoFilter : ConnectOutcome
     data class Redirected(val host: String?) : ConnectOutcome
     data object Failed : ConnectOutcome
 }
+
+// JGit can wrap a failed handshake. Only the type belongs in the UI, never the server's exception text.
+internal fun GitError.Unexpected.isTlsFailure(): Boolean =
+    generateSequence(cause) { it.cause }.take(16).any { it is SSLException }
 
 private val redirectHostPattern = Regex("[a-z0-9.-]{1,253}")
 
@@ -223,7 +229,8 @@ open class SiteSetup(
         is GitError.NoSuchRepository -> ConnectOutcome.NotFound
         is GitError.NoFilter -> ConnectOutcome.NoFilter
         is GitError.Redirected -> ConnectOutcome.Redirected(redirectHost(error.target))
-        is GitError.NotLocal, is GitError.PushRefused, is GitError.Unexpected -> ConnectOutcome.Failed
+        is GitError.Unexpected -> if (error.isTlsFailure()) ConnectOutcome.SecureConnectionFailed else ConnectOutcome.Failed
+        is GitError.NotLocal, is GitError.PushRefused -> ConnectOutcome.Failed
     }
 }
 

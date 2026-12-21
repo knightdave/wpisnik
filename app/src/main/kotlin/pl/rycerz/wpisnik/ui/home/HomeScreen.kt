@@ -673,13 +673,14 @@ private fun ProblemBanner(problem: HomeProblem, onRefresh: () -> Unit, onSetting
         HomeProblem.SignInRefused -> stringResource(R.string.home_sign_in_refused)
         is HomeProblem.Redirected -> problem.host?.let { stringResource(R.string.home_redirected_host, it) }
             ?: stringResource(R.string.home_redirected)
+        HomeProblem.SecureConnectionFailed -> stringResource(R.string.setup_https_failed)
         HomeProblem.NoFilter -> stringResource(R.string.setup_no_filter)
         HomeProblem.Failed -> stringResource(R.string.home_refresh_failed)
     }
     val (action, callback) = when (problem) {
         is HomeProblem.KeyChanged -> R.string.setup_settings to onSettings
         HomeProblem.ServerNotTrusted, HomeProblem.KeyUnreadable, HomeProblem.SignInRefused, HomeProblem.NoFilter -> R.string.home_fix to onFix
-        is HomeProblem.Redirected, HomeProblem.Failed -> R.string.home_retry to onRefresh
+        is HomeProblem.Redirected, HomeProblem.SecureConnectionFailed, HomeProblem.Failed -> R.string.home_retry to onRefresh
     }
     Surface(
         modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 12.dp)

@@ -378,7 +378,8 @@ class AddSiteScreenTest {
 
     @Test fun connectIsDisabledWithoutAccessAndWhileBusy() {
         var state by mutableStateOf(AddSiteState())
-        rule.setContent { WpisnikTheme { Screen(state) } }
+        val calls = mutableListOf<String>()
+        rule.setContent { WpisnikTheme { Screen(state, calls) } }
         rule.target("Connect").assertIsNotEnabled()
         rule.onNodeWithContentDescription("Back").assertDoesNotExist()
         rule.runOnIdle { state = AddSiteState("invalid") }
@@ -386,10 +387,27 @@ class AddSiteScreenTest {
         rule.runOnIdle { state = AddSiteState(https, RemoteAddress.parse(https)) }
         rule.target("Connect").assertIsNotEnabled()
         rule.onNodeWithTag("public-key").assertDoesNotExist()
+        val fields = checkNotNull(state.signIn)
+        rule.runOnIdle {
+            fields.user.setTextAndPlaceCursorAtEnd("ola:one")
+            fields.password.setTextAndPlaceCursorAtEnd("sample\t")
+        }
+        rule.target("Connect").assertIsNotEnabled()
+        rule.onNodeWithText("Use a name without colons or control characters.").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("Remove line breaks, tabs or other control characters.").performScrollTo().assertIsDisplayed()
+        rule.runOnIdle {
+            fields.user.setTextAndPlaceCursorAtEnd("ola")
+            fields.password.setTextAndPlaceCursorAtEnd("sample")
+        }
+        rule.target("Connect").assertIsEnabled()
         rule.runOnIdle { state = base }
         rule.target("Connect").assertIsEnabled()
-        rule.runOnIdle { state = state.copy(busy = SetupStage.CONNECTING) }
+        val keyTop = rule.onNodeWithTag("public-key").fetchSemanticsNode().boundsInRoot.top
+        rule.runOnIdle { state = base.copy(busy = SetupStage.CONNECTING, download = Download(SetupDownload({ _, _ -> }, {}))) }
         rule.target("Connecting to git.example.org...").assertIsNotEnabled()
+        rule.target("Cancel").assertTarget48().assertIsDisplayed().performClick()
+        assertEquals(listOf("cancel"), calls)
+        assertEquals(keyTop, rule.onNodeWithTag("public-key").fetchSemanticsNode().boundsInRoot.top, 1f)
     }
 
     @Test fun keyCardControlsAreNamedLargeEnoughAndShareOnlyThePublicLine() {
