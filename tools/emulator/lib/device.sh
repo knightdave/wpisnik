@@ -415,13 +415,27 @@ _gate_status() {
     fi
 }
 
+# The previous keygen phase created this package-specific directory. The test
+# app consumes the file once and verifies the digest before using any field.
+_gate_transfer() (
+    set +x
+    umask 077
+    local nonce=$1 file digest
+    [[ $nonce =~ ^[0-9A-Za-z-]{1,64}$ ]] || return 2
+    file=$(mktemp -- "$S/transfer.XXXXXXXX") || return 2
+    trap 'rm -f -- "$file"' EXIT
+    run_extras >"$file" && digest=$(sha256sum <"$file") &&
+        dadb push "$file" "/sdcard/Android/data/$(_gate_app)/files/$nonce" >/dev/null 2>&1 || return 2
+    printf '%s\n' "${digest%% *}"
+)
+
 _gate_launch_phase() {
     local kind=$1 nonce=$2 response
     shift 2
     if [[ $kind == keygen ]]; then
         response=$(dadb shell 'am start -W -n pl.rycerz.wpisnik.devicetest/.CheckActivity --es phase %s --es nonce %s' "$kind" "$nonce" 2>&1) || return 2
     else
-        response=$(dadb shell 'am start -W -n pl.rycerz.wpisnik.devicetest/.CheckActivity --es phase %s --es nonce %s --es sshUrl %s --es httpUrl %s --es noFilterUrl %s --es httpUser %s --es httpPassword %s --es hostFp %s --ei posts %s --es caPem %s --es otherCaPem %s --es ppKey %s --es ppPub %s' \
+        response=$(dadb shell 'am start -W -n pl.rycerz.wpisnik.devicetest/.CheckActivity --es phase %s --es nonce %s --es digest %s' \
             "$kind" "$nonce" "$@" 2>&1) || return 2
     fi
     grep -Fxq 'Status: ok' <<<"$response"
@@ -453,8 +467,7 @@ _gate_phase() {
     local build=$1 label=$2 kind=$3 nonce=$RUN_ID-$1-$2 limits limit start_limit t0 listing uid crash cursor response
     local deadline start_deadline tag_state saw_done starts pids failure='' stop_rc=0 log_rc=0 pid_log_rc=0
     local dump_state dump_pid final_state final_pid final_done final_starts final_tag=$OUT/.tag-$label.final.txt
-    local observed_pid missed_start=no launch_epoch remaining extras pid_rc=0 launch_failure=''
-    local -a values=()
+    local observed_pid missed_start=no launch_epoch remaining digest='' pid_rc=0 launch_failure=''
     local path=$OUT/$IMAGE-$build-$label
     limits=$(_gate_phase_limits "$kind") || { _gate_harness phase; return; }
     read -r limit start_limit <<<"$limits"
@@ -466,7 +479,7 @@ _gate_phase() {
     stream_log=$OUT/.tag-$label.txt
     launch_status=failed
     if [[ $kind == run ]]; then
-        if ! extras=$(run_extras) || ! mapfile -t values <<<"$extras"; then
+        if ! digest=$(_gate_transfer "$nonce") || [[ ! $digest =~ ^[0-9a-f]{64}$ ]]; then
             _gate_harness adb
             return
         fi
@@ -477,7 +490,7 @@ _gate_phase() {
     deadline=$((launch_epoch + limit)) start_deadline=$((launch_epoch + start_limit))
     _gate_stream "$stream_log" --timeout "$((limit + 30))" logcat -v threadtime -T "$t0" -s WpisnikCheck:I ||
         { _gate_harness evidence; return; }
-    _gate_launch_phase "$kind" "$nonce" "${values[@]}" &
+    _gate_launch_phase "$kind" "$nonce" "$digest" &
     launch_pid=$!
     while :; do
         if [[ -n $launch_pid ]] && ! alive "$launch_pid"; then

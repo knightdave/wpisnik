@@ -30,6 +30,8 @@ expect_result scoped-reverse-foreign-port 2 'wpisnik-gate-process: ValueError: u
     reject_reverse -t 73 reverse --remove tcp:18740
 expect_result scoped-reverse-cross-port 2 'wpisnik-gate-process: ValueError: unsupported scoped adb command' \
     reject_reverse -t 73 reverse --no-rebind tcp:18700 tcp:18701
+expect_result scoped-transfer-outside-run 2 'wpisnik-gate-process: ValueError: unsupported scoped adb command' \
+    reject_reverse -t 73 push "$t/other" /sdcard/Download/other
 finish_check
 
 check=28
