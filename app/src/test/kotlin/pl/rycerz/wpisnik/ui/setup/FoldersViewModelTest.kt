@@ -12,6 +12,7 @@ import pl.rycerz.wpisnik.core.site.DraftRule
 import pl.rycerz.wpisnik.core.site.Folder
 import pl.rycerz.wpisnik.core.site.MediaRule
 import pl.rycerz.wpisnik.core.site.Presets
+import pl.rycerz.wpisnik.core.site.SiteLearn
 import pl.rycerz.wpisnik.core.site.SiteProfile
 import pl.rycerz.wpisnik.core.site.folder
 import pl.rycerz.wpisnik.data.Site
@@ -158,10 +159,20 @@ class FoldersViewModelTest {
 
     @Test fun aRuleTheSiteGivesIsNeverSwitched() {
         val rule = DraftRule("draft", "true", "false")
-        val hugo = workedExample.copy(generator = "hugo", folders = workedExample.folders.map { it.copy(draft = rule) })
-        val m = FoldersViewModel(Site("git@git.example.org:ola/blog.git", "main", hugo), counts, ::sample) { saved = it; true }
-        assertEquals(emptyList<String>(), m.state.value.switchable); assertEquals("draft: true", m.state.value.previewDraft)
-        m.setDraftSwitch("src/content/post", false); assertEquals(rule, m.state.value.profile.folder("src/content/post").draft)
+        for (name in listOf("hugo", "jekyll", "zola")) {
+            val preset = Presets.all.single { it.generator == name }
+            val empty = SiteLearn.learn(preset, emptyList()) { null }
+            val site = Site("git@git.example.org:ola/blog.git", "main", empty)
+            val model = FoldersViewModel(site, emptyMap(), ::sample) { true }
+            val folder = empty.folder(empty.defaultFolder)
+            val draft = PostFile.render(folder, sample(folder).copy(draft = true))
+            val state = model.state.value
+            assertEquals(draft.path, state.previewPath)
+            assertTrue(preset.generator, state.previewDraft in frontMatterLines(draft.text))
+            assertTrue(state.switchable.isEmpty())
+            model.setDraftSwitch(folder.path, false)
+            assertEquals(preset.draft, model.state.value.profile.folder(folder.path).draft)
+        }
         val sampled = workedExample.copy(folders = workedExample.folders.map { if (it.path == "src/content/pleroma") it.copy(draft = rule) else it })
         val n = FoldersViewModel(Site("git@git.example.org:ola/blog.git", "main", sampled), counts, ::sample) { true }
         assertEquals(listOf("src/content/post"), n.state.value.switchable)                               // rule (b) holds in pleroma: no switch there
