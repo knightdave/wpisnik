@@ -65,6 +65,8 @@ class GitTestServer @JvmOverloads constructor(
 
     @Volatile var advanceBeforeEachPush = false
     @Volatile var receiveFault: ReceiveFault? = null
+    enum class PushReply { NORMAL, GZIP, INTERRUPTED }
+    @Volatile var httpPushReply = PushReply.NORMAL
 
     private val realRoot = Files.createDirectories(root.toPath()).toRealPath()
     private val keys = AttributeKey<Access>()
@@ -424,7 +426,20 @@ class GitTestServer @JvmOverloads constructor(
             finish()
             return cgiClientIo { reply(exchange, status) }
         }
-        val compress = gzip && status == 200
+        val push = exchange.requestMethod == "POST" && exchange.requestURI.path.endsWith("/$RECEIVE")
+        val reply = if (push && status == 200) httpPushReply else PushReply.NORMAL
+        if (reply == PushReply.INTERRUPTED) {
+            // Complete the real update, but return only the start of the first status packet.
+            val prefix = output.readNBytes(3)
+            output.transferTo(OutputStream.nullOutputStream())
+            finish()
+            cgiClientIo {
+                exchange.sendResponseHeaders(status, prefix.size.toLong())
+                counted(exchange.responseBody).use { it.write(prefix) }
+            }
+            return
+        }
+        val compress = (gzip || reply == PushReply.GZIP) && status == 200
         if (compress) exchange.responseHeaders.set("Content-Encoding", "gzip")
         cgiClientIo { exchange.sendResponseHeaders(status, 0) }
         val wire = counted(exchange.responseBody)
