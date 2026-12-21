@@ -82,6 +82,9 @@ interface Publisher : AutoCloseable {
         read(entry.path)?.takeIf { it.size <= maxBytes && Publishers.blobId(it) == entry.blobId }
     /** Read this exact regular blob even if the path has changed. Return null for invalid or oversized entries. */
     fun fetchBlob(entry: TreeEntry, maxBytes: Int): ByteArray? = null
+    /** Build against a single explicit tip without contacting the server or moving a ref. */
+    fun prepare(changes: List<Change>, author: Identity): Preparation =
+        throw UnsupportedOperationException("This publisher cannot prepare a push")
     /** One commit per change on top of the synced tip, one push. On a rejected push: sync, check every expect again, rebuild, at most three rounds. */
     fun publish(changes: List<Change>, author: Identity): PublishResult
 }

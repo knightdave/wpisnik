@@ -27,6 +27,37 @@ class JGitPublisherWriteTest(transport: String) : JGitPublisherTestBase(transpor
     private fun looseObjects(dir: File) = File(dir, "objects").listFiles { f -> f.name.matches(Regex("[0-9a-f]{2}")) }!!
         .flatMap { d -> d.list()!!.map { d.name + it } }.toSet()
 
+    @Test fun preparationIsLocalReproducibleAndBoundToTheOriginalTip() {
+        val bytes = post(2)
+        val changes: List<Change>
+        val commits = synced().use { publisher ->
+            val base = publisher.syncedTip()!!
+            val add = change("write", mapOf("note.md" to bytes), expect = mapOf("note.md" to null))
+                .copy(expectedTip = base, writeModes = mapOf("note.md" to 0x81ed))
+            val remove = change("remove", emptyMap(), setOf("README.md")).copy(expectedTip = base)
+            changes = listOf(add, remove)
+            val ready = publisher.prepare(changes, author) as Preparation.Ready
+            assertEquals(0, server.pushSessions)
+            assertEquals(base, publisher.syncedTip())
+            val (first, last) = ready.commits
+            assertEquals(PreparedCommit(base, first.id, author, time, "write",
+                listOf(TreeEntry("note.md", Publishers.blobId(bytes), 0x81ed)), emptyList()), first)
+            assertEquals(PreparedCommit(first.id, last.id, author, time, "remove", emptyList(), listOf("README.md")), last)
+            ready.commits
+        }
+        synced().use { publisher ->
+            val restored = publisher.prepare(changes, author) as Preparation.Ready
+            assertEquals(commits, restored.commits)
+            val moved = server.commitDirect("site", "other.md", post(5))
+            assertEquals(PublishResult.Moved(moved), restored.push())
+            assertEquals(moved, publisher.syncedTip())
+            assertThrows(IllegalStateException::class.java) { restored.push() }
+            assertEquals(1, server.pushSessions)
+            assertEquals(moved, server.git("site", "rev-parse", "main"))
+            assertNull(publisher.read("note.md"))
+        }
+    }
+
     @Test fun guardedBatchNeverRebuildsADeletionOnAnotherRevision() {
         synced().use { publisher ->
             val base = publisher.syncedTip()!!

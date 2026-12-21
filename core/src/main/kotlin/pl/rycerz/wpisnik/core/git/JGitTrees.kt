@@ -79,7 +79,7 @@ internal fun validateWritePaths(change: Change) {
 
 internal sealed interface CommitBatch {
     data class Stale(val result: PublishResult.Stale) : CommitBatch
-    data class Built(val tip: ObjectId, val commits: List<String>) : CommitBatch
+    data class Built(val tip: ObjectId, val commits: List<PreparedCommit>) : CommitBatch
 }
 
 internal fun buildCommitBatch(repo: Repository, base: ObjectId, changes: List<Change>, author: Identity): CommitBatch =
@@ -87,7 +87,7 @@ internal fun buildCommitBatch(repo: Repository, base: ObjectId, changes: List<Ch
         ins.newReader().use { reader ->
             var tree = RevWalk(reader).use { it.parseCommit(base).tree.copy() }
             var parent = base
-            val commits = ArrayList<String>(changes.size)
+            val commits = ArrayList<PreparedCommit>(changes.size)
             val seed = checkedSeed(reader, tree)
             for ((i, change) in changes.withIndex()) {
                 staleChange(reader, tree, i, change)?.let { return CommitBatch.Stale(it) }
@@ -95,14 +95,20 @@ internal fun buildCommitBatch(repo: Repository, base: ObjectId, changes: List<Ch
                 applyChange(index, ins, change)
                 tree = index.writeTree(ins)
                 val who = PersonIdent(author.name, author.email, change.time.toInstant(), change.time.offset)
-                parent = ins.insert(CommitBuilder().apply {
+                val id = ins.insert(CommitBuilder().apply {
                     setTreeId(tree)
                     setParentId(parent)
                     setAuthor(who)
                     setCommitter(who)
                     setMessage(change.message)
                 })
-                commits += parent.name()
+                val writes = change.writes.keys.map { path ->
+                    val entry = checkNotNull(index.getEntry(path))
+                    TreeEntry(path, entry.objectId.name(), entry.fileMode.bits)
+                }
+                commits += PreparedCommit(parent.name(), id.name(), author, change.time, change.message, writes,
+                    change.deletes.filterNot(change.writes::containsKey))
+                parent = id
             }
             ins.flush()
             CommitBatch.Built(parent, commits)

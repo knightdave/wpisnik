@@ -459,32 +459,62 @@ internal class JGitPublisher(
         }
     }
 
+    override fun prepare(changes: List<Change>, author: Identity): Preparation {
+        require(changes.isNotEmpty() && changes.all { it.expectedTip != null })
+        return build(changes, author, 1)
+    }
+
     override fun publish(changes: List<Change>, author: Identity): PublishResult {
+        val guarded = changes.any { it.expectedTip != null }
+        for (round in 1..MAX_PUSH_ATTEMPTS) {
+            when (val plan = build(changes, author, round)) {
+                is Preparation.Stopped -> return plan.result
+                is Preparation.Ready -> {
+                    val result = plan.push()
+                    if (guarded || result !is PublishResult.Moved) return result
+                }
+            }
+        }
+        tooManyMoves()
+    }
+
+    private fun tooManyMoves(): Nothing =
+        throw GitError.PushRefused("the branch moved during each of $MAX_PUSH_ATTEMPTS attempts")
+
+    private fun build(changes: List<Change>, author: Identity, round: Int): Preparation {
         val branch = checkNotNull(storedBranch()) { "publish requires a successful sync" }
         changes.forEach(::validateWritePaths)
         val guards = changes.mapNotNull { it.expectedTip }.toSet()
         require(guards.size <= 1 && guards.all { ObjectId.isId(it) && ObjectId.fromString(it).name() == it })
-        val expected = guards.singleOrNull()
-        val destination = trackingRef(branch)
-        for (round in 1..MAX_PUSH_ATTEMPTS) {
-            val base = checkNotNull(tip()) { "publish requires a successful sync" }
-            if (expected != null && base.name() != expected) return PublishResult.Moved(base.name())
-            when (val batch = gitIo { buildCommitBatch(repo, base, changes, author) }) {
-                is CommitBatch.Stale -> return batch.result
-                is CommitBatch.Built -> if (push(branch, base, batch.tip)) {
+        val base = checkNotNull(tip()) { "publish requires a successful sync" }
+        if (guards.isNotEmpty() && base.name() !in guards) return Preparation.Stopped(PublishResult.Moved(base.name()))
+        val batch = gitIo { buildCommitBatch(repo, base, changes, author) }
+        if (batch is CommitBatch.Stale) return Preparation.Stopped(batch.result)
+        check(batch is CommitBatch.Built)
+        val ids = batch.commits.map { it.id }
+        return Preparation.Ready(batch.commits) {
+            check(branch == storedBranch())
+            val current = checkNotNull(tip())
+            when {
+                current != base -> PublishResult.Moved(current.name())
+                !push(branch, base, batch.tip) -> {
+                    if (round == MAX_PUSH_ATTEMPTS) tooManyMoves()
+                    val actual = sync(allowFullTip = hasFullTipConsent(branch))
+                    PublishResult.Moved(actual.tip)
+                }
+                else -> {
                     gitIo {
+                        val destination = trackingRef(branch)
                         val update = repo.updateRef(destination, true).apply {
                             setExpectedOldObjectId(base)
                             setNewObjectId(batch.tip)
                         }
                         verifyTrackingUpdate(destination, batch.tip, update.update(), "push")
                     }
-                    return PublishResult.Done(batch.commits, batch.tip.name(), pushes = round)
+                    PublishResult.Done(ids, batch.tip.name(), pushes = round)
                 }
             }
-            if (round < MAX_PUSH_ATTEMPTS) sync(allowFullTip = hasFullTipConsent(branch))
         }
-        throw GitError.PushRefused("the branch moved during each of $MAX_PUSH_ATTEMPTS attempts")
     }
 
     // True means the push succeeded, false means there is old-id evidence for a retry.
