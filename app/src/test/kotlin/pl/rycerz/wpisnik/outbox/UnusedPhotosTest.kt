@@ -69,6 +69,19 @@ class UnusedPhotosTest {
                 "Welcome".encodeToByteArray()
             })
         }
+        for (root in listOf("docs", "src", "site")) {
+            val landing = source.copy(path = "$root/index.html")
+            val image = photo.copy(path = "$root/media/cloud.jpg")
+            val post = source.copy(path = "$root/posts/snow.md")
+            val tree = listOf(landing, image, post).associateBy { it.path }
+            fun unused(folders: List<String>, text: String = "Welcome") = unreferencedPhotos(
+                tree, setOf(image), emptyMap(), setOf(post.path), emptySet(), folders,
+            ) { _, _ -> text.encodeToByteArray() }
+            assertEquals(root, setOf(image.path), unused(listOf("$root/posts")))
+            assertTrue(unused(listOf("$root/posts"), "Cover: cloud.jpg").isEmpty())
+            assertTrue(unused(listOf("${root}2/posts")).isEmpty())
+            assertTrue(unused(listOf(root, "$root/posts")).isEmpty())
+        }
         val own = scene + ("public/media/_index.md" to source.copy(path = "public/media/_index.md"))
         assertTrue(unreferencedPhotos(own, setOf(photo), updated, emptySet(), emptySet()) { _, _ -> byteArrayOf() }.isEmpty())
     }
@@ -77,10 +90,22 @@ class UnusedPhotosTest {
         val template = "layouts/gallery.html"
         val tree = scene + (template to source.copy(path = template))
         for (text in listOf("{{ readDir \"media\" }}", "{{ os.ReadDir \"public\" }}", "{{ resources.Match \"media/**\" }}",
-            "{% for image in site.static_files %}", "gallery: *.jpg", "glob('public/media/*')", "os.readdir(path)")) {
+            "{% for image in site.static_files %}", "gallery: *.jpg", "glob('public/media/*')", "os.readdir(path)",
+            "files: '%2A.WEBP'", "gallery: *.{avif,png}", "pattern: 'media/*'", "glob (dir)", "files: 'media/**'",
+            "glob.sync(pattern)", "photos: *.*", "gallery: *.jpeg", "files: 'public/media/*bay*'")) {
             assertTrue(text, unreferencedPhotos(tree, setOf(photo), updated, emptySet(), emptySet()) { _, _ ->
                 text.encodeToByteArray()
             }.isEmpty())
+        }
+        for ((path, text) in listOf(
+            "posts/story.md" to "A glob of **paint**. More *paint*. Another glob.",
+            ".gitignore" to "*.log\nassets/**",
+            "docs/.gitattributes" to "*.jpg filter=lfs",
+            "theme.js" to "/*! licence */\n/** Scale */ const n = a*.5",
+        )) {
+            val proposed = updated + (path to text.encodeToByteArray())
+            assertEquals(path, setOf(photo.path), unreferencedPhotos(scene, setOf(photo), proposed,
+                emptySet(), emptySet()) { _, _ -> error("all text is local") })
         }
     }
 
