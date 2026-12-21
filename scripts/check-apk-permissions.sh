@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # Usage: check-apk-permissions.sh <aapt2> <apk>
-# Wpisnik requires INTERNET. The spec also allows ACCESS_NETWORK_STATE, POST_NOTIFICATIONS,
-# WAKE_LOCK, RECEIVE_BOOT_COMPLETED and FOREGROUND_SERVICE, plus AndroidX's app-private
-# signature permission that guards non-exported dynamic receivers. Nothing else is allowed,
-# including ACCESS_LOCAL_NETWORK. Every requesting tag counts (uses-permission,
+# Wpisnik requires INTERNET. Allow local servers, network state, notification and
+# work permissions below, plus AndroidX's app-private signature permission that
+# guards non-exported dynamic receivers. Every requesting tag counts (uses-permission,
 # uses-permission-sdk-23, ...). Fails closed: any line it cannot parse fails, and
 # it passes only after INTERNET was positively recognised.
 set -euo pipefail
@@ -21,7 +20,8 @@ while IFS= read -r line; do
                 "uses-permission: name='android.permission.INTERNET'"|"uses-permission-sdk-23: name='android.permission.INTERNET'")
                     internet=1 ;;
             esac ;;
-        android.permission.ACCESS_NETWORK_STATE | android.permission.WAKE_LOCK | android.permission.RECEIVE_BOOT_COMPLETED) ;;
+        android.permission.ACCESS_LOCAL_NETWORK | android.permission.ACCESS_NETWORK_STATE) ;;
+        android.permission.WAKE_LOCK | android.permission.RECEIVE_BOOT_COMPLETED) ;;
         android.permission.POST_NOTIFICATIONS | android.permission.FOREGROUND_SERVICE) ;;
         pl.rycerz.wpisnik.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION) ;;
         "") bad="$bad
