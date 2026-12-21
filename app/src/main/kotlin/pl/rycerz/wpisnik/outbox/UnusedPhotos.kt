@@ -87,7 +87,8 @@ private val escape = Regex("%[0-9A-Fa-f]{2}")
 private val selection = Regex(
     """\.resources\b|\b(?:getmatch|bytype|readdir|resources\.match|site\.static_files)\b|""" +
         """\bglob(?:sync\b|\.\w|\s*[(:<"'`])|""" +
-        """\*\.(?:(?:${binaryMedia.joinToString("|")})\b|[{*])|""" +
+        // A mask can describe the extension itself, as in *.[jp][pn]g or *.@(jpg|png).
+        """\*\.(?:(?:${binaryMedia.joinToString("|")})\b|[a-z]*[\[{*?@+!($])|""" +
         """[\w.-]/\*|/\*{1,2}(?=[^\s!*]|$)""",
     RegexOption.IGNORE_CASE,
 )

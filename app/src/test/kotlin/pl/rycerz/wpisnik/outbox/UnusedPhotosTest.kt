@@ -92,7 +92,8 @@ class UnusedPhotosTest {
         for (text in listOf("{{ readDir \"media\" }}", "{{ os.ReadDir \"public\" }}", "{{ resources.Match \"media/**\" }}",
             "{% for image in site.static_files %}", "gallery: *.jpg", "glob('public/media/*')", "os.readdir(path)",
             "files: '%2A.WEBP'", "gallery: *.{avif,png}", "pattern: 'media/*'", "glob (dir)", "files: 'media/**'",
-            "glob.sync(pattern)", "photos: *.*", "gallery: *.jpeg", "files: 'public/media/*bay*'")) {
+            "glob.sync(pattern)", "photos: *.*", "gallery: *.jpeg", "files: 'public/media/*bay*'",
+            "files: '*.[jp][pn]g'", "files: '*.@(jpg|png)'", "files: '*.jp[e]g'", "files: '*.j?g'")) {
             assertTrue(text, unreferencedPhotos(tree, setOf(photo), updated, emptySet(), emptySet()) { _, _ ->
                 text.encodeToByteArray()
             }.isEmpty())
