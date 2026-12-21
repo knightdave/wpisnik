@@ -63,6 +63,8 @@ interface Publisher : AutoCloseable {
         if (allowFullTip) throw GitError.NoFilter()
         return sync(false, progress)
     }
+    /** A saved full-tip choice only applies to the same pinned branch in this repository. */
+    fun hasFullTipConsent(branch: String): Boolean = false
     /** Whether list can enumerate a local revision, including a revision containing no files. */
     fun hasLocalTip(): Boolean = true
     /** The branch this repository syncs, as stored by its first sync; null before it. The default is for test fakes. */

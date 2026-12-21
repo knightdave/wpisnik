@@ -648,11 +648,25 @@ class JGitPublisherReadTest(transport: String) : JGitPublisherTestBase(transport
             assertEquals(0L, refused.first()); assertTrue(refused.last() > 0)
             assertFalse(File(dir, "shallow").exists()); assertEquals(0, objectFiles(dir)); assertEquals(emptyList<TreeEntry>(), p.list())
             if (transport == "http") assertTrue(server.uploadPackBodies.toString(), server.uploadPackBodies.none { "command=fetch" in it })   // ls-refs only, no fetch request
+            server.git("nofilter", "symbolic-ref", "HEAD", "refs/heads/preview")
+            assertThrows(IllegalArgumentException::class.java) {
+                p.sync(GitTransfer(), "main", allowFullTip = true) {}
+            }
+            assertFalse(p.hasFullTipConsent("preview"))
+            assertEquals(0, objectFiles(dir))
+            server.git("nofilter", "symbolic-ref", "HEAD", "refs/heads/main")
             val seen = mutableListOf<Long>()
-            assertFalse(p.sync(allowFullTip = true) { seen += it.receivedBytes }.filtered)
+            assertFalse(p.sync(GitTransfer(), "main", allowFullTip = true) { seen += it.receivedBytes }.filtered)
             assertArrayEquals(nf.images[0].content, p.read(nf.images[0].path))
             assertTrue(seen.zipWithNext().all { (a, b) -> a <= b }); assertTrue("${seen.last()}", seen.last() >= packBytes(dir) && seen.last() > 800_000)
             repo(dir).use { assertTrue(it.config.getBoolean("wpisnik", "allowFullTip", false)) }
+        }
+        Publishers.open(dir, remote("nofilter"), trustAll).use { reopened ->
+            assertFalse(reopened.hasFullTipConsent("preview"))
+            assertTrue(reopened.hasFullTipConsent("main"))
+            server.git("nofilter", "config", "uploadpack.allowFilter", "true")
+            assertTrue(reopened.sync(allowFullTip = true).filtered)
+            assertFalse(reopened.hasFullTipConsent("main"))
         }
     }
 

@@ -19,12 +19,14 @@ import pl.rycerz.wpisnik.core.git.Change
 import pl.rycerz.wpisnik.core.git.CheckResult
 import pl.rycerz.wpisnik.core.git.GitError
 import pl.rycerz.wpisnik.core.git.GitTestServer
+import pl.rycerz.wpisnik.core.git.GitTransfer
 import pl.rycerz.wpisnik.core.git.HostKeyOffer
 import pl.rycerz.wpisnik.core.git.Identity
 import pl.rycerz.wpisnik.core.git.PublishResult
 import pl.rycerz.wpisnik.core.git.Publisher
 import pl.rycerz.wpisnik.core.git.Publishers
 import pl.rycerz.wpisnik.core.git.RemoteAddress
+import pl.rycerz.wpisnik.core.git.RemoteSpec
 import pl.rycerz.wpisnik.core.git.SiteRepoBuilder
 import pl.rycerz.wpisnik.core.git.SshKeys
 import pl.rycerz.wpisnik.core.site.folder
@@ -121,8 +123,18 @@ class SiteSetupTest {
     @Test fun serverWithoutFilterIsNoFilter() {
         pinServer()
         SiteRepoBuilder.build(server.root, "nofilter", allowFilter = false)
-        assertEquals(ConnectOutcome.NoFilter, setup().connect(ssh("nofilter"), auth))
+        val address = ssh("nofilter")
+        assertEquals(ConnectOutcome.NoFilter, setup().connect(address, auth))
         assertEquals(emptyList<String>(), gens())
+
+        val staged = sites.newGeneration()
+        Publishers.open(repoDir(staged), RemoteSpec(address.url, null, auth), keys).use {
+            it.sync(GitTransfer(), "main", allowFullTip = true) {}
+        }
+        val saved = Site(address.url, null, workedExample, resolvedBranch = "main", generation = staged.name)
+        assertTrue(sites.create(saved))
+        val again = SiteStore(File(tmp.root, "site"))
+        again.open(again.load()!!, auth, keys).use { assertFalse(it.syncSaved().filtered) }
     }
 
     @Test fun closedPortIsNoConnection() {

@@ -43,6 +43,7 @@ import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteStore
 import pl.rycerz.wpisnik.outbox.SendOutcome
 import pl.rycerz.wpisnik.data.redirectHost
+import pl.rycerz.wpisnik.data.syncSaved
 import pl.rycerz.wpisnik.outbox.Attention
 import pl.rycerz.wpisnik.outbox.Destination
 import pl.rycerz.wpisnik.outbox.EditResult
@@ -580,7 +581,7 @@ class HomeViewModel(
                 val publisher = open() ?: throw SiteStore.StaleGeneration()
                 publisher.use { p ->
                     if (profile() == null) throw SiteStore.StaleGeneration()
-                    p.sync()
+                    p.syncSaved()
                     p.list().associateBy { it.path }
                 }
             }
@@ -690,7 +691,7 @@ class HomeViewModel(
                         val current = profile() ?: return@withContext state.value.problem
                         cache.update(p, current)
                         awaitShown()
-                        p.sync()
+                        p.syncSaved()
                         // The sync call may finish after this navigation entry has been discarded.
                         currentCoroutineContext().ensureActive()
                         profile()?.let { cache.update(p, it) }

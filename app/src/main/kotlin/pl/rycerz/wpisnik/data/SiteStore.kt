@@ -36,7 +36,7 @@ data class Site(
     val branch: String?, // Requested branch. Null uses the remote's default.
     val profile: SiteProfile,
     val author: Identity? = null,
-    val resolvedBranch: String? = null, // Display only.
+    val resolvedBranch: String? = null, // The branch pinned when the site was connected.
     val generation: String = "0",
     @EncodeDefault(EncodeDefault.Mode.NEVER) val credentialId: String? = null,
 )
@@ -287,7 +287,8 @@ class SiteStore internal constructor(
     private fun requireCurrent(site: Site) {
         val current = load()
         if (current == null || current.generation != site.generation || current.address != site.address ||
-            current.branch != site.branch || current.credentialId != site.credentialId) throw StaleGeneration()
+            current.branch != site.branch || current.resolvedBranch != site.resolvedBranch ||
+            current.credentialId != site.credentialId) throw StaleGeneration()
     }
 
     private fun acquirePermit() {

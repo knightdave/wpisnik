@@ -337,6 +337,11 @@ internal class JGitPublisher(
     private fun storedBranch(): String? = repo.config.getString(WPISNIK, null, "branch")
     private fun tip() = storedBranch()?.let { repo.exactRef(trackingRef(it))?.objectId }
 
+    override fun hasFullTipConsent(branch: String): Boolean =
+        repo.config.getStringList(WPISNIK, null, "branch").contentEquals(arrayOf(branch)) &&
+            repo.config.getStringList(WPISNIK, null, "allowFullTip").contentEquals(arrayOf("true")) &&
+            hasLocalTip()
+
     override fun syncedBranch(): String? = storedBranch()
     override fun syncedTip(): String? = tip()?.name()
 
@@ -460,7 +465,6 @@ internal class JGitPublisher(
         val guards = changes.mapNotNull { it.expectedTip }.toSet()
         require(guards.size <= 1 && guards.all { ObjectId.isId(it) && ObjectId.fromString(it).name() == it })
         val expected = guards.singleOrNull()
-        val allowFullTip = repo.config.getBoolean(WPISNIK, "allowFullTip", false)
         val destination = trackingRef(branch)
         for (round in 1..MAX_PUSH_ATTEMPTS) {
             val base = checkNotNull(tip()) { "publish requires a successful sync" }
@@ -478,7 +482,7 @@ internal class JGitPublisher(
                     return PublishResult.Done(batch.commits, batch.tip.name(), pushes = round)
                 }
             }
-            if (round < MAX_PUSH_ATTEMPTS) sync(allowFullTip = allowFullTip)
+            if (round < MAX_PUSH_ATTEMPTS) sync(allowFullTip = hasFullTipConsent(branch))
         }
         throw GitError.PushRefused("the branch moved during each of $MAX_PUSH_ATTEMPTS attempts")
     }

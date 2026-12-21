@@ -184,7 +184,7 @@ fun SiteStore.open(
     try {
         held = lease(site)
         val publisher = open(repoDir(generationDir(site)), RemoteSpec(site.address, site.branch, auth), trust)
-        return LeasedPublisher(publisher, held, auth)
+        return LeasedPublisher(publisher, held, auth, site.branch ?: site.resolvedBranch)
     } catch (error: Throwable) {
         auth.erase()
         held?.release()
@@ -192,13 +192,19 @@ fun SiteStore.open(
     }
 }
 
+/** Only a checked lease on the saved repository can reuse a previous full-tip approval. */
+internal fun Publisher.syncSaved() = sync(allowFullTip = this is LeasedPublisher && approved())
+
 /** Delegates every member. Closing releases the permit exactly once, also when the inner close throws. */
 private class LeasedPublisher(
     private val inner: Publisher,
     private val lease: SiteStore.Lease,
     private val auth: Auth,
+    private val branch: String?,
 ) : Publisher by inner {
     private val closed = AtomicBoolean(false)
+
+    fun approved() = branch != null && inner.hasFullTipConsent(branch)
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
