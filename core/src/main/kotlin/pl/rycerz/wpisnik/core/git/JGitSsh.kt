@@ -70,7 +70,28 @@ internal class CountingSshFactory(
     private val delegate: SshdSessionFactory, private val received: AtomicLong, private val transfer: GitTransfer? = null,
 ) : SshSessionFactory() {
     override fun getSession(uri: URIish, credentialsProvider: CredentialsProvider?, fs: FS, tms: Int): RemoteSession {
-        val session: RemoteSession2 = delegate.getSession(uri, credentialsProvider, fs, tms)
+        // Until SSH has authenticated there is no session to disconnect. Interrupt only the
+        // acquisition wait, never a later job on this pooled thread.
+        val caller = Thread.currentThread()
+        val lock = Any()
+        var connecting = true
+        var interrupted = false
+        val session: RemoteSession2 = try {
+            transfer?.onCancel(unblockReader = true) {
+                synchronized(lock) {
+                    if (connecting && caller !== Thread.currentThread()) {
+                        interrupted = true
+                        caller.interrupt()
+                    }
+                }
+            }
+            delegate.getSession(uri, credentialsProvider, fs, tms)
+        } finally {
+            synchronized(lock) {
+                connecting = false
+                if (interrupted) Thread.interrupted()
+            }
+        }
         transfer?.onCancel { session.disconnect() }
         return object : RemoteSession2 by session {
             override fun exec(commandName: String, timeout: Int) = watch(session.exec(commandName, timeout))

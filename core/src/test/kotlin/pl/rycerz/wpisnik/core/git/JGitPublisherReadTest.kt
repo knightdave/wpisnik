@@ -671,6 +671,36 @@ class JGitPublisherReadTest(transport: String) : JGitPublisherTestBase(transport
     }
 
     @Test fun cancellingAnActiveReadStopsBeforeTheServerResumes() {
+        if (transport == "ssh") ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { listener ->
+            listener.soTimeout = 5_000
+            val transfer = GitTransfer()
+            val withheld = remote().copy(url = "ssh://git@127.0.0.1:${listener.localPort}/site.git")
+            val result = FutureTask {
+                Publishers.open(tmp.newFolder(), withheld, trustAll).use { publisher ->
+                    assertThrows(java.util.concurrent.CancellationException::class.java) { publisher.check(transfer) }
+                }
+            }
+            thread(isDaemon = true) { result.run() }
+            listener.accept().use { socket ->
+                // Wait for the client hello but never send a server banner.
+                socket.soTimeout = 5_000
+                assertTrue(socket.getInputStream().bufferedReader().readLine().startsWith("SSH-"))
+                transfer.cancel()
+                result.get(2, SECONDS)
+            }
+            // Cancellation can also win just before the SSH wait is registered.
+            val home = tmp.newFolder().also { File(it, ".ssh").mkdir() }
+            val keyPair = OpenSSHKeyPairResourceParser.INSTANCE.loadKeyPairs(
+                null, NamedResource.ofName("key"), null, key.privateKey.inputStream(),
+            ).single()
+            sshFactory(home, keyPair, TrustingKeyDatabase(trustAll)).use { factory ->
+                val cancelled = CountingSshFactory(factory, AtomicLong(), transfer)
+                assertThrows(java.util.concurrent.CancellationException::class.java) {
+                    cancelled.getSession(URIish(withheld.url), null, FS.DETECTED, 1_000)
+                }
+                assertFalse(Thread.interrupted())
+            }
+        }
         server.git("site", "config", "uploadpack.allowFilter", "false")
         for (checking in listOf(true, false)) {
             val transfer = GitTransfer()
