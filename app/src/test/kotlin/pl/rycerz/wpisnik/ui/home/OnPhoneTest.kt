@@ -223,6 +223,13 @@ class OnPhoneTest {
             assertEquals(name, item.id, row.id)
             assertEquals(name, ChipKind.Failed, row.chip)
             assertEquals(name, case.label, row.chipLabel)
+            if (case.reason == Attention.ReadOnly) {
+                val https = destination.copy(address = "https://git.example.org/ola/blog.git")
+                val signedIn = rows(item.copy(queued = item.queued!!.copy(destination = https))).single()
+                assertEquals(R.string.home_att_https_read_only, signedIn.chipLabel)
+                assertEquals(text(R.string.setup_https_read_only), signedIn.sentence)
+                assertEquals(RowAction.Fix, signedIn.action)
+            }
             // The row keeps the reason it was built from: Retry acts on the cause that was shown.
             assertEquals(name, case.reason, row.reason)
             assertEquals(name, if (attempted) case.attemptedSentence else case.sentence, row.sentence)

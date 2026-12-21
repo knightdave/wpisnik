@@ -94,6 +94,7 @@
     <string name="home_server_refused">The server refused the post</string>
     <string name="home_att_key_missing">Key not on the server</string>
     <string name="home_att_read_only">Key cannot publish</string>
+    <string name="home_att_https_read_only">Read-only access</string>
     <string name="home_att_unknown_server">Server key not known</string>
     <string name="home_att_key_unreadable">Phone\'s key unreadable</string>
     <string name="home_att_no_author">Author not set</string>

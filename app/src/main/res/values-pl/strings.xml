@@ -98,6 +98,7 @@
     <string name="home_server_refused">Serwer odrzucił wpis</string>
     <string name="home_att_key_missing">Klucza nie ma na serwerze</string>
     <string name="home_att_read_only">Klucz bez prawa zapisu</string>
+    <string name="home_att_https_read_only">Tylko do odczytu</string>
     <string name="home_att_unknown_server">Nieznany klucz serwera</string>
     <string name="home_att_key_unreadable">Klucz telefonu nieczytelny</string>
     <string name="home_att_no_author">Nie ustawiono autora</string>
