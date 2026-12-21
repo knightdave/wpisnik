@@ -149,9 +149,13 @@ internal class AppDriver(private val device: UiDevice) {
         }) { "missing editable field: $label" }
     }
 
+    private fun clickTarget(node: AccessibilityNodeInfo) =
+        requireNotNull(generateSequence(node) { it.parent }.firstOrNull { it.isClickable && it.isEnabled }) {
+            "no enabled clickable ancestor"
+        }
+
     private fun click(node: AccessibilityNodeInfo) {
-        val target = generateSequence(node) { it.parent }.firstOrNull { it.isClickable && it.isEnabled }
-        requireNotNull(target) { "no enabled clickable ancestor" }
+        val target = clickTarget(node)
         val bounds = Rect().also(target::getBoundsInScreen)
         check(!bounds.isEmpty)
         device.executeShellCommand("input tap ${bounds.centerX()} ${bounds.centerY()}")
@@ -170,7 +174,15 @@ internal class AppDriver(private val device: UiDevice) {
                 }
             match != null
         }) { "missing system control in $component" }
-        click(checkNotNull(match))
+        val node = checkNotNull(match)
+        if (component == "documentsui") {
+            // The picker can expose its rows before the opening animation settles.
+            check(clickTarget(node).performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                "document row refused selection"
+            }
+        } else {
+            click(node)
+        }
     }
 
     fun waitForReceivedBytes(): String {

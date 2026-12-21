@@ -51,7 +51,7 @@ class SetupAndReadScenario {
             } finally {
                 key.privateKey.fill(0)
             }
-            "only this key will be authorized"
+            "only this phone key will be authorized"
         }
     }
 
