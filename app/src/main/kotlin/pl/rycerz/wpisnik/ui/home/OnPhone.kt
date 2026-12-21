@@ -182,7 +182,7 @@ private fun reasonOf(attention: Attention, address: String?, hasMismatch: (Strin
     is Attention.KeyChanged -> Reason(R.string.home_key_changed, null,
         if (hasMismatch(attention.host, attention.port)) RowAction.Settings else RowAction.Retry)
     Attention.ServerNotTrusted -> Reason(R.string.home_att_unknown_server, says(R.string.home_server_not_trusted), RowAction.Fix)
-    Attention.KeyUnreadable -> Reason(R.string.home_att_key_unreadable, says(R.string.setup_key_unreadable), RowAction.Fix)
+    Attention.KeyUnreadable -> Reason(R.string.home_att_key_unreadable, says(R.string.home_key_unreadable), RowAction.Fix)
     Attention.NoAuthor -> Reason(R.string.home_att_no_author, says(R.string.composer_author_help), RowAction.Author)
     is Attention.Redirected -> Reason(R.string.home_att_redirected,
         attention.host?.let { UiText(R.string.home_redirected_host, listOf(it)) } ?: says(R.string.home_redirected), RowAction.Retry)

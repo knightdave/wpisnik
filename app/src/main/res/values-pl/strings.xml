@@ -26,7 +26,7 @@
     </plurals>
     <string name="home_key_changed">Klucz serwera się zmienił</string>
     <string name="home_server_not_trusted">Wpisnik nie zna klucza tego serwera</string>
-    <string name="home_key_unreadable">Nie udało się odczytać klucza tego telefonu</string>
+    <string name="home_key_unreadable">Nie udało się odczytać klucza SSH tej strony</string>
     <string name="home_sign_in_refused">Odmowa logowania</string>
     <string name="home_redirected_host">Serwer przekierował Wpisnik pod inny adres (%1$s).</string>
     <string name="home_redirected">Serwer przekierował Wpisnik pod inny adres.</string>
@@ -100,7 +100,7 @@
     <string name="home_att_read_only">Klucz bez prawa zapisu</string>
     <string name="home_att_https_read_only">Tylko do odczytu</string>
     <string name="home_att_unknown_server">Nieznany klucz serwera</string>
-    <string name="home_att_key_unreadable">Klucz telefonu nieczytelny</string>
+    <string name="home_att_key_unreadable">Nieczytelny klucz SSH</string>
     <string name="home_att_no_author">Nie ustawiono autora</string>
     <string name="home_att_redirected">Serwer podał inny adres</string>
     <string name="home_att_not_found">Nie znaleziono repozytorium</string>

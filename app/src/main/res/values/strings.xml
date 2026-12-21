@@ -24,7 +24,7 @@
     </plurals>
     <string name="home_key_changed">The server\'s key changed</string>
     <string name="home_server_not_trusted">Wpisnik does not know this server\'s key</string>
-    <string name="home_key_unreadable">This phone\'s key could not be read</string>
+    <string name="home_key_unreadable">Could not read the SSH key for this site</string>
     <string name="home_sign_in_refused">Sign-in refused</string>
     <string name="home_redirected_host">The server sent Wpisnik to another address (%1$s).</string>
     <string name="home_redirected">The server sent Wpisnik to another address.</string>
@@ -96,7 +96,7 @@
     <string name="home_att_read_only">Key cannot publish</string>
     <string name="home_att_https_read_only">Read-only access</string>
     <string name="home_att_unknown_server">Server key not known</string>
-    <string name="home_att_key_unreadable">Phone\'s key unreadable</string>
+    <string name="home_att_key_unreadable">SSH key unreadable</string>
     <string name="home_att_no_author">Author not set</string>
     <string name="home_att_redirected">Sent to another address</string>
     <string name="home_att_not_found">Repository not found</string>
