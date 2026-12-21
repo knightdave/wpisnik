@@ -467,6 +467,17 @@ class AddSiteViewModelTest {
         advanceUntilIdle()
         assertFalse(model.state.value.keyUnreadable)
         assertNotNull(model.state.value.publicKey)
+
+        // A missing imported key must never be replaced with a temporary identity.
+        val imported = Site(address, null, workedExample, credentialId = "a".repeat(32))
+        val repair = vm(keys(), { error("must not connect") }, credentials, site = imported)
+        advanceUntilIdle()
+        assertTrue(repair.state.value.keyUnreadable)
+        repair.newKey()
+        advanceUntilIdle()
+        assertNull(repair.state.value.keyPrompt)
+        repair.importKey()
+        assertEquals(KeyPrompt.Source, repair.state.value.keyPrompt)
     }
 
     @Test fun repairCanRetryInitialKeyCreationWithoutReplacingAnExistingIdentity() = runTest {

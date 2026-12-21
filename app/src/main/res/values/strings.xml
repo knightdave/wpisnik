@@ -227,6 +227,7 @@
     <string name="setup_import_failed">Could not read this key. Choose an OpenSSH private key.</string>
     <string name="setup_import_retry">Try again</string>
     <string name="setup_key_unreadable">This phone\'s key could not be read. Make a new key, then add it to your server again.</string>
+    <string name="setup_import_unreadable">The saved key could not be read. Import your key again.</string>
     <string name="setup_new_key">Make a new key</string>
     <string name="setup_copy">Copy</string>
     <string name="setup_share">Share</string>

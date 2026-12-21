@@ -176,8 +176,11 @@ fun AddSiteScreen(
                 }
             }
             if (isSsh && (state.publicKey != null || state.keyUnreadable)) {
-                PublicKeyCard(state.publicKey, state.keyUnreadable, onCopy, onShare, onNewKey,
-                    onImportKey.takeIf { state.busy == null && state.keyPrompt == null })
+                PublicKeyCard(
+                    state.publicKey, state.keyUnreadable, onCopy, onShare,
+                    onNewKey.takeUnless { state.usesImportedKey },
+                    onImportKey.takeIf { state.busy == null && state.keyPrompt == null },
+                )
             }
         }
     }
@@ -253,7 +256,7 @@ private fun ConnectButton(state: AddSiteState, enabled: Boolean, onConnect: () -
 @Composable
 private fun PublicKeyCard(
     publicKey: String?, unreadable: Boolean, onCopy: (String) -> Unit, onShare: (String) -> Unit,
-    onNewKey: () -> Unit, onImportKey: (() -> Unit)?,
+    onNewKey: (() -> Unit)?, onImportKey: (() -> Unit)?,
 ) {
     val colors = MaterialTheme.colorScheme
     OutlinedCard(
@@ -268,17 +271,22 @@ private fun PublicKeyCard(
                     modifier = Modifier.weight(1f).padding(vertical = 8.dp),
                     style = MaterialTheme.typography.titleMedium,
                 )
-                KeyMenu(onImportKey)
+                if (!unreadable || onNewKey != null) KeyMenu(onImportKey)
             }
             if (unreadable) {
                 Text(
-                    stringResource(R.string.setup_key_unreadable),
+                    stringResource(if (onNewKey == null) R.string.setup_import_unreadable else R.string.setup_key_unreadable),
                     modifier = Modifier.padding(end = 8.dp),
                     color = colors.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyMedium,
                 )
-                TextButton(onClick = onNewKey, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
-                    Text(stringResource(R.string.setup_new_key))
+                val action = onNewKey ?: onImportKey
+                TextButton(
+                    onClick = { action?.invoke() },
+                    enabled = action != null,
+                    modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
+                ) {
+                    Text(stringResource(if (onNewKey == null) R.string.setup_own_key else R.string.setup_new_key))
                 }
             } else if (publicKey != null) {
                 SelectionContainer {

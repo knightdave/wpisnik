@@ -233,6 +233,7 @@
     <string name="setup_import_failed">Nie udało się odczytać klucza. Wybierz klucz prywatny OpenSSH.</string>
     <string name="setup_import_retry">Spróbuj ponownie</string>
     <string name="setup_key_unreadable">Nie udało się odczytać klucza tego telefonu. Utwórz nowy klucz i ponownie dodaj go na serwerze.</string>
+    <string name="setup_import_unreadable">Nie udało się odczytać zapisanego klucza. Zaimportuj go ponownie.</string>
     <string name="setup_new_key">Utwórz nowy klucz</string>
     <string name="setup_copy">Kopiuj</string>
     <string name="setup_share">Udostępnij</string>

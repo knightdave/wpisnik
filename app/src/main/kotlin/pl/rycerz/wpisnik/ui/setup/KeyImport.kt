@@ -88,11 +88,7 @@ internal class KeyImport(
         if (step !is KeyPrompt.Unlock) passphrase.fill('\u0000') else read(passphrase = passphrase)
     }
 
-    fun generate() {
-        if (step == null) read(generate = true)
-    }
-
-    private fun read(open: (() -> InputStream?)? = null, passphrase: CharArray? = null, generate: Boolean = false) {
+    private fun read(open: (() -> InputStream?)? = null, passphrase: CharArray? = null) {
         val request = KeyPrompt.Reading()
         var bytes = input
         input = null
@@ -120,7 +116,6 @@ internal class KeyImport(
                             buffer.fill(0)
                         }
                     }
-                    if (generate) bytes = SshKeys.generateEd25519("").privateKey
                     when (val result = SshKeys.import(checkNotNull(bytes), passphrase)) {
                         is SshKeys.Imported.Ok -> {
                             key = result

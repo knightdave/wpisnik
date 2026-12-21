@@ -51,6 +51,7 @@ data class AddSiteState(
     val repair: Boolean = false,
     val publicKey: String? = null,
     val keyUnreadable: Boolean = false,
+    val usesImportedKey: Boolean = false,
     val keyPrompt: KeyPrompt? = null,
     val busy: SetupStage? = null,
     val outcome: ConnectOutcome? = null,
@@ -86,6 +87,8 @@ class AddSiteViewModel(
             address = repairSite?.address.orEmpty(),
             parsed = repairSite?.let { RemoteAddress.parse(it.address) },
             repair = repairSite != null,
+            usesImportedKey = repairSite?.credentialId != null &&
+                RemoteAddress.parse(repairSite.address)?.kind == RemoteAddress.Kind.SSH,
         ),
     )
     val state: StateFlow<AddSiteState> = _state.asStateFlow()
@@ -140,7 +143,7 @@ class AddSiteViewModel(
 
     fun newKey() {
         if (!_state.value.keyUnreadable || _state.value.keyPrompt != null) return
-        if (repairSite?.credentialId != null) keyImport.generate() else loadKey(replace = true)
+        if (repairSite?.credentialId == null) loadKey(replace = true)
     }
 
     fun retryKey() {
@@ -287,7 +290,8 @@ class AddSiteViewModel(
             if (key.publicLine != line) Attempt.DifferentClientKey(key.publicLine)
             else {
                 val answer = setup().connect(address, Auth.SshKey(key.privateKey), repairSite?.branch, stage)
-                Attempt.Answer(if (answer is ConnectOutcome.Ready) answer.copy(credentialId = repairSite?.credentialId) else answer)
+                val savedId = repairSite?.credentialId
+                Attempt.Answer(if (answer is ConnectOutcome.Ready && savedId != null) answer.copy(credentialId = savedId) else answer)
             }
         } catch (_: IOException) {
             Attempt.Answer(ConnectOutcome.Failed)
