@@ -23,15 +23,19 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 import kotlinx.coroutines.time.delay
 import kotlinx.coroutines.withContext
 import pl.rycerz.wpisnik.R
 import pl.rycerz.wpisnik.core.git.GitError
+import pl.rycerz.wpisnik.core.git.GitTransfer
 import pl.rycerz.wpisnik.core.git.TreeEntry
 import pl.rycerz.wpisnik.core.git.HostKeyOffer
 import pl.rycerz.wpisnik.core.git.Identity
 import pl.rycerz.wpisnik.core.git.Publisher
 import pl.rycerz.wpisnik.core.git.RemoteAddress
+import pl.rycerz.wpisnik.core.git.SyncResult
 import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.core.site.SiteProfile
 import pl.rycerz.wpisnik.data.CredentialsUnreadable
@@ -41,6 +45,7 @@ import pl.rycerz.wpisnik.data.PostMeta
 import pl.rycerz.wpisnik.data.PostChanged
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteStore
+import pl.rycerz.wpisnik.data.RebuildWork
 import pl.rycerz.wpisnik.outbox.SendOutcome
 import pl.rycerz.wpisnik.data.failedLocally
 import pl.rycerz.wpisnik.data.redirectHost
@@ -118,6 +123,7 @@ class HomeViewModel(
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val needsLocalAccess: () -> Boolean = { false },
     private val recover: () -> Unit = {},
+    private val prepareRebuild: (SyncResult) -> RebuildWork? = { null },
 ) : ViewModel() {
     internal val localAccess = LocalAccess(needsLocalAccess)
     private val mutableState = MutableStateFlow(HomeState(siteName, emptyList()))
@@ -707,7 +713,18 @@ class HomeViewModel(
         shown.first { (shownChange, shownQueries) -> shownChange >= change && shownQueries >= queries }
     }
 
+    private var maintenance: Job? = null
+    @Volatile private var homeActive = false
+
+    // Home can stay in the back stack while another screen needs the connection.
+    internal fun setHomeActive(active: Boolean) {
+        homeActive = active
+        if (!active) maintenance?.cancel()
+    }
+
     private suspend fun refreshOnce(userRequested: Boolean) {
+        maintenance?.cancel()
+        var rebuild: RebuildWork? = null
         var localFailure = false
         mutableState.update { it.copy(refreshing = true) }
         try {
@@ -715,16 +732,19 @@ class HomeViewModel(
                 try {
                     awaitShown()
                     val publisher = open() ?: return@withContext state.value.problem
-                    publisher.use { p ->
+                    rebuild = publisher.use { p ->
                         // A Home cleared while it waited for the repository leaves the cache alone.
                         currentCoroutineContext().ensureActive()
                         val current = profile() ?: return@withContext state.value.problem
                         cache.update(p, current)
                         awaitShown()
-                        p.syncSaved()
+                        val result = p.syncSaved()
                         // The sync call may finish after this navigation entry has been discarded.
                         currentCoroutineContext().ensureActive()
-                        profile()?.let { cache.update(p, it) }
+                        profile()?.let {
+                            cache.update(p, it)
+                            if (result.filtered && homeActive) prepareRebuild(result) else null
+                        }
                     }
                     null
                 } catch (cancelled: CancellationException) {
@@ -745,6 +765,16 @@ class HomeViewModel(
             if (localFailure && needsLocalAccess()) localAccess.offer(::afterGrant)
         } finally {
             mutableState.update { it.copy(refreshing = false) }
+        }
+        // A new refresh or leaving Home can stop the detached transfer, even during a blocking read.
+        val work = rebuild?.takeIf { homeActive } ?: return
+        maintenance = viewModelScope.launch(io) {
+            suspendCancellableCoroutine<Unit> { continuation ->
+                val transfer = GitTransfer()
+                continuation.invokeOnCancellation { transfer.cancel() }
+                work(transfer)
+                continuation.resume(Unit)
+            }
         }
     }
 

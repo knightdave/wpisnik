@@ -309,10 +309,42 @@ class SiteStoreTest {
     @Test fun siteRoundTripsAsOneFile() {
         val configured = site.copy(branch = null, resolvedBranch = "main")
         assertTrue(SiteStore(tmp.root).save(configured))
-        assertEquals(configured, SiteStore(tmp.root).load())
+        val store = SiteStore(tmp.root)
+        assertEquals(configured, store.load())
+        assertFalse(record.readText().contains("rebuiltBytes"))
         assertEquals(listOf("site.json"), tmp.root.list()!!.toList())
         assertTrue(record.readText().contains("\"sha256-sharded\""))
         assertTrue(record.readText().contains("\"generation\":\"0\""))
+    }
+
+    @Test fun rebuildRequiresGrowthSpaceAndOneDurableAttemptPerDay() {
+        val store = SiteStore(tmp.root)
+        val generation = store.newGeneration()
+        val objects = File(generation, "repo/objects")
+        val pack = File(objects, "pack/old.pack")
+        assertTrue(pack.parentFile!!.mkdirs())
+        fun policy() = CacheSize(threshold = 10, growth = 4, reserve = 2)
+        val day = 86_400_000L
+        fun claim(now: Long, previous: Long? = null, free: Long = 100) =
+            policy().claim(generation, previous, now, free)
+
+        pack.writeBytes(ByteArray(9))
+        assertFalse(claim(day))
+        File(objects, "loose").writeText("x")
+        assertEquals(10L, policy().measure(generation))
+        assertFalse(claim(day, free = 11))
+        assertFalse(claim(day, previous = 7))
+        assertTrue(claim(day, previous = 6, free = 12))
+        assertFalse(claim(day - 1))
+        assertFalse(claim(2 * day - 1))
+        assertTrue(claim(2 * day))
+
+        val original = site.copy(generation = generation.name, rebuiltBytes = 10)
+        assertTrue(store.save(original))
+        assertEquals(original, SiteStore(tmp.root).load())
+        val replacement = store.newGeneration()
+        assertTrue(store.update { it.copy(generation = replacement.name) })
+        assertNull(store.load()!!.rebuiltBytes)
     }
 
     @Test fun missingOrBrokenFileLoadsAsNoSite() {
@@ -551,8 +583,10 @@ class SiteStoreTest {
         val store = SiteStore(dir)
         val current = store.newGeneration()
         val old = store.newGeneration()
-        val nestedLink = File(old, "link")
+        val nestedLink = File(old, "repo/objects/link")
+        assertTrue(nestedLink.parentFile!!.mkdirs())
         Files.createSymbolicLink(nestedLink.toPath(), outside.toPath())
+        assertThrows(IOException::class.java) { CacheSize().measure(old) }
         assertTrue(store.save(site.copy(generation = old.name)))
         assertTrue(store.save(site.copy(generation = current.name)))
         assertFalse(old.exists())

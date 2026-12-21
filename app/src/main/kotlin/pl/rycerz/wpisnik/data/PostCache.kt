@@ -79,7 +79,29 @@ private fun String.cut(units: Int): String {
 }
 
 /** A generation's cached blob facts and the last projection of its listed folders. */
-class PostCache(private val file: File, private val keepPreview: (DraftPhoto) -> Unit = {}) {
+class PostCache(private var file: File, private val keepPreview: (DraftPhoto) -> Unit = {}) {
+    @Volatile internal var rebuiltGeneration: String? = null
+        private set
+
+    internal fun reproject(target: File, publisher: Publisher, profile: SiteProfile): PostCache =
+        PostCache(target).also { next ->
+            // The new filter may omit a post sent by this phone. Reuse its facts by blob id,
+            // then check paths and thumbnail identities against the newly fetched tree.
+            val saved = snapshot()
+            val blobs = saved.posts.mapTo(HashSet()) { it.blobId }
+            next.current = saved.copy(facts = saved.facts.filterKeys { it in blobs })
+            next.update(publisher, profile)
+        }
+
+    /** Keep Home and ongoing searches subscribed when identical content moves to a smaller cache. */
+    @Synchronized
+    internal fun adopt(rebuilt: PostCache, generation: String) {
+        file = rebuilt.file
+        current = checkNotNull(rebuilt.current)
+        rebuiltGeneration = generation
+        snapshots.update { it + 1 }
+    }
+
     @Volatile private var current: CacheSnapshot? = null
     private val snapshots = MutableStateFlow(0L)
 

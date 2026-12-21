@@ -209,6 +209,16 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     val sent: StateFlow<List<SentEntry>> = history.asStateFlow()
 
     private val records = HashMap<String, OutboxRecord>()
+    private var revision = 0L
+
+    /** Even a draft created and discarded during a rebuild must invalidate its snapshot. */
+    @Synchronized
+    internal fun emptyRevision(): Long? =
+        if (ensureListed() && unreadableCount.value == 0 && records.isEmpty()) revision else null
+
+    @Synchronized
+    internal fun whileEmpty(expected: Long, commit: () -> Boolean): Boolean =
+        emptyRevision() == expected && commit()
     private data class Grace(val until: Long, val directDelete: Boolean)
     private val deadlines = HashMap<String, Grace>()          // grace periods, in memory only
     private val claims = HashMap<String, Held>()
@@ -1007,6 +1017,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
 
     /** Shows the settled state; always the last step of a change. */
     private fun publish() {
+        revision++
         val now = clock()
         deadlines.values.removeIf { it.until - now <= 0 }
         shown.value = ordered().map { record ->

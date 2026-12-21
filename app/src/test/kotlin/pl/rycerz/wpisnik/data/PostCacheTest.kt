@@ -125,6 +125,13 @@ class PostCacheTest {
         val again = PostCache(disk)
         assertEquals(listOf(path), again.posts().preview())
         assertEquals(listOf(path), again.update(pub, profile).preview())
+        // A fresh filtered checkout can omit Markdown already sent by this phone.
+        val next = File(tmp.root, "rebuilt.json")
+        val filtered = object : Publisher by pub {
+            override fun read(path: String): ByteArray? = null
+        }
+        again.reproject(next, filtered, profile)
+        assertEquals(again.posts(), PostCache(next).posts())
         assertEquals(reads, pub.reads)
         files[image] = "changed"
         assertTrue(again.update(pub, profile).preview().isEmpty())
