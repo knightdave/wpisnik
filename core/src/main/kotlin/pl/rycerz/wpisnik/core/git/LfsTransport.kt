@@ -2,6 +2,7 @@ package pl.rycerz.wpisnik.core.git
 
 import org.eclipse.jgit.lib.Config
 import org.eclipse.jgit.transport.URIish
+import org.eclipse.jgit.transport.UserAgent
 import org.eclipse.jgit.transport.http.JDKHttpConnectionFactory
 import org.eclipse.jgit.util.FS
 import org.eclipse.jgit.util.QuotedString
@@ -92,10 +93,17 @@ private class LfsTransport(
             http.setReadTimeout(readMillis)
             http.setRequestMethod(method)
             http.setDoOutput(true)
+            http.setRequestProperty("User-Agent", UserAgent.get() ?: "JGit")
             headers.forEach { (name, value) -> http.setRequestProperty(name, value) }
             http.setFixedLengthStreamingMode(body.size)
             io.ensureActive()
-            http.outputStream.use { it.write(body) }
+            // A cancelled connection can still finish opening. Check before sending headers and body.
+            http.connect()
+            io.ensureActive()
+            http.outputStream.use {
+                io.ensureActive()
+                it.write(body)
+            }
             val code = http.responseCode
             val data = if (code in 200..299) http.inputStream.use { it.bounded(LFS_RESPONSE_LIMIT) }
                 else byteArrayOf()
