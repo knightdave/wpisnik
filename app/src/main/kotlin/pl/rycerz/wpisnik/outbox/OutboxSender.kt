@@ -58,7 +58,7 @@ class OutboxSender(
     private val outbox: Outbox,
     private val sites: SiteStore,
     private val hostKeys: HostKeyStore,
-    private val auth: () -> Auth,                                   // throws CredentialsUnreadable
+    private val auth: (Site) -> Auth, // Returns an owned copy or throws CredentialsUnreadable.
     private val postCache: (Site) -> PostCache,
     private val open: (File, RemoteSpec, HostKeyTrust) -> Publisher = Publishers::open,
     private val limits: SendLimits = SendLimits(),
@@ -94,10 +94,9 @@ class OutboxSender(
         return answer
     }
 
-    /** One run: its key and publisher, the ids it marked, the names it chose and how often it renamed each item. */
+    /** One run: its publisher, the ids it marked, the names it chose and how often it renamed each item. */
     private inner class Pass(private val run: Run) {
         private val started = outbox.elapsed()
-        private var key: Auth? = null                 // read once per run
         private var publisher: Publisher? = null
         private var opened: Site? = null              // the record the publisher was opened for
         private var openingTip: String? = null        // the tip of this run's opening sync
@@ -184,7 +183,8 @@ class OutboxSender(
             var live = sameAddress(claims, site)
             // The open publisher must still belong to the record, also when no claim is left in this batch.
             val current = opened
-            if (current != null && (site.generation != current.generation || site.address != current.address)) {
+            if (current != null && (site.generation != current.generation || site.address != current.address ||
+                    site.credentialId != current.credentialId || site.branch != current.branch)) {
                 close(null)
                 return SendRun.Retry
             }
@@ -298,24 +298,19 @@ class OutboxSender(
         }
 
         /**
-         * Opens the publisher for [site] and syncs, once per run; the key is read once per run. Stale: the record named
+         * Opens a publisher with fresh credentials for [site] and syncs once. Stale: the record named
          * another generation when the permit was taken. On the second try that ends the run with Retry, counting nothing.
          */
         private fun connect(site: Site, claims: List<Claim>, firstTry: Boolean): Connected {
-            val credentials = key ?: try {
-                auth().also { key = it }
-            } catch (e: CredentialsUnreadable) {
-                if (e.isCancellation()) throw e
-                // The key is read once per run: this batch is parked, and the run ends.
-                holdAll(claims, Attention.KeyUnreadable)
-                return Connected.Ended(finish())
-            } catch (e: Exception) {
-                return Connected.Ended(endAfter(failed(e), claims, site))
-            }
             val opened = try {
                 // HostKeyStore.accept never pins: the background trusts only keys the user pinned.
-                remote { sites.open(site, credentials, hostKeys, open) }
+                remote { sites.open(site, auth(site), hostKeys, open) }
             } catch (failure: RemoteFailure) {
+                if (failure.error is CredentialsUnreadable) {
+                    val https = RemoteAddress.parse(site.address)?.kind == RemoteAddress.Kind.HTTPS
+                    holdAll(claims, if (https) Attention.SignInRefused else Attention.KeyUnreadable)
+                    return Connected.Ended(finish())
+                }
                 if (failure.error is SiteStore.StaleGeneration) {
                     // A second one means the record changed again or could not be read: nothing of the remote failed.
                     return if (firstTry) Connected.Stale else Connected.Ended(SendRun.Retry)

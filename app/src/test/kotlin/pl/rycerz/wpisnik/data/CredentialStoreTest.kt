@@ -16,7 +16,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import pl.rycerz.wpisnik.core.git.Auth
+import pl.rycerz.wpisnik.core.git.RemoteAddress
 import pl.rycerz.wpisnik.core.git.SshKeys
+import pl.rycerz.wpisnik.workedExample
 
 class CredentialStoreTest {
     @get:Rule val tmp = TemporaryFolder()
@@ -56,6 +59,69 @@ class CredentialStoreTest {
         assertEquals(user, password.user)
         assertTrue(secret.contentEquals(password.secret))
         assertFalse(passwordFile.readBytes().toString(Charsets.ISO_8859_1).contains("s3cret"))
+    }
+
+    @Test fun siteSecretsAreBoundToOneAddressAndOneSlot() {
+        val url = "https://git.example.org/a.git"
+        val address = RemoteAddress.parse(url)!!
+        val secret = "sample token".toCharArray()
+        val credentials = store()
+        val id = credentials.stage(address, Auth.Password("ola", secret))
+        val site = Site(url, null, workedExample, credentialId = id)
+        val file = File(tmp.root, "$id.enc")
+        assertFalse(file.readBytes().toString(Charsets.ISO_8859_1).contains("sample token"))
+        val loaded = store().auth(site) as Auth.Password
+        assertEquals("ola", loaded.user)
+        assertTrue(secret.contentEquals(loaded.secret))
+
+        // Neither the old password file nor a generated key is a substitute for this site's secret.
+        assertTrue(credentials.savePassword("another", charArrayOf('x')))
+        credentials.ensureSshKey()
+        assertThrows(CredentialsUnreadable::class.java) { credentials.auth(site.copy(credentialId = null)) }
+        for (other in listOf("https://git.example.org/b.git", "https://else.example.org/a.git",
+            "https://git.example.org:444/a.git", "ssh://git.example.org/a.git")) {
+            assertThrows(CredentialsUnreadable::class.java) { credentials.auth(site.copy(address = other)) }
+        }
+        val other = credentials.stage(address, Auth.Password("ola", charArrayOf('y')))
+        file.copyTo(File(tmp.root, "$other.enc"), overwrite = true)
+        assertThrows(CredentialsUnreadable::class.java) { credentials.auth(site.copy(credentialId = other)) }
+        assertThrows(CredentialsUnreadable::class.java) { credentials.auth(site.copy(credentialId = "../$id")) }
+    }
+
+    @Test fun replacingASiteRetiresOnlyItsOldSecretAfterCommit() {
+        val credentials = store()
+        fun sites() = SiteStore(tmp.root, retired = {}, credentials = credentials)
+        val url = "https://git.example.org/a.git"
+        fun stage() = credentials.stage(RemoteAddress.parse(url)!!, Auth.Password("ola", charArrayOf('x')))
+        val initial = Site(url, null, workedExample, credentialId = stage())
+        val sites = sites()
+        assertTrue(sites.create(initial))
+        val replacement = initial.copy(credentialId = stage(), generation = sites.newGeneration().name)
+        val record = File(tmp.root, "site.json")
+        val bytes = record.readBytes()
+        record.writeText("{")
+        sites().sweep()
+        assertFalse(sites.save(replacement))
+        credentials.auth(initial)
+        credentials.auth(replacement)
+        record.writeBytes(bytes)
+
+        assertFalse(sites.update { replacement.copy(generation = initial.generation) })
+        assertFalse(sites.update { replacement.copy(address = "https://else.example.org/a.git") })
+        assertFalse(sites.update { replacement.copy(credentialId = null) })
+        assertEquals(initial, sites.load())
+        credentials.auth(initial)
+        val orphan = stage()
+        assertTrue(sites.update { replacement })
+        assertThrows(CredentialsUnreadable::class.java) { credentials.auth(initial) }
+        sites().sweep()
+        assertThrows(CredentialsUnreadable::class.java) { credentials.auth(initial.copy(credentialId = orphan)) }
+        val current = sites().load()!!
+        assertEquals(replacement, current)
+        assertTrue(store().auth(current) is Auth.Password)
+        assertTrue(sites.clear())
+        assertThrows(CredentialsUnreadable::class.java) { credentials.auth(current) }
+        assertFalse(sites.create(replacement))
     }
 
     @Test fun unreadableIsNotMissingAndIsNeverReplaced() {

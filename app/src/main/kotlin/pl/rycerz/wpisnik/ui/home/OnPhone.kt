@@ -2,6 +2,7 @@ package pl.rycerz.wpisnik.ui.home
 
 import androidx.annotation.StringRes
 import pl.rycerz.wpisnik.R
+import pl.rycerz.wpisnik.core.git.RemoteAddress
 import pl.rycerz.wpisnik.core.post.DraftPhoto
 import pl.rycerz.wpisnik.core.post.PostPhotos
 import pl.rycerz.wpisnik.outbox.Attention
@@ -139,7 +140,7 @@ private fun rowOf(item: OutboxItem, online: Boolean, hasMismatch: (String, Int) 
                 return base.copy(chip = ChipKind.Failed, chipLabel = R.string.home_changed_site, reason = stale,
                     action = RowAction.Resolve, canOverwrite = overwrite, phoneOnlyDiscard = true)
             }
-            val reason = reasonOf(state.reason, hasMismatch)
+            val reason = reasonOf(state.reason, item.queued?.destination?.address, hasMismatch)
             val locked = attempted || state.reason is Attention.Uncertain ||
                 (state.reason as? Attention.Stale)?.missingFromPost == true
             val advice = when {
@@ -171,10 +172,12 @@ private fun says(@StringRes id: Int) = UiText(id)
  * whose server said nothing (blank words) carries no sentence: the sentence tells the user to read the server's words
  * below it, and there are none. Its row keeps the chip and Retry.
  */
-private fun reasonOf(attention: Attention, hasMismatch: (String, Int) -> Boolean): Reason = when (attention) {
+private fun reasonOf(attention: Attention, address: String?, hasMismatch: (String, Int) -> Boolean): Reason = when (attention) {
     Attention.KeyNotOnServer -> Reason(R.string.home_att_key_missing, says(R.string.setup_key_not_on_server), RowAction.Fix)
     Attention.SignInRefused -> Reason(R.string.home_sign_in_refused, null, RowAction.Fix)
-    Attention.ReadOnly -> Reason(R.string.home_att_read_only, says(R.string.setup_read_only), RowAction.Fix)
+    Attention.ReadOnly -> if (address?.let(RemoteAddress::parse)?.kind == RemoteAddress.Kind.HTTPS) {
+        Reason(R.string.home_att_https_read_only, says(R.string.setup_https_read_only), RowAction.Fix)
+    } else Reason(R.string.home_att_read_only, says(R.string.setup_read_only), RowAction.Fix)
     // A pin needs the mismatch to show; once it is gone, only a new attempt can tell.
     is Attention.KeyChanged -> Reason(R.string.home_key_changed, null,
         if (hasMismatch(attention.host, attention.port)) RowAction.Settings else RowAction.Retry)

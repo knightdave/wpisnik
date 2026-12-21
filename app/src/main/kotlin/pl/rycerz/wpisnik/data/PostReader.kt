@@ -23,7 +23,7 @@ internal class PostReader(
     private val outbox: Outbox,
     private val trust: HostKeyTrust,
     private val cache: File,
-    private val auth: () -> Auth,
+    private val auth: (Site) -> Auth,
 ) {
     private fun tree(site: Site) = sites.readGeneration(site) {
         Publishers.localTree(repoDir(it), site.address, site.branch).also { tree ->
@@ -32,14 +32,24 @@ internal class PostReader(
         }
     }
 
-    fun current(site: Site): Map<String, TreeEntry> = tree(site).entries.associateBy { it.path }
+    /** A repair can replace the cache and sign-in while a read is in flight. Never follow a move. */
+    private inline fun <T> withRepair(site: Site, read: (Site) -> T): T = try {
+        read(site)
+    } catch (stale: SiteStore.StaleGeneration) {
+        val current = sites.load() ?: throw stale
+        if (current.address != site.address || current.branch != site.branch ||
+            current.resolvedBranch != site.resolvedBranch || current.generation == site.generation) throw stale
+        read(current)
+    }
 
-    fun open(site: Site, path: String, blobId: String): String {
-        val tree = tree(site)
+    fun current(site: Site): Map<String, TreeEntry> = withRepair(site) { tree(it).entries.associateBy { entry -> entry.path } }
+
+    fun open(site: Site, path: String, blobId: String): String = withRepair(site) { current ->
+        val tree = tree(current)
         val entry = tree.entries.singleOrNull { it.path == path && it.blobId == blobId } ?: throw PostChanged()
         if (entry.mode != 0x81a4 && entry.mode != 0x81ed) throw PostChanged()
-        val bytes = read(site, entry, 1 shl 20) ?: throw IOException("Post unavailable")
-        return outbox.revisions.capture(Destination(site.address, tree.branch), site.profile, entry, bytes, tree.entries)
+        val bytes = read(current, entry, 1 shl 20) ?: throw IOException("Post unavailable")
+        outbox.revisions.capture(Destination(current.address, tree.branch), current.profile, entry, bytes, tree.entries)
             ?: throw IOException("Could not save the opened post")
     }
 
@@ -51,7 +61,7 @@ internal class PostReader(
     }
 
     fun image(site: Site, entry: TreeEntry): ByteArray? =
-        if (entry.mode == 0x81a4) read(site, entry, PhotoImport.MAX_PHOTO) else null
+        if (entry.mode == 0x81a4) withRepair(site) { read(it, entry, PhotoImport.MAX_PHOTO) } else null
 
     private fun read(site: Site, entry: TreeEntry, limit: Int): ByteArray? {
         val bytes = sites.readGeneration(site) {
@@ -60,10 +70,15 @@ internal class PostReader(
         if (bytes != null) return bytes
         // The temporary bare repository has no references to advertise and cannot change the
         // sender's cache. Recheck the generation after waiting for the server.
-        val remote = RemoteSpec(site.address, site.branch, auth())
         val temp = Files.createTempDirectory(cache.toPath(), "object-").toFile()
         return try {
-            val result = Publishers.open(temp, remote, trust).use { it.fetchBlob(entry, limit) }
+            val access = auth(site)
+            val result = try {
+                val remote = RemoteSpec(site.address, site.branch, access)
+                Publishers.open(temp, remote, trust).use { it.fetchBlob(entry, limit) }
+            } finally {
+                access.erase()
+            }
             sites.readGeneration(site) { result }
         } finally {
             temp.deleteRecursively()

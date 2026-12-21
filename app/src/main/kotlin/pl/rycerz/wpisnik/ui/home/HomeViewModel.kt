@@ -31,6 +31,7 @@ import pl.rycerz.wpisnik.core.git.TreeEntry
 import pl.rycerz.wpisnik.core.git.HostKeyOffer
 import pl.rycerz.wpisnik.core.git.Identity
 import pl.rycerz.wpisnik.core.git.Publisher
+import pl.rycerz.wpisnik.core.git.RemoteAddress
 import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.core.site.SiteProfile
 import pl.rycerz.wpisnik.data.CredentialsUnreadable
@@ -700,7 +701,8 @@ class HomeViewModel(
                 } catch (error: GitError) {
                     problemFor(error)
                 } catch (_: CredentialsUnreadable) {
-                    HomeProblem.KeyUnreadable
+                    val address = destination?.address?.let(RemoteAddress::parse)
+                    if (address?.kind == RemoteAddress.Kind.HTTPS) HomeProblem.SignInRefused else HomeProblem.KeyUnreadable
                 } catch (_: Throwable) {
                     HomeProblem.Failed
                 }

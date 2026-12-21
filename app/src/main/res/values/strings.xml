@@ -94,6 +94,7 @@
     <string name="home_server_refused">The server refused the post</string>
     <string name="home_att_key_missing">Key not on the server</string>
     <string name="home_att_read_only">Key cannot publish</string>
+    <string name="home_att_https_read_only">Read-only access</string>
     <string name="home_att_unknown_server">Server key not known</string>
     <string name="home_att_key_unreadable">Phone\'s key unreadable</string>
     <string name="home_att_no_author">Author not set</string>
@@ -193,7 +194,13 @@
     <string name="setup_repository_address">Repository address</string>
     <string name="setup_clone_hint">Paste the address you use with git clone</string>
     <string name="setup_intro">Wpisnik publishes posts to a website that is kept in a git repository. Start with the repository\'s address.</string>
-    <string name="setup_https_later">Signing in with a user name and password comes in a later version.</string>
+    <string name="setup_user">User name</string>
+    <string name="setup_password">Password or access token</string>
+    <string name="setup_show">Show</string>
+    <string name="setup_hide">Hide</string>
+    <string name="setup_show_password">Show password for 5 seconds</string>
+    <string name="setup_hide_password">Hide password</string>
+    <string name="setup_https_read_only">You can read the site. To publish, use an account or access token with permission to write.</string>
     <string name="setup_public_key">This phone\'s public key</string>
     <string name="setup_more_options">More options</string>
     <string name="setup_own_key">Use my own key</string>

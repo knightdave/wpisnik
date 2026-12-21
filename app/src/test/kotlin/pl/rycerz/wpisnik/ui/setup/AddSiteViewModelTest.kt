@@ -1,5 +1,6 @@
 package pl.rycerz.wpisnik.ui.setup
 
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewmodel.initializer
@@ -27,6 +28,10 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.rules.Timeout
 import pl.rycerz.wpisnik.core.git.Auth
+import pl.rycerz.wpisnik.core.git.Change
+import pl.rycerz.wpisnik.core.git.Identity
+import pl.rycerz.wpisnik.core.git.PublishResult
+import pl.rycerz.wpisnik.core.git.Publishers
 import pl.rycerz.wpisnik.core.git.GitError
 import pl.rycerz.wpisnik.core.git.GitTestServer
 import pl.rycerz.wpisnik.core.git.HostKeyOffer
@@ -39,9 +44,11 @@ import pl.rycerz.wpisnik.data.SetupStage
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteSetup
 import pl.rycerz.wpisnik.data.SiteStore
+import pl.rycerz.wpisnik.data.open
 import pl.rycerz.wpisnik.data.trustForTest
 import pl.rycerz.wpisnik.workedExample
 import java.io.File
+import java.time.OffsetDateTime
 import javax.crypto.KeyGenerator
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -382,13 +389,76 @@ class AddSiteViewModelTest {
         assertFalse(model.state.value.canRetryKey)
     }
 
-    @Test fun httpsAddressNeverConnects() = runTest {
-        val model = vm(keys(), { error("must not connect") })
+    @Test fun aChangedAddressDropsTheSignInAndCancelsThePendingConnection() = runTest {
+        val model = vm(keys(), { error("must not connect") }, io = StandardTestDispatcher(testScheduler))
         model.onAddress("https://git.example.org/ola/blog.git")
         model.connect()
+        assertNull(model.state.value.busy)
+        val fields = model.state.value.signIn!!
+        fields.user.setTextAndPlaceCursorAtEnd("ola")
+        fields.password.setTextAndPlaceCursorAtEnd("SENTINEL")
+        assertFalse(model.state.value.toString().contains("SENTINEL"))
+        model.connect()
+        assertNotNull(model.state.value.busy)
+        model.onAddress("https://git.example.org/ola/other.git")
         advanceUntilIdle()
+        assertTrue(fields.password.text.isEmpty() && fields.user.text.isEmpty())
+        assertFalse(fields.password.undoState.canUndo)
+        assertFalse(model.state.value.canConnect)
         assertNull(model.state.value.publicKey)
         assertNull(model.state.value.busy)
         assertFalse(File(tmp.root, "credentials/ssh-key.enc").exists())
+    }
+
+    @Test fun verifiedPasswordIsAdoptedWithFoldersAndReopensForPublishing() = runTest {
+        GitTestServer(tmp.newFolder("srv")).use { server ->
+            SiteRepoBuilder.build(server.root, "site")
+            val access = newCredentials()
+            val store = SiteStore(File(tmp.root, "site"), {}, credentials = access)
+            val keys = keys()
+            val url = "https://git.example.org/ola/blog.git"
+            // Only the test transport substitutes the loopback server after address validation.
+            val setup = SiteSetup(store, keys) { dir, remote, trust ->
+                check(remote.url == url)
+                Publishers.open(dir, remote.copy(url = server.httpUrl("site")), trust)
+            }
+            var ready: ConnectOutcome.Ready? = null
+            val model = vm(keys, { setup }, access, onReady = { ready = it })
+            model.onAddress(url)
+            val fields = model.state.value.signIn!!
+            fields.user.setTextAndPlaceCursorAtEnd(GitTestServer.WRITER)
+            fields.password.setTextAndPlaceCursorAtEnd("wrong")
+            model.connect()
+            advanceUntilIdle()
+            assertEquals(ConnectOutcome.SignInRefused, model.state.value.outcome)
+            assertNull(ready)
+            assertTrue(File(tmp.root, "credentials").list()!!.isEmpty())
+            fields.password.setTextAndPlaceCursorAtEnd(GitTestServer.WRITER_PASSWORD)
+            model.connect()
+            advanceUntilIdle()
+            val result = checkNotNull(ready)
+            assertTrue(fields.password.text.isEmpty())
+            assertNull(store.load())
+            val site = Site(url, null, result.profile, resolvedBranch = result.branch,
+                generation = result.generation, credentialId = checkNotNull(result.credentialId))
+            assertTrue(store.create(site))
+            val cold = CredentialStore(File(tmp.root, "credentials")) { aes }
+            val reopened = SiteStore(File(tmp.root, "site"), {}, credentials = cold)
+            reopened.sweep()
+            val saved = checkNotNull(reopened.load())
+            val owned = cold.auth(saved) as Auth.Password
+            reopened.open(saved, owned, keys) { dir, remote, trust ->
+                Publishers.open(dir, remote.copy(url = server.httpUrl("site")), trust)
+            }.use { publisher ->
+                publisher.sync()
+                val path = "post.md"
+                val change = Change("Publish", mapOf(path to "Hello".encodeToByteArray()), emptySet(),
+                    mapOf(path to null), OffsetDateTime.parse("2026-03-19T13:00:00Z"))
+                val sent = publisher.publish(listOf(change), Identity("Ola", "ola@example.org"))
+                assertTrue(sent is PublishResult.Done)
+                assertEquals((sent as PublishResult.Done).tip, server.git("site", "rev-parse", "main"))
+            }
+            assertTrue(owned.secret.all { it == '\u0000' })
+        }
     }
 }
