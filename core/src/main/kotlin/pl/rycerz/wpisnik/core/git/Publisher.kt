@@ -50,8 +50,19 @@ sealed interface PublishResult {
 interface Publisher : AutoCloseable {
     /** Connects, reads every branch, runs the filtered fetch, tests the push service. Changes nothing on the server. */
     fun check(): CheckResult
+    fun check(transfer: GitTransfer): CheckResult {
+        transfer.ensureActive()
+        return check()
+    }
     /** Depth 1 fetch of the branch with filter blob:limit=102400. Throws NoFilter when the server cannot filter and allowFullTip is false. */
     fun sync(allowFullTip: Boolean = false, progress: (SyncProgress) -> Unit = {}): SyncResult
+    /** The effective branch is the one the writer saw when approving this transfer. */
+    fun sync(transfer: GitTransfer, expectedBranch: String, allowFullTip: Boolean, progress: (SyncProgress) -> Unit): SyncResult {
+        transfer.ensureActive()
+        // A publisher that cannot check the approval against a branch must never download the full tip.
+        if (allowFullTip) throw GitError.NoFilter()
+        return sync(false, progress)
+    }
     /** Whether list can enumerate a local revision, including a revision containing no files. */
     fun hasLocalTip(): Boolean = true
     /** The branch this repository syncs, as stored by its first sync; null before it. The default is for test fakes. */

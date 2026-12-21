@@ -656,6 +656,56 @@ class JGitPublisherReadTest(transport: String) : JGitPublisherTestBase(transport
         }
     }
 
+    @Test fun cancellingAnActiveReadStopsBeforeTheServerResumes() {
+        server.git("site", "config", "uploadpack.allowFilter", "false")
+        for (checking in listOf(true, false)) {
+            val transfer = GitTransfer()
+            val paused = CountDownLatch(1)
+            val resume = CountDownLatch(1)
+            val start = server.responseBytes
+            val dir = tmp.newFolder()
+            val receiving = CountDownLatch(1)
+            val reports = AtomicInteger()
+            server.afterResponseWrite = { total ->
+                if (checking || total - start > 64 * 1024) {
+                    paused.countDown()
+                    check(resume.await(10, SECONDS))
+                }
+            }
+            val result = FutureTask {
+                Publishers.open(dir, remote(), trustAll).use { publisher ->
+                    assertThrows(java.util.concurrent.CancellationException::class.java) {
+                        if (checking) publisher.check(transfer)
+                        else publisher.sync(transfer, "main", allowFullTip = true) {
+                            reports.incrementAndGet()
+                            if (it.receivedBytes > 16 * 1024) receiving.countDown()
+                        }
+                    }
+                }
+            }
+            thread(isDaemon = true) { result.run() }
+            try {
+                assertTrue("Server never reached the pause", paused.await(10, SECONDS))
+                if (!checking) assertTrue("No progress while receiving", receiving.await(2, SECONDS))
+                transfer.cancel()
+                val count = reports.get()
+                result.get(2, SECONDS)
+                assertEquals(count, reports.get())
+                var released = false
+                assertThrows(java.util.concurrent.CancellationException::class.java) {
+                    transfer.onCancel { released = true }
+                }
+                assertTrue(released)
+                repo(dir).use { assertFalse(it.config.getBoolean("wpisnik", "allowFullTip", false)) }
+            } finally {
+                server.afterResponseWrite = null
+                resume.countDown()
+                transfer.cancel()
+            }
+        }
+        Publishers.open(tmp.newFolder(), remote(), trustAll).use { assertFalse(it.check().filterSupported) }
+    }
+
     @Test fun retryAfterConfigLockPersistsBranchAndFullTipConsent() {
         server.git("site", "config", "uploadpack.allowFilter", "false")
         val dir = tmp.newFolder()
