@@ -107,6 +107,35 @@ class JGitPublisherWriteTest(transport: String) : JGitPublisherTestBase(transpor
         }
     }
 
+    @Test fun finalPhotoPathsUseExactFilteredRulesAndOnlyKnownCopiesCanReusePointers() {
+        synced().use { publisher ->
+            val rules = ("#".repeat(110_000) + "\n*.webp filter=lfs\n").encodeToByteArray()
+            server.commitDirect("site", "posts/renamed/.gitattributes", rules)
+            publisher.sync()
+            val tree = publisher.list().associateBy { it.path }
+            val raw = byteArrayOf(1, 0, 9)
+            val outside = "posts/bay/photo.webp"
+            val inside = "posts/renamed/photo.webp"
+            val copy = "posts/renamed/other.webp"
+            val pointer = LfsPointer.forUpload(raw)!!.bytes()
+            var fetched = 0
+            val plan = publisher.planPhotos(tree, mapOf(outside to raw, inside to raw, copy to pointer),
+                setOf(copy)) { fetched++ }
+            assertEquals(1, fetched)
+            assertArrayEquals(raw, plan.getValue(outside).bytes)
+            assertNull(plan.getValue(outside).upload)
+            assertArrayEquals(raw, plan.getValue(inside).upload)
+            assertArrayEquals(pointer, plan.getValue(inside).bytes)
+            assertArrayEquals(pointer, plan.getValue(copy).bytes)
+            assertNull(plan.getValue(copy).upload)
+            for ((path, known) in listOf(outside to setOf(outside), inside to emptySet())) {
+                assertThrows(LfsFailure::class.java) {
+                    publisher.planPhotos(tree, mapOf(path to pointer), known) { fail("Already fetched") }
+                }
+            }
+        }
+    }
+
     @Test fun exactBlobAccessKeepsTheOpenedBytesAfterThePathChanges() {
         val dir = tmp.newFolder()
         synced(dir).use { publisher ->

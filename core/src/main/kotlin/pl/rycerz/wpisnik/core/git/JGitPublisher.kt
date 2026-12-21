@@ -459,6 +459,22 @@ internal class JGitPublisher(
         }
     }
 
+    override fun uploadPhotos(
+        expectedTip: String, photos: Collection<ByteArray>, access: LfsAccess, transfer: GitTransfer,
+        remainingMillis: Long,
+    ) {
+        require(expectedTip == syncedTip())
+        val branch = checkNotNull(storedBranch())
+        val config = list(".lfsconfig").singleOrNull { it.path == ".lfsconfig" }?.let {
+            readPolicy(it, 64 * 1024) {
+                transfer.ensureActive()
+                if (!access.network(uri.host)) throw LfsFailure(LfsProblem.LocalNetwork)
+            }
+        }
+        uploadLfs(remote, branch, home, repo.fs, keyPair, trust, access, photos, repo.config, config,
+            transfer, remainingMillis)
+    }
+
     override fun prepare(changes: List<Change>, author: Identity): Preparation {
         require(changes.isNotEmpty() && changes.all { it.expectedTip != null })
         return build(changes, author, 1)

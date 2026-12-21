@@ -75,7 +75,7 @@ internal class LfsUpload(
         val grant = if (endpoint == null) {
             allowNetwork(address.host)
             val started = Instant.now()
-            sshGrant(wire.authenticate(), started)
+            sshGrant(contact(address.host, address.port) { wire.authenticate() }, started)
         } else null
         val base = endpoint ?: checkNotNull(grant).uri
         val site = LfsSite(remote, access, base)
@@ -88,7 +88,7 @@ internal class LfsUpload(
         allowNetwork(url.host)
         grant?.checkTime()
         val started = Instant.now()
-        val reply = wire.request("POST", url, headers, request)
+        val reply = contact(url.host, url.port) { wire.request("POST", url, headers, request) }
         if (reply.code != 200) {
             if (reply.code == 401 || reply.code == 403) grant?.checkTime()
             throw LfsFailure(statusProblem(reply.code, batch = true))
@@ -104,6 +104,15 @@ internal class LfsUpload(
         }
     }
 
+    // Test only the authorized peer of this call. Never carry its signed URL into a stored failure.
+    private inline fun <T> contact(host: String, port: Int, call: () -> T): T = try {
+        call()
+    } catch (e: Exception) {
+        if (classify(e).problem == LfsProblem.Retry && access.deniedLocally(host, if (port < 0) 443 else port, e))
+            throw LfsFailure(LfsProblem.LocalNetwork)
+        throw e
+    }
+
     private fun allowNetwork(host: String) {
         if (!access.network(host)) throw LfsFailure(LfsProblem.LocalNetwork)
     }
@@ -113,7 +122,7 @@ internal class LfsUpload(
         val headers = mapOf("content-type" to type, "accept" to LFS_JSON) + action.headers
         allowNetwork(action.uri.host)
         action.checkTime()
-        val reply = wire.request(method, action.uri, headers, body)
+        val reply = contact(action.uri.host, action.uri.port) { wire.request(method, action.uri, headers, body) }
         if (reply.code != 200 && !(method == "PUT" && (reply.code == 201 || reply.code == 204))) {
             action.checkTime()
             throw LfsFailure(statusProblem(reply.code, batch = false))

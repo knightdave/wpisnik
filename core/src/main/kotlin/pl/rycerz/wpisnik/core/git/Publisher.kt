@@ -82,6 +82,11 @@ interface Publisher : AutoCloseable {
         read(entry.path)?.takeIf { it.size <= maxBytes && Publishers.blobId(it) == entry.blobId }
     /** Read this exact regular blob even if the path has changed. Return null for invalid or oversized entries. */
     fun fetchBlob(entry: TreeEntry, maxBytes: Int): ByteArray? = null
+    /** Complete the batch and every requested transfer and verification before preparing a push. */
+    fun uploadPhotos(
+        expectedTip: String, photos: Collection<ByteArray>, access: LfsAccess, transfer: GitTransfer,
+        remainingMillis: Long,
+    ): Unit = throw LfsFailure(LfsProblem.Missing)
     /** Build against a single explicit tip without contacting the server or moving a ref. */
     fun prepare(changes: List<Change>, author: Identity): Preparation =
         throw UnsupportedOperationException("This publisher cannot prepare a push")
