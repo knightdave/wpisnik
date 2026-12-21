@@ -34,6 +34,7 @@ import pl.rycerz.wpisnik.core.site.MediaRule
 import pl.rycerz.wpisnik.data.ConnectOutcome
 import pl.rycerz.wpisnik.data.HostKeyStore
 import pl.rycerz.wpisnik.data.PostCache
+import pl.rycerz.wpisnik.data.SetupDownload
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteSetup
 import pl.rycerz.wpisnik.data.SiteStore
@@ -977,6 +978,49 @@ class OutboxSenderGitTest {
         val reason = (app.state(id) as NeedsAttention).reason as Attention.PushRefused
         assertTrue(reason.message, reason.message.lines().contains("Posts are closed today"))
         assertEquals(tip, main())
+    }
+
+    @Test fun losingFilteringNeedsApprovalBeforeAColdSenderCanResume() {
+        val app = App()
+        val id = app.queue("Rain over the old bridge", rain)
+        now += 5 * second
+        val before = main()
+        server.git("site", "config", "uploadpack.allowFilter", "false")
+        assertEquals(SendRun.Finished, app.sender.run())
+        assertEquals(NeedsAttention(Attention.NoFilter), app.state(id))
+        assertEquals(before, main())
+
+        val setup = SiteSetup(app.sites, keys())
+        var bytes = 0L
+        fun rebuild(approve: Boolean): ConnectOutcome {
+            val choice = SetupDownload({ pending, branch ->
+                assertEquals("main", branch)
+                if (approve) pending.approve() else pending.cancel()
+            }, { bytes = it })
+            return setup.rebuild(site, auth(), choice) {}
+        }
+        assertEquals(ConnectOutcome.Failed, rebuild(false))
+        assertEquals(site, app.sites.load())
+        assertEquals(0L, bytes)
+        assertEquals(NeedsAttention(Attention.NoFilter), app.state(id))
+
+        val ready = rebuild(true) as ConnectOutcome.Ready
+        assertTrue(bytes > 0)
+        assertTrue(!app.sites.adoptDownload(site, ready.copy(replacesTip = "0".repeat(40))) { true })
+        assertTrue(!app.sites.adoptDownload(site, ready) { false })
+        assertEquals(site, app.sites.load())
+        assertTrue(app.sites.adoptDownload(site, ready) { true })
+        val next = site.copy(generation = ready.generation)
+        assertEquals(next, app.sites.load())
+        assertTrue(!app.sites.generationDir(site).exists())
+        OutboxActions(app.outbox, app.sites, app::cache, RecordingScheduler()) { sentAt }
+            .retryDownload(Destination(site.address, "main"))
+        val cold = App()
+        assertEquals(SiteRepoBuilder.POSTS, cold.cache(next).posts().size)
+        assertEquals(SendRun.Finished, cold.sender.run())
+        assertEquals(before, server.git("site", "rev-parse", "main~1"))
+        assertArrayEquals(post("Rain over the old bridge"), serverBytes(rain))
+        assertTrue(cold.outbox.items.value.isEmpty())
     }
 
     @Test fun revokedWriteAccessIsReadOnly() {

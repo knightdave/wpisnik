@@ -648,12 +648,106 @@ class JGitPublisherReadTest(transport: String) : JGitPublisherTestBase(transport
             assertEquals(0L, refused.first()); assertTrue(refused.last() > 0)
             assertFalse(File(dir, "shallow").exists()); assertEquals(0, objectFiles(dir)); assertEquals(emptyList<TreeEntry>(), p.list())
             if (transport == "http") assertTrue(server.uploadPackBodies.toString(), server.uploadPackBodies.none { "command=fetch" in it })   // ls-refs only, no fetch request
+            server.git("nofilter", "symbolic-ref", "HEAD", "refs/heads/preview")
+            assertThrows(IllegalArgumentException::class.java) {
+                p.sync(GitTransfer(), "main", allowFullTip = true) {}
+            }
+            assertFalse(p.hasFullTipConsent("preview"))
+            assertEquals(0, objectFiles(dir))
+            server.git("nofilter", "symbolic-ref", "HEAD", "refs/heads/main")
             val seen = mutableListOf<Long>()
-            assertFalse(p.sync(allowFullTip = true) { seen += it.receivedBytes }.filtered)
+            assertFalse(p.sync(GitTransfer(), "main", allowFullTip = true) { seen += it.receivedBytes }.filtered)
             assertArrayEquals(nf.images[0].content, p.read(nf.images[0].path))
             assertTrue(seen.zipWithNext().all { (a, b) -> a <= b }); assertTrue("${seen.last()}", seen.last() >= packBytes(dir) && seen.last() > 800_000)
             repo(dir).use { assertTrue(it.config.getBoolean("wpisnik", "allowFullTip", false)) }
         }
+        Publishers.open(dir, remote("nofilter"), trustAll).use { reopened ->
+            assertFalse(reopened.hasFullTipConsent("preview"))
+            assertTrue(reopened.hasFullTipConsent("main"))
+            server.git("nofilter", "config", "uploadpack.allowFilter", "true")
+            assertTrue(reopened.sync(allowFullTip = true).filtered)
+            assertFalse(reopened.hasFullTipConsent("main"))
+        }
+    }
+
+    @Test fun cancellingAnActiveReadStopsBeforeTheServerResumes() {
+        if (transport == "ssh") ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { listener ->
+            listener.soTimeout = 5_000
+            val transfer = GitTransfer()
+            val withheld = remote().copy(url = "ssh://git@127.0.0.1:${listener.localPort}/site.git")
+            val result = FutureTask {
+                Publishers.open(tmp.newFolder(), withheld, trustAll).use { publisher ->
+                    assertThrows(java.util.concurrent.CancellationException::class.java) { publisher.check(transfer) }
+                }
+            }
+            thread(isDaemon = true) { result.run() }
+            listener.accept().use { socket ->
+                // Wait for the client hello but never send a server banner.
+                socket.soTimeout = 5_000
+                assertTrue(socket.getInputStream().bufferedReader().readLine().startsWith("SSH-"))
+                transfer.cancel()
+                result.get(2, SECONDS)
+            }
+            // Cancellation can also win just before the SSH wait is registered.
+            val home = tmp.newFolder().also { File(it, ".ssh").mkdir() }
+            val keyPair = OpenSSHKeyPairResourceParser.INSTANCE.loadKeyPairs(
+                null, NamedResource.ofName("key"), null, key.privateKey.inputStream(),
+            ).single()
+            sshFactory(home, keyPair, TrustingKeyDatabase(trustAll)).use { factory ->
+                val cancelled = CountingSshFactory(factory, AtomicLong(), transfer)
+                assertThrows(java.util.concurrent.CancellationException::class.java) {
+                    cancelled.getSession(URIish(withheld.url), null, FS.DETECTED, 1_000)
+                }
+                assertFalse(Thread.interrupted())
+            }
+        }
+        server.git("site", "config", "uploadpack.allowFilter", "false")
+        for (checking in listOf(true, false)) {
+            val transfer = GitTransfer()
+            val paused = CountDownLatch(1)
+            val resume = CountDownLatch(1)
+            val start = server.responseBytes
+            val dir = tmp.newFolder()
+            val receiving = CountDownLatch(1)
+            val reports = AtomicInteger()
+            server.afterResponseWrite = { total ->
+                if (checking || total - start > 64 * 1024) {
+                    paused.countDown()
+                    check(resume.await(10, SECONDS))
+                }
+            }
+            val result = FutureTask {
+                Publishers.open(dir, remote(), trustAll).use { publisher ->
+                    assertThrows(java.util.concurrent.CancellationException::class.java) {
+                        if (checking) publisher.check(transfer)
+                        else publisher.sync(transfer, "main", allowFullTip = true) {
+                            reports.incrementAndGet()
+                            if (it.receivedBytes > 16 * 1024) receiving.countDown()
+                        }
+                    }
+                }
+            }
+            thread(isDaemon = true) { result.run() }
+            try {
+                assertTrue("Server never reached the pause", paused.await(10, SECONDS))
+                if (!checking) assertTrue("No progress while receiving", receiving.await(2, SECONDS))
+                transfer.cancel()
+                val count = reports.get()
+                result.get(2, SECONDS)
+                assertEquals(count, reports.get())
+                var released = false
+                assertThrows(java.util.concurrent.CancellationException::class.java) {
+                    transfer.onCancel { released = true }
+                }
+                assertTrue(released)
+                repo(dir).use { assertFalse(it.config.getBoolean("wpisnik", "allowFullTip", false)) }
+            } finally {
+                server.afterResponseWrite = null
+                resume.countDown()
+                transfer.cancel()
+            }
+        }
+        Publishers.open(tmp.newFolder(), remote(), trustAll).use { assertFalse(it.check().filterSupported) }
     }
 
     @Test fun retryAfterConfigLockPersistsBranchAndFullTipConsent() {

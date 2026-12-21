@@ -9,7 +9,9 @@ import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import pl.rycerz.wpisnik.core.git.Auth
 import pl.rycerz.wpisnik.core.git.Identity
+import pl.rycerz.wpisnik.core.git.Publishers
 import pl.rycerz.wpisnik.core.git.RemoteAddress
+import pl.rycerz.wpisnik.core.git.localTip
 import pl.rycerz.wpisnik.core.site.SiteProfile
 import java.io.File
 import java.io.IOException
@@ -36,7 +38,7 @@ data class Site(
     val branch: String?, // Requested branch. Null uses the remote's default.
     val profile: SiteProfile,
     val author: Identity? = null,
-    val resolvedBranch: String? = null, // Display only.
+    val resolvedBranch: String? = null, // The branch pinned when the site was connected.
     val generation: String = "0",
     @EncodeDefault(EncodeDefault.Mode.NEVER) val credentialId: String? = null,
 )
@@ -157,9 +159,45 @@ class SiteStore internal constructor(
         }
     }
 
+    /** The caller holds the repository permit, so the tip cannot move while it is read. */
+    internal fun savedTip(site: Site): String {
+        check(load() == site)
+        return Publishers.localTip(repoDir(generationDir(site)), site.address, site.branch,
+            checkNotNull(site.branch ?: site.resolvedBranch))
+    }
+
+    /** Recheck after the last user has closed the old cache. Settings can change without the permit. */
+    internal fun adoptDownload(original: Site, ready: ConnectOutcome.Ready, active: () -> Boolean): Boolean {
+        val expected = ready.replacesTip ?: return false
+        if (ready.address.url != original.address || ready.branch != (original.branch ?: original.resolvedBranch) ||
+            ready.credentialId != original.credentialId || ready.generation == original.generation) return false
+        return withPermit {
+            val same = try {
+                savedTip(original) == expected
+            } catch (_: Exception) {
+                false
+            }
+            if (!same) return@withPermit false
+            synchronized(this) {
+                val fresh = original.copy(generation = ready.generation)
+                stillStaged(generationDir(fresh), original) && active() && write(fresh, original)
+            }
+        }
+    }
+
     /** Setup holds the repository permit here. An unfinished connection never changes the active slot. */
     internal fun stage(address: RemoteAddress, access: Auth): String =
         checkNotNull(credentials).stage(address, access)
+
+    /** A cancellation can win after setup returned but before the result reached the screen. */
+    @Synchronized
+    internal fun discardStaged(ready: ConnectOutcome.Ready) {
+        val current = load()
+        if (current == null && !recordIsAbsent()) return
+        if (current?.generation == ready.generation || allocatedAt[ready.generation] != clears) return
+        if (isGenerationRootDirectory()) deleteTree(File(generations, ready.generation).toPath())
+        ready.credentialId?.takeUnless { it == current?.credentialId }?.let { credentials?.retire(it) }
+    }
 
     @Synchronized
     fun create(site: Site): Boolean = recordIsAbsent() && write(site, null)
@@ -178,6 +216,13 @@ class SiteStore internal constructor(
             }
         }
     }
+
+    /** A setup question releases the permit. A clear or a different saved site invalidates the answer. */
+    @Synchronized
+    internal fun stillStaged(dir: File, original: Site?): Boolean =
+        allocatedAt[dir.name] == clears && isGenerationRootDirectory() &&
+            Files.isDirectory(dir.toPath(), NOFOLLOW_LINKS) && load() == original &&
+            (original != null || recordIsAbsent())
 
     @Synchronized
     fun generationDir(site: Site): File {
@@ -287,7 +332,8 @@ class SiteStore internal constructor(
     private fun requireCurrent(site: Site) {
         val current = load()
         if (current == null || current.generation != site.generation || current.address != site.address ||
-            current.branch != site.branch || current.credentialId != site.credentialId) throw StaleGeneration()
+            current.branch != site.branch || current.resolvedBranch != site.resolvedBranch ||
+            current.credentialId != site.credentialId) throw StaleGeneration()
     }
 
     private fun acquirePermit() {

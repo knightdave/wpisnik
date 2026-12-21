@@ -89,7 +89,7 @@ class OnPhoneTest {
         Case(Attention.PushRefused("Posts are closed today"), R.string.home_server_refused, text(R.string.home_att_refused_help), "Posts are closed today",
             RowAction.Retry),
         Case(Attention.NotFound, R.string.home_att_not_found, text(R.string.setup_not_found), null, RowAction.Retry),
-        Case(Attention.NoFilter, R.string.home_att_no_filter, text(R.string.setup_no_filter), null, RowAction.Retry),
+        Case(Attention.NoFilter, R.string.home_att_no_filter, text(R.string.setup_no_filter), null, RowAction.Fix),
         Case(Attention.Failed, R.string.home_att_failed, null, null, RowAction.Retry),
         Case(Attention.Stale("src/content/post/rain.md", "2".repeat(40)), R.string.home_att_name_taken, null,
             "src/content/post/rain.md", RowAction.Retry),

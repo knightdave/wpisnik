@@ -43,6 +43,7 @@ import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteStore
 import pl.rycerz.wpisnik.outbox.SendOutcome
 import pl.rycerz.wpisnik.data.redirectHost
+import pl.rycerz.wpisnik.data.syncSaved
 import pl.rycerz.wpisnik.outbox.Attention
 import pl.rycerz.wpisnik.outbox.Destination
 import pl.rycerz.wpisnik.outbox.EditResult
@@ -61,6 +62,7 @@ sealed interface HomeProblem {
     data object ServerNotTrusted : HomeProblem
     data object KeyUnreadable : HomeProblem
     data object SignInRefused : HomeProblem
+    data object NoFilter : HomeProblem
     data class Redirected(val host: String?) : HomeProblem
     data object Failed : HomeProblem
 }
@@ -352,6 +354,14 @@ class HomeViewModel(
         if (withContext(io) { actions.edit(id, expected) } is EditResult.Opened) open(id)
     }
 
+    internal fun needsDownload(id: String): Boolean {
+        val item = actions.items.value.firstOrNull { it.id == id } ?: return false
+        if (reasonOf(item) != Attention.NoFilter || isWorking(id)) return false
+        if (destination != null && item.queued?.destination == destination) return true
+        message(R.string.home_att_other_site_help)
+        return false
+    }
+
     /**
      * Retry acts on the cause [shown] on the row of [id], not on one post: that item and every item whose reason equals it
      * (the same kind and the same data) are retried one by one, each released on its own answer. The store clears an item
@@ -580,7 +590,7 @@ class HomeViewModel(
                 val publisher = open() ?: throw SiteStore.StaleGeneration()
                 publisher.use { p ->
                     if (profile() == null) throw SiteStore.StaleGeneration()
-                    p.sync()
+                    p.syncSaved()
                     p.list().associateBy { it.path }
                 }
             }
@@ -690,7 +700,7 @@ class HomeViewModel(
                         val current = profile() ?: return@withContext state.value.problem
                         cache.update(p, current)
                         awaitShown()
-                        p.sync()
+                        p.syncSaved()
                         // The sync call may finish after this navigation entry has been discarded.
                         currentCoroutineContext().ensureActive()
                         profile()?.let { cache.update(p, it) }
@@ -722,7 +732,8 @@ class HomeViewModel(
         }
         is GitError.AuthRefused -> HomeProblem.SignInRefused
         is GitError.Redirected -> HomeProblem.Redirected(redirectHost(error.target))
-        is GitError.NoSuchRepository, is GitError.NoFilter, is GitError.NotLocal,
+        is GitError.NoFilter -> HomeProblem.NoFilter
+        is GitError.NoSuchRepository, is GitError.NotLocal,
         is GitError.PushRefused, is GitError.Unexpected -> HomeProblem.Failed
     }
 }

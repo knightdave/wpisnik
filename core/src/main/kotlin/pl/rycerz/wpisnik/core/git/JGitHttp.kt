@@ -14,13 +14,26 @@ import java.net.MalformedURLException
 import java.net.Proxy
 import java.net.URI
 import java.net.URL
+import java.net.URLStreamHandler
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executor
+import java.util.concurrent.Executors
+import java.util.concurrent.FutureTask
 import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.GZIPInputStream
 
 internal class NotSmartHttp : IOException("remote did not speak smart Git HTTP")
 internal class OtherOriginRefused : IOException("HTTP connection outside the configured remote origin")
 
-internal class RemoteOnlyHttp(remoteUrl: String, private val received: AtomicLong) : JDKHttpConnectionFactory() {
+internal class RemoteOnlyHttp(
+    remoteUrl: String, private val received: AtomicLong, private val transfer: GitTransfer? = null,
+) : JDKHttpConnectionFactory(), AutoCloseable {
+    private val reader = if (transfer == null) null else Executors.newSingleThreadExecutor { job ->
+        Thread(job, "wpisnik-http-body").apply { isDaemon = true }
+    }
+
+    override fun close() { reader?.shutdownNow() }
+
     private val origin = URI(remoteUrl).toURL()
     private val advertPath = origin.path.let { if (it.endsWith('/')) it else "$it/" } + "info/refs"
     @Volatile var redirectTarget: String? = null
@@ -36,7 +49,17 @@ internal class RemoteOnlyHttp(remoteUrl: String, private val received: AtomicLon
             origin.effectivePort() != url.effectivePort()
         ) throw OtherOriginRefused()
         redirectTarget?.let { throw GitError.Redirected(it) }
-        return url
+        val attempt = transfer ?: return url
+        // JGit opens its own connection. Keep the platform handler, proxy and TLS policy of the checked URL.
+        return URL(null, url.toExternalForm(), object : URLStreamHandler() {
+            override fun openConnection(u: URL) = track(url.openConnection() as HttpURLConnection)
+            override fun openConnection(u: URL, proxy: Proxy) = track(url.openConnection(proxy) as HttpURLConnection)
+
+            private fun track(connection: HttpURLConnection): HttpURLConnection {
+                attempt.onCancel { connection.disconnect() }
+                return connection
+            }
+        })
     }
 
     private inner class Watched : JDKHttpConnection {
@@ -78,7 +101,8 @@ internal class RemoteOnlyHttp(remoteUrl: String, private val received: AtomicLon
                 try { super.getInputStream().close() } catch (e: Exception) { failure.addSuppressed(e) }
                 throw failure
             }
-            val input = super.getInputStream()
+            val raw = super.getInputStream()
+            val input = if (transfer == null) raw else TransferBody(raw, transfer, checkNotNull(reader))
             if (requestMethod == "POST") {
                 val counted = CountingInput(input, received)
                 return try {
@@ -110,6 +134,58 @@ internal class RemoteOnlyHttp(remoteUrl: String, private val received: AtomicLon
                 if (challenges.isNotEmpty()) put("WWW-Authenticate", challenges)
             }
         }
+    }
+}
+
+// Some platform connections serialize close with a blocked read. A cancelled setup can release
+// the repository immediately. Only this response and its private buffer can outlive that setup.
+private class TransferBody(
+    private val raw: InputStream, private val transfer: GitTransfer, private val worker: Executor,
+) : InputStream() {
+    private val buffer = ByteArray(32 * 1024)
+    private var offset = 0
+    private var limit = 0
+    @Volatile private var waiting: FutureTask<Int>? = null
+
+    init {
+        transfer.onCancel(unblockReader = true) { waiting?.cancel(true) }
+        transfer.onCancel { raw.close() }
+    }
+
+    private fun availableByte(): Boolean {
+        transfer.ensureActive()
+        if (offset < limit) return true
+        if (limit == -1) return false
+        val source = raw
+        val target = buffer
+        val read = FutureTask { source.read(target) }
+        waiting = read
+        try {
+            transfer.ensureActive()
+            worker.execute(read)
+            limit = read.get()
+            offset = 0
+            return limit > 0
+        } catch (e: ExecutionException) {
+            throw e.cause ?: e
+        } finally {
+            waiting = null
+        }
+    }
+
+    override fun read(): Int = if (availableByte()) buffer[offset++].toInt() and 255 else -1
+
+    override fun read(bytes: ByteArray, off: Int, len: Int): Int {
+        if (len == 0) return 0
+        if (!availableByte()) return -1
+        val count = minOf(len, limit - offset)
+        buffer.copyInto(bytes, off, offset, offset + count)
+        offset += count
+        return count
+    }
+
+    override fun close() {
+        if (!transfer.cancelled) raw.close()
     }
 }
 
