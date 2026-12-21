@@ -39,13 +39,17 @@ In **Add your site**, paste the SSH or HTTPS clone address from your Git server.
 
 Wpisnik keeps the saved sign-in or private key encrypted on this phone. It uses a key's passphrase once and discards it. Keep your own copy of an imported key.
 
-On Android 17 or newer, a site on your local network may need permission to connect to nearby devices. If access is off, allow it in Wpisnik's app settings and connect again.
+To update your sign-in details, tap your site in **Settings**. Choose **Sign-in** for HTTPS or **Sign-in and key** for SSH.
+
+On Android 17 or newer, Wpisnik may ask for permission to access nearby devices when you connect to a site on your local network. If access is off, tap **Open app settings**, allow access and connect again.
 
 ### When the server needs to send every file
 
 Some Git servers cannot leave large files out of a download. **Download all files?** asks before Wpisnik downloads the current version of the whole branch, including photos and files outside your post folders. This can use a lot of data and phone storage. You can cancel during the download.
 
-After a successful download, Wpisnik remembers your choice for that branch in the saved copy. If the server stops supporting smaller downloads, tap **Fix** on Home to review the choice. Wpisnik skips automatic cache compaction on servers that require full downloads.
+After a successful download, Wpisnik remembers your choice for that branch in the saved copy. During a new setup or a repair, it asks again before downloading all files.
+
+If the server stops supporting smaller downloads, tap **Fix** on Home to review the choice. Wpisnik skips automatic cache compaction on servers that require full downloads.
 
 ## Verify a release
 
