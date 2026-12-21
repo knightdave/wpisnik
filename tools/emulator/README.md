@@ -209,6 +209,27 @@ bundle_ok "$evidence" newest "$sha" \
 
 Repeat with `min` for the release candidate checks in RELEASING.md.
 
+## Importing a key and restoring access
+
+Run `tools/emulator/run-device-gate.sh --image newest --scenario site-access --commit "$sha"`
+on the build host. Use `--image min` for the older Android control.
+
+The test app creates a disposable SSH key. The server authorizes only its public key.
+The instrumented test imports the private key through the system file picker, checks
+the fingerprint and removes the temporary document. This scenario uses the emulator
+gateway to the local SSH server. On Android 17 it denies the system permission once,
+then grants it on the next attempt.
+
+After setup the server adds a post and stops supporting filtered downloads.
+The test restarts the app, declines the full download, then accepts it and checks
+for progress and the new post. A fresh launch must publish one post with the saved
+credentials. The driver checks the parent, file path, mode and contents. The evidence
+includes the server revisions and elapsed seconds since installation. The limit is
+ten minutes after installation and one minute per device command.
+
+The HTTPS transport checks use a separate test process. This scenario cannot verify
+a sign-in through the release app against the temporary HTTPS server.
+
 ## Write and send scenario
 
 Run from the build host with the full candidate commit ID in `sha`:

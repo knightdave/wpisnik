@@ -7,6 +7,9 @@ scan_run_names() {
 
 scan_scenario_names() {
     case $1 in
+        scenario-identity) printf '%s\n' 'fixture-identity' ;;
+        scenario-enrol) printf '%s\n' 'import-file local-access import-connect' ;;
+        scenario-repair) printf '%s\n' 'repair-site decline-download approve-download' ;;
         scenario-key) printf '%s\n' 'add-site-shown key-card trust-dialog key-not-known' ;;
         scenario-read) printf '%s\n' 'no-second-dialog folders preview home-list search home-after-restart' ;;
         scenario-offline) printf '%s\n' 'home-offline search-offline' ;;
@@ -175,7 +178,7 @@ _scan_threadtime() {
 
         function rule_pubkey(   expected_keys) {
             # Of the scenario phases, only the key phase records a public key.
-            expected_keys = (phase ~ /^scenario-/ && phase != "scenario-key") ? 0 : 1
+            expected_keys = (phase ~ /^scenario-/ && phase != "scenario-key" && phase != "scenario-identity") ? 0 : 1
             if (phase ~ /^scenario-/ && key_records != expected_keys) return "HARNESS_ERROR pubkey"
             return keys == expected_keys ? "" : "HARNESS_ERROR pubkey"
         }

@@ -21,7 +21,7 @@ write_send_driver_labels='app devicetest instr'
         [[ ${EVIDENCE[*]} == '*-scenario-*.txt *-scenario-frame-*.png' ]]
 ) || fail_case write-send-interface
 
-refusal='refused: --scenario needs gate, setup-read, write-send, share-photos, edit-posts or scheduled-writing and may appear once'
+refusal='refused: --scenario needs gate, setup-read, write-send, share-photos, edit-posts, site-access or scheduled-writing and may appear once'
 driver_case write-send-invalid
 driver_run 2 --image newest --scenario write-send --scenario gate
 no_contact
@@ -31,7 +31,7 @@ no_contact
 line_is "$refusal" "$t/driver.log"
 driver_run 2 --image newest --frames
 no_contact
-line_is 'refused: expected --image min|newest [--scenario gate|setup-read|write-send|share-photos|edit-posts|scheduled-writing] [--commit <sha>]' "$t/driver.log"
+line_is 'refused: expected --image min|newest [--scenario gate|setup-read|write-send|share-photos|edit-posts|site-access|scheduled-writing] [--commit <sha>]' "$t/driver.log"
 
 # The fake device for one run: the five instrumented phases and the fixture's
 # phase-driven site. A variant names a site variant or a device fault.

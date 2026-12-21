@@ -157,6 +157,27 @@ internal class AppDriver(private val device: UiDevice) {
         device.executeShellCommand("input tap ${bounds.centerX()} ${bounds.centerY()}")
     }
 
+    fun tapSystem(component: String, text: String? = null, button: String? = null) {
+        var match: AccessibilityNodeInfo? = null
+        check(await(8_000) {
+            match = device.windowRoots.asSequence()
+                .filter { it.packageName?.toString()?.endsWith(".$component") == true }
+                .flatMap { it.descendants().asSequence() }
+                .firstOrNull {
+                    it.isVisibleToUser && if (button != null) {
+                        it.viewIdResourceName?.endsWith(":id/$button") == true
+                    } else it.text?.toString() == text
+                }
+            match != null
+        }) { "missing system control in $component" }
+        click(checkNotNull(match))
+    }
+
+    fun waitForReceivedBytes() {
+        val count = Regex("[0-9,]+ bytes received")
+        find(8_000, "transfer count") { count.matches(it.text?.toString().orEmpty()) }
+    }
+
     fun tap(text: String) = click(waitText(text))
     fun tapDesc(description: String) = click(find(10_000, description) { it.contentDescription?.toString() == description })
 

@@ -99,6 +99,7 @@ scenario_log() {
     local phase=$1 phase_nonce=$2 variant=${3:-good} i
     local -a phase_names order
     case $phase in
+        identity) phase_names=(fixture-identity) ;;
         key) phase_names=(add-site-shown key-card trust-dialog key-not-known) ;;
         read) phase_names=(no-second-dialog folders preview home-list search home-after-restart) ;;
         offline) phase_names=(home-offline search-offline) ;;
@@ -109,7 +110,7 @@ scenario_log() {
     esac
     record 'process starting' AndroidRuntime 4300
     start "scenario-$phase" 4242 "$phase_nonce"
-    if [[ ( $phase == key && $variant != no-key ) || $variant == extra-key ]]; then record "$key_record"; fi
+    if [[ ( ( $phase == key || $phase == identity ) && $variant != no-key ) || $variant == extra-key ]]; then record "$key_record"; fi
     order=("${!phase_names[@]}")
     if [[ $variant == swapped ]]; then order=(1 0 "${order[@]:2}"); fi
     for i in "${order[@]}"; do record "WPISNIK-CHECK $((i + 1)) PASS ${phase_names[i]}: synthetic"; done
@@ -292,6 +293,25 @@ expect_scan wrong-scenario-phase 2 'HARNESS_ERROR start' "$t/scenario.log" scena
 check_scenario_scan read linkage 1 'CHECK_FAILED linkage '*
 check_scenario_scan read foreign 2 'HARNESS_ERROR foreign-pid 4300'
 check_scenario_scan key no-key 2 'HARNESS_ERROR pubkey'
+check_scenario_scan identity good 0 PASS
+check_scenario_scan identity no-key 2 'HARNESS_ERROR pubkey'
+# An access report cannot substitute an older SDK or a different start for this push.
+(
+    prefix="$t/access"
+    before=$(printf 'a%.0s' {1..40}) base=$(printf 'b%.0s' {1..40}) tip=$(printf 'c%.0s' {1..40})
+    printf '%s\n' 'WPISNIK-CHECK 2 PASS local-access: denied then allowed' >"$prefix-enrol.txt"
+    write_receipt() {
+        printf '%s\n' "seconds $1" "advance $before $base" "publish $2 $tip" \
+            "100644 $before src/content/post/ferry-at-dawn.md" >"$prefix-send-server.txt"
+    }
+    write_receipt 600 "$base"
+    _gate_access_history "$prefix" 37 || exit 1
+    if _gate_access_history "$prefix" 33; then exit 1; fi
+    write_receipt 601 "$base"
+    if _gate_access_history "$prefix" 37; then exit 1; fi
+    write_receipt 600 "$before"
+    if _gate_access_history "$prefix" 37; then exit 1; fi
+) || fail_case 'site access receipt'
 check_scenario_scan read extra-key 2 'HARNESS_ERROR pubkey'
 check_scenario_scan read second-start 2 'HARNESS_ERROR start'
 check_scenario_scan read early-linkage 1 'CHECK_FAILED linkage '*

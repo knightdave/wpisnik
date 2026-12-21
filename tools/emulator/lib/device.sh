@@ -10,6 +10,7 @@ dadb() {
         limit=$2
         shift 2
     fi
+    if [[ ${access_fixture:-no} == yes ]] && (( limit > 60 )); then limit=60; fi
     if [[ ${1-} == shell ]]; then
         [[ $# -ge 2 ]] || { _gate_harness dadb-shell; return; }
         format=$2 rest=$2
@@ -862,8 +863,10 @@ setup_read_phase() {
         return
     fi
 
+    local host=127.0.0.1
+    if [[ ${access_fixture:-no} == yes ]]; then host=10.0.2.2; fi
     dadb --timeout 600 shell 'am instrument -w -r -e class pl.rycerz.wpisnik.devicetest.%s#%s -e nonce %s -e address %s -e hostFp %s -e posts %s pl.rycerz.wpisnik.devicetest.test/androidx.test.runner.AndroidJUnitRunner' \
-        "$class" "$phase" "$nonce" "ssh://$GIT_USER@127.0.0.1:$SSH_PORT$SRV/site.git" "$HOST_FP" "$POSTS" \
+        "$class" "$phase" "$nonce" "ssh://$GIT_USER@$host:$SSH_PORT$SRV/site.git" "$HOST_FP" "$POSTS" \
         >"$path.instrument.txt" 2>&1 || instrument_rc=$?
     # Only the natural wake must leave the registered job intact.
     if [[ $class:$phase != DeliveryScenario:natural ]]; then
@@ -978,7 +981,7 @@ _scenario_steps() {
         if (( rc > worst )); then worst=$rc; fi
         # Edits depend on an unbroken chain of verified server commits. A failed
         # phase cannot supply the parent required by the next one.
-        if (( rc == 2 )) || [[ ( ${edit_fixture:-no} == yes || ${delivery_fixture:-no} == yes ) && $rc != 0 ]]; then break; fi
+        if (( rc == 2 )) || [[ ( ${edit_fixture:-no} == yes || ${delivery_fixture:-no} == yes || ${access_fixture:-no} == yes ) && $rc != 0 ]]; then break; fi
     done
     return "$worst"
 }
@@ -1457,10 +1460,68 @@ _edit_post_phase() {
     return "$rc"
 }
 
+# Use the emulator's gateway to the loopback fixture. The app must request
+# access to this private address itself. No reverse mapping grants it access.
+site_access_steps() {
+    local access_fixture=yes installed_at=0
+    _posting_steps install compile identity enrol repair send
+}
+
+_access_identity() {
+    local result key rc=0
+    result=$(setup_read_phase identity) || rc=$?
+    if (( rc != 0 )); then printf '%s\n' "$result"; return "$rc"; fi
+    key=$(pubkey_from_log "$OUT/$IMAGE-scenario-identity.txt") && _gate_authorize "$key" ||
+        { _gate_harness authorize; return; }
+    printf '%s\n' "$result"
+}
+
+# A new server post must reach the phone only through the approved full transfer.
+_access_repair() {
+    local start advanced post
+    start=$(_gate_server_tip) || { _gate_harness server-read; return; }
+    post=$'---\ntitle: "Harbour news"\npublishDate: 2026-01-13T10:00:00Z\n---\n\nThe ferry is back.'
+    if ! _gate_server_git config uploadpack.allowFilter false ||
+        ! _gate_server_git fast-import --quiet --done <<END
+commit refs/heads/main
+committer Site <site@example.org> 1768298400 +0000
+data 6
+Update
+from $start
+M 100644 inline src/content/post/harbour-news.md
+data ${#post}
+$post
+done
+END
+    then _gate_harness access-fixture; return; fi
+    advanced=$(_gate_server_tip) && [[ $advanced != "$start" ]] &&
+        printf '%s %s\n' "$start" "$advanced" >"$scenario_dir/advance" &&
+        touch "$S/sshd/slow-read" || { _gate_harness access-fixture; return; }
+    setup_read_phase repair
+}
+
+_access_finish() {
+    local start changed tip blob elapsed
+    read -r start changed <"$scenario_dir/advance" && _gate_server_oid "$start" && _gate_server_oid "$changed" ||
+        { _gate_harness access-fixture; return; }
+    compile_speed scenario 2 pl.rycerz.wpisnik || return
+    tip=$(_gate_server_tip) && blob=$(_gate_server_git rev-parse "$tip:src/content/post/ferry-at-dawn.md") &&
+        _gate_server_oid "$blob" || { _gate_harness server-read; return; }
+    [[ $changed == "$scenario_start" && $tip == "$scenario_pin" ]] || { _gate_check_failed access-history; return; }
+    elapsed=$((SECONDS - installed_at))
+    printf '%s\n' "seconds $elapsed" "advance $start $changed" "publish $changed $tip" \
+        "100644 $blob src/content/post/ferry-at-dawn.md" >"$OUT/$IMAGE-scenario-send-server.txt" ||
+        { _gate_harness evidence; return; }
+    (( elapsed > 0 && elapsed <= 600 )) || { _gate_check_failed access-duration; return; }
+}
+
 _write_send_step() {
     case $1 in
         install) _setup_read_install ;;
         compile) compile_speed scenario 1 pl.rycerz.wpisnik ;;
+        identity) _access_identity ;;
+        enrol) setup_read_phase enrol ;;
+        repair) _access_repair ;;
         frame) _write_send_frame ;;
         key) _setup_read_key ;;
         # The reverse mappings stay: the app sends through them later.
@@ -1488,12 +1549,17 @@ _write_send_step() {
 # turns the step into a harness error.
 _write_send_after() {
     case $1:$rc in
+        install:0) if [[ ${access_fixture:-no} == yes ]]; then installed_at=$SECONDS; fi ;;
         send:0)
             if ! scenario_start=$(_write_send_saved start) || ! scenario_pin=$(_write_send_saved verified); then
                 result='HARNESS_ERROR server-read' rc=2
                 return
             fi
-            scenario_send=passed ;;
+            scenario_send=passed
+            if [[ ${access_fixture:-no} == yes ]]; then
+                local failure
+                if failure=$(_access_finish); then :; else rc=$? result=$failure; fi
+            fi ;;
         send:1)
             scenario_start=$(_write_send_saved start) || { result='HARNESS_ERROR server-read' rc=2; return; }
             scenario_send=failed ;;
