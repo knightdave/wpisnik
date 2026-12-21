@@ -75,15 +75,18 @@ internal class JGitPublisher(
         repo = openCache(dir, home, fs, remote, existing)
     }
 
-    private inner class TransportCall(received: AtomicLong) : AutoCloseable {
-        val http = if (remote.auth is Auth.Password) RemoteOnlyHttp(remote.url, received) else null
+    private inner class TransportCall(received: AtomicLong, transfer: GitTransfer?) : AutoCloseable {
+        val http = if (remote.auth is Auth.Password) RemoteOnlyHttp(remote.url, received, transfer) else null
         // The verifier can run on a MINA thread and outlive a timed-out probe. Its evidence belongs only to this call.
         private val keys = keyPair?.let { TrustingKeyDatabase(trust, uri) }
         val ssh = keyPair?.let { sshFactory(home, it, checkNotNull(keys)) }
-        private val sshSession = ssh?.let { CountingSshFactory(it, received) }
+        private val sshSession = ssh?.let { CountingSshFactory(it, received, transfer) }
         val rejected: HostKeyOffer? get() = keys?.rejected
 
-        override fun close() { ssh?.close() }
+        override fun close() {
+            http?.close()
+            ssh?.close()
+        }
 
         fun configure(transport: Transport) {
             transport.timeout = TIMEOUT_SECONDS
@@ -100,26 +103,35 @@ internal class JGitPublisher(
         }
     }
 
-    private fun <T> transportCall(received: AtomicLong = AtomicLong(), block: (TransportCall) -> T): T {
+    private fun <T> transportCall(
+        received: AtomicLong = AtomicLong(), transfer: GitTransfer? = null, block: (TransportCall) -> T,
+    ): T {
+        transfer?.ensureActive()
         var call: TransportCall? = null
         try {
-            return TransportCall(received).also { call = it }.use { current ->
+            return TransportCall(received, transfer).also { call = it }.use { current ->
+                transfer?.ensureActive()
                 val result = block(current)
+                transfer?.ensureActive()
                 current.http?.redirectTarget?.let { throw GitError.Redirected(it) }
                 result
             }
         } catch (e: Throwable) {
             if (e !is Exception && e !is LinkageError) throw e
+            transfer?.ensureActive()
             throw e.toGitError(call?.rejected, call?.http?.redirectTarget)
+        } finally {
+            transfer?.finishedCall()
         }
     }
 
-    private fun advertise(received: AtomicLong = AtomicLong()): Map<String, Ref> = transportCall(received) { call ->
-        Transport.open(repo, ORIGIN).use { transport ->
-            call.configure(transport)
-            transport.openFetch().use { it.refsMap.toMap() }
+    private fun advertise(received: AtomicLong = AtomicLong(), transfer: GitTransfer? = null): Map<String, Ref> =
+        transportCall(received, transfer) { call ->
+            Transport.open(repo, ORIGIN).use { transport ->
+                call.configure(transport)
+                transport.openFetch().use { it.refsMap.toMap() }
+            }
         }
-    }
 
     private fun headBranch(refs: Map<String, Ref>): String {
         val target = refs[Constants.HEAD]?.takeIf { it.isSymbolic }?.leaf?.name
@@ -129,7 +141,9 @@ internal class JGitPublisher(
         return target.removePrefix(HEADS)
     }
 
-    private fun fetchFilteredTip(branch: String, received: AtomicLong): ObjectId = transportCall(received) { call ->
+    private fun fetchFilteredTip(
+        branch: String, received: AtomicLong, transfer: GitTransfer?,
+    ): ObjectId = transportCall(received, transfer) { call ->
         val source = "$HEADS$branch"
         val destination = trackingRef(branch)
         val result = Git(repo).fetch()
@@ -153,7 +167,9 @@ internal class JGitPublisher(
         advertised
     }
 
-    private fun fetchFullTip(branch: String, received: AtomicLong): ObjectId = transportCall(received) { call ->
+    private fun fetchFullTip(
+        branch: String, received: AtomicLong, transfer: GitTransfer?,
+    ): ObjectId = transportCall(received, transfer) { call ->
         val source = "$HEADS$branch"
         val destination = trackingRef(branch)
         val old = repo.exactRef(destination)?.objectId
@@ -275,15 +291,31 @@ internal class JGitPublisher(
     override fun sync(allowFullTip: Boolean, progress: (SyncProgress) -> Unit): SyncResult =
         sync(allowFullTip, progress, advertisedHead = null)
 
-    private fun sync(allowFullTip: Boolean, progress: (SyncProgress) -> Unit, advertisedHead: String?): SyncResult {
-        return SyncMeter(progress).use { meter ->
-            val branch = storedBranch() ?: remote.branch ?: advertisedHead ?: headBranch(advertise(meter.begin()))
+    override fun sync(
+        transfer: GitTransfer, expectedBranch: String, allowFullTip: Boolean, progress: (SyncProgress) -> Unit,
+    ): SyncResult = sync(allowFullTip, progress, null, transfer, expectedBranch)
+
+    private fun sync(
+        allowFullTip: Boolean,
+        progress: (SyncProgress) -> Unit,
+        advertisedHead: String?,
+        transfer: GitTransfer? = null,
+        expectedBranch: String? = null,
+    ): SyncResult {
+        transfer?.ensureActive()
+        return SyncMeter { if (transfer?.cancelled != true) progress(it) }.use { meter ->
+            val branch = storedBranch() ?: remote.branch ?: advertisedHead ?: headBranch(advertise(meter.begin(), transfer))
+            require(expectedBranch == null || branch == expectedBranch)
             val (tip, filtered) = try {
-                fetchFilteredTip(branch, meter.begin()) to true
+                fetchFilteredTip(branch, meter.begin(), transfer) to true
             } catch (e: GitError.NoFilter) {
                 if (!allowFullTip) throw e
-                fetchFullTip(branch, meter.begin()) to false
+                if (expectedBranch != null && remote.branch == null) {
+                    require(headBranch(advertise(meter.begin(), transfer)) == expectedBranch)
+                }
+                fetchFullTip(branch, meter.begin(), transfer) to false
             }
+            transfer?.ensureActive()
             saveSyncState(branch, filtered)
             SyncResult(tip.name(), filtered)
         }
@@ -305,6 +337,11 @@ internal class JGitPublisher(
     private fun storedBranch(): String? = repo.config.getString(WPISNIK, null, "branch")
     private fun tip() = storedBranch()?.let { repo.exactRef(trackingRef(it))?.objectId }
 
+    override fun hasFullTipConsent(branch: String): Boolean =
+        repo.config.getStringList(WPISNIK, null, "branch").contentEquals(arrayOf(branch)) &&
+            repo.config.getStringList(WPISNIK, null, "allowFullTip").contentEquals(arrayOf("true")) &&
+            hasLocalTip()
+
     override fun syncedBranch(): String? = storedBranch()
     override fun syncedTip(): String? = tip()?.name()
 
@@ -321,20 +358,24 @@ internal class JGitPublisher(
         }
     }
 
-    override fun check(): CheckResult {
-        val refs = advertise()
+    override fun check(): CheckResult = checkRemote(null)
+
+    override fun check(transfer: GitTransfer): CheckResult = checkRemote(transfer)
+
+    private fun checkRemote(transfer: GitTransfer?): CheckResult {
+        val refs = advertise(transfer = transfer)
         val head = headBranch(refs)
         val branches = refs.keys.filter { it.startsWith(HEADS) }.map { it.removePrefix(HEADS) }.sorted()
         val filterSupported = try {
-            sync(allowFullTip = false, progress = {}, advertisedHead = head)
+            sync(allowFullTip = false, progress = {}, advertisedHead = head, transfer = transfer)
             true
         } catch (_: GitError.NoFilter) {
             false
         }
-        return CheckResult(head, branches, canPush = canPush(), filterSupported = filterSupported)
+        return CheckResult(head, branches, canPush = canPush(transfer), filterSupported = filterSupported)
     }
 
-    private fun canPush(): Boolean = transportCall { call ->
+    private fun canPush(transfer: GitTransfer?): Boolean = transportCall(transfer = transfer) { call ->
         try {
             if (call.http != null) {
                 Transport.open(repo, ORIGIN).use { transport ->
@@ -343,7 +384,7 @@ internal class JGitPublisher(
                 }
                 true
             } else {
-                when (val probe = probeReceivePack(checkNotNull(call.ssh), uri, repo.fs, TIMEOUT_SECONDS)) {
+                when (val probe = probeReceivePack(checkNotNull(call.ssh), uri, repo.fs, TIMEOUT_SECONDS, transfer)) {
                     ReceiveProbe.Advertised -> true
                     is ReceiveProbe.Ended -> {
                         if (probe.reason != "timeout" && probe.stdoutBytes == 0L && probe.exit != null && probe.exit != 0 &&
@@ -424,7 +465,6 @@ internal class JGitPublisher(
         val guards = changes.mapNotNull { it.expectedTip }.toSet()
         require(guards.size <= 1 && guards.all { ObjectId.isId(it) && ObjectId.fromString(it).name() == it })
         val expected = guards.singleOrNull()
-        val allowFullTip = repo.config.getBoolean(WPISNIK, "allowFullTip", false)
         val destination = trackingRef(branch)
         for (round in 1..MAX_PUSH_ATTEMPTS) {
             val base = checkNotNull(tip()) { "publish requires a successful sync" }
@@ -442,7 +482,7 @@ internal class JGitPublisher(
                     return PublishResult.Done(batch.commits, batch.tip.name(), pushes = round)
                 }
             }
-            if (round < MAX_PUSH_ATTEMPTS) sync(allowFullTip = allowFullTip)
+            if (round < MAX_PUSH_ATTEMPTS) sync(allowFullTip = hasFullTipConsent(branch))
         }
         throw GitError.PushRefused("the branch moved during each of $MAX_PUSH_ATTEMPTS attempts")
     }
@@ -550,6 +590,14 @@ private inline fun <T> readCache(dir: File, url: String, branch: String?, read: 
 
 /** The entries belong to a single immutable commit, even if a concurrent sync moves the ref. */
 class LocalTree internal constructor(val branch: String, val entries: List<TreeEntry>)
+
+/** Read only the pinned ref when a staged replacement must still match the active cache. */
+fun Publishers.localTip(dir: File, url: String, branch: String?, expected: String): String =
+    readCache(dir, url, branch) { repo ->
+        check(branch == null || branch == expected)
+        check(repo.config.getStringList(WPISNIK, null, "branch").contentEquals(arrayOf(expected)))
+        checkNotNull(repo.exactRef(trackingRef(expected))?.objectId).name()
+    }
 
 fun Publishers.localTree(dir: File, url: String, branch: String?): LocalTree = readCache(dir, url, branch) { repo ->
     val resolved = checkNotNull(repo.config.getString(WPISNIK, null, "branch"))

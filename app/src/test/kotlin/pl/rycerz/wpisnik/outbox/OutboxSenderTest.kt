@@ -52,6 +52,7 @@ import pl.rycerz.wpisnik.outbox.OutboxState.Waiting
 import pl.rycerz.wpisnik.workedExample
 import java.io.File
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Duration
@@ -1023,6 +1024,8 @@ class OutboxSenderTest {
             Triple("interrupted", InterruptedException(), false),
             Triple("cancelled", CancellationException(), false),
             Triple("interrupted-cause", GitError.Unexpected(InterruptedException()), false),
+            // The SSH timeout timer can interrupt a read even though WorkManager did not stop the job.
+            Triple("ssh-timeout", GitError.Unexpected(InterruptedIOException().initCause(InterruptedIOException())), false),
             Triple("stopped", GitError.Unexpected(IOException("the channel was closed")), true),
         )
         for ((name, failure, stop) in thrown) {

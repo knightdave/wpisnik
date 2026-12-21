@@ -2,6 +2,7 @@ package pl.rycerz.wpisnik.data
 
 import pl.rycerz.wpisnik.core.git.Auth
 import pl.rycerz.wpisnik.core.git.GitError
+import pl.rycerz.wpisnik.core.git.GitTransfer
 import pl.rycerz.wpisnik.core.git.HostKeyOffer
 import pl.rycerz.wpisnik.core.git.HostKeyTrust
 import pl.rycerz.wpisnik.core.git.Publisher
@@ -15,6 +16,7 @@ import pl.rycerz.wpisnik.core.site.SiteLearn
 import pl.rycerz.wpisnik.core.site.SiteProfile
 import java.io.File
 import java.net.URI
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.deleteRecursively
@@ -28,6 +30,7 @@ sealed interface ConnectOutcome {
         val mediaDirs: List<String>,
         val generation: String,
         val credentialId: String? = null,
+        val replacesTip: String? = null,
     ) : ConnectOutcome
 
     data class TrustNeeded(val challenge: HostKeyStore.Challenge) : ConnectOutcome
@@ -54,14 +57,38 @@ internal fun redirectHost(target: String): String? =
 
 enum class SetupStage { CONNECTING, READING }
 
+/** One connection attempt. Only the screen that received this question can answer it. */
+class SetupDownload internal constructor(
+    private val ask: (SetupDownload, String) -> Unit,
+    internal val progress: (Long) -> Unit,
+) {
+    internal val transfer = GitTransfer()
+    private val answer = CompletableFuture<Boolean>()
+    internal var discard: (() -> Unit)? = null
+
+    internal fun awaitApproval(branch: String) {
+        transfer.ensureActive()
+        ask(this, branch)
+        check(answer.get())
+        transfer.ensureActive()
+    }
+
+    internal fun approve() { answer.complete(true) }
+
+    internal fun cancel() {
+        transfer.cancel()
+        answer.complete(false)
+    }
+}
+
 open class SiteSetup(
     private val sites: SiteStore,
     private val hostKeys: HostKeyStore,
     private val open: (File, RemoteSpec, HostKeyTrust) -> Publisher = Publishers::open,
 ) {
     /**
-     * Call off the main thread. The caller adopts a current [ConnectOutcome.Ready] by saving its generation. Holds the site's
-     * repository permit from the allocation of its generation through its publisher's close, so a clear waits for it.
+     * Call off the main thread. The caller adopts a current [ConnectOutcome.Ready] by saving its generation. A clear waits
+     * for the active transfer. While the writer decides, no publisher or permit is held.
      * [stage] hears CONNECTING once the permit is held, before anything is allocated or contacted: a caller that was
      * cancelled while this attempt waited throws from it, and the attempt ends as Failed.
      */
@@ -69,55 +96,106 @@ open class SiteSetup(
         address: RemoteAddress,
         auth: Auth,
         branch: String? = null,
+        download: SetupDownload? = null,
         stage: (SetupStage) -> Unit = {},
-    ): ConnectOutcome = attempt(address, auth, branch, stage, saveAccess = auth is Auth.Password)
+    ): ConnectOutcome = attempt(address, auth, branch, download, stage, saveAccess = auth is Auth.Password)
 
     /** The caller supplies only the normalized key returned by the importer. */
     internal fun connectWithKey(
         address: RemoteAddress,
         key: Auth.SshKey,
         branch: String?,
+        download: SetupDownload? = null,
         stage: (SetupStage) -> Unit,
-    ): ConnectOutcome = attempt(address, key, branch, stage, saveAccess = true)
+    ): ConnectOutcome = attempt(address, key, branch, download, stage, saveAccess = true)
+
+    /** This repair keeps the existing credential, requested branch and site settings. */
+    internal fun rebuild(
+        original: Site, auth: Auth, download: SetupDownload, stage: (SetupStage) -> Unit,
+    ): ConnectOutcome {
+        val address = RemoteAddress.parse(original.address) ?: return ConnectOutcome.Failed
+        return attempt(address, auth, original.branch, download, stage, saveAccess = false, original)
+    }
 
     @OptIn(ExperimentalPathApi::class)
     private fun attempt(
         address: RemoteAddress,
         auth: Auth,
         branch: String?,
+        download: SetupDownload?,
         stage: (SetupStage) -> Unit,
         saveAccess: Boolean,
+        rebuild: Site? = null,
     ): ConnectOutcome {
         if ((auth is Auth.Password) != (address.kind == RemoteAddress.Kind.HTTPS)) return ConnectOutcome.Failed
         val trust = SetupTrust(hostKeys)
         return try {
-            val lease = sites.lease()
+            var lease = sites.lease()
             try {
                 stage(SetupStage.CONNECTING)
+                download?.transfer?.ensureActive()
+                val previousTip = rebuild?.let(sites::savedTip)
                 val dir = sites.newGeneration()
-                var keepGeneration = false
-                try {
-                    open(repoDir(dir), RemoteSpec(address.url, branch, auth), trust).use { publisher ->
-                        val check = publisher.check()
-                        when {
-                            !check.filterSupported -> ConnectOutcome.NoFilter
-                            !check.canPush -> ConnectOutcome.ReadOnly
-                            else -> {
-                                stage(SetupStage.READING)
-                                val entries = publisher.list("")
-                                val preset = SiteDetect.detect(entries.mapTo(mutableSetOf()) { it.path })
-                                val profile = SiteLearn.learn(preset, entries, publisher::read)
-                                val counts = profile.folders.associate { it.path to PostFiles.of(entries, it.path).size }
-                                ConnectOutcome.Ready(
-                                    address, branch ?: check.headBranch, profile, counts, mediaDirs(entries), dir.name,
-                                )
+                val remote = RemoteSpec(address.url, branch, auth)
+
+                fun read(publisher: Publisher, effective: String): ConnectOutcome.Ready {
+                    download?.transfer?.ensureActive()
+                    stage(SetupStage.READING)
+                    if (rebuild != null) {
+                        val previews = PostCache(File(sites.generationDir(rebuild), "post-cache.json"))
+                            .posts().mapNotNull { post -> post.thumbnail?.let { (post.path to post.blobId) to it } }.toMap()
+                        val file = File(dir, "post-cache.json")
+                        PostCache(file).update(publisher, rebuild.profile, previews)
+                        check(file.isFile)
+                        return ConnectOutcome.Ready(address, effective, rebuild.profile, emptyMap(), emptyList(),
+                            dir.name, rebuild.credentialId, previousTip)
+                    }
+                    val entries = publisher.list("")
+                    val preset = SiteDetect.detect(entries.mapTo(mutableSetOf()) { it.path })
+                    val profile = SiteLearn.learn(preset, entries, publisher::read)
+                    val counts = profile.folders.associate { it.path to PostFiles.of(entries, it.path).size }
+                    return ConnectOutcome.Ready(address, effective, profile, counts, mediaDirs(entries), dir.name)
+                }
+
+                fun connect(): ConnectOutcome {
+                    val effective = open(repoDir(dir), remote, trust).use { publisher ->
+                        val first = if (download == null) publisher.check() else publisher.check(download.transfer)
+                        if (!first.canPush) return ConnectOutcome.ReadOnly
+                        val target = branch ?: first.headBranch
+                        if (rebuild != null) check(target == (rebuild.branch ?: rebuild.resolvedBranch))
+                        if (first.filterSupported) return read(publisher, target)
+                        target
+                    }
+                    if (download == null) return ConnectOutcome.NoFilter
+                    val original = rebuild ?: sites.load()
+                    lease.release()
+                    download.awaitApproval(effective)
+                    lease = sites.lease()
+                    download.transfer.ensureActive()
+                    check(sites.stillStaged(dir, original))
+                    if (rebuild != null) check(sites.savedTip(rebuild) == previousTip)
+                    return open(repoDir(dir), remote, trust).use { publisher ->
+                        val next = publisher.check(download.transfer)
+                        if (!next.canPush) return ConnectOutcome.ReadOnly
+                        check((branch ?: next.headBranch) == effective)
+                        if (!next.filterSupported) {
+                            publisher.sync(download.transfer, effective, allowFullTip = true) {
+                                download.progress(it.receivedBytes)
                             }
                         }
-                    }.let { answer ->
-                        if (answer is ConnectOutcome.Ready && saveAccess) {
-                            answer.copy(credentialId = sites.stage(address, auth))
-                        } else answer
-                    }.also { keepGeneration = it is ConnectOutcome.Ready }
+                        read(publisher, effective)
+                    }
+                }
+
+                var keepGeneration = false
+                try {
+                    val ready = connect()
+                    if (ready !is ConnectOutcome.Ready) return ready
+                    download?.transfer?.ensureActive()
+                    val answer = if (saveAccess) ready.copy(credentialId = sites.stage(address, auth)) else ready
+                    if (download != null) download.discard = { sites.discardStaged(answer) }
+                    keepGeneration = true
+                    answer
                 } finally {
                     // Retain a ready cache only after the publisher has closed. Path deletion does not follow symlinks.
                     if (!keepGeneration) dir.toPath().deleteRecursively()
@@ -184,7 +262,7 @@ fun SiteStore.open(
     try {
         held = lease(site)
         val publisher = open(repoDir(generationDir(site)), RemoteSpec(site.address, site.branch, auth), trust)
-        return LeasedPublisher(publisher, held, auth)
+        return LeasedPublisher(publisher, held, auth, site.branch ?: site.resolvedBranch)
     } catch (error: Throwable) {
         auth.erase()
         held?.release()
@@ -192,13 +270,19 @@ fun SiteStore.open(
     }
 }
 
+/** Only a checked lease on the saved repository can reuse a previous full-tip approval. */
+internal fun Publisher.syncSaved() = sync(allowFullTip = this is LeasedPublisher && approved())
+
 /** Delegates every member. Closing releases the permit exactly once, also when the inner close throws. */
 private class LeasedPublisher(
     private val inner: Publisher,
     private val lease: SiteStore.Lease,
     private val auth: Auth,
+    private val branch: String?,
 ) : Publisher by inner {
     private val closed = AtomicBoolean(false)
+
+    fun approved() = branch != null && inner.hasFullTipConsent(branch)
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return

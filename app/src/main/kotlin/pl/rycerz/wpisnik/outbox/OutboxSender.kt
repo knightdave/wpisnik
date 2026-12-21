@@ -20,6 +20,7 @@ import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteStore
 import pl.rycerz.wpisnik.data.open
 import pl.rycerz.wpisnik.data.redirectHost
+import pl.rycerz.wpisnik.data.syncSaved
 import java.io.File
 import java.io.IOException
 import java.io.InterruptedIOException
@@ -322,7 +323,7 @@ class OutboxSender(
             // The wait for the permit may outlast a stop: notice it before any network call.
             stopCheck()
             try {
-                openingTip = remote { opened.sync() }.tip
+                openingTip = remote { opened.syncSaved() }.tip
                 branch = remote { opened.syncedBranch() }
             } catch (failure: RemoteFailure) {
                 return Connected.Ended(endAfter(failure, claims, site))

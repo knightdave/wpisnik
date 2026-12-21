@@ -66,9 +66,33 @@ internal fun sshFactory(home: File, keyPair: KeyPair, db: TrustingKeyDatabase): 
         .setConnectorFactory(null) // Never discover an SSH agent via ServiceLoader.
         .build(null)
 
-internal class CountingSshFactory(private val delegate: SshdSessionFactory, private val received: AtomicLong) : SshSessionFactory() {
+internal class CountingSshFactory(
+    private val delegate: SshdSessionFactory, private val received: AtomicLong, private val transfer: GitTransfer? = null,
+) : SshSessionFactory() {
     override fun getSession(uri: URIish, credentialsProvider: CredentialsProvider?, fs: FS, tms: Int): RemoteSession {
-        val session: RemoteSession2 = delegate.getSession(uri, credentialsProvider, fs, tms)
+        // Until SSH has authenticated there is no session to disconnect. Interrupt only the
+        // acquisition wait, never a later job on this pooled thread.
+        val caller = Thread.currentThread()
+        val lock = Any()
+        var connecting = true
+        var interrupted = false
+        val session: RemoteSession2 = try {
+            transfer?.onCancel(unblockReader = true) {
+                synchronized(lock) {
+                    if (connecting && caller !== Thread.currentThread()) {
+                        interrupted = true
+                        caller.interrupt()
+                    }
+                }
+            }
+            delegate.getSession(uri, credentialsProvider, fs, tms)
+        } finally {
+            synchronized(lock) {
+                connecting = false
+                if (interrupted) Thread.interrupted()
+            }
+        }
+        transfer?.onCancel { session.disconnect() }
         return object : RemoteSession2 by session {
             override fun exec(commandName: String, timeout: Int) = watch(session.exec(commandName, timeout))
             override fun exec(commandName: String, environment: MutableMap<String, String>, timeout: Int) =
@@ -77,6 +101,11 @@ internal class CountingSshFactory(private val delegate: SshdSessionFactory, priv
     }
 
     private fun watch(process: Process): Process = object : Process() {
+        init {
+            transfer?.onCancel { process.destroy() }
+            transfer?.onCancel { process.inputStream.close() }
+            transfer?.onCancel { process.errorStream.close() }
+        }
         private val stdout = GitPacketInput(CountingInput(process.inputStream, received))
         private val stderr = GitStderr(process.errorStream)
         override fun getInputStream() = stdout
@@ -109,7 +138,9 @@ internal sealed interface ReceiveProbe {
     ) : ReceiveProbe
 }
 
-internal fun probeReceivePack(factory: SshSessionFactory, uri: URIish, fs: FS, timeoutSeconds: Int): ReceiveProbe {
+internal fun probeReceivePack(
+    factory: SshSessionFactory, uri: URIish, fs: FS, timeoutSeconds: Int, transfer: GitTransfer? = null,
+): ReceiveProbe {
     val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds.toLong())
     val stdoutBytes = AtomicLong()
     val stderr = ByteArrayOutputStream()
@@ -149,6 +180,9 @@ internal fun probeReceivePack(factory: SshSessionFactory, uri: URIish, fs: FS, t
                     diagnostic, failure?.reason ?: "truncated", failure)
             }
         }
+    }
+    transfer?.onCancel {
+        if (task.cancel(true)) resources.close()
     }
     val timer = ScheduledThreadPoolExecutor(1) { runnable ->
         Thread(runnable, "wpisnik-receive-deadline").apply { isDaemon = true }

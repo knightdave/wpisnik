@@ -48,9 +48,11 @@ import org.robolectric.shadows.ShadowSystemClock
 import pl.rycerz.wpisnik.MainActivity
 import pl.rycerz.wpisnik.R
 import pl.rycerz.wpisnik.TestWpisnikApp
+import pl.rycerz.wpisnik.core.git.Auth
 import pl.rycerz.wpisnik.core.git.Change
 import pl.rycerz.wpisnik.core.git.CheckResult
 import pl.rycerz.wpisnik.core.git.GitError
+import pl.rycerz.wpisnik.core.git.GitTransfer
 import pl.rycerz.wpisnik.core.git.HostKeyOffer
 import pl.rycerz.wpisnik.core.git.HostKeyTrust
 import pl.rycerz.wpisnik.core.git.Identity
@@ -1440,12 +1442,62 @@ class HomeRouteTest {
     }
 
     @Test @Config(qualifiers = PHONE) fun fixOpensRepair() {
-        stopped("Fog on the pass.", Attention.KeyNotOnServer)
-        launchHome().use { scenario ->
+        val other = stopped("Fog on the pass.", Attention.KeyNotOnServer)
+        c.credentials.ensureSshKey().privateKey.fill(0)
+        savedSite()
+        val original = checkNotNull(c.siteStore.load())
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             waitFor(row("Fog on the pass."))
             rule.target("Fix").performScrollTo().performClick()
             waitFor(hasTestTag("route-Repair"))
             assertEquals(listOf(Route.Home, Route.Repair), scenario.nav().routes)
+            scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+            waitFor(hasTestTag("route-Home"))
+            val held = stopped("Wind on the pier.", Attention.NoFilter)
+            val attempts = AtomicInteger()
+            val resume = CountDownLatch(1)
+            val used = AtomicReference<ByteArray>()
+            app.setupFactory = { cc -> SiteSetup(cc.siteStore, cc.hostKeys) { _, remote, _ ->
+                used.set((remote.auth as Auth.SshKey).privateKey)
+                object : Publisher by FakeSite(emptyMap(), { true }, offer) {
+                    override fun check(transfer: GitTransfer) = CheckResult("main", listOf("main"), true, false)
+                    override fun sync(
+                        transfer: GitTransfer, expectedBranch: String, allowFullTip: Boolean, progress: (SyncProgress) -> Unit,
+                    ): SyncResult {
+                        check(allowFullTip && expectedBranch == "main")
+                        progress(SyncProgress(256))
+                        if (attempts.incrementAndGet() == 1) check(resume.await(10, TimeUnit.SECONDS))
+                        return SyncResult("t", false)
+                    }
+                }
+            } }
+            val fix = inRow("Wind on the pier.", hasText("Fix"))
+            waitFor(fix)
+            rule.onNode(fix).performScrollTo().performClick()
+            waitFor(hasTestTag("route-Download"))
+            waitFor(hasText("Download all files?"))
+            try {
+                rule.target("Continue").performClick()
+                waitFor(hasText("256 bytes received"))
+                rule.onNode(hasText("Cancel") and hasAnyAncestor(isDialog())).performClick()
+            } finally {
+                resume.countDown()
+            }
+            waitFor(hasText("Connect"))
+            rule.waitUntil(10_000) { used.get().all { it == 0.toByte() } }
+            assertEquals(original, c.siteStore.load())
+            assertEquals(OutboxState.NeedsAttention(Attention.NoFilter), state(held))
+            rule.target("Connect").performClick()
+            waitFor(hasText("Download all files?"))
+            rule.target("Continue").performClick()
+            waitFor(hasTestTag("route-Home"))
+            app.awaitProcessWork()
+            assertTrue(state(held) is OutboxState.Waiting)
+            assertEquals(OutboxState.NeedsAttention(Attention.KeyNotOnServer), state(other))
+            assertTrue(used.get().all { it == 0.toByte() })
+            val saved = checkNotNull(c.siteStore.load())
+            assertTrue(original.generation != saved.generation)
+            assertEquals(original.copy(generation = saved.generation), saved)
         }
     }
 

@@ -37,6 +37,7 @@ import org.robolectric.annotation.Config
 import pl.rycerz.wpisnik.AppContainer
 import pl.rycerz.wpisnik.RecordingScheduler
 import pl.rycerz.wpisnik.TestWpisnikApp
+import pl.rycerz.wpisnik.core.git.GitError
 import pl.rycerz.wpisnik.core.git.Identity
 import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.core.post.PostFile
@@ -48,6 +49,7 @@ import pl.rycerz.wpisnik.outbox.OutboxState.NeedsAttention
 import pl.rycerz.wpisnik.outbox.OutboxState.Unfinished
 import pl.rycerz.wpisnik.workedExample
 import java.io.File
+import java.io.InterruptedIOException
 import java.time.Duration
 import java.time.OffsetDateTime
 import java.util.Collections
@@ -447,6 +449,7 @@ class OutboxWorkTest {
         assertEquals(ListenableWorker.Result.success(), outcome { SendRun.Finished })
         assertEquals(ListenableWorker.Result.retry(), outcome { SendRun.Retry })
         assertEquals(ListenableWorker.Result.retry(), outcome { throw IllegalStateException("the store broke") })
+        assertEquals(ListenableWorker.Result.retry(), outcome { throw GitError.Unexpected(InterruptedIOException()) })
         assertThrows(CancellationException::class.java) { outcome { throw CancellationException("the run was stopped") } }
     }
 

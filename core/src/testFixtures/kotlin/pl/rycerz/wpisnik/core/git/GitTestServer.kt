@@ -92,6 +92,7 @@ class GitTestServer @JvmOverloads constructor(
     val uploadPackBodies: List<String> get() = receivedUploads.toList()
     val pushSessions: Int get() = sessions.get()
     val responseBytes: Long get() = sent.get()
+    @Volatile var afterResponseWrite: ((Long) -> Unit)? = null
 
     private val hostKey = KeyUtils.generateKeyPair(KeyPairProvider.SSH_ED25519, 256)
     val hostKeyFingerprint: String = KeyUtils.getFingerPrint(BuiltinDigests.sha256, hostKey.public)
@@ -642,11 +643,13 @@ class GitTestServer @JvmOverloads constructor(
     private fun counted(stream: OutputStream): OutputStream = object : FilterOutputStream(stream) {
         override fun write(b: Int) {
             out.write(b)
-            sent.incrementAndGet()
+            val total = sent.incrementAndGet()
+            afterResponseWrite?.invoke(total)
         }
         override fun write(b: ByteArray, off: Int, len: Int) {
             out.write(b, off, len)
-            sent.addAndGet(len.toLong())
+            val total = sent.addAndGet(len.toLong())
+            afterResponseWrite?.invoke(total)
         }
     }
 

@@ -10,13 +10,22 @@ import kotlin.coroutines.cancellation.CancellationException
  */
 fun OutboxActions.retryCured() = eachCured { id, reason -> retry(id, reason) }
 
-/** A sign-in repair cannot correct the author, a conflicting file or a rejected commit. */
+/** A new cache can clear only the matching destination's download holds. */
+internal fun OutboxActions.retryDownload(destination: Destination) {
+    eachCured { id, reason ->
+        if (reason == Attention.NoFilter && items.value.firstOrNull { it.id == id }?.queued?.destination == destination) {
+            retry(id, reason)
+        }
+    }
+}
+
+/** A successful sign-in repair also downloaded the site, with approval if the server required it. */
 internal fun OutboxActions.retryAccess(destination: Destination) {
     eachCured { id, reason ->
         val item = items.value.firstOrNull { it.id == id } ?: return@eachCured
         if (item.queued?.destination == destination && when (reason) {
                 Attention.KeyNotOnServer, Attention.SignInRefused, Attention.ReadOnly, is Attention.KeyChanged,
-                Attention.ServerNotTrusted, Attention.KeyUnreadable, Attention.NotFound -> true
+                Attention.ServerNotTrusted, Attention.KeyUnreadable, Attention.NotFound, Attention.NoFilter -> true
                 else -> false
             }) retry(id, reason)
     }
