@@ -2,6 +2,8 @@ package pl.rycerz.wpisnik.data
 
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
@@ -26,6 +28,7 @@ import java.util.concurrent.locks.ReentrantReadWriteLock
 
 const val SITE_DIR = "sites/main"
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class Site(
     val address: String,
@@ -34,6 +37,7 @@ data class Site(
     val author: Identity? = null,
     val resolvedBranch: String? = null, // Display only.
     val generation: String = "0",
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val credentialId: String? = null,
 )
 
 /**
@@ -47,6 +51,7 @@ class SiteStore internal constructor(
     private val retired: (String?) -> Unit,
     // How the record's bytes are read. Tests make a read fail here.
     private val readRecord: (Path) -> ByteArray = Files::readAllBytes,
+    private val credentials: CredentialStore? = null,
 ) {
     constructor(dir: File) : this(dir, {})
 
@@ -71,7 +76,9 @@ class SiteStore internal constructor(
         val path = record.toPath()
         if (Files.isRegularFile(path, NOFOLLOW_LINKS)) {
             val text = readRecord(path).decodeToString(throwOnInvalidSequence = true)
-            siteJson.decodeFromString<Site>(text).takeIf { generationId.matches(it.generation) }
+            siteJson.decodeFromString<Site>(text).takeIf {
+                generationId.matches(it.generation) && (it.credentialId == null || credentialIdPattern.matches(it.credentialId))
+            }
         } else null
     } catch (_: SerializationException) {
         null
@@ -104,6 +111,16 @@ class SiteStore internal constructor(
     private fun write(site: Site, previous: Site?): Boolean {
         if (!generationId.matches(site.generation) || RemoteAddress.parse(site.address) == null) return false
         if (site.generation != previous?.generation && clearedSinceAllocation(site.generation)) return false
+        // A repair switches both references at once. A settings write cannot replace or detach a secret.
+        if (previous?.credentialId != null && site.credentialId == null) return false
+        if (site.generation == previous?.generation && site.credentialId != previous.credentialId) return false
+        if (site.credentialId != null && (site.credentialId != previous?.credentialId || site.address != previous.address)) {
+            try {
+                (credentials ?: return false).auth(site).erase()
+            } catch (_: CredentialsUnreadable) {
+                return false
+            }
+        }
         val written = try {
             val bytes = siteJson.encodeToString(site).encodeToByteArray(throwOnInvalidSequence = true)
             Files.createDirectories(dir.toPath())
@@ -117,6 +134,7 @@ class SiteStore internal constructor(
         if (written && previous != null && previous.generation != site.generation) {
             // A cleanup failure cannot undo the write. Startup sweeps any orphan.
             if (isGenerationRootDirectory()) deleteTree(generationDir(previous).toPath())
+            if (previous.credentialId != null && previous.credentialId != site.credentialId) credentials?.retire(previous.credentialId)
             retired(previous.generation)
         }
         return written
@@ -168,6 +186,7 @@ class SiteStore internal constructor(
         val current = load()
         presence.value = current != null
         if (current == null && !recordIsAbsent()) return
+        if (current == null || RemoteAddress.parse(current.address) != null) credentials?.sweepSlots(current?.credentialId)
         if (!isGenerationRootDirectory()) return
         val children = try { generations.listFiles() } catch (_: SecurityException) { null } ?: return
         for (child in children) {
@@ -184,8 +203,9 @@ class SiteStore internal constructor(
                 clears++
                 val stageRemoved = deletePath(File(dir, "site.json.tmp").toPath())
                 val generationsRemoved = deleteTree(generations.toPath())
+                val secretsRemoved = credentials?.clear() ?: true
                 retired(null)
-                stageRemoved && generationsRemoved
+                stageRemoved && generationsRemoved && secretsRemoved
             }
         }
     }

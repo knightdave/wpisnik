@@ -13,14 +13,16 @@ import java.nio.file.attribute.BasicFileAttributes
 import java.security.GeneralSecurityException
 import java.security.KeyStore
 import java.security.ProviderException
+import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import pl.rycerz.wpisnik.core.git.Auth
+import pl.rycerz.wpisnik.core.git.RemoteAddress
 import pl.rycerz.wpisnik.core.git.SshKeys
 
-class CredentialsUnreadable : IOException("the stored key could not be read")
+class CredentialsUnreadable : IOException("the stored credentials could not be read")
 
 /**
  * One instance per process. Stores only AES-256-GCM ciphertext (with its IV) on disk.
@@ -83,12 +85,66 @@ class CredentialStore(private val dir: File, private val key: () -> SecretKey = 
         return SshKey(generated.privateKey, generated.publicLine)
     }
 
+    /** A slot belongs to one exact repository. Its file name and address are authenticated too. */
     @Synchronized
-    fun password(): Auth.Password? = storageOperation {
-        val path = passwordFile.toPath()
+    internal fun stage(address: RemoteAddress, auth: Auth.Password): String {
+        require(address.kind == RemoteAddress.Kind.HTTPS)
+        val id = ByteArray(16).also { SecureRandom().nextBytes(it) }.toHexString()
+        val file = File(dir, "$id.enc")
+        val saved = storageOperation {
+            Files.notExists(file.toPath(), NOFOLLOW_LINKS) &&
+                writePassword(file, auth.user, auth.secret, binding(id, address))
+        }
+        if (saved != true) throw IOException("Could not save credentials")
+        return id
+    }
+
+    /** Return a new owned copy. A caller never needs to hold this lock while using the secret. */
+    @Synchronized
+    internal fun auth(site: Site): Auth {
+        val address = RemoteAddress.parse(site.address) ?: throw CredentialsUnreadable()
+        val id = site.credentialId
+        if (id == null) {
+            if (address.kind != RemoteAddress.Kind.SSH) throw CredentialsUnreadable()
+            val key = sshKey() as? KeyRead.Present ?: throw CredentialsUnreadable()
+            return Auth.SshKey(key.key.privateKey)
+        }
+        if (!credentialIdPattern.matches(id) || address.kind != RemoteAddress.Kind.HTTPS) throw CredentialsUnreadable()
+        return storageOperation { readPassword(File(dir, "$id.enc"), binding(id, address)) }
+            ?: throw CredentialsUnreadable()
+    }
+
+    private fun binding(id: String, address: RemoteAddress) =
+        "wpisnik/v1/$id/${address.kind}/${address.host}/${address.port}/${address.url}".encodeToByteArray()
+
+    @Synchronized
+    internal fun retire(id: String) {
+        if (credentialIdPattern.matches(id)) storageOperation { Files.deleteIfExists(File(dir, "$id.enc").toPath()) }
+    }
+
+    /** Only at startup before any staging, or during an explicit clear. */
+    @Synchronized
+    internal fun sweepSlots(keep: String?): Boolean = storageOperation {
+        if (Files.notExists(dir.toPath(), NOFOLLOW_LINKS)) return true
+        if (!Files.isDirectory(dir.toPath(), NOFOLLOW_LINKS)) return false
+        var cleared = true
+        for (file in dir.listFiles() ?: return false) {
+            val name = file.name.removeSuffix(".tmp")
+            if (!name.endsWith(".enc") || !credentialIdPattern.matches(name.removeSuffix(".enc"))) continue
+            if (keep != null && file.name == "$keep.enc") continue
+            if (storageOperation { Files.deleteIfExists(file.toPath()) } == null) cleared = false
+        }
+        cleared
+    } ?: false
+
+    @Synchronized
+    fun password(): Auth.Password? = storageOperation { readPassword(passwordFile, null) }
+
+    private fun readPassword(file: File, binding: ByteArray?): Auth.Password? {
+        val path = file.toPath()
         if (!Files.isRegularFile(path, NOFOLLOW_LINKS)) return null
-        val bytes = decrypt(Files.readAllBytes(path)) ?: return null
-        try {
+        val bytes = decrypt(Files.readAllBytes(path), binding) ?: return null
+        return try {
             val separator = bytes.indexOf(0)
             if (separator < 0) return null
             val user = Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes, 0, separator)).toString()
@@ -106,28 +162,31 @@ class CredentialStore(private val dir: File, private val key: () -> SecretKey = 
     }
 
     @Synchronized
-    fun savePassword(user: String, secret: CharArray): Boolean = storageOperation {
+    fun savePassword(user: String, secret: CharArray): Boolean =
+        storageOperation { writePassword(passwordFile, user, secret, null) } ?: false
+
+    private fun writePassword(file: File, user: String, secret: CharArray, binding: ByteArray?): Boolean {
         if ('\u0000' in user) return false
         val text = CharArray(user.length + 1 + secret.size)
         user.toCharArray(text, 0)
         secret.copyInto(text, user.length + 1)
-        try {
+        return try {
             // Avoid making an immutable String of the password.
             val encoded = Charsets.UTF_8.newEncoder().encode(CharBuffer.wrap(text))
             try {
-                save(passwordFile, encoded.array(), encoded.remaining())
+                save(file, encoded.array(), encoded.remaining(), binding)
             } finally {
                 encoded.array().fill(0)
             }
         } finally {
             text.fill('\u0000')
         }
-    } ?: false
+    }
 
     /** A failed deletion does not prevent attempting the others. Safe to retry. */
     @Synchronized
     fun clear(): Boolean {
-        var cleared = true
+        var cleared = sweepSlots(null)
         for (file in listOf(sshFile, passwordFile)) {
             for (path in listOf(file, File(dir, "${file.name}.tmp"))) {
                 if (storageOperation { Files.deleteIfExists(path.toPath()) } == null) cleared = false
@@ -136,9 +195,10 @@ class CredentialStore(private val dir: File, private val key: () -> SecretKey = 
         return cleared
     }
 
-    private fun save(file: File, plain: ByteArray, length: Int = plain.size): Boolean {
+    private fun save(file: File, plain: ByteArray, length: Int = plain.size, binding: ByteArray? = null): Boolean {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, key()) // The provider generates a fresh IV for each write.
+        if (binding != null) cipher.updateAAD(binding)
         val iv = cipher.iv
         if (iv.size != IV_BYTES) return false
         val encrypted = iv + cipher.doFinal(plain, 0, length)
@@ -146,11 +206,21 @@ class CredentialStore(private val dir: File, private val key: () -> SecretKey = 
         return atomicWrite(file, encrypted)
     }
 
-    private fun decrypt(blob: ByteArray): ByteArray? {
+    private fun decrypt(blob: ByteArray, binding: ByteArray? = null): ByteArray? {
         if (blob.size < IV_BYTES + TAG_BITS / Byte.SIZE_BITS) return null
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(TAG_BITS, blob, 0, IV_BYTES))
+        if (binding != null) cipher.updateAAD(binding)
         return cipher.doFinal(blob, IV_BYTES, blob.size - IV_BYTES)
+    }
+}
+
+internal val credentialIdPattern = Regex("[0-9a-f]{32}")
+
+internal fun Auth.erase() {
+    when (this) {
+        is Auth.Password -> secret.fill('\u0000')
+        is Auth.SshKey -> privateKey.fill(0)
     }
 }
 
