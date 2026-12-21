@@ -67,6 +67,8 @@ import pl.rycerz.wpisnik.data.ConnectOutcome
 import pl.rycerz.wpisnik.data.HostKeyStore
 import pl.rycerz.wpisnik.data.SetupDownload
 import pl.rycerz.wpisnik.data.SetupStage
+import pl.rycerz.wpisnik.ui.LocalAccess
+import pl.rycerz.wpisnik.ui.LocalAccessPrompt
 import pl.rycerz.wpisnik.ui.captureWindows
 import pl.rycerz.wpisnik.ui.assertDialogTitleWhole
 import pl.rycerz.wpisnik.ui.assertNamedDialog
@@ -131,6 +133,35 @@ class AddSiteScreenTest {
         https, RemoteAddress.parse(https), busy = SetupStage.CONNECTING,
         download = Download(SetupDownload({ _, _ -> }, {}), "main", bytes),
     )
+
+    @Test fun localNetworkReason() {
+        val access = LocalAccess { true }
+        access.offer { error("not approved") }
+        val url = "git@blog.local:ola/blog.git"
+        rule.windowShot("addsite-local-network", hasText("Connect on the local network?")) {
+            Screen(base.copy(address = url, parsed = RemoteAddress.parse(url)))
+            LocalAccessPrompt(access)
+        }
+        inDialog("Continue").assertTarget48()
+        inDialog("Cancel").assertTarget48().performClick()
+        rule.waitForIdle()
+        assertTrue(access.step == null)
+    }
+
+    @Test @Config(qualifiers = "pl-w320dp-h560dp-xhdpi")
+    fun localNetworkDenied() {
+        RuntimeEnvironment.setFontScale(2f)
+        val access = LocalAccess { true }
+        access.offer { error("not approved") }
+        assertTrue(access.launch())
+        access.returned()
+        val url = "git@blog.local:ola/blog.git"
+        rule.windowShot("addsite-local-network-pl-large", hasText("Sieć lokalna"), dark = true) {
+            Screen(base.copy(address = url, parsed = RemoteAddress.parse(url), repair = true))
+            LocalAccessPrompt(access)
+        }
+        inDialog("Ustawienia aplikacji").assertTarget48().assertIsDisplayed()
+    }
 
     @Test fun fullDownloadChoice() {
         val calls = mutableListOf<String>()
