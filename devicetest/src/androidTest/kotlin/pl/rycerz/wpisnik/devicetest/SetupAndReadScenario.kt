@@ -139,25 +139,23 @@ class SetupAndReadScenario {
             freshLaunch()
             ui.waitText("Post 12")
             ui.tap("Fix")
-            ui.waitText("Refresh site files")
+            ui.waitText("Download all files?", 15_000)
+            ui.waitText("main")
             "saved site needs a download"
         }
         check(2, "decline-download") {
-            ui.tapReady("Connect")
-            ui.waitText("Download all files?")
-            ui.waitText("main")
             ui.tap("Cancel")
             ui.waitText("Refresh site files")
             "choice cancelled"
         }
         check(3, "approve-download") {
             ui.tapReady("Connect")
-            ui.waitText("Download all files?")
+            ui.waitText("Download all files?", 15_000)
             ui.tap("Continue")
             ui.waitText("Downloading files")
-            ui.waitForReceivedBytes()
+            val progress = ui.waitForReceivedBytes()
             ui.waitText("Harbour news", 15_000)
-            "progress visible and posts restored"
+            "$progress, new post visible"
         }
     }
 

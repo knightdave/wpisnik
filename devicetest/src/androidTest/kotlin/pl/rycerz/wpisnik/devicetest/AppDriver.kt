@@ -173,9 +173,10 @@ internal class AppDriver(private val device: UiDevice) {
         click(checkNotNull(match))
     }
 
-    fun waitForReceivedBytes() {
-        val count = Regex("[0-9,]+ bytes received")
-        find(8_000, "transfer count") { count.matches(it.text?.toString().orEmpty()) }
+    fun waitForReceivedBytes(): String {
+        val count = Regex("[1-9][0-9,]* bytes received")
+        val progress = find(8_000, "positive transfer count") { count.matches(it.text?.toString().orEmpty()) }
+        return progress.text.toString()
     }
 
     fun tap(text: String) = click(waitText(text))

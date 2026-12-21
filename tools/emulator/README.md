@@ -214,15 +214,26 @@ Repeat with `min` for the release candidate checks in RELEASING.md.
 Run `tools/emulator/run-device-gate.sh --image newest --scenario site-access --commit "$sha"`
 on the build host. Use `--image min` for the older Android control.
 
-The test app creates a disposable SSH key. The server authorizes only its public key.
+Require exit status 0. Set `evidence` to the directory printed by the driver.
+Check all six stages with the same image and commit as the run.
+
+```bash
+WPISNIK_GATE_LIB=1 source tools/emulator/run-device-gate.sh
+bundle_ok "$evidence" newest "$sha" \
+    "scenario-install scenario-compile scenario-identity scenario-enrol scenario-repair scenario-send" \
+    "app devicetest instr"
+```
+
+The test app creates a disposable SSH key. Only its public part goes to the server.
 The instrumented test imports the private key through the system file picker, checks
 the fingerprint and removes the temporary document. This scenario uses the emulator
 gateway to the local SSH server. On Android 17 it denies the system permission once,
-then grants it on the next attempt.
+then grants it on the next attempt. This run does not cover pressing Send while
+local network access is denied.
 
 After setup the server adds a post and stops supporting filtered downloads.
 The test restarts the app, declines the full download, then accepts it and checks
-for progress and the new post. A fresh launch must publish one post with the saved
+for a positive byte count and the new post. A fresh launch must publish one post with the saved
 credentials. The driver checks the parent, file path, mode and contents. The evidence
 includes the server revisions and elapsed seconds since installation. The limit is
 ten minutes after installation and one minute per device command.

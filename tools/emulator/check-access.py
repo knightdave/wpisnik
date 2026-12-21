@@ -8,6 +8,15 @@ import sys
 import zipfile
 
 
+class AuditFailure(ValueError):
+    """An observed leak or trust override, distinct from an incomplete fixture."""
+
+
+def reject_if(found, reason):
+    if found:
+        raise AuditFailure(reason)
+
+
 def require(clean, reason):
     if not clean:
         raise ValueError(reason)
@@ -30,7 +39,7 @@ def audit(servers, output, aapt):
         certificates.extend([pem.strip().encode(), der, b64encode(der)])
 
     def clean(data):
-        require(not any(secret in data for secret in sensitive), "credential in artifact or report")
+        reject_if(any(secret in data for secret in sensitive), "credential in artifact or report")
 
     # The tester is a positive control for the trust override. Check the actual
     # platform method reference as well as a marker that survives minification.
@@ -44,28 +53,32 @@ def audit(servers, output, aapt):
                 data = apk.read(entry)
                 clean(data)
                 if artifact == app:
-                    require(not any(cert in data for cert in certificates), "fixture certificate in app")
+                    reject_if(any(cert in data for cert in certificates), "fixture certificate in app")
                 if entry.filename.endswith(".dex"):
                     found.update(marker for marker in markers if marker in data)
         if artifact == tester:
             require(found == set(markers), "missing tester trust control")
         if artifact == app:
-            require(not found, "test trust override in app")
+            reject_if(found, "test trust override in app")
 
     manifest = subprocess.check_output(
         [aapt, "dump", "xmltree", "--file", "AndroidManifest.xml", app], timeout=15
     )
     require(b"E: application" in manifest, "missing application")
-    require(b"networkSecurityConfig" not in manifest, "custom network security configuration")
+    reject_if(b"networkSecurityConfig" in manifest, "custom network security configuration")
     for report in (*output.glob("*-scenario-*.txt"), servers / "http.log", servers / "sshd/sshd.log"):
         data = report.read_bytes()
         clean(data)
-        require(b"PRIVATE KEY-----" not in data, "private key in report")
+        reject_if(b"PRIVATE KEY-----" in data or b"b3BlbnNzaC1rZXktdjE" in data, "private key in report")
     return sha256(app.read_bytes()).hexdigest()
 
 
 if __name__ == "__main__":
     try:
         print("verified", audit(*map(Path, sys.argv[1:])))
+    except AuditFailure as failure:
+        print(failure)
+        sys.exit(1)
     except ValueError as failure:
-        sys.exit(str(failure))
+        print(failure, file=sys.stderr)
+        sys.exit(2)
