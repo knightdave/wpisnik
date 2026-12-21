@@ -141,6 +141,55 @@ class AddSiteRouteTest {
         }
     }
 
+    @Test fun httpsSignInSurvivesRotationAndChangesAccessOnlyOnSaveOrSuccessfulRepair() {
+        val container = app.container
+        val remote = RemoteAddress.parse("https://git.example.org/ola/blog.git")!!
+        app.setupFactory = {
+            object : SiteSetup(container.siteStore, container.hostKeys) {
+                override fun connect(
+                    address: RemoteAddress,
+                    auth: Auth,
+                    branch: String?,
+                    stage: (SetupStage) -> Unit,
+                ): ConnectOutcome.Ready {
+                    check(address == remote && auth is Auth.Password && auth.user == "ola" && auth.secret.isNotEmpty())
+                    return ConnectOutcome.Ready(remote, "main", workedExample, emptyMap(), emptyList(),
+                        container.siteStore.newGeneration().name, container.credentials.stage(remote, auth))
+                }
+            }
+        }
+        fun signIn() {
+            waitFor(hasTestTag("sign-in-user"))
+            rule.onNodeWithTag("sign-in-user").performTextInput("ola")
+            rule.onNodeWithTag("sign-in-secret").performTextInput("sample")
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitFor(hasTestTag("address-field"))
+            rule.onNodeWithTag("address-field").performTextInput(remote.url)
+            signIn()
+            rule.target("Show password for 5 seconds").performClick()
+            rule.target("Hide password").assertIsDisplayed()
+            scenario.recreate()
+            waitFor(hasContentDescription("Show password for 5 seconds"))
+            rule.target("Connect").performClick()
+            waitFor(hasTestTag("route-Folders"))
+            assertNull(container.siteStore.load())
+            waitFor(hasText("Done"))
+            rule.target("Done").performClick()
+            waitFor(hasTestTag("route-Home"))
+            val original = checkNotNull(container.siteStore.load())
+            checkNotNull(original.credentialId)
+            scenario.onActivity { it.nav().go(Route.Repair) }
+            signIn()
+            rule.target("Connect").performClick()
+            waitFor(hasTestTag("route-Home"))
+            val repaired = checkNotNull(container.siteStore.load())
+            assertTrue(original.credentialId != repaired.credentialId && repaired.credentialId != null)
+            assertTrue(original.generation != repaired.generation)
+            assertEquals(original.copy(credentialId = repaired.credentialId, generation = repaired.generation), repaired)
+        }
+    }
+
     @Test fun repairAdoptsOnlyGenerationAndResolvedBranchAndReturnsToNewHome() {
         val app = app
         val site = Site(address, "requested", workedExample)

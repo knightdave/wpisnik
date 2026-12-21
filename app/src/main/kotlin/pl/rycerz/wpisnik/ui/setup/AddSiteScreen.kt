@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -35,6 +37,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -43,6 +46,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,11 +63,16 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import kotlinx.coroutines.delay
 import pl.rycerz.wpisnik.R
 import pl.rycerz.wpisnik.core.git.RemoteAddress
 import pl.rycerz.wpisnik.data.ConnectOutcome
@@ -117,7 +126,7 @@ fun AddSiteScreen(
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
                     .padding(horizontal = 16.dp, vertical = 8.dp),
             ) {
-                ConnectButton(state, enabled = isSsh && state.publicKey != null && state.busy == null) {
+                ConnectButton(state, enabled = state.canConnect) {
                     focus.clearFocus()
                     onConnect()
                 }
@@ -156,10 +165,10 @@ fun AddSiteScreen(
                     supportingText = if (state.parsed == null) ({ Text(stringResource(R.string.setup_clone_hint)) }) else null,
                 )
             }
-            if (state.parsed?.kind == RemoteAddress.Kind.HTTPS) {
-                NoticeText(stringResource(R.string.setup_https_later))
+            state.signIn?.let { fields ->
+                SignInFields(fields, state.busy == null, state.outcome == ConnectOutcome.SignInRefused)
             }
-            SetupOutcome(state.outcome, state.parsed?.host.orEmpty(), state.repair, onTrust, onOpenSettings)
+            SetupOutcome(state.outcome, state.parsed?.host.orEmpty(), state.repair, isSsh, onTrust, onOpenSettings)
             if (state.canRetryKey) {
                 TextButton(onClick = onRetryKey, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
                     Text(stringResource(R.string.setup_retry))
@@ -174,6 +183,47 @@ fun AddSiteScreen(
     if (outcome is ConnectOutcome.TrustNeeded) {
         TrustDialog(outcome.challenge, onCopy, onCancelTrust, onTrust)
     }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SignInFields(fields: SiteSignIn, enabled: Boolean, refused: Boolean) {
+    var visible by remember(fields, enabled) { mutableStateOf(false) }
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { visible = false }
+    LaunchedEffect(visible) {
+        if (visible) {
+            delay(5_000)
+            visible = false
+        }
+    }
+    OutlinedTextField(
+        state = fields.user,
+        modifier = Modifier.fillMaxWidth().testTag("sign-in-user"),
+        enabled = enabled,
+        label = { Text(stringResource(R.string.setup_user)) },
+        lineLimits = TextFieldLineLimits.SingleLine,
+        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Next),
+    )
+    OutlinedSecureTextField(
+        state = fields.password,
+        modifier = Modifier.fillMaxWidth().testTag("sign-in-secret"),
+        enabled = enabled,
+        isError = refused,
+        label = { Text(stringResource(R.string.setup_password)) },
+        textObfuscationMode = if (visible) TextObfuscationMode.Visible else TextObfuscationMode.Hidden,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = ImeAction.Done),
+        trailingIcon = {
+            val action = stringResource(if (visible) R.string.setup_hide_password else R.string.setup_show_password)
+            TextButton(
+                enabled = enabled && fields.password.text.isNotEmpty(),
+                onClick = { visible = !visible },
+                modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
+            ) {
+                Text(stringResource(if (visible) R.string.setup_hide else R.string.setup_show),
+                    modifier = Modifier.clearAndSetSemantics { contentDescription = action })
+            }
+        },
+    )
 }
 
 @Composable
@@ -290,6 +340,7 @@ private fun SetupOutcome(
     outcome: ConnectOutcome?,
     host: String,
     repair: Boolean,
+    ssh: Boolean,
     onTrust: (HostKeyStore.Challenge) -> Unit,
     onOpenSettings: () -> Unit,
 ) {
@@ -299,7 +350,7 @@ private fun SetupOutcome(
             KeyChangedOutcome(outcome, repair, onTrust, onOpenSettings)
         }
         ConnectOutcome.KeyNotOnServer -> NoticeText(stringResource(R.string.setup_key_not_on_server))
-        ConnectOutcome.ReadOnly -> NoticeText(stringResource(R.string.setup_read_only))
+        ConnectOutcome.ReadOnly -> NoticeText(stringResource(if (ssh) R.string.setup_read_only else R.string.setup_https_read_only))
         ConnectOutcome.NoConnection -> NoticeText(stringResource(R.string.setup_no_connection, host))
         ConnectOutcome.NoFilter -> NoticeText(stringResource(R.string.setup_no_filter))
         ConnectOutcome.SignInRefused -> NoticeText(stringResource(R.string.setup_sign_in_refused), error = true)
