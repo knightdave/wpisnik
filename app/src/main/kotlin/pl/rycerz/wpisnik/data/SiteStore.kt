@@ -179,6 +179,13 @@ class SiteStore internal constructor(
         }
     }
 
+    /** A setup question releases the permit. A clear or a different saved site invalidates the answer. */
+    @Synchronized
+    internal fun stillStaged(dir: File, original: Site?): Boolean =
+        allocatedAt[dir.name] == clears && isGenerationRootDirectory() &&
+            Files.isDirectory(dir.toPath(), NOFOLLOW_LINKS) && load() == original &&
+            (original != null || recordIsAbsent())
+
     @Synchronized
     fun generationDir(site: Site): File {
         require(generationId.matches(site.generation)) { "Invalid site generation" }

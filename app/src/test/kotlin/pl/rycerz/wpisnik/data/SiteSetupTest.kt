@@ -26,7 +26,6 @@ import pl.rycerz.wpisnik.core.git.PublishResult
 import pl.rycerz.wpisnik.core.git.Publisher
 import pl.rycerz.wpisnik.core.git.Publishers
 import pl.rycerz.wpisnik.core.git.RemoteAddress
-import pl.rycerz.wpisnik.core.git.RemoteSpec
 import pl.rycerz.wpisnik.core.git.SiteRepoBuilder
 import pl.rycerz.wpisnik.core.git.SshKeys
 import pl.rycerz.wpisnik.core.site.folder
@@ -106,7 +105,10 @@ class SiteSetupTest {
         pinServer()
         val ro = SshKeys.generateEd25519("ro")
         server.authorize(ro.publicLine, readOnly = true)
-        assertEquals(ConnectOutcome.ReadOnly, setup().connect(ssh(), Auth.SshKey(ro.privateKey)))
+        SiteRepoBuilder.build(server.root, "limited", allowFilter = false)
+        for (repo in listOf("site", "limited")) {
+            assertEquals(ConnectOutcome.ReadOnly, setup().connect(ssh(repo), Auth.SshKey(ro.privateKey)))
+        }
         assertEquals(emptyList<String>(), gens())
     }
 
@@ -127,11 +129,36 @@ class SiteSetupTest {
         assertEquals(ConnectOutcome.NoFilter, setup().connect(address, auth))
         assertEquals(emptyList<String>(), gens())
 
-        val staged = sites.newGeneration()
-        Publishers.open(repoDir(staged), RemoteSpec(address.url, null, auth), keys).use {
-            it.sync(GitTransfer(), "main", allowFullTip = true) {}
+        var received = 0L
+        var probes = 0
+        val probe = SiteSetup(sites, keys) { _, _, _ ->
+            object : Publisher by OfflinePublisher {
+                override fun check(transfer: GitTransfer): CheckResult {
+                    probes++
+                    return CheckResult("main", listOf("main"), canPush = true, filterSupported = false)
+                }
+            }
         }
-        val saved = Site(address.url, null, workedExample, resolvedBranch = "main", generation = staged.name)
+        fun download(connection: SiteSetup, answer: (SetupDownload) -> Unit): ConnectOutcome {
+            val choice = SetupDownload(ask = { request, branch ->
+                assertEquals("main", branch)
+                // No live publisher or permit is held while a person decides.
+                sites.lease().release()
+                answer(request)
+            }, progress = { received = it })
+            return connection.connect(address, auth, download = choice)
+        }
+        assertEquals(ConnectOutcome.Failed, download(probe) { it.cancel() })
+        assertEquals(emptyList<String>(), gens())
+        assertEquals(ConnectOutcome.Failed, download(probe) {
+            assertTrue(sites.clear())
+            it.approve()
+        })
+        assertEquals(2, probes)
+        assertEquals(0L, received)
+        val ready = download(setup()) { it.approve() } as ConnectOutcome.Ready
+        assertTrue(received > 0)
+        val saved = site(ready)
         assertTrue(sites.create(saved))
         val again = SiteStore(File(tmp.root, "site"))
         again.open(again.load()!!, auth, keys).use { assertFalse(it.syncSaved().filtered) }

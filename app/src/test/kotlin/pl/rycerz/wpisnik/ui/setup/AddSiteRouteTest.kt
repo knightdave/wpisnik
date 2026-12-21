@@ -48,6 +48,7 @@ import pl.rycerz.wpisnik.core.git.SshKeys
 import pl.rycerz.wpisnik.data.ConnectOutcome
 import pl.rycerz.wpisnik.data.CredentialStore
 import pl.rycerz.wpisnik.data.HostKeyStore
+import pl.rycerz.wpisnik.data.SetupDownload
 import pl.rycerz.wpisnik.data.SetupStage
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteSetup
@@ -230,6 +231,7 @@ class AddSiteRouteTest {
                     address: RemoteAddress,
                     auth: Auth,
                     branch: String?,
+                    download: SetupDownload?,
                     stage: (SetupStage) -> Unit,
                 ): ConnectOutcome.Ready {
                     check(address == remote && auth is Auth.Password && auth.user == "ola" && auth.secret.isNotEmpty())
@@ -340,7 +342,13 @@ class AddSiteRouteTest {
         val otherAddress = "git@other.example.org:ola/blog.git"
         app.setupFactory = { container ->
             object : SiteSetup(container.siteStore, container.hostKeys) {
-                override fun connect(address: RemoteAddress, auth: Auth, branch: String?, stage: (SetupStage) -> Unit): ConnectOutcome {
+                override fun connect(
+                    address: RemoteAddress,
+                    auth: Auth,
+                    branch: String?,
+                    download: SetupDownload?,
+                    stage: (SetupStage) -> Unit,
+                ): ConnectOutcome {
                     if (address.host == "other.example.org") {
                         second.countDown()
                         return ConnectOutcome.NotFound
@@ -429,6 +437,7 @@ class AddSiteRouteTest {
                     address: RemoteAddress,
                     auth: Auth,
                     branch: String?,
+                    download: SetupDownload?,
                     stage: (SetupStage) -> Unit,
                 ): ConnectOutcome {
                     assertEquals(ready.address, address)

@@ -41,6 +41,7 @@ import pl.rycerz.wpisnik.core.git.SshKeys
 import pl.rycerz.wpisnik.data.ConnectOutcome
 import pl.rycerz.wpisnik.data.CredentialStore
 import pl.rycerz.wpisnik.data.HostKeyStore
+import pl.rycerz.wpisnik.data.SetupDownload
 import pl.rycerz.wpisnik.data.SetupStage
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteSetup
@@ -302,7 +303,13 @@ class AddSiteViewModelTest {
         val ready = ConnectOutcome.Ready(RemoteAddress.parse(address)!!, "main", workedExample, emptyMap(), emptyList(), sites.newGeneration().name)
         val setup = {
             object : SiteSetup(sites, keys) {
-                override fun connect(address: RemoteAddress, auth: Auth, branch: String?, stage: (SetupStage) -> Unit) = ready
+                override fun connect(
+                    address: RemoteAddress,
+                    auth: Auth,
+                    branch: String?,
+                    download: SetupDownload?,
+                    stage: (SetupStage) -> Unit,
+                ) = ready
             }
         }
         var adopted = 0
@@ -342,7 +349,13 @@ class AddSiteViewModelTest {
         lateinit var model: AddSiteViewModel
         model = vm(keys, {
             object : SiteSetup(sites, keys) {
-                override fun connect(address: RemoteAddress, auth: Auth, branch: String?, stage: (SetupStage) -> Unit): ConnectOutcome {
+                override fun connect(
+                    address: RemoteAddress,
+                    auth: Auth,
+                    branch: String?,
+                    download: SetupDownload?,
+                    stage: (SetupStage) -> Unit,
+                ): ConnectOutcome {
                     if (address != first) return newest
                     // Both test dispatchers run on this thread. Advance the UI while the old call is still on the stack.
                     model.onAddress(second.url)
@@ -413,7 +426,13 @@ class AddSiteViewModelTest {
         val ready = ConnectOutcome.Ready(RemoteAddress.parse(address)!!, "resolved", workedExample, emptyMap(), emptyList(), sites.newGeneration().name)
         val setup = {
             object : SiteSetup(sites, keys) {
-                override fun connect(address: RemoteAddress, auth: Auth, branch: String?, stage: (SetupStage) -> Unit): ConnectOutcome {
+                override fun connect(
+                    address: RemoteAddress,
+                    auth: Auth,
+                    branch: String?,
+                    download: SetupDownload?,
+                    stage: (SetupStage) -> Unit,
+                ): ConnectOutcome {
                     assertEquals(site.branch, branch)
                     return ready
                 }
