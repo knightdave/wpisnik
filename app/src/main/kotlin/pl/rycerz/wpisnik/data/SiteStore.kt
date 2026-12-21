@@ -41,6 +41,7 @@ data class Site(
     val resolvedBranch: String? = null, // The branch pinned when the site was connected.
     val generation: String = "0",
     @EncodeDefault(EncodeDefault.Mode.NEVER) val credentialId: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val rebuiltBytes: Long? = null,
 )
 
 /**
@@ -111,7 +112,7 @@ class SiteStore internal constructor(
      * Under the store's lock. [previous] is the record the caller checked, null when none exists; its generation is deleted
      * when the write replaces it, so a caller passes another generation than [site]'s only while it holds the permit.
      */
-    private fun write(site: Site, previous: Site?): Boolean {
+    private fun write(site: Site, previous: Site?, rebuiltBytes: Long? = null): Boolean {
         if (!generationId.matches(site.generation) || RemoteAddress.parse(site.address) == null) return false
         if (site.generation != previous?.generation && clearedSinceAllocation(site.generation)) return false
         // A repair switches both references at once. A settings write cannot replace or detach a secret.
@@ -125,7 +126,9 @@ class SiteStore internal constructor(
             }
         }
         val written = try {
-            val bytes = siteJson.encodeToString(site).encodeToByteArray(throwOnInvalidSequence = true)
+            val next = if (previous != null && previous.generation != site.generation)
+                site.copy(rebuiltBytes = rebuiltBytes) else site
+            val bytes = siteJson.encodeToString(next).encodeToByteArray(throwOnInvalidSequence = true)
             Files.createDirectories(dir.toPath())
             atomicWrite(record, bytes)
         } catch (_: IOException) {
