@@ -445,7 +445,8 @@ bundle_ok() (
             scenario-enrol) phase_count=3 ;;
             scenario-repair)
                 phase_count=3
-                if ! _gate_access_history "$dir/$img-scenario" "$sdk" 2>/dev/null; then
+                if ! printf 'verified %s\n' "${field[INSTALLED_app]-}" | cmp -s - "$dir/$img-scenario-audit.txt" ||
+                    ! _gate_access_history "$dir/$img-scenario" "$sdk" 2>/dev/null; then
                     _gate_bundle_bad 5 'incomplete site access evidence'
                     return
                 fi ;;

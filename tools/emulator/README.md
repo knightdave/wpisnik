@@ -227,8 +227,11 @@ credentials. The driver checks the parent, file path, mode and contents. The evi
 includes the server revisions and elapsed seconds since installation. The limit is
 ten minutes after installation and one minute per device command.
 
-The HTTPS transport checks use a separate test process. This scenario cannot verify
-a sign-in through the release app against the temporary HTTPS server.
+The HTTPS transport checks use a separate test process. The driver checks the
+release APK for both fixture certificates, the test trust override and a custom
+network security configuration. It checks the test APK for the expected override
+and scans the APKs and reports for fixture credentials. This cannot verify sign-in
+through the release app against the temporary HTTPS server.
 
 ## Write and send scenario
 

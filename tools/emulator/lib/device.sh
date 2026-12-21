@@ -1508,6 +1508,13 @@ _access_finish() {
     tip=$(_gate_server_tip) && blob=$(_gate_server_git rev-parse "$tip:src/content/post/ferry-at-dawn.md") &&
         _gate_server_oid "$blob" || { _gate_harness server-read; return; }
     [[ $changed == "$scenario_start" && $tip == "$scenario_pin" ]] || { _gate_check_failed access-history; return; }
+    local audit
+    if ! audit=$(bounded 45 python3 -IB "$HERE/check-access.py" "$S" "$OUT" \
+        "$ANDROID_HOME/build-tools/37.0.0/aapt2"); then
+        _gate_harness access-audit
+        return
+    fi
+    printf '%s\n' "$audit" >"$OUT/$IMAGE-scenario-audit.txt" || { _gate_harness evidence; return; }
     elapsed=$((SECONDS - installed_at))
     printf '%s\n' "seconds $elapsed" "advance $start $changed" "publish $changed $tip" \
         "100644 $blob src/content/post/ferry-at-dawn.md" >"$OUT/$IMAGE-scenario-send-server.txt" ||

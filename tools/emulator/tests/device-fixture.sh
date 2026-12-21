@@ -27,7 +27,7 @@ export PATH=$fakes:$PATH
 # The fake adb and evidence readers use Python assertions.
 unset PYTHONOPTIMIZE WPISNIK_PHASE_TIMEOUT GATE_TEST_REMOTE GATE_FAULT GATE_TEST_PIXEL
 cp "$here/run-device-gate.sh" "$scanner" "$here/supervise.py" "$repo/tools/emulator/"
-cp "$here/gate-process.py" "$here/check-photos.py" "$here/check-delivery.py" "$repo/tools/emulator/"
+cp "$here/gate-process.py" "$here/check-photos.py" "$here/check-delivery.py" "$here/check-access.py" "$repo/tools/emulator/"
 mkdir "$repo/tools/emulator/lib"
 cp "$here/lib/device.sh" "$here/lib/delivery.sh" "$here/lib/evidence.sh" "$repo/tools/emulator/lib/"
 cp "$here/../../gradle/libs.versions.toml" "$repo/gradle/"
