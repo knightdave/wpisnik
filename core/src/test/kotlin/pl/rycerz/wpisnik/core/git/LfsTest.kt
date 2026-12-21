@@ -42,6 +42,8 @@ class LfsTest {
                 album/** filter=lfs
                 red[[:space:]]fox.raw2 filter=lfs
                 item[!a-b].dat filter=lfs
+                [z-a].tif filter=lfs
+                [[:].tif filter=lfs
                 *multi*part*.pic filter=lfs
                 *a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a.scan filter=lfs
                 icons/*.svg filter=lfs
@@ -61,6 +63,7 @@ class LfsTest {
             "x.jpg", "x.JPG", "img.png", "media/a.jpg", "media/b.gif", "media/x.jpeg", "media/odd",
             "media/inner/skip.jpg", "media/inner/new/a.jpg", "original.raw",
             "a.bin", "ł.bin", "ł.data", "x.large", "x.small", "x.keep", "art/foo.txt",
+            "z.tif", "a.tif", "[.tif", ":.tif",
             "a.off", "album/photo", "album/first/second/photo", "red fox.raw2", "redXfox.raw2",
             "a".repeat(36) + ".scan", "a".repeat(36) + ".other",
             "itema.dat", "itemc.dat", "a-multi-b-part-c.pic",
@@ -98,7 +101,7 @@ class LfsTest {
                 lfsPhotos(photos, mapOf(path to file)) { _, limit -> read(limit) }
             }
         }
-        val comment = byteArrayOf(35, -1, 10) + bytes
+        val comment = byteArrayOf(35, -1, 10) + bytes + "\n# a\u0000b\n*.jpg -filter\n".encodeToByteArray()
         assertEquals(photos, lfsPhotos(photos, mapOf(path to entry(path, comment))) { _, _ -> comment })
         blocked(regular) { null }
         assertThrows(InvalidAttributes::class.java) {
@@ -130,6 +133,7 @@ class LfsTest {
         assertEquals("d256b706895c0ef9ca6db4006b3d7ca006dec70d", Publishers.blobId(pointer.bytes()))
         assertNull(LfsPointer.forUpload(byteArrayOf()))
         for (text in listOf(expected, expected.trimEnd(), expected.replace("\n", "\r\n"),
+            " \n$expected\n", expected.replace("\noid", "\n\noid"),
             expected.replace("git-lfs.", "hawser."),
             expected.replace("\noid", "\next-0-media sha256:$oid\noid"))) {
             assertEquals(pointer, LfsPointer.parse(text.encodeToByteArray()))

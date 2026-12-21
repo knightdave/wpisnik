@@ -64,9 +64,8 @@ internal class AttributePattern(pattern: String) {
         }
         while (i < glob.length) {
             if (glob[i] == ']' && i > first) return Group(members, i + 1)
-            if (glob.startsWith("[:", i)) {
-                val end = glob.indexOf(":]", i + 2)
-                if (end < 0) return null
+            val end = if (glob.startsWith("[:", i)) glob.indexOf(":]", i + 2) else -1
+            if (end >= 0) {
                 val name = glob.substring(i + 2, end)
                 for (b in 0..127) {
                     val c = b.toChar()
@@ -90,11 +89,12 @@ internal class AttributePattern(pattern: String) {
                 i = end + 2
             } else {
                 val from = literal() ?: return null
+                members[from.code] = !invert
                 if (glob.getOrNull(i) == '-' && glob.getOrNull(i + 1) != ']') {
                     i++
                     val to = literal() ?: return null
                     for (b in from.code..to.code) members[b] = !invert
-                } else members[from.code] = !invert
+                }
             }
         }
         return null

@@ -78,10 +78,11 @@ private class TipAttributes(
         if (bytes.size > limit || Publishers.blobId(bytes) != file.blobId) throw InvalidAttributes()
         remainingBytes -= bytes.size
         // Attribute files are byte streams, including comments and non-UTF-8 paths.
-        val text = String(bytes, Charsets.ISO_8859_1)
+        // Git stops at the first NUL in a committed attributes blob.
+        val text = String(bytes, Charsets.ISO_8859_1).substringBefore('\u0000')
         val rules = mutableListOf<Rule>()
         for (raw in text.removePrefix("\u00ef\u00bb\u00bf").split('\n')) {
-            val line = raw.substringBefore('\u0000').trim(' ', '\t', '\r')
+            val line = raw.trim(' ', '\t', '\r')
             if (line.isEmpty() || line[0] == '#') continue
             if (line.length > 2048 || --remainingRules < 0) throw InvalidAttributes()
             val end = patternEnd(line)

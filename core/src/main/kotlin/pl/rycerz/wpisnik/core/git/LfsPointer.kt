@@ -27,10 +27,11 @@ internal data class LfsPointer private constructor(val oid: String, val size: Lo
             } catch (_: java.nio.charset.CharacterCodingException) {
                 return null
             }
-            // The reference client also accepts CRLF and an absent final line feed.
-            val normalized = text.replace("\r\n", "\n")
+            // Accept the reference client's whitespace variants only when reading.
+            val normalized = text.trim().replace("\r\n", "\n")
             if ('\r' in normalized) return null
-            val lines = normalized.removeSuffix("\n").split('\n')
+            val lines = normalized.split('\n').filter { it.isNotEmpty() }
+            if (lines.isEmpty()) return null
             if (lines.first() != VERSION && lines.first() != LEGACY) return null
             var previous = ""
             var oid: String? = null
