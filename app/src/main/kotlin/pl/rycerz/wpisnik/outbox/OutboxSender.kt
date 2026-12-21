@@ -377,7 +377,7 @@ class OutboxSender(
                 if (items.isEmpty()) return null
                 val removals = if (items.any { !it.claim.change?.removals.isNullOrEmpty() } &&
                     outbox.coversPendingWrites(items.first().claim.destination, items.mapTo(hashSetOf()) { it.claim.id })
-                ) snapshot.removals(items, publisher) else emptyMap()
+                ) snapshot.removals(items, publisher, site) else emptyMap()
                 // Never expand or shrink an earlier outcome to accommodate a different mixed batch.
                 val unsafe = items.filter { item ->
                     item.replay && item.claim.attempt != item.claim.attemptOn(snapshot.tip, removals[item.claim.id].orEmpty())
@@ -639,7 +639,7 @@ private class Snapshot(val tip: String, private val tree: Map<String, TreeEntry>
 
     fun hasPostOnly(claim: Claim): Boolean = claim.change == null && claim.files.firstOrNull()?.let(::matches) == true
 
-    fun removals(items: List<Item>, publisher: Publisher): Map<String, Set<String>> {
+    fun removals(items: List<Item>, publisher: Publisher, site: Site): Map<String, Set<String>> {
         val owners = linkedMapOf<TreeEntry, String>()
         for (item in items) {
             val claim = item.claim
@@ -662,7 +662,8 @@ private class Snapshot(val tip: String, private val tree: Map<String, TreeEntry>
             for ((index, file) in claim.files.withIndex()) writes[file.path] = payload[index].bytes
         }
         val unused = try {
-            unreferencedPhotos(tree, owners.keys, writes, deletes, protected, publisher::readLocal)
+            val postFolders = site.profile.folders.filter { it.listed }.map { it.path }
+            unreferencedPhotos(tree, owners.keys, writes, deletes, protected, postFolders, publisher::readLocal)
         } catch (_: GitError) {
             return emptyMap()
         }

@@ -24,6 +24,7 @@ internal fun unreferencedPhotos(
     writes: Map<String, ByteArray>,
     deletes: Set<String>,
     protected: Set<String>,
+    postFolders: List<String> = emptyList(),
     read: (TreeEntry, Int) -> ByteArray?,
 ): Set<String> {
     val possible = candidates.filterTo(linkedSetOf()) {
@@ -41,7 +42,13 @@ internal fun unreferencedPhotos(
         if (!bundleIndex.matches(page)) continue
         val folder = path.substringBeforeLast('/', "")
         if (page.startsWith('_')) sections.add(folder)
-        else if (folder.isNotEmpty()) bundles.add(folder)
+        else if (folder.isNotEmpty()) {
+            // A site may live below the repository root. Only exempt a landing page above
+            // a known post folder, never a page in a post tree or an unrelated bundle.
+            val abovePosts = postFolders.any { it.startsWith("$folder/") }
+            val inPosts = postFolders.any { it.isEmpty() || it == folder || folder.startsWith("$it/") }
+            if (!abovePosts || inPosts) bundles.add(folder)
+        }
     }
     possible.removeAll { photo ->
         var folder = photo.path.substringBeforeLast('/', "")
@@ -67,7 +74,7 @@ internal fun unreferencedPhotos(
         remaining -= data.size
         comparisons -= data.size.toLong() * possible.size
         if (comparisons < 0) return emptySet()
-        val text = scanText(data) ?: return emptySet()
+        val text = scanText(path, data) ?: return emptySet()
         possible.removeAll { mentions(text, path, it.path, paths) }
         if (possible.isEmpty()) break
     }
@@ -77,10 +84,21 @@ internal fun unreferencedPhotos(
 private val escape = Regex("%[0-9A-Fa-f]{2}")
 
 // A gallery can select a directory of resources without naming a single image.
-private val selection = Regex("""\.resources\b|\b(?:getmatch|bytype|readdir|glob|resources\.match|site\.static_files)\b|\*\.|/\*(?=[^ \t\r\n]|$)""",
-    RegexOption.IGNORE_CASE)
+private val selection = Regex(
+    """\.resources\b|\b(?:getmatch|bytype|readdir|resources\.match|site\.static_files)\b|""" +
+        """\bglob(?:sync\b|\.\w|\s*[(:<"'`])|""" +
+        // A template can build the extension separately, as in '*.' + ext.
+        """["'`][^"'`*\r\n]*\*\.["'`%#]|""" +
+        // A mask can describe the extension itself, as in *.[jp][pn]g or *.@(jpg|png).
+        """\*\.(?:(?:${binaryMedia.joinToString("|")})\b|[a-z]*[\[{*?@+!($])|""" +
+        """[\w.-]/\*|/\*{1,2}(?=[^\s!*]|$)""",
+    RegexOption.IGNORE_CASE,
+)
 
-private fun scanText(bytes: ByteArray): String? {
+// An emphasised word may end a sentence immediately before a footnote or a link.
+private val referenceAfterEmphasis = Regex("""\*\.\[(?:\^[\w-]+\](?!\w)|[^\[\]\r\n]*\]\()""")
+
+private fun scanText(path: String, bytes: ByteArray): String? {
     val source = try {
         bytes.decodeToString(throwOnInvalidSequence = true)
     } catch (_: CharacterCodingException) {
@@ -94,7 +112,18 @@ private fun scanText(bytes: ByteArray): String? {
         return null
     }
     if ('\uFFFD' in decoded || escape.containsMatchIn(decoded)) return null
-    if (selection.containsMatchIn(decoded)) return null
+    // Git's patterns control tracking and attributes, not galleries. Still check literal names.
+    val file = path.substringAfterLast('/')
+    if (file != ".gitignore" && file != ".gitattributes") {
+        val markdown = file.endsWith(".md", true) || file.endsWith(".mdx", true) || file.endsWith(".markdown", true)
+        for (match in selection.findAll(decoded)) {
+            val at = match.range.first
+            val previous = decoded.getOrNull(at - 1)
+            if (markdown && (previous == '*' || previous?.isLetterOrDigit() == true) &&
+                referenceAfterEmphasis.matchesAt(decoded, at)) continue
+            return null
+        }
+    }
     return Normalizer.normalize(decoded, Normalizer.Form.NFC)
 }
 

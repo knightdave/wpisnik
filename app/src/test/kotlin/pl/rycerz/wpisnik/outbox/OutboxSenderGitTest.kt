@@ -489,14 +489,20 @@ class OutboxSenderGitTest {
         assertTrue(server.git("site", "ls-tree", "main", "--", prepared.renderedPath).isEmpty())
     }
 
-    private val savedImage = "public/media/original.webp"
+    private val MediaRule.originalImage get() = "$folder/original.webp"
+    private val savedImage = sharded.originalImage
     private val originalBytes = post("Rain over the old bridge") + "\n![Dock](/media/original.webp)\n".encodeToByteArray()
 
-    private fun App.existingPost(delete: Boolean, remove: Boolean = false, source: ByteArray = originalBytes): String {
+    private fun App.existingPost(
+        delete: Boolean,
+        remove: Boolean = false,
+        source: ByteArray = originalBytes,
+        media: MediaRule = sharded,
+    ): String {
         server.commitDirect("site", "docs/at-limit.md", "Index\n".encodeToByteArray())
-        server.commitDirect("site", savedImage, picture.bytes)
+        server.commitDirect("site", media.originalImage, picture.bytes)
         server.commitDirect("site", rain, source)
-        val profile = site.profile.copy(media = sharded)
+        val profile = site.profile.copy(media = media)
         val target = Destination(site.address, "main")
         val key = sites.open(site, auth(), keys()).use { publisher ->
             publisher.sync()
@@ -583,7 +589,9 @@ class OutboxSenderGitTest {
 
     @Test fun existingUpdateAndCreationUseOnePushAndRemoveOnlyTheUnusedPhoto() {
         val app = App()
-        app.existingPost(delete = false, remove = true)
+        val media = sharded.copy(folder = "src/public/media")
+        server.commitDirect("site", "src/index.md", "Welcome to **town**.".encodeToByteArray())
+        app.existingPost(delete = false, remove = true, media = media)
         app.queue("Fog over the harbour", fog)
         val before = main()
         val sessions = server.pushSessions
@@ -592,7 +600,7 @@ class OutboxSenderGitTest {
         assertEquals(before, server.git("site", "rev-parse", "main~2"))
         assertEquals(sessions + 1, server.pushSessions)
         assertEquals("edit: Rain over the old bridge", server.git("site", "log", "-1", "--format=%s", "main~1"))
-        assertEquals("", server.git("site", "ls-tree", "main~1", savedImage))
+        assertEquals("", server.git("site", "ls-tree", "main~1", media.originalImage))
         assertTrue("The pier was empty." in serverBytes(rain).decodeToString())
         assertArrayEquals(post("Fog over the harbour"), serverBytes(fog))
         assertTrue(app.outbox.items.value.isEmpty())
