@@ -16,9 +16,14 @@ import pl.rycerz.wpisnik.core.git.Auth
 import pl.rycerz.wpisnik.core.git.Change
 import pl.rycerz.wpisnik.core.git.GitProcess
 import pl.rycerz.wpisnik.core.git.GitTestServer
+import pl.rycerz.wpisnik.core.git.GitTransfer
+import pl.rycerz.wpisnik.core.git.LfsAccess
+import pl.rycerz.wpisnik.core.git.LfsFailure
+import pl.rycerz.wpisnik.core.git.LfsProblem
 import pl.rycerz.wpisnik.core.git.HostKeyOffer
 import pl.rycerz.wpisnik.core.git.HostKeyTrust
 import pl.rycerz.wpisnik.core.git.Identity
+import pl.rycerz.wpisnik.core.git.Preparation
 import pl.rycerz.wpisnik.core.git.PublishResult
 import pl.rycerz.wpisnik.core.git.Publisher
 import pl.rycerz.wpisnik.core.git.Publishers
@@ -125,21 +130,20 @@ class OutboxSenderGitTest {
     }
 
     /** Publishes for real, then ends the process before the sender learns that the push landed. */
-    private val dying: (File, RemoteSpec, HostKeyTrust) -> Publisher = { dir, remote, trust ->
-        val inner = Publishers.open(dir, remote, trust)
-        object : Publisher by inner {
-            override fun publish(changes: List<Change>, author: Identity): PublishResult {
-                inner.publish(changes, author)
-                throw Death()
-            }
-        }
-    }
+    private val dying = interrupted(afterPush = true)
+    private val dyingBeforeThePush = interrupted(afterPush = false)
 
-    /** Ends the process inside publish before anything is pushed. */
-    private val dyingBeforeThePush: (File, RemoteSpec, HostKeyTrust) -> Publisher = { dir, remote, trust ->
+    private fun interrupted(afterPush: Boolean): (File, RemoteSpec, HostKeyTrust) -> Publisher = { dir, remote, trust ->
         val inner = Publishers.open(dir, remote, trust)
         object : Publisher by inner {
-            override fun publish(changes: List<Change>, author: Identity): PublishResult = throw Death()
+            override fun prepare(changes: List<Change>, author: Identity): Preparation =
+                when (val plan = inner.prepare(changes, author)) {
+                    is Preparation.Stopped -> plan
+                    is Preparation.Ready -> Preparation.Ready(plan.commits) {
+                        if (afterPush) plan.push()
+                        throw Death()
+                    }
+                }
         }
     }
 
@@ -154,6 +158,69 @@ class OutboxSenderGitTest {
         assertEquals(QueueResult.Queued(prepared.renderedPath), outbox.queue(id, draft, prepared,
             sentAt, Destination(site.address, "main"), emptyList()))
         return id to prepared
+    }
+
+    /** Keep real SSH and Git storage. Only the LFS service is supplied by the test. */
+    private fun photoService(
+        open: (File, RemoteSpec, HostKeyTrust) -> Publisher = Publishers::open,
+        receive: (Collection<ByteArray>, Long) -> Unit,
+    ) = App { dir, remote, trust ->
+        val inner = open(dir, remote, trust)
+        object : Publisher by inner {
+            override fun uploadPhotos(expectedTip: String, photos: Collection<ByteArray>, access: LfsAccess,
+                transfer: GitTransfer, remainingMillis: Long) {
+                assertEquals(inner.syncedTip(), expectedTip)
+                receive(photos, remainingMillis)
+            }
+        }
+    }
+
+    private val pointer get() = ("version https://git-lfs.github.com/spec/v1\n" +
+        "oid sha256:${picture.sha256}\nsize ${picture.bytes.size}\n").encodeToByteArray()
+
+    @Test fun delayedPhotoServiceLeavesTimeForTextAndTheSharedPhotoCanLandOnlyOnce() {
+        val before = server.commitDirect("site", ".gitattributes", "*.webp filter=lfs\n".encodeToByteArray())
+        var waited = 0L
+        val offline = photoService { _, timeout ->
+            waited += timeout
+            now += timeout * 1_000_000L
+            throw LfsFailure(LfsProblem.Retry)
+        }
+        val (_, first) = offline.queuePicture("First pier")
+        val (_, secondPost) = offline.queuePicture("Second pier")
+        offline.queue("Fog", fog)
+        now += 5 * second
+        assertEquals(SendRun.Retry, offline.sender.run())
+        assertTrue(waited in 1..280_000L)
+        assertEquals(before, server.git("site", "rev-parse", "main~1"))
+        assertArrayEquals(post("Fog"), serverBytes(fog))
+        assertEquals(2, offline.outbox.items.value.size)
+
+        val saved = mutableListOf<ByteArray>()
+        val retry = photoService(dying) { objects, _ -> saved.addAll(objects) }
+        assertThrows(Death::class.java) { retry.sender.run() }
+        assertArrayEquals(picture.bytes, saved.single())
+        assertEquals(before, server.git("site", "rev-parse", "main~3"))
+        assertArrayEquals(pointer, serverBytes(first.photos.single().path))
+        for (post in listOf(first, secondPost)) assertArrayEquals(post.bytes, serverBytes(post.renderedPath))
+        val next = server.commitDirect("site", ".gitattributes", "*.webp -filter\n".encodeToByteArray())
+        val restarted = photoService { _, _ -> error("The exact push already landed") }
+        assertEquals(SendRun.Finished, restarted.sender.run())
+        assertTrue(restarted.outbox.items.value.isEmpty())
+        assertEquals(next, main())
+        assertArrayEquals(pointer, serverBytes(first.photos.single().path))
+    }
+
+    @Test fun uploadRefusalOnlyStopsThePostThatNeedsIt() {
+        val before = server.commitDirect("site", ".gitattributes", "*.webp filter=lfs\n".encodeToByteArray())
+        val app = photoService { _, _ -> throw LfsFailure(LfsProblem.Missing) }
+        val (id, _) = app.queuePicture("Pier")
+        app.queue("Rain", rain)
+        now += 5 * second
+        assertEquals(SendRun.Finished, app.sender.run())
+        assertEquals(NeedsAttention(Attention.PhotoUpload(LfsProblem.Missing)), app.state(id))
+        assertEquals(before, server.git("site", "rev-parse", "main~1"))
+        assertArrayEquals(post("Rain"), serverBytes(rain))
     }
 
     @Test fun scheduledPhotosKeepTheirDatesAndQueueOrderThroughAnInterruptedPush() {

@@ -29,6 +29,8 @@ import pl.rycerz.wpisnik.core.git.CheckResult
 import pl.rycerz.wpisnik.core.git.GitError
 import pl.rycerz.wpisnik.core.git.HostKeyOffer
 import pl.rycerz.wpisnik.core.git.Identity
+import pl.rycerz.wpisnik.core.git.Preparation
+import pl.rycerz.wpisnik.core.git.PreparedCommit
 import pl.rycerz.wpisnik.core.git.PublishResult
 import pl.rycerz.wpisnik.core.git.Publisher
 import pl.rycerz.wpisnik.core.git.Publishers
@@ -152,6 +154,21 @@ class OutboxSenderTest {
         override fun list(prefix: String): List<TreeEntry> = tree.values.filter { it.path.startsWith(prefix) }
         override fun read(path: String): ByteArray? = blobs[path]
         override fun fetch(paths: List<String>): Map<String, ByteArray> = error("unexpected call: fetch")
+
+        override fun prepare(changes: List<Change>, author: Identity): Preparation {
+            var parent = tip
+            val records = changes.map { change ->
+                check(change.expectedTip == tip)
+                val writes = change.writes.map { (path, data) ->
+                    TreeEntry(path, Publishers.blobId(data), change.writeModes[path] ?: REGULAR)
+                }
+                val id = Publishers.blobId(listOf(parent, author, change.time, change.message, writes, change.deletes)
+                    .joinToString().encodeToByteArray())
+                PreparedCommit(parent, id, author, change.time, change.message, writes, change.deletes.toList())
+                    .also { parent = id }
+            }
+            return Preparation.Ready(records) { publish(changes, author) }
+        }
 
         override fun publish(changes: List<Change>, author: Identity): PublishResult {
             calls += "publish"
@@ -279,7 +296,19 @@ class OutboxSenderTest {
         fun gone(id: String) = outbox.items.value.none { it.id == id }
         fun record(id: String): JsonObject = Json.parseToJsonElement(File(dir, "$id.json").readText()).jsonObject
         private fun queued(id: String) = record(id).getValue("queued").jsonObject
-        fun attempt(id: String): Attempt? = queued(id).getValue("attempt").let { if (it is JsonNull) null else Json.decodeFromJsonElement<Attempt>(it) }
+        fun storedAttempt(id: String): Attempt? = queued(id).getValue("attempt").let { if (it is JsonNull) null else Json.decodeFromJsonElement<Attempt>(it) }
+
+        // Check the durable push inputs before comparing the fields common to all record versions.
+        fun attempt(id: String): Attempt? {
+            val attempt = storedAttempt(id) ?: return null
+            val plan = attempt.prepared ?: return attempt
+            assertEquals(attempt.blob, plan.blobs.first())
+            assertEquals(40, plan.commit.length)
+            assertEquals(40, plan.parent.length)
+            assertEquals(64, plan.checksum.length)
+            assertTrue(attempt.manifest!!.startsWith("v4:"))
+            return attempt.copy(prepared = null, manifest = attempt.manifest.removePrefix("v4:").ifEmpty { null })
+        }
         fun failures(id: String) = queued(id).getValue("failures").jsonPrimitive.int
         fun pathOf(id: String) = queued(id).getValue("path").jsonPrimitive.content
         fun payload(id: String, n: Int) = File(dir, "$id/${blob(n)}").readBytes()

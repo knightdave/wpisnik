@@ -885,7 +885,13 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         val queued = current.queued!!
         require(attempt.fits(queued)) { "The mark must name the item's path, its blob and a commit" }
         if (queued.change != null) {
-            require(queued.attempt == null || queued.attempt == attempt) { "A pending edit keeps its original outcome" }
+            // A legacy replay may add a receipt, but must keep every original expectation.
+            val previous = queued.attempt
+            require(previous == null || previous == attempt ||
+                previous.prepared == null && attempt.prepared?.blobs == queued.files.map { it.blob } &&
+                previous == attempt.copy(prepared = null, manifest = attempt.manifest?.removePrefix("v4:"))) {
+                "A pending edit keeps its original outcome"
+            }
             if (!validRevision(current)) return null
         }
         val version = if (attempt.prepared != null) guardedVersion(queued) else current.version
@@ -1417,7 +1423,7 @@ private fun OutboxRecord.isReadable(): Boolean {
     }
 }
 
-private fun relocated(image: TreeEntry, original: TreeEntry): String? {
+internal fun relocated(image: TreeEntry, original: TreeEntry): String? {
     val directory = PostFiles.prefix(original.path.substringBeforeLast('/', ""))
     if (!image.path.startsWith(directory)) return null
     return image.path.removePrefix(directory).takeIf { isSafePath(it) }
