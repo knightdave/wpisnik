@@ -74,14 +74,14 @@ class OutboxCuresTest {
         actions.retryAccess(destination.copy(branch = "other"))
         assertTrue(scheduler.calls.isEmpty())
         actions.retryAccess(destination)
-        val access = setOf(Attention.KeyNotOnServer, Attention.SignInRefused, Attention.ReadOnly,
+        val access = setOf(Attention.KeyNotOnServer, Attention.SignInRefused, Attention.ReadOnly, Attention.NoFilter,
             Attention.KeyChanged("git.example.org", 22), Attention.ServerNotTrusted, Attention.NotFound, Attention.KeyUnreadable)
         assertEquals(stored.filter { it.second in access }.map { it.first }.toSet(),
             actions.items.value.filter { it.id in ids.take(reasons.size) && it.state == OutboxState.Waiting(null) }.map { it.id }.toSet())
 
+        val retries = scheduler.calls.size
         actions.retryDownload(destination)
-        assertEquals(stored.filter { it.second in access || it.second == Attention.NoFilter }.map { it.first }.toSet(),
-            actions.items.value.filter { it.id in ids.take(reasons.size) && it.state == OutboxState.Waiting(null) }.map { it.id }.toSet())
+        assertEquals("The sign-in repair already fetched this site", retries, scheduler.calls.size)
         actions.retryCured()
 
         val notCured = setOf(Attention.OtherDestination, Attention.DraftRuleChanged, Attention.NoFreeName, Attention.Damaged)

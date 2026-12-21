@@ -19,13 +19,13 @@ internal fun OutboxActions.retryDownload(destination: Destination) {
     }
 }
 
-/** A sign-in repair cannot correct the author, a conflicting file or a rejected commit. */
+/** A successful sign-in repair also downloaded the site, with approval if the server required it. */
 internal fun OutboxActions.retryAccess(destination: Destination) {
     eachCured { id, reason ->
         val item = items.value.firstOrNull { it.id == id } ?: return@eachCured
         if (item.queued?.destination == destination && when (reason) {
                 Attention.KeyNotOnServer, Attention.SignInRefused, Attention.ReadOnly, is Attention.KeyChanged,
-                Attention.ServerNotTrusted, Attention.KeyUnreadable, Attention.NotFound -> true
+                Attention.ServerNotTrusted, Attention.KeyUnreadable, Attention.NotFound, Attention.NoFilter -> true
                 else -> false
             }) retry(id, reason)
     }
