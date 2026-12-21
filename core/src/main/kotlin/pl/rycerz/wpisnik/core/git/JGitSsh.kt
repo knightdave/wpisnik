@@ -77,10 +77,11 @@ internal class CountingSshFactory(private val delegate: SshdSessionFactory, priv
     }
 
     private fun watch(process: Process): Process = object : Process() {
-        private val stdout = CountingInput(process.inputStream, received)
+        private val stdout = GitPacketInput(CountingInput(process.inputStream, received))
+        private val stderr = GitStderr(process.errorStream)
         override fun getInputStream() = stdout
         override fun getOutputStream() = process.outputStream
-        override fun getErrorStream() = process.errorStream
+        override fun getErrorStream() = stderr
         override fun waitFor() = process.waitFor()
         override fun waitFor(timeout: Long, unit: TimeUnit) = process.waitFor(timeout, unit)
         override fun exitValue() = process.exitValue()
@@ -220,14 +221,9 @@ private fun waitForProbeExit(process: Process, drain: Thread, deadline: Long): I
 
 private fun drainStderr(input: InputStream, kept: ByteArrayOutputStream): Boolean {
     try {
-        input.use {
-            val buffer = ByteArray(4096)
-            while (true) {
-                val n = it.read(buffer)
-                if (n < 0) return true
-                val keep = minOf(n, 4096 - kept.size())
-                if (keep > 0) kept.write(buffer, 0, keep)
-            }
+        GitStderr(input, 4096).use {
+            it.copyTo(kept)
+            return !it.truncated
         }
     } catch (_: IOException) {
         // A failed stderr read is not a complete write-denial diagnostic.

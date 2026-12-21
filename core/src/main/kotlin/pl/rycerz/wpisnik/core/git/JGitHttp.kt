@@ -66,6 +66,10 @@ internal class RemoteOnlyHttp(remoteUrl: String, private val received: AtomicLon
             return code
         }
 
+        // For service replies we decode before inspecting packets. JGit must not inflate them twice.
+        override fun getHeaderField(name: String?): String? =
+            if (requestMethod == "POST" && name.equals("Content-Encoding", true)) null else super.getHeaderField(name)
+
         override fun getInputStream(): InputStream {
             val service = advertisementService()
             val advertised = service != null && getResponseCode() == HttpURLConnection.HTTP_OK
@@ -75,6 +79,17 @@ internal class RemoteOnlyHttp(remoteUrl: String, private val received: AtomicLon
                 throw failure
             }
             val input = super.getInputStream()
+            if (requestMethod == "POST") {
+                val counted = CountingInput(input, received)
+                return try {
+                    val encoding = super.getHeaderField("Content-Encoding")
+                    val decoded = if (encoding == "gzip" || encoding == "x-gzip") GZIPInputStream(counted) else counted
+                    GitPacketInput(decoded)
+                } catch (e: IOException) {
+                    counted.close()
+                    throw e
+                }
+            }
             val body = if (advertised && service == "git-receive-pack") {
                 replayValidReceiveAdvertisement(input, getHeaderField("Content-Encoding"))
             } else input

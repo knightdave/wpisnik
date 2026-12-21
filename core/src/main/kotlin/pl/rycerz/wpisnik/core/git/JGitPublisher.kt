@@ -79,8 +79,8 @@ internal class JGitPublisher(
         val http = if (remote.auth is Auth.Password) RemoteOnlyHttp(remote.url, received) else null
         // The verifier can run on a MINA thread and outlive a timed-out probe. Its evidence belongs only to this call.
         private val keys = keyPair?.let { TrustingKeyDatabase(trust, uri) }
-        private val ssh = keyPair?.let { sshFactory(home, it, checkNotNull(keys)) }
-        val sshSession = ssh?.let { CountingSshFactory(it, received) }
+        val ssh = keyPair?.let { sshFactory(home, it, checkNotNull(keys)) }
+        private val sshSession = ssh?.let { CountingSshFactory(it, received) }
         val rejected: HostKeyOffer? get() = keys?.rejected
 
         override fun close() { ssh?.close() }
@@ -343,7 +343,7 @@ internal class JGitPublisher(
                 }
                 true
             } else {
-                when (val probe = probeReceivePack(checkNotNull(call.sshSession), uri, repo.fs, TIMEOUT_SECONDS)) {
+                when (val probe = probeReceivePack(checkNotNull(call.ssh), uri, repo.fs, TIMEOUT_SECONDS)) {
                     ReceiveProbe.Advertised -> true
                     is ReceiveProbe.Ended -> {
                         if (probe.reason != "timeout" && probe.stdoutBytes == 0L && probe.exit != null && probe.exit != 0 &&
