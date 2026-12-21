@@ -79,7 +79,19 @@ private fun String.cut(units: Int): String {
 }
 
 /** A generation's cached blob facts and the last projection of its listed folders. */
-class PostCache(private val file: File, private val keepPreview: (DraftPhoto) -> Unit = {}) {
+class PostCache(private var file: File, private val keepPreview: (DraftPhoto) -> Unit = {}) {
+    @Volatile internal var rebuiltGeneration: String? = null
+        private set
+
+    /** Keep Home and ongoing searches subscribed when identical content moves to a smaller cache. */
+    @Synchronized
+    internal fun adopt(rebuilt: PostCache, generation: String) {
+        file = rebuilt.file
+        current = checkNotNull(rebuilt.current)
+        rebuiltGeneration = generation
+        snapshots.update { it + 1 }
+    }
+
     @Volatile private var current: CacheSnapshot? = null
     private val snapshots = MutableStateFlow(0L)
 
