@@ -51,6 +51,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import pl.rycerz.wpisnik.core.git.HostKeyOffer
 import pl.rycerz.wpisnik.core.git.Identity
+import pl.rycerz.wpisnik.core.git.RemoteAddress
 import pl.rycerz.wpisnik.data.HostKeyStore
 import pl.rycerz.wpisnik.ui.assertTarget48
 import pl.rycerz.wpisnik.ui.captureWindows
@@ -64,7 +65,7 @@ import pl.rycerz.wpisnik.ui.windowShot
 @Config(sdk = [37], qualifiers = "w360dp-h760dp-xhdpi")
 class SettingsScreenTest {
     @get:Rule val rule = createComposeRule()
-    private val s = SettingsState("blog.example.org", "git.example.org", 2, null, false, listOf("en", "pl"), "pl",
+    private val s = SettingsState("blog.example.org", "git.example.org", RemoteAddress.Kind.SSH, 2, null, false, listOf("en", "pl"), "pl",
         Identity("Ola", "ola@example.invalid"), false, 2048)
     private val changed = HostKeyStore.Mismatch(HostKeyOffer("git.example.org", 22, "ssh-ed25519", "SHA256:" + "A".repeat(43)),
         HostKeyOffer("git.example.org", 22, "ssh-ed25519", "SHA256:" + "B".repeat(43)))
@@ -150,9 +151,12 @@ class SettingsScreenTest {
 
     @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
     fun polishSiteLine() {
-        rule.setContent { WpisnikTheme { screen(s)() } }
+        var site by mutableStateOf(s)
+        rule.setContent { WpisnikTheme { screen(site)() } }
         rule.onNodeWithText("git.example.org, klucz SSH, 2 foldery").assertIsDisplayed()
         rule.onNodeWithText("Polski").assertIsDisplayed()
+        rule.runOnIdle { site = s.copy(connection = RemoteAddress.Kind.HTTPS) }
+        rule.onNodeWithText("git.example.org, HTTPS, 2 foldery").assertIsDisplayed()
     }
     @Test fun switchRowsNamesAndTargets() {
         val calls = mutableListOf<String>()
@@ -166,12 +170,19 @@ class SettingsScreenTest {
     }
     @Test fun siteRowOpensSignInOrFolders() {
         val calls = mutableListOf<String>()
-        rule.setContent { WpisnikTheme { screen(s, calls)() } }
+        var site by mutableStateOf(s)
+        rule.setContent { WpisnikTheme { screen(site, calls)() } }
         rule.target("blog.example.org").assertTarget48().performClick()
         rule.target("Sign-in and key").assertTarget48().performClick()
         rule.target("blog.example.org").performClick()
         rule.target("Where posts go").assertTarget48().performClick()
         assertEquals(listOf("signin", "folders"), calls)
+
+        rule.runOnIdle { site = s.copy(connection = RemoteAddress.Kind.HTTPS) }
+        rule.onNodeWithText("git.example.org, HTTPS, 2 folders").assertIsDisplayed()
+        rule.target("blog.example.org").performClick()
+        rule.target("Sign-in").assertTarget48().performClick()
+        assertEquals(listOf("signin", "folders", "signin"), calls)
     }
     @Test fun keyChangedDialogButtonsDoWhatTheySay() {
         val calls = mutableListOf<String>()
@@ -201,6 +212,10 @@ class SettingsScreenTest {
         rule.onNodeWithText("Now: SHA256:" + "B".repeat(43)).assertIsDisplayed()
         rule.target("Trust new key").performClick()
         assertEquals(listOf("trust:SHA256:" + "B".repeat(43) + "#7"), calls)
+
+        rule.target("The server's key changed").performClick()
+        rule.runOnIdle { current.value = s.copy(connection = RemoteAddress.Kind.HTTPS) }
+        rule.onNodeWithText("Trust new key").assertDoesNotExist()
     }
 
     @Test fun withoutAFreshSightingTheDialogAsksForOne() {

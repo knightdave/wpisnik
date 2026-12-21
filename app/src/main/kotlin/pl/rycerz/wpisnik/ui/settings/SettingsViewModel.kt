@@ -35,6 +35,7 @@ data class PendingSwitch(val value: Boolean, val id: Long)
 data class SettingsState(
     val siteName: String,
     val host: String,
+    val connection: RemoteAddress.Kind?,
     val listedFolders: Int,
     val keyChanged: HostKeyStore.Mismatch?,
     val startFormatted: Boolean,
@@ -204,7 +205,8 @@ internal class SettingsViewModel(
         }
         val remote = RemoteAddress.parse(site.address)
         val (mismatch, challenge) = synchronized(hostKeys) {
-            val change = remote?.let { hostKeys.mismatch(it.host, it.port) }
+            val change = remote?.takeIf { it.kind == RemoteAddress.Kind.SSH }
+                ?.let { hostKeys.mismatch(it.host, it.port) }
                 ?.takeUnless { hostKeys.verdict(it.offered) == HostKeyStore.Verdict.Unknown }
             val shown = change?.let {
                 hostKeys.challenge(it.offered)?.takeIf { seen -> seen.previous == HostKeyStore.Verdict.Changed(it.pinned) }
@@ -217,6 +219,7 @@ internal class SettingsViewModel(
             SettingsState(
                 siteName = siteName(site),
                 host = remote?.host.orEmpty(),
+                connection = remote?.kind,
                 listedFolders = profile.folders.count { it.listed },
                 keyChanged = mismatch,
                 startFormatted = prefs.startFormatted.value,
