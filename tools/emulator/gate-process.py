@@ -239,10 +239,23 @@ def adb_fixture_reverse(args):
             re.fullmatch(port, args[1]) is not None)
 
 
+def adb_fixture_input(prefix, args):
+    if len(args) != 2:
+        return False
+    run = prefix.parent.parent.parent
+    source = Path(args[0])
+    target = r'/sdcard/Android/data/pl\.rycerz\.wpisnik\.devicetest/files/'
+    return (re.fullmatch(r'[0-9]{8}-[0-9]{6}-[0-9a-f]{4}', run.name) and
+            source.parent == run / 'servers' and re.fullmatch(r'transfer\.[a-zA-Z0-9]{8}', source.name) and
+            source.is_file() and not source.is_symlink() and
+            re.fullmatch(target + re.escape(run.name) + r'-(debug|release)-run[12]', args[1]))
+
+
 def adb_client(prefix, args):
     discover = args == ['devices', '-l'] or args == ['-s', 'emulator-5554', 'emu', 'avd', 'name']
     selected = (len(args) >= 3 and args[0] == '-t' and re.fullmatch(r'[1-9][0-9]*', args[1]) and
                 (args[2] in ('shell', 'install', 'uninstall', 'logcat') or
+                 (args[2] == 'push' and adb_fixture_input(prefix, args[3:])) or
                  (args[2] == 'reverse' and adb_fixture_reverse(args[3:]))))
     if not (discover or selected):
         raise ValueError('unsupported scoped adb command')

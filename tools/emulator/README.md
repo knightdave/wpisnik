@@ -209,6 +209,41 @@ bundle_ok "$evidence" newest "$sha" \
 
 Repeat with `min` for the release candidate checks in RELEASING.md.
 
+## Importing a key and restoring access
+
+Run `tools/emulator/run-device-gate.sh --image newest --scenario site-access --commit "$sha"`
+on the build host. Use `--image min` for the older Android control.
+
+Require exit status 0. Set `evidence` to the directory printed by the driver.
+Check all six stages with the same image and commit as the run.
+
+```bash
+WPISNIK_GATE_LIB=1 source tools/emulator/run-device-gate.sh
+bundle_ok "$evidence" newest "$sha" \
+    "scenario-install scenario-compile scenario-identity scenario-enrol scenario-repair scenario-send" \
+    "app devicetest instr"
+```
+
+The test app creates a disposable SSH key. Only its public part goes to the server.
+The instrumented test imports the private key through the system file picker, checks
+the fingerprint and removes the temporary document. This scenario uses the emulator
+gateway to the local SSH server. On Android 17 it denies the system permission once,
+then grants it on the next attempt. This run does not cover pressing Send while
+local network access is denied.
+
+After setup the server adds a post and stops supporting filtered downloads.
+The test restarts the app, declines the full download, then accepts it and checks
+for a positive byte count and the new post. A fresh launch must publish one post with the saved
+credentials. The driver checks the parent, file path, mode and contents. The evidence
+includes the server revisions and elapsed seconds since installation. The limit is
+ten minutes after installation and one minute per device command.
+
+The HTTPS transport checks use a separate test process. The driver checks the
+release APK for both fixture certificates, the test trust override and a custom
+network security configuration. It checks the test APK for the expected override
+and scans the APKs and reports for fixture credentials. This cannot verify sign-in
+through the release app against the temporary HTTPS server.
+
 ## Write and send scenario
 
 Run from the build host with the full candidate commit ID in `sha`:

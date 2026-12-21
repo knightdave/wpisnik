@@ -1,6 +1,7 @@
 package pl.rycerz.wpisnik.devicetest
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
@@ -17,6 +18,7 @@ import android.widget.TextView
 import java.io.File
 import java.net.URI
 import java.security.GeneralSecurityException
+import java.security.MessageDigest
 import java.security.cert.CertificateException
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -61,7 +63,7 @@ class CheckActivity : Activity() {
             addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         })
         when (admission) {
-            Admission.START -> GateProcess.start(filesDir, intent)
+            Admission.START -> GateProcess.start(applicationContext, intent)
             Admission.REATTACH -> if (savedInstanceState?.getBoolean(WARM_REFUSED_STATE) == true) {
                 showRefusal(Admission.REFUSE_WARM, report = false)
             }
@@ -109,9 +111,9 @@ private object GateProcess {
         emit = { Log.i(TAG, it) },
     )
 
-    fun start(filesDir: File, intent: Intent) {
+    fun start(context: Context, intent: Intent) {
         val launch = Intent(intent)
-        thread(name = "wpisnik-check") { GateWorker(filesDir).run(launch) }
+        thread(name = "wpisnik-check") { GateWorker(context).run(launch) }
     }
 }
 
@@ -186,7 +188,8 @@ internal class GateVmListener(
     }
 }
 
-private class GateWorker(private val filesDir: File) {
+private class GateWorker(private val context: Context) {
+    private val filesDir get() = context.filesDir
     fun run(launch: Intent) {
         val phase = launch.getStringExtra("phase")?.let { it.takeIf(logToken::matches) ?: "invalid" } ?: "missing"
         val nonce = launch.getStringExtra("nonce")?.takeIf(logToken::matches) ?: "invalid"
@@ -201,7 +204,7 @@ private class GateWorker(private val filesDir: File) {
                     keygen(log)
                     true
                 }
-                "run" -> runGate(launch, log, listener.nonSdk, listener::close)
+                "run" -> runGate(nonce, launch.getStringExtra("digest"), log, listener.nonSdk, listener::close)
                 else -> {
                     log.line("WPISNIK-CHECK 0 FAIL phase: unknown phase $phase")
                     false
@@ -215,6 +218,7 @@ private class GateWorker(private val filesDir: File) {
 
     private fun keygen(log: CheckLog) {
         log.check(1, "keygen") {
+            check(context.getExternalFilesDir(null)?.isDirectory == true)
             val key = SshKeys.generateEd25519("wpisnik-devicetest")
             check(KeyVault(File(filesDir, "ssh-key.enc")).store(key.privateKey)) { "could not store SSH key" }
             log.line("WPISNIK-PUBKEY ${key.publicLine}")
@@ -222,9 +226,10 @@ private class GateWorker(private val filesDir: File) {
         }
     }
 
-    private fun runGate(launch: Intent, log: CheckLog, nonSdk: AtomicInteger, drainListener: () -> Unit): Boolean {
+    private fun runGate(nonce: String, digest: String?, log: CheckLog, nonSdk: AtomicInteger, drainListener: () -> Unit): Boolean {
         val config = try {
-            readConfig(Build.HARDWARE in setOf("ranchu", "goldfish"), launch.getIntExtra("posts", 0), launch::getStringExtra)
+            val folder = context.getExternalFilesDir(null) ?: throw ConfigRefused("missing input directory")
+            readTransfer(File(folder, nonce), digest, Build.HARDWARE in setOf("ranchu", "goldfish"))
                 .also { installRunCa(checkNotNull(it.caPem)) }
         } catch (failure: ConfigRefused) {
             log.line("WPISNIK-CHECK 0 FAIL config: ${failure.message}")
@@ -264,6 +269,29 @@ internal fun installRunCa(caPem: String, install: (String) -> Unit = Tls::useOnl
         throw ConfigRefused("could not initialize TLS with caPem")
     } catch (_: IOException) {
         throw ConfigRefused("could not initialize TLS with caPem")
+    }
+}
+
+// Only the test package receives this file. Never put credentials into an activity intent.
+internal fun readTransfer(file: File, digest: String?, onEmulator: Boolean): GateConfig {
+    val bytes = try {
+        file.inputStream().use { it.readNBytes(65537) }
+    } catch (_: IOException) {
+        throw ConfigRefused("missing input")
+    } finally {
+        if (file.exists() && !file.delete()) throw ConfigRefused("cannot remove input")
+    }
+    try {
+        if (bytes.size > 65536 || MessageDigest.getInstance("SHA-256").digest(bytes)
+                .joinToString("") { "%02x".format(it) } != digest) throw ConfigRefused("invalid input")
+        val names = listOf("sshUrl", "httpUrl", "noFilterUrl", "httpUser", "httpPassword", "hostFp",
+            "posts", "caPem", "otherCaPem", "ppKey", "ppPub")
+        val lines = bytes.decodeToString().removeSuffix("\n").split('\n')
+        if (lines.size != names.size) throw ConfigRefused("incomplete input")
+        val fields = names.zip(lines).toMap()
+        return readConfig(onEmulator, fields.getValue("posts").toIntOrNull() ?: 0, fields::get)
+    } finally {
+        bytes.fill(0)
     }
 }
 

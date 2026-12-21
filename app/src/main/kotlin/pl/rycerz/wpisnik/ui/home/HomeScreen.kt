@@ -172,17 +172,19 @@ fun HomeScreen(
     LaunchedEffect(conflict == null, resolving) { if (conflict == null) resolving = null }
     val homeList = rememberLazyListState()
     val searchList = rememberLazyListState()
-    // A keyed list keeps the first visible row in place. At the top, show a new card or leading post instead:
-    // delivery can remove the card a frame before the post arrives. Leave readers further down and drags alone.
+    // A keyed list keeps the first visible row in place. Reveal new content above
+    // the cached rows while at the top. Leave readers further down and drags alone.
+    val banner = state.problem != null
     val firstPost = state.posts.firstOrNull()?.path
-    val seen = remember { ListStart(card, firstPost) }
+    val seen = remember { ListStart(banner, card, firstPost) }
     SideEffect {
-        if ((card && !seen.card) || firstPost != seen.firstPost) {
+        if ((banner && !seen.banner) || (card && !seen.card) || firstPost != seen.firstPost) {
             val shown = if (state.searching) searchList else homeList
             if (shown.firstVisibleItemIndex == 0 && shown.firstVisibleItemScrollOffset == 0 && !shown.isScrollInProgress) {
                 shown.requestScrollToItem(0)
             }
         }
+        seen.banner = banner
         seen.card = card
         seen.firstPost = firstPost
     }
@@ -356,7 +358,7 @@ fun HomeScreen(
     }
 }
 
-private class ListStart(var card: Boolean, var firstPost: String?)
+private class ListStart(var banner: Boolean, var card: Boolean, var firstPost: String?)
 
 /**
  * The Undo bar (E.4, D.6), a function of the state, drawn as the stock snackbar draws in the scaffold's slot: while the
