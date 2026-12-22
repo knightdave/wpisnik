@@ -55,6 +55,7 @@ import pl.rycerz.wpisnik.R
 import pl.rycerz.wpisnik.core.git.RemoteAddress
 import pl.rycerz.wpisnik.data.HostKeyStore
 import pl.rycerz.wpisnik.data.PHOTO_SIZES
+import pl.rycerz.wpisnik.data.PhotoAccess
 import pl.rycerz.wpisnik.ui.parts.AuthorDialog
 import pl.rycerz.wpisnik.ui.parts.BarTitle
 import pl.rycerz.wpisnik.ui.parts.GroupLabel
@@ -80,7 +81,9 @@ fun SettingsScreen(
     onToggleDynamicColor: () -> Unit,
     onPhotoSize: (Int) -> Unit,
     keyDialogOpen: Boolean = false,
+    onForgetPhotos: (PhotoAccess) -> Unit = {},
 ) {
+    var forgetting by rememberSaveable { mutableStateOf<String?>(null) }
     var siteMenuOpen by rememberSaveable { mutableStateOf(false) }
     var dialog by rememberSaveable { mutableStateOf<SettingsDialog?>(null) }
     val isSsh = state.connection == RemoteAddress.Kind.SSH
@@ -138,6 +141,14 @@ fun SettingsScreen(
                 }
             }
 
+            state.photos?.let { access ->
+                SettingsRow(
+                    title = stringResource(R.string.home_lfs_forget),
+                    detail = access.service,
+                    modifier = Modifier.clickable(role = Role.Button) { forgetting = access.revision },
+                    failure = if (state.forgetFailed) stringResource(R.string.home_lfs_forget_failed) else null,
+                )
+            }
             if (state.keyChanged != null) {
                 SettingsRow(
                     title = stringResource(R.string.settings_key_changed),
@@ -195,6 +206,24 @@ fun SettingsScreen(
                 color = colors.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall,
             )
+        }
+    }
+
+    state.photos?.takeIf { it.revision == forgetting }?.let { access ->
+        val title = stringResource(R.string.home_lfs_forget_ask, state.siteName)
+        WpisnikDialog({ forgetting = null }) {
+            SettingsDialogPane(title) {
+                Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
+                Text(access.service, style = pl.rycerz.wpisnik.ui.theme.PostType.codeSmall)
+                Text(stringResource(R.string.home_lfs_forget_help))
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    SettingsDialogButton(R.string.setup_cancel, { forgetting = null })
+                    SettingsDialogButton(R.string.home_lfs_forget, {
+                        forgetting = null
+                        onForgetPhotos(access)
+                    })
+                }
+            }
         }
     }
 

@@ -98,6 +98,7 @@ import pl.rycerz.wpisnik.ui.home.HomeProblem
 import pl.rycerz.wpisnik.ui.home.HomeScreen
 import pl.rycerz.wpisnik.ui.home.HomeState
 import pl.rycerz.wpisnik.ui.home.HomeViewModel
+import pl.rycerz.wpisnik.ui.home.PhotoAccessDialog
 import pl.rycerz.wpisnik.ui.home.RowAction
 import pl.rycerz.wpisnik.ui.home.deleteKey
 import pl.rycerz.wpisnik.ui.home.UndoOffer
@@ -332,6 +333,14 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
         if (nav.isTop(owner) && nav.consumeReturn(owner)) model.reload(container.siteName(site))
     }
     val state by model.state.collectAsState()
+    val photoPrompt by model.photoPrompt.collectAsState()
+    photoPrompt?.let { ask ->
+        PhotoAccessDialog(ask, state.siteName,
+            onClose = { model.closePhotos(ask) },
+            onRefresh = { model.closePhotos(ask, checkAgain = true) },
+            onConfirm = { if (nav.isTop(owner)) model.confirmPhotos(ask) },
+        )
+    }
     // Edit asks the store; its answer Opened opens the composer, once, and only while the navigation is still the one the
     // request was made in (no push or pop since, see NavState.revision) and this Home is the top entry. The model calls
     // the opener when its edit answers, from its own scope: the navigation state, its revision and this entry outlive a
@@ -433,6 +442,7 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
                     }
                     RowAction.Settings -> if (!model.isWorking(row.id) && nav.isTop(owner)) nav.go(Route.Settings)
                     RowAction.Author -> model.openAuthor(row.id)
+                    RowAction.AllowPhotos, RowAction.PhotoLogin -> if (nav.isTop(owner)) model.askForPhotos(row)
                     RowAction.Retry -> model.retry(row.id, row.reason)
                     RowAction.SendAgain -> model.sendAgain(row.id)
                     RowAction.Edit -> edit(row.id)
@@ -496,6 +506,7 @@ private fun SettingsRoute(container: AppContainer, nav: NavState, owner: ViewMod
         onSaveAuthor = model::saveAuthor,
         onToggleDynamicColor = model::toggleDynamicColor,
         onPhotoSize = model::setPhotoSize,
+        onForgetPhotos = model::forgetPhotos,
     )
 }
 

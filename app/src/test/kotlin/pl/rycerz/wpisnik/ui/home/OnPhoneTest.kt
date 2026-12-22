@@ -101,7 +101,7 @@ class OnPhoneTest {
         Case(Attention.PhotoUpload(LfsProblem.Invalid), R.string.home_lfs_invalid,
             text(R.string.home_lfs_invalid_help), null, RowAction.Retry, attemptHelp),
         Case(Attention.PhotoUpload(LfsProblem.Consent), R.string.home_lfs_consent,
-            text(R.string.home_lfs_consent_help), null, null, attemptHelp),
+            text(R.string.home_lfs_consent_help), null, RowAction.Retry, attemptHelp),
         Case(Attention.PhotoUpload(LfsProblem.LocalNetwork), R.string.home_lfs_local,
             text(R.string.home_lfs_local_help), null, RowAction.Retry, attemptHelp),
         Case(Attention.Stale("src/content/post/rain.md", "2".repeat(40)), R.string.home_att_name_taken, null,

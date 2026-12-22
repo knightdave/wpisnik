@@ -93,6 +93,7 @@ import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.data.LocalPhotoRef
 import pl.rycerz.wpisnik.ui.composer.TestPhoto
 import pl.rycerz.wpisnik.core.git.LfsProblem
+import pl.rycerz.wpisnik.data.PhotoRequest
 import pl.rycerz.wpisnik.outbox.Attention
 import pl.rycerz.wpisnik.outbox.Destination
 import pl.rycerz.wpisnik.outbox.OutboxItem
@@ -949,6 +950,46 @@ class HomeScreenTest {
 
     private fun uploadProblem(problem: LfsProblem) = failed(1, Attention.PhotoUpload(problem), ferryText, title = ferry)
         .let { it.copy(draft = it.draft.copy(photos = listOf(DraftPhoto("1".repeat(64), "webp")))) }
+
+    @Test fun goldenPhotoServer() = photoServer(false)
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun goldenPhotoServerPl() = photoServer(true)
+
+    private fun photoServer(polish: Boolean) {
+        if (polish) RuntimeEnvironment.setFontScale(1.5f)
+        val service = "https://media.example.org:8443"
+        val origin = if (polish) "https://storage.example.org" else service
+        val request = PhotoRequest("a".repeat(36), service, origin)
+        val prompt = mutableStateOf(PhotoPrompt("1", Attention.PhotoUpload(LfsProblem.Consent, request)))
+        val site = if (polish) "Zatoka" else "The bay"
+        var confirmed = 0
+        rule.setContent {
+            WpisnikTheme(dark = polish, dynamicColor = false) {
+                val ask = prompt.value
+                val item = uploadProblem(ask.reason.problem).copy(state = OutboxState.NeedsAttention(ask.reason))
+                CardScreen(home.copy(outbox = cardRows(item, online = true)))
+                PhotoAccessDialog(ask, site, {}, {}, { confirmed++ })
+            }
+        }
+        rule.assertNamedDialog(if (polish) "Wysyłać zdjęcia na ten serwer?" else "Use this photo server?")
+        rule.onNodeWithText(origin).assertIsDisplayed()
+        rule.captureWindows(if (polish) "home-lfs-storage-pl" else "home-lfs-approve")
+        rule.onNodeWithText(if (polish) "Zezwól i ponów" else "Allow and retry")
+            .performScrollTo().assertTarget48().performClick()
+        rule.runOnIdle {
+            assertEquals(1, confirmed)
+            prompt.value = PhotoPrompt("1", Attention.PhotoUpload(LfsProblem.Access, request.copy(origin = service)),
+                failed = polish)
+        }
+        rule.assertNamedDialog(if (polish) "Zaloguj się na serwer zdjęć" else "Sign in for photos")
+        rule.captureWindows(if (polish) "home-lfs-login-pl" else "home-lfs-login")
+        val save = rule.onNodeWithText(if (polish) "Zapisz i ponów" else "Save and retry")
+        save.assertIsNotEnabled()
+        rule.onNodeWithTag("sign-in-user").performScrollTo().performTextInput("writer")
+        rule.onNodeWithTag("sign-in-secret").performScrollTo().performTextInput("photo")
+        save.performScrollTo().assertIsEnabled().assertTarget48()
+    }
 
     @Test fun goldenLfsMissing() {
         rule.shot("home-lfs-missing") {

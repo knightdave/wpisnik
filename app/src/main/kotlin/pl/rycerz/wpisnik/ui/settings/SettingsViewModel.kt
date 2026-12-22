@@ -18,6 +18,7 @@ import pl.rycerz.wpisnik.data.AppPrefs
 import pl.rycerz.wpisnik.data.HostKeyStore
 import pl.rycerz.wpisnik.data.SettingsStorageQueue
 import pl.rycerz.wpisnik.data.Site
+import pl.rycerz.wpisnik.data.PhotoAccess
 import pl.rycerz.wpisnik.data.SiteStore
 
 enum class SettingsPreference { StartFormatted, Language, DynamicColor, PhotoSize }
@@ -46,6 +47,8 @@ data class SettingsState(
     val photoSize: Int,
     val keyChallenge: HostKeyStore.Challenge? = null,
     val trustFailed: Boolean = false,
+    val photos: PhotoAccess? = null,
+    val forgetFailed: Boolean = false,
     val preferenceFailures: Set<SettingsPreference> = emptySet(),
     val authorEdit: AuthorEdit? = null,
     val pendingSwitches: Map<SettingsPreference, PendingSwitch> = emptyMap(),
@@ -85,6 +88,16 @@ internal class SettingsViewModel(
 
     fun reload() {
         storage.submit { refreshState(requireSite = true) }
+    }
+
+    fun forgetPhotos(shown: PhotoAccess) {
+        storage.submit {
+            val saved = sites.forgetPhotos(shown)
+            refreshState(requireSite = true)
+            if (!saved) _state.update { current ->
+                current?.copy(forgetFailed = current.photos == shown)
+            }
+        }
     }
 
     fun toggleStartFormatted() =
@@ -229,6 +242,7 @@ internal class SettingsViewModel(
                 dynamicColor = prefs.dynamicColor.value,
                 photoSize = prefs.photoSize.value,
                 keyChallenge = challenge,
+                photos = site.photoAccess?.takeIf { it.allowed.isNotEmpty() },
                 trustFailed = mismatch != null && (mismatch.offered == failedTrust ||
                     (current?.trustFailed == true && current.keyChanged == mismatch)),
                 preferenceFailures = current?.preferenceFailures.orEmpty(),

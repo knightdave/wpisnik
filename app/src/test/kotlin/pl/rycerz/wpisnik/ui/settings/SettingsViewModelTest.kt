@@ -37,6 +37,7 @@ import pl.rycerz.wpisnik.data.AppPrefs
 import pl.rycerz.wpisnik.data.HostKeyStore
 import pl.rycerz.wpisnik.data.SettingsStorageQueue
 import pl.rycerz.wpisnik.data.Site
+import pl.rycerz.wpisnik.core.git.LfsTarget
 import pl.rycerz.wpisnik.data.SiteStore
 import pl.rycerz.wpisnik.data.trustForTest
 import pl.rycerz.wpisnik.workedExample
@@ -253,6 +254,19 @@ class SettingsViewModelTest {
         assertFalse(m.loaded.trustFailed)
         assertEquals(HostKeyStore.Verdict.Trusted, keys.verdict(b))
     }
+    @Test fun forgettingPhotoAccessDoesNotChangeTheGitConnection() = runTest {
+        val site = sites.load()!!
+        val host = "https://photos.example.org"
+        val target = LfsTarget(site.address, "$host/album", host)
+        sites.approvedPhotos(site, target, null)
+        assertTrue(sites.allowPhotos(sites.photoRequest(site, target)!!, null) { it() })
+        val m = vm()
+        m.forgetPhotos(m.loaded.photos!!)
+        runCurrent()
+        assertNull(m.loaded.photos)
+        assertEquals(site, sites.load())
+    }
+
     @Test fun reloadShowsWhatWherePostsGoChanged() = runTest {
         val m = vm()
         assertTrue(sites.update { site ->

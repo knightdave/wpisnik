@@ -49,6 +49,7 @@ import pl.rycerz.wpisnik.core.git.GitError
 import pl.rycerz.wpisnik.core.git.HostKeyOffer
 import pl.rycerz.wpisnik.core.git.Identity
 import pl.rycerz.wpisnik.core.git.LfsProblem
+import pl.rycerz.wpisnik.core.git.LfsTarget
 import pl.rycerz.wpisnik.core.git.PublishResult
 import pl.rycerz.wpisnik.core.git.Publisher
 import pl.rycerz.wpisnik.core.git.Publishers
@@ -63,6 +64,7 @@ import pl.rycerz.wpisnik.data.CredentialsUnreadable
 import pl.rycerz.wpisnik.data.HostKeyStore
 import pl.rycerz.wpisnik.data.PostCache
 import pl.rycerz.wpisnik.data.RebuildWork
+import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteStore
 import pl.rycerz.wpisnik.data.trustForTest
 import pl.rycerz.wpisnik.R
@@ -714,6 +716,43 @@ class HomeViewModelTest {
         assertTrue(outbox.attention(run, id, reason, clearMark = false))
         outbox.endRun(run)
         return id
+    }
+
+    @Test fun approvingTheDisplayedServerRetriesItsPostsAfterAnOfflineRoundTrip() = outboxTest {
+        val sites = SiteStore(File(tmp.root, "site"))
+        val site = Site(destination.address, destination.branch, workedExample)
+        assertTrue(sites.create(site))
+        val host = "https://photos.example.org"
+        val target = LfsTarget(site.address, "$host/album", host)
+        sites.approvedPhotos(site, target, null)
+        val reason = Attention.PhotoUpload(LfsProblem.Consent, sites.photoRequest(site, target)!!)
+        val first = failed("First", reason)
+        val second = failed("Second", reason)
+        val other = failed("Other", Attention.PhotoUpload(LfsProblem.Consent))
+        vm(Fake(files))
+        advanceUntilIdle()
+        assertEquals(RowAction.Retry, row(other).action)
+        assertEquals(RowAction.AllowPhotos, row(second).action)
+        m.askForPhotos(row(second))
+        val cancelled = m.photoPrompt.value!!
+        m.closePhotos(cancelled)
+        m.confirmPhotos(cancelled)
+        assertTrue(sites.approvedPhotos(site, target, null).isEmpty())
+        m.askForPhotos(row(second))
+        val ask = m.photoPrompt.value!!
+        online.value = false
+        advanceUntilIdle()
+        assertTrue(ask === m.photoPrompt.value)
+        online.value = true
+        advanceUntilIdle()
+        m.confirmPhotos(ask)
+        m.confirmPhotos(ask)
+        advanceUntilIdle()
+        assertNull(m.photoPrompt.value)
+        assertEquals(setOf(host), sites.approvedPhotos(site, target, null))
+        assertTrue(state(first) is OutboxState.Waiting)
+        assertTrue(state(second) is OutboxState.Waiting)
+        assertTrue(state(other) is OutboxState.NeedsAttention)
     }
 
     @Test fun localPhotoRetryKeepsTheItemUntilPermissionIsGranted() = outboxTest {

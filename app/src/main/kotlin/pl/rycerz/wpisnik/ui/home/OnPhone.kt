@@ -24,7 +24,7 @@ enum class RowTap { OpenDraft, Edit, None }
 enum class RowMenu { EditDiscard, DiscardOnly, None }
 
 /** The one action on the state line of a failed item (E.3). */
-enum class RowAction { Fix, Settings, Author, Retry, SendAgain, Edit, SavePhoto, Resolve }
+enum class RowAction { Fix, Settings, Author, Retry, SendAgain, Edit, SavePhoto, Resolve, AllowPhotos, PhotoLogin }
 
 /** One row of the card "On this phone" (D.4), ready to draw: every text is still a resource. */
 data class OnPhoneRow(
@@ -200,10 +200,12 @@ private fun reasonOf(attention: Attention, address: String?, hasMismatch: (Strin
     Attention.Failed -> Reason(R.string.home_att_failed, null, RowAction.Retry)
     is Attention.PhotoUpload -> when (attention.problem) {
         LfsProblem.Missing -> Reason(R.string.home_lfs_missing, says(R.string.home_lfs_missing_help), null)
-        LfsProblem.Access -> Reason(R.string.home_lfs_access, says(R.string.home_lfs_access_help), RowAction.Retry)
+        LfsProblem.Access -> Reason(R.string.home_lfs_access, says(R.string.home_lfs_access_help),
+            if (attention.request == null) RowAction.Retry else RowAction.PhotoLogin)
         LfsProblem.Trust -> Reason(R.string.home_lfs_trust, says(R.string.home_lfs_trust_help), RowAction.Retry)
         LfsProblem.Invalid -> Reason(R.string.home_lfs_invalid, says(R.string.home_lfs_invalid_help), RowAction.Retry)
-        LfsProblem.Consent -> Reason(R.string.home_lfs_consent, says(R.string.home_lfs_consent_help), null)
+        LfsProblem.Consent -> Reason(R.string.home_lfs_consent, says(R.string.home_lfs_consent_help),
+            if (attention.request == null) RowAction.Retry else RowAction.AllowPhotos)
         LfsProblem.LocalNetwork -> Reason(R.string.home_lfs_local, says(R.string.home_lfs_local_help), RowAction.Retry)
         LfsProblem.Retry -> Reason(R.string.home_att_failed, null, RowAction.Retry)
     }
