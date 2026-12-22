@@ -58,13 +58,24 @@ internal class PostReader(
     fun image(site: Site, entry: TreeEntry): ByteArray? =
         if (entry.mode == 0x81a4) withRepair(site) { read(it, entry, PhotoImport.MAX_PHOTO) } else null
 
-    private fun read(site: Site, entry: TreeEntry, limit: Int): ByteArray? {
+    /** Recovery works from this site's object store alone, even if its credentials are gone. */
+    fun cachedImage(destination: Destination, entry: TreeEntry): ByteArray? {
+        val site = sites.load() ?: return null
+        if (site.address != destination.address || (site.branch ?: site.resolvedBranch) != destination.branch) return null
+        return cached(site, entry, PhotoImport.MAX_PHOTO)
+    }
+
+    private fun cached(site: Site, entry: TreeEntry, limit: Int): ByteArray? {
         val child = site.childFor(entry.path)
-        val bytes = sites.readGeneration(site) {
+        return sites.readGeneration(site) {
             if (child == null) Publishers.localBlob(repoDir(it), site.address, site.branch, entry, limit)
             else sites.childBlob(site, child, entry, limit)
         }
-        if (bytes != null) return bytes
+    }
+
+    private fun read(site: Site, entry: TreeEntry, limit: Int): ByteArray? {
+        cached(site, entry, limit)?.let { return it }
+        val child = site.childFor(entry.path)
         // The temporary bare repository has no references to advertise and cannot change the
         // sender's cache. Recheck the generation after waiting for the server.
         val temp = Files.createTempDirectory(cache.toPath(), "object-").toFile()

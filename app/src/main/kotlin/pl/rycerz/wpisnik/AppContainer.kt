@@ -61,8 +61,12 @@ open class AppContainer internal constructor(
 
     internal val postReader = pl.rycerz.wpisnik.data.PostReader(siteStore, outbox, hostKeys, context.cacheDir, ::access)
 
-    // Both made on first use, so creating the container never touches WorkManager.
+    // Resolve these lazily so creating the container never touches WorkManager.
     val outboxScheduler: OutboxScheduler by lazy { createOutboxScheduler() }
+    internal val savedCopies by lazy {
+        pl.rycerz.wpisnik.outbox.SavedCopies(outbox, siteStore, outboxActions, postReader::cachedImage)
+    }
+
     val outboxActions: OutboxActions by lazy {
         OutboxActions(outbox, siteStore, ::postCache, outboxScheduler, clock)
     }

@@ -2,6 +2,7 @@ package pl.rycerz.wpisnik.outbox
 
 import java.io.File
 import java.time.OffsetDateTime
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -12,6 +13,8 @@ import pl.rycerz.wpisnik.core.git.Publishers
 import pl.rycerz.wpisnik.core.git.TreeEntry
 import pl.rycerz.wpisnik.core.post.PostEdit
 import pl.rycerz.wpisnik.core.post.PostFile
+import pl.rycerz.wpisnik.core.post.PostPhotos
+import pl.rycerz.wpisnik.data.ChildRepository
 import pl.rycerz.wpisnik.data.PostCache
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteStore
@@ -309,6 +312,64 @@ class OutboxEditTest {
         assertArrayEquals(data, payload.last().bytes)
         assertEquals(old, cold.saveDraft(old, draft))
         assertEquals(json, File(dir, "$old.json").readText())
+    }
+
+    @Test fun stoppingADeleteKeepsOnlyLocalImagesAndStartsAFreshDraftOnlyOnRequest() = runBlocking {
+        val site = Site(target.address, target.branch, workedExample)
+        val sites = SiteStore(File(temp.root, "site"))
+        assertTrue(sites.create(site))
+        val scheduler = RecordingScheduler()
+        val data = byteArrayOf(21, 22, 23)
+        val exact = image.copy(blobId = Publishers.blobId(data))
+        val revision = box.revisions.capture(target, workedExample, post, raw, listOf(post, exact))!!
+        val extra = box.photos.save(ImportedPhoto(byteArrayOf(91, 92, 93), "webp"))!!
+        val placed = PostPhotos.place(workedExample, edit.draft.copy(photos = listOf(extra)), 0, 0).draft
+        val id = box.saveEdit(null, revision, edit.copy(draft = placed))!!
+        val pin = "1".repeat(40)
+        val child = ChildRepository("src", "../writing.git", null,
+            "ssh://git@example.org/writing.git", null, "main", pin, pin, "saved", "secret", null)
+        assertEquals(QueueResult.Queued(post.path), box.queueEdit(id, time, target, delete = true, children = listOf(child)))
+        now += 6_000_000_000L
+        val run = box.beginRun()!!
+        val claim = box.claim(run, 1, 2000).single()
+        val receipt = PairReceipt("Ola", "ola@example.org", emptyList(), listOf(RepositoryStep(pin, "2".repeat(40))))
+        assertNotNull(box.markAttempt(run, id, claim.bindPair("3".repeat(40), receipt)))
+        assertTrue(box.attention(run, id, Attention.Failed, clearMark = false))
+        box.endRun(run)
+
+        fun copies(store: Outbox, bytes: () -> ByteArray) = SavedCopies(store, sites,
+            OutboxActions(store, sites, { error("no sync") }, scheduler) { time },
+            { _, entry -> assertEquals(exact, entry); bytes() }, { ImportedPhoto(it, "webp") })
+        val reading = box.posts.value.getValue(id)
+        assertTrue(reading.deleting)
+        assertFalse(copies(box) { byteArrayOf(0) }.read(reading).photos.first().available)
+        val first = copies(box) { data }
+        val checked = first.read(reading)
+        assertTrue(checked.photos.all { it.available })
+        assertTrue(first.keep(checked))
+
+        val cold = store()
+        val offline = copies(cold) { error("a saved copy must not need the cache") }
+        val retained = offline.read(cold.posts.value.getValue(id))
+        assertEquals(2, retained.photos.size)
+        assertTrue(retained.photos.all { it.available })
+        assertTrue(cold.items.value.isEmpty())
+        assertNull(cold.saveEdit(null, revision, edit))
+        assertEquals(QueueResult.NotADraft, cold.queueDelete(revision, time, target))
+        val folder = edit.draft.folder
+        assertNull(offline.start(retained, site, "elsewhere"))
+        val fresh = offline.start(retained, site, folder)!!
+        assertNotEquals(id, fresh)
+        val again = store()
+        val item = again.items.value.single()
+        assertNull(item.queued)
+        assertNull(again.editRevision(fresh))
+        assertEquals(placed.text, item.draft.text)
+        assertEquals(placed.photos.single(), item.draft.photos.last())
+        assertEquals("A", item.draft.photos.first().description)
+        assertArrayEquals(data, again.photos.read(item.draft.photos.first()))
+        assertNotNull(again.posts.value.getValue(id).savedAt)
+        assertTrue(scheduler.calls.isEmpty())
     }
 
     @Test fun queueReservesRoomForTheLargestRemovalMarkAndARefusal() {

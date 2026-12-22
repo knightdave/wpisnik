@@ -921,15 +921,45 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
             if (!issue.missingFromPost || issue.path != path) return null
             record.queued?.files?.singleOrNull { it.path == path && it.photo != null } ?: return null
         }
+        return localPhoto(id, file.blob, file.photo!!.sha256)
+    }
+
+    /** Read only the original bytes. A file at the right path alone proves nothing. */
+    internal fun localPhoto(id: String, blob: String, sha256: String? = null): ByteArray? {
+        if (!idPattern.matches(id) || !blobPattern.matches(blob)) return null
         return try {
-            if ((payloadAttributes(id, file.blob)?.size() ?: return null) !in 1..PhotoImport.MAX_PHOTO.toLong()) return null
-            val bytes = files.read(payloadDir(id).resolve(file.blob))
+            if ((payloadAttributes(id, blob)?.size() ?: return null) !in 1..PhotoImport.MAX_PHOTO.toLong()) return null
+            val bytes = files.read(payloadDir(id).resolve(blob))
             bytes.takeIf {
-                Publishers.blobId(it) == file.blob &&
-                    MessageDigest.getInstance("SHA-256").digest(it).toHexString() == file.photo?.sha256
+                Publishers.blobId(it) == blob && (sha256 == null ||
+                    MessageDigest.getInstance("SHA-256").digest(it).toHexString() == sha256)
             }
         } catch (_: IOException) {
             null
+        } catch (_: SecurityException) {
+            null
+        }
+    }
+
+    /** Staging may race a retry. Only write under the original record and never replace queued bytes.
+     * An interrupted save leaves at most an unlisted blob, swept during the next inventory. */
+    @Synchronized
+    internal fun retainImage(post: SavedPost, entry: TreeEntry, bytes: ByteArray): Boolean {
+        val record = records[post.id] ?: return false
+        if (record.token !== post.token || record.id in claims ||
+            bytes.size !in 1..PhotoImport.MAX_PHOTO || Publishers.blobId(bytes) != entry.blobId) return false
+        val directory = payloadDir(record.id)
+        return try {
+            if (Files.notExists(directory, NOFOLLOW_LINKS)) Files.createDirectory(directory)
+            if (!Files.isDirectory(directory, NOFOLLOW_LINKS)) return false
+            val target = directory.resolve(entry.blobId)
+            val ok = if (Files.notExists(target, NOFOLLOW_LINKS)) files.write(target.toFile(), bytes)
+                else localPhoto(record.id, entry.blobId) != null
+            ok && files.sync(directory.toFile())
+        } catch (_: IOException) {
+            false
+        } catch (_: SecurityException) {
+            false
         }
     }
 
@@ -1529,7 +1559,7 @@ private const val HISTORY_AGE_MILLIS = 24L * 60 * 60 * 1000
 private const val MAX_DRAWS = 32
 private const val MAX_RECORD_BYTES = 1L shl 20
 // An archive can also list locally retained photos even when the last live update filled the record.
-private const val MAX_ARCHIVE_BYTES = MAX_RECORD_BYTES + 65536
+private const val MAX_ARCHIVE_BYTES = 2 * MAX_RECORD_BYTES
 /** Room a record keeps when it is created or queued, so that every later transition still fits. */
 // Enough: a path copy is at most 6 KiB, so the mark, an attention with a path or a 12 KiB refusal, and a rename fit together.
 private const val RECORD_HEADROOM_BYTES = 64L * 1024
@@ -1578,7 +1608,9 @@ private fun OutboxRecord.isReadable(): Boolean {
     val scheduled = queued?.dueAt != null
     if (archive != null || version == ARCHIVE_VERSION) {
         val receipt = queued?.attempt?.pair ?: return false
-        if (version != ARCHIVE_VERSION || archive == null || archive.blobs.any { !blobPattern.matches(it) } ||
+        val originals = queued.change?.let { it.retained + it.removals + it.copied }.orEmpty()
+            .mapTo(hashSetOf()) { it.blobId }
+        if (version != ARCHIVE_VERSION || archive == null || archive.blobs.any { !originals.remove(it) } ||
             archive != Archive.create(id, receipt, archive.at, archive.blobs)) return false
     }
     val guarded = queued != null && (version == guardedVersion(queued) || archive != null)
