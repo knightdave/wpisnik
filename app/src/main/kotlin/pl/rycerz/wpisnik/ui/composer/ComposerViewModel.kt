@@ -462,12 +462,19 @@ class ComposerViewModel(
         }
         val (index, photo) = removed ?: return
         if (!canChangePhotos()) return
+        // Only the first photo in a new post introduces a destination at draft save.
+        // Restoring an attachment does not require a usable public URL until Send.
+        val checkFolder = opened == null && photos.isEmpty()
+        val folder = choice.folder
         busy = Busy.Saving
         publish()
         viewModelScope.launch {
-            val current = photoSite()
+            val blocked = checkFolder && withContext(plain) {
+                val current = site()
+                current != null && !outbox.canDraftIn(current, folder, withPhotos = true)
+            }
             busy = null
-            if (current == null) {
+            if (blocked) {
                 photoIssue = PhotoIssue.Folder
                 publish()
             } else {

@@ -376,6 +376,13 @@ class ComposerViewModelTest {
         checked()
         assertNull(m.now.photoIssue)
         assertTrue(m.now.canSend)
+
+        // Undo restores a saved attachment even when publishing it still needs a photo folder.
+        m.undoRemoval()
+        checked()
+        assertEquals(saved, fake.drafts.getValue("saved"))
+        assertEquals(PhotoIssue.Folder, m.now.photoIssue)
+        assertFalse(m.now.canSend)
     }
 
     @Test fun unreadableCameraResultOffersAnotherPickWithoutCallingItASelection() = composerTest {
@@ -585,12 +592,23 @@ class ComposerViewModelTest {
         assertEquals(ComposerMessage.CannotSendHere, m.now.message)
 
         // A saved photo can predate the change. Neither a folder switch nor Undo may stall later saves.
-        val old = checkNotNull(box.saveDraft(null, draft.copy(photos = listOf(photo))))
+        val other = checkNotNull(box.photos.save(ImportedPhoto(byteArrayOf(3, 4), "webp")))
+        val pair = listOf(photo, other)
+        val old = checkNotNull(box.saveDraft(null, draft.copy(photos = pair)))
         val saved = vm(actions.asComposerOutbox(), old, site = current)
         saved.chooseFolder(pleroma)
         runCurrent()
         assertEquals(post, saved.now.folder)
         assertEquals(PhotoIssue.Folder, saved.now.photoIssue)
+        saved.removePhoto(0)
+        runCurrent()
+        saved.undoRemoval()
+        runCurrent()
+        assertEquals(pair, box.items.value.single { it.id == old }.draft.photos)
+
+        // Once the last photo is gone, restoring one would introduce a blocked destination.
+        saved.removePhoto(1)
+        runCurrent()
         saved.removePhoto(0)
         runCurrent()
         saved.undoRemoval()
