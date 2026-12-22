@@ -712,6 +712,43 @@ class OutboxTest {
         record(id).writeText(saved.replace(tip, "4".repeat(40)))
         assertEquals(1, open().unreadable.value)
         assertTrue(payloadDir(id).isDirectory)
+
+        record(id).writeText(saved)
+        val box = open(files = files)
+        val reading = box.posts.value.getValue(id)
+        assertTrue(reading.canKeep)
+        val active = box.beginRun()!!
+        assertEquals(earlier, box.claim(active, 20, all).single().id)
+        assertEquals(id, box.claim(active, 20, all).single().id)
+        assertFalse(box.posts.value.getValue(id).canKeep)
+        assertFalse(box.keepCopy(reading, emptyList()))
+        box.release(active, id)
+        // The post is waiting again, but the original confirmation has expired.
+        assertFalse(box.keepCopy(reading, emptyList()))
+        val waiting = box.posts.value.getValue(id)
+        files.fail = { it == rec(id) }
+        assertFalse(box.keepCopy(waiting, emptyList()))
+        assertEquals(saved, record(id).readText())
+        files.fail = { it == "sync" }
+        assertTrue(box.keepCopy(waiting, emptyList()))
+        files.fail = { false }
+        assertFalse(box.keepCopy(waiting, emptyList()))
+        assertEquals(sibling, box.claim(active, 20, all).single().id)
+        box.endRun(active)
+        val archived = open()
+        val copy = archived.posts.value.getValue(id)
+        assertNotNull(copy.savedAt)
+        assertFalse(copy.canKeep)
+        assertEquals(draft, copy.draft)
+        assertTrue(archived.items.value.none { it.id == id })
+        assertEquals(id, archived.reservedCopy(destination, p))
+        assertNull(archived.reservedCopy(destination.copy(branch = "renamed"), p))
+        assertTrue(p in archived.reservedPaths(""))
+        assertFalse(archived.discard(id))
+        assertNull(archived.saveDraft(id, draft))
+        assertFalse(archived.retry(id, Attention.Failed))
+        assertTrue(record(id).readText().contains("\"version\":8"))
+        assertTrue(payloadDir(id).isDirectory)
     }
 
     @Test fun unreadableRecordsKeepTheirFolder() {

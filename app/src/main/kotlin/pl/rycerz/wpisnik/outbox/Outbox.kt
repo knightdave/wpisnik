@@ -224,6 +224,38 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     val sent: StateFlow<List<SentEntry>> = history.asStateFlow()
 
     private val records = HashMap<String, OutboxRecord>()
+    private val archives = HashMap<String, OutboxRecord>()
+    private val readable = MutableStateFlow<Map<String, SavedPost>>(emptyMap())
+    internal val posts = readable.asStateFlow()
+
+    private fun retained() = records.values.asSequence() + archives.values.asSequence()
+
+    @Synchronized
+    internal fun reservedCopy(destination: Destination, path: String): String? =
+        archives.values.firstOrNull {
+            it.queued?.destination == destination && (it.queued.path == path || it.editing?.original?.path == path)
+        }?.id
+
+    /** One atomic record replacement stops all future retries. Its files and original receipt
+     * retain their identities. An old callback cannot stop a later revision of this post. */
+    @Synchronized
+    internal fun keepCopy(shown: SavedPost, blobs: List<String>): Boolean {
+        val record = records[shown.id] ?: return false
+        if (!shown.canKeep || record.token !== shown.token || record.id in claims) return false
+        val receipt = record.queued?.attempt?.pair ?: return false
+        val archive = Archive.create(record.id, receipt, wallClock(), blobs)
+        val saved = record.copy(version = ARCHIVE_VERSION, archive = archive)
+        if (!writeRecord(saved, MAX_ARCHIVE_BYTES)) return false
+        // The atomic rename succeeded. If directory sync is inconclusive prefer the
+        // verified disk copy. A second read failure must never re-enable sending.
+        val checked = if (files.sync(dir)) saved else readRecord(recordFile(record.id).toPath(), record.id)
+        archives[record.id] = checked?.takeIf { it == saved } ?: saved
+        records.remove(record.id)
+        deadlines.remove(record.id)
+        publish()
+        return true
+    }
+
     private var revision = 0L
 
     /** Even a draft created and discarded during a rebuild must invalidate its snapshot. */
@@ -311,7 +343,8 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         if (!editing.matches(base) || draft.folder != base.post.initial.draft.folder || draft.awaitingSetup) return null
         if (!photos.fits(draft.photos, records[id]?.draft?.photos.orEmpty())) return null
         val record = if (id == null) {
-            if (editId(base.destination, base.post.entry.path) != null) return null
+            if (editId(base.destination, base.post.entry.path) != null ||
+                reservedCopy(base.destination, base.post.entry.path) != null) return null
             OutboxRecord(EDIT_VERSION, drawId() ?: return null, nextSeq(null), draft, null, null, editing)
         } else {
             val current = records[id] ?: return null
@@ -352,7 +385,8 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         if (!ensureListed()) return QueueResult.WriteFailed
         val base = revisions.open(revision) ?: return QueueResult.WriteFailed
         if (destination != base.destination) return QueueResult.WriteFailed
-        if (editId(destination, base.post.entry.path) != null) return QueueResult.NotADraft
+        if (editId(destination, base.post.entry.path) != null ||
+            reservedCopy(destination, base.post.entry.path) != null) return QueueResult.NotADraft
         val original = base.post.initial
         val editing = Editing(revision, destination, base.post.entry, original.strip)
         val current = OutboxRecord(EDIT_VERSION, drawId() ?: return QueueResult.WriteFailed, nextSeq(null),
@@ -835,6 +869,9 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
                 }
                 val paired = record.queued!!.targets.isNotEmpty()
                 if (taken.isNotEmpty() && (paired || total + size > maxBytes)) break
+                // A claim followed by release can return to exactly the same Waiting state.
+                // Expire any open confirmation, including when no disk write was needed.
+                if (paired) records[record.id] = record.copy()
                 claims[record.id] = Held(run, size)
                 taken += claimOf(record, size)
                 if (paired) break
@@ -906,7 +943,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     /** Unfinished work has no final bytes to scan. Keep the photos if any such use is possible. */
     @Synchronized
     internal fun coversPendingWrites(destination: Destination, batch: Set<String>): Boolean =
-        unreadableCount.value == 0 && records.values.none { record ->
+        unreadableCount.value == 0 && retained().none { record ->
             record.id !in batch && (record.queued?.destination ?: record.editing?.destination ?: destination) == destination
         }
 
@@ -914,7 +951,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     @Synchronized
     internal fun reservedPaths(exceptId: String): Set<String> =
         buildSet {
-            for (record in records.values) if (record.id != exceptId) {
+            for (record in retained()) if (record.id != exceptId) {
                 record.editing?.let { add(it.original.path) }
                 for (file in record.queued?.files.orEmpty()) add(file.path)
             }
@@ -922,7 +959,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
 
     @Synchronized
     internal fun photoReservations(exceptId: String?): Set<String> = buildSet {
-        for (record in records.values) {
+        for (record in retained()) {
             if (record.id == exceptId) continue
             addAll(PostPhotos.reservations(record.draft))
             for (file in record.queued?.files.orEmpty()) {
@@ -1166,6 +1203,15 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         revision++
         val now = clock()
         deadlines.values.removeIf { it.until - now <= 0 }
+        readable.value = buildMap {
+            for (record in retained()) {
+                val q = record.queued ?: continue
+                if (q.attempt?.pair == null) continue
+                put(record.id, SavedPost(record.id, q.title, q.destination, q.path, q.targets.map { it.root },
+                    record.draft, record.editing, q.files, q.change, record.archive?.at, record.id in claims,
+                    record.archive == null && isWaiting(record), record.token))
+            }
+        }
         val blocked = blockedByFolder()
         shown.value = ordered().map { record ->
             val queued = record.queued
@@ -1238,7 +1284,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     private fun drawId(): String? {
         repeat(MAX_DRAWS) {
             val id = newId()
-            if (idPattern.matches(id) && id !in records && listOf("$id$RECORD", id, "$id$RECORD$STAGE").all(::isAbsent)) return id
+            if (idPattern.matches(id) && id !in records && id !in archives && listOf("$id$RECORD", id, "$id$RECORD$STAGE").all(::isAbsent)) return id
         }
         return null
     }
@@ -1306,7 +1352,10 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
             revisions.prune(found.values.mapNotNullTo(HashSet()) { it.editing?.revision })
         }
         records.clear()
-        records.putAll(found)
+        archives.clear()
+        for ((id, record) in found) {
+            if (record.archive == null) records[id] = record else archives[id] = record
+        }
         unreadableCount.value = unreadableEntries
         history.value = if (HISTORY in names) readHistory() else emptyList()
         return true
@@ -1365,6 +1414,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
 
     private fun prune(payloadDir: Path, record: OutboxRecord, children: List<Path>) {
         val listed = record.queued?.files.orEmpty().mapTo(HashSet()) { it.blob }
+        listed.addAll(record.archive?.blobs.orEmpty())
         for (child in children) {
             if (child.fileName.toString() !in listed) deleteTree(child)
         }
@@ -1391,9 +1441,12 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     /** Null for anything but a regular file of at most 1 MiB holding a record that meets rule 3. */
     private fun readRecord(path: Path, fileId: String): OutboxRecord? = try {
         val attributes = attributesOf(path)
-        if (attributes == null || !attributes.isRegularFile || attributes.size() > MAX_RECORD_BYTES) null
-        else files.read(path).takeIf { it.size <= MAX_RECORD_BYTES }
-            ?.let { json.decodeFromString<OutboxRecord>(it.decodeToString(throwOnInvalidSequence = true)) }
+        if (attributes == null || !attributes.isRegularFile || attributes.size() > MAX_ARCHIVE_BYTES) null
+        else files.read(path).takeIf { it.size <= MAX_ARCHIVE_BYTES }
+            ?.let { bytes ->
+                json.decodeFromString<OutboxRecord>(bytes.decodeToString(throwOnInvalidSequence = true))
+                    .takeIf { bytes.size <= MAX_RECORD_BYTES || it.version == ARCHIVE_VERSION }
+            }
             ?.takeIf { it.id == fileId && it.isReadable() }
     } catch (_: IOException) {
         null
@@ -1414,7 +1467,11 @@ private data class OutboxRecord(
     val attention: Attention?,
     @OptIn(ExperimentalSerializationApi::class)
     @EncodeDefault(EncodeDefault.Mode.NEVER) val editing: Editing? = null,
-)
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val archive: Archive? = null,
+) {
+    @kotlinx.serialization.Transient val token: Any = Any()
+}
 
 @Serializable
 private data class QueuedRecord(
@@ -1458,6 +1515,7 @@ private const val GUARDED_VERSION = 4
 private const val GUARDED_SCHEDULED_VERSION = 5
 private const val PAIR_VERSION = 6
 private const val PAIR_SCHEDULED_VERSION = 7
+private const val ARCHIVE_VERSION = 8
 private fun guardedVersion(queue: QueuedRecord) = when {
     queue.targets.isNotEmpty() -> if (queue.dueAt == null) PAIR_VERSION else PAIR_SCHEDULED_VERSION
     queue.dueAt == null -> GUARDED_VERSION
@@ -1470,6 +1528,8 @@ private const val HISTORY = "sent.json"
 private const val HISTORY_AGE_MILLIS = 24L * 60 * 60 * 1000
 private const val MAX_DRAWS = 32
 private const val MAX_RECORD_BYTES = 1L shl 20
+// An archive can also list locally retained photos even when the last live update filled the record.
+private const val MAX_ARCHIVE_BYTES = MAX_RECORD_BYTES + 65536
 /** Room a record keeps when it is created or queued, so that every later transition still fits. */
 // Enough: a path copy is at most 6 KiB, so the mark, an attention with a path or a 12 KiB refusal, and a rename fit together.
 private const val RECORD_HEADROOM_BYTES = 64L * 1024
@@ -1516,7 +1576,12 @@ private fun encode(record: OutboxRecord, limit: Long): ByteArray? {
 private fun OutboxRecord.isReadable(): Boolean {
     if (!idPattern.matches(id) || seq < 1) return false
     val scheduled = queued?.dueAt != null
-    val guarded = queued != null && version == guardedVersion(queued)
+    if (archive != null || version == ARCHIVE_VERSION) {
+        val receipt = queued?.attempt?.pair ?: return false
+        if (version != ARCHIVE_VERSION || archive == null || archive.blobs.any { !blobPattern.matches(it) } ||
+            archive != Archive.create(id, receipt, archive.at, archive.blobs)) return false
+    }
+    val guarded = queued != null && (version == guardedVersion(queued) || archive != null)
     if (!guarded && (queued?.attempt?.prepared != null || !queued?.targets.isNullOrEmpty())) return false
     if (scheduled) {
         if ((!guarded && version != SCHEDULED_VERSION) || editing != null || draft.draft || draft.awaitingSetup ||

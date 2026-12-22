@@ -212,6 +212,13 @@ class OutboxActions(
     /** Deletes an unclaimed item in any state. Call off the main thread. */
     fun discard(id: String): Boolean = removingTime(id) { outbox.discard(id) }
 
+    internal fun keepCopy(post: SavedPost, blobs: List<String>): Boolean {
+        if (!removingTime(post.id) { outbox.keepCopy(post, blobs) }) return false
+        // An interrupted update can be the only thing holding the next post back.
+        if (outbox.hasReady()) runAfterTheWrite()
+        return true
+    }
+
     // If renewal fails, the previous, earlier timer will still recheck the durable queue.
     private inline fun <T> removingTime(id: String, change: () -> T): T = synchronized(outbox) {
         val scheduled = items.value.any { it.id == id && it.queued?.dueAt != null }
