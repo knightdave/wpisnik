@@ -91,6 +91,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -698,7 +699,7 @@ private fun TitleBlock(
                 automaticText = state.autoTitle.ifBlank { stringResource(if (state.updating) R.string.composer_empty_title else R.string.composer_title_auto) },
                 automaticStyle = if (state.autoTitle.isBlank()) MaterialTheme.typography.bodyMedium else null,
                 automaticLines = Int.MAX_VALUE,
-                style = MaterialTheme.typography.titleLarge,
+                style = PostType.title.copy(fontSize = 20.sp, lineHeight = 26.sp),
                 lock = lock,
                 padding = PaddingValues(start = 16.dp, top = 8.dp, end = if (canHide) 52.dp else 16.dp, bottom = 10.dp),
                 modifier = Modifier.onFocusChanged { if (it.isFocused) onFocus() }.testTag("composer-title"),

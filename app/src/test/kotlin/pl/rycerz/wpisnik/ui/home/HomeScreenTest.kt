@@ -1,109 +1,111 @@
 package pl.rycerz.wpisnik.ui.home
 
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.view.View
-import androidx.compose.ui.semantics.AccessibilityAction
-import androidx.compose.ui.test.SemanticsMatcher
-import androidx.compose.ui.test.hasScrollToIndexAction
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.SemanticsNode
-import androidx.compose.ui.test.assert
-import androidx.compose.ui.test.assertTextEquals
-import androidx.compose.ui.test.captureToImage
-import androidx.compose.ui.test.onAllNodesWithTag
-import androidx.compose.ui.test.onRoot
-import androidx.compose.ui.graphics.toPixelMap
-import androidx.compose.ui.unit.Density
-import androidx.compose.ui.text.MultiParagraph
-import androidx.compose.ui.text.TextMeasurer
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.unit.sp
-import kotlin.math.abs
-import org.junit.Assert.assertFalse
-import pl.rycerz.wpisnik.ui.parts.ChipKind
-import pl.rycerz.wpisnik.ui.parts.textLayout
+import android.view.accessibility.AccessibilityManager
 import android.view.inputmethod.EditorInfo
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.AccessibilityAction
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasNoClickAction
 import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.isHeading
+import androidx.compose.ui.test.isPopup
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextInputSelection
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.text.MultiParagraph
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.toSize
 import java.time.Instant
 import java.time.LocalDate
+import java.time.OffsetDateTime
+import kotlin.math.abs
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import pl.rycerz.wpisnik.core.git.HostKeyOffer
-import pl.rycerz.wpisnik.data.PostMeta
-import pl.rycerz.wpisnik.ui.assertTarget48
-import pl.rycerz.wpisnik.ui.shot
-import pl.rycerz.wpisnik.ui.target
-import pl.rycerz.wpisnik.ui.theme.WpisnikTheme
-import pl.rycerz.wpisnik.ui.theme.wpisnikColors
-import androidx.compose.material3.ColorScheme
-import androidx.compose.runtime.key
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.test.click
-import androidx.compose.ui.test.swipeUp
-import androidx.compose.ui.test.swipeDown
-import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.unit.toSize
-import androidx.compose.ui.test.hasAnyAncestor
-import androidx.compose.ui.test.hasNoClickAction
-import androidx.compose.ui.test.isDialog
-import androidx.compose.ui.test.isHeading
-import androidx.compose.ui.test.junit4.StateRestorationTester
-import java.time.OffsetDateTime
+import pl.rycerz.wpisnik.core.git.LfsProblem
 import pl.rycerz.wpisnik.core.post.DraftPhoto
 import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.data.LocalPhotoRef
-import pl.rycerz.wpisnik.ui.composer.TestPhoto
-import pl.rycerz.wpisnik.core.git.LfsProblem
 import pl.rycerz.wpisnik.data.PhotoRequest
+import pl.rycerz.wpisnik.data.PostMeta
 import pl.rycerz.wpisnik.outbox.Attention
 import pl.rycerz.wpisnik.outbox.CopyContent
 import pl.rycerz.wpisnik.outbox.CopyPhoto
-import pl.rycerz.wpisnik.outbox.SavedPost
 import pl.rycerz.wpisnik.outbox.Destination
 import pl.rycerz.wpisnik.outbox.FolderProblem
 import pl.rycerz.wpisnik.outbox.FolderProgress
 import pl.rycerz.wpisnik.outbox.OutboxItem
 import pl.rycerz.wpisnik.outbox.OutboxState
 import pl.rycerz.wpisnik.outbox.Queued
+import pl.rycerz.wpisnik.outbox.SavedPost
 import pl.rycerz.wpisnik.ui.Preview
 import pl.rycerz.wpisnik.ui.TextOverlay
 import pl.rycerz.wpisnik.ui.actionsInLayoutOrder
@@ -111,25 +113,29 @@ import pl.rycerz.wpisnik.ui.assertDialogTitleWhole
 import pl.rycerz.wpisnik.ui.assertInsidePanel
 import pl.rycerz.wpisnik.ui.assertNamedDialog
 import pl.rycerz.wpisnik.ui.assertSharedDialog
+import pl.rycerz.wpisnik.ui.assertTarget48
 import pl.rycerz.wpisnik.ui.assertTextsWhole
 import pl.rycerz.wpisnik.ui.captureWindows
 import pl.rycerz.wpisnik.ui.composer.AuthorAsk
-import androidx.compose.ui.test.assertIsNotEnabled
-import androidx.compose.ui.test.assertIsEnabled
-import androidx.compose.ui.semantics.ProgressBarRangeInfo
-import android.accessibilityservice.AccessibilityServiceInfo
-import android.view.accessibility.AccessibilityManager
-import androidx.compose.ui.test.isPopup
-import androidx.compose.ui.test.hasTestTag
-import androidx.compose.ui.test.performScrollToIndex
-import androidx.compose.ui.text.style.TextOverflow
-import org.robolectric.Shadows
+import pl.rycerz.wpisnik.ui.composer.TestPhoto
+import pl.rycerz.wpisnik.ui.parts.ChipKind
+import pl.rycerz.wpisnik.ui.parts.textLayout
+import pl.rycerz.wpisnik.ui.shot
+import pl.rycerz.wpisnik.ui.target
 import pl.rycerz.wpisnik.ui.theme.PostType
+import pl.rycerz.wpisnik.ui.theme.WpisnikTheme
+import pl.rycerz.wpisnik.ui.theme.wpisnikColors
 
 @Composable
-private fun Screen(state: HomeState, calls: MutableList<String> = mutableListOf(), onQuery: (String) -> Unit = {}) {
+private fun Screen(
+    state: HomeState, calls: MutableList<String> = mutableListOf(), folders: List<String> = emptyList(),
+    onQuery: (String) -> Unit = {},
+) {
     HomeScreen(
         state = state,
+        listedFolders = folders,
+        preview = { photo, modifier -> TestPhoto(photo, modifier) },
+        address = { if (folders.isEmpty()) null else "https://blog.example.org/post/" },
         onRefresh = { calls += "refresh" },
         onSearch = {},
         onCloseSearch = {},
@@ -231,8 +237,16 @@ class HomeScreenTest {
         assertEquals(listOf("refresh"), calls)
     }
 
-    @Test fun golden() = rule.shot("home") { Screen(home) }
-    @Test fun goldenDark() = rule.shot("home-dark", dark = true) { Screen(home) }
+    private val sections = listOf("travel", "notes", "kitchen")
+    private val timeline = home.copy(posts = posts.mapIndexed { i, post ->
+        val folder = sections[i % sections.size]
+        post.copy(path = "$folder/$i.md", thumbnail = if (i == 0) LocalPhotoRef(
+            "photos/sand.webp", "a".repeat(40), "2".repeat(64),
+        ) else null)
+    })
+
+    @Test fun golden() = rule.shot("home") { Screen(timeline, folders = sections) }
+    @Test fun goldenDark() = rule.shot("home-dark", dark = true) { Screen(timeline.copy(outbox = refused()), folders = sections) }
     @Test fun goldenDynamic() = rule.shot("home-dynamic") {
         val wallpaper = lightColorScheme(
             primary = Color(0xFF884400),
@@ -248,7 +262,7 @@ class HomeScreenTest {
         MaterialTheme(colorScheme = wpisnikColors(false, wallpaper)) { Screen(home) }
     }
     @Test fun goldenEmpty() = rule.shot("home-empty") { Screen(emptyListing()) }
-    @Test fun goldenSearch() = rule.shot("home-search") { Screen(home.copy(searching = true, query = "bread", posts = posts.take(1))) }
+    @Test fun goldenSearch() = rule.shot("home-search") { Screen(timeline.copy(searching = true, query = "bread", posts = timeline.posts.take(2)), folders = sections) }
     @Test fun goldenSearchNone() = rule.shot("home-search-none") { Screen(noMatches()) }
     @Test fun goldenKeyChanged() = rule.shot("home-key-changed") {
         Screen(home.copy(problem = HomeProblem.KeyChanged(pinned, offered)))
@@ -262,20 +276,49 @@ class HomeScreenTest {
     @Test fun rowsAndControls() {
         val calls = mutableListOf<String>()
         rule.setContent { WpisnikTheme { Screen(home, calls) } }
-        // The chip's own label, not the hidden copy of it that tests and screen readers see on the chip.
-        rule.onNode(hasText("Draft") and SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult), useUnmergedTree = true)
-            .assertIsDisplayed()
-        rule.onNodeWithText("3 photos").assertIsDisplayed()
-        rule.onAllNodesWithText("1 photo").assertCountEquals(2)
-        // The two added fixture posts push the oldest post below the fold.
-        rule.onNode(hasScrollAction()).performScrollToNode(hasText("11 Feb 2025"))
-        rule.onNodeWithText("11 Feb 2025").assertIsDisplayed()
+        rule.onNode(hasContentDescription("3 photos", substring = true)).assertIsDisplayed()
+        val list = rule.onNode(hasScrollToIndexAction())
+        list.performScrollToIndex(4)
+        rule.onNodeWithText("Site draft", useUnmergedTree = true).assertIsDisplayed()
+        rule.onAllNodes(hasContentDescription("1 photo", substring = true)).assertCountEquals(2)
+        list.performScrollToNode(hasContentDescription("11 Feb 2025", substring = true))
+        rule.onNode(hasContentDescription("11 Feb 2025", substring = true)).assertIsDisplayed()
+        list.performScrollToIndex(0)
         listOf("Search", "Settings", "New post").forEach { rule.target(it).assertTarget48() }
         rule.onNodeWithTag("nav-settings").assertExists()
         rule.target("New post").performClick()
         assertEquals(listOf("new"), calls)
         rule.onNodeWithText("No posts match \u201czebra\u201d").assertDoesNotExist()
     }
+
+    @Test fun searchSpansFoldersAndClosingItRestoresTheFilteredTimeline() {
+        var searching by mutableStateOf(false)
+        val note = timeline.posts[0].copy(path = "travel/coast/index.md")
+        val nested = timeline.posts[1].copy(path = "travel/coast/sea.md")
+        val state = timeline.copy(posts = listOf(note, nested, timeline.posts[2]))
+        rule.setContent {
+            WpisnikTheme { Screen(state.copy(searching = searching), folders = listOf("travel", "travel/coast", "kitchen")) }
+        }
+        rule.onNodeWithText(state.siteName).performClick()
+        rule.onNodeWithText("travel/coast").performClick()
+        rule.onNodeWithText(state.siteName).assertIsDisplayed()
+        rule.onNodeWithText("travel/coast").assertIsDisplayed()
+        rule.onNodeWithText(state.posts[2].text).assertDoesNotExist()
+        rule.onAllNodesWithTag("post-row").assertCountEquals(2)
+        searching = true
+        rule.onAllNodesWithTag("post-row").assertCountEquals(3)
+        rule.onAllNodesWithTag("post-actions").assertCountEquals(0)
+        assertEquals(dp(56f), bounds("home-thumbnail").width, 0.5f)
+        searching = false
+        rule.onAllNodesWithTag("post-row").assertCountEquals(2)
+        rule.onNodeWithText(state.siteName)
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "travel/coast"))
+            .performClick()
+        rule.onNode(hasText("travel/coast") and hasClickAction()).assertIsSelected()
+        rule.onNodeWithText("All folders").performClick()
+        rule.onNodeWithText(state.posts[2].text).assertExists()
+    }
+
     @Test fun problemActionsGoWhereTheySay() {
         val calls = mutableListOf<String>()
         var s by mutableStateOf(home)
@@ -298,9 +341,9 @@ class HomeScreenTest {
     }
     @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi") fun polishPlurals() {
         rule.setContent { WpisnikTheme { Screen(home.copy(posts = listOf(posts[5], posts[0], posts[2].copy(photos = 5)))) } }
-        rule.onNodeWithText("1 zdjęcie").assertExists()
-        rule.onNodeWithText("3 zdjęcia").assertExists()
-        rule.onNodeWithText("5 zdjęć").assertExists()
+        rule.onNode(hasContentDescription("1 zdjęcie", substring = true)).assertExists()
+        rule.onNode(hasContentDescription("3 zdjęcia", substring = true)).assertExists()
+        rule.onNode(hasContentDescription("5 zdjęć", substring = true)).assertExists()
     }
 
     private val query get() = rule.onNodeWithTag("home-query")
@@ -474,9 +517,9 @@ class HomeScreenTest {
         rule.shot("home-key-changed-pl-large") { Screen(home.copy(problem = HomeProblem.KeyChanged(pinned, offered))) }
     }
 
-    /** Rules stand only between site rows, 16 dp short of both edges: none above the first row, none under the last. */
-    @Test fun noRuleTouchesTheEdgeOrStandsAboveTheFirstRow() {
-        val few = posts.take(4)
+    /** One full-width divider separates adjacent posts. */
+    @Test fun oneDividerBetweenPosts() {
+        val few = posts.take(2)
         var s by mutableStateOf(home)
         rule.setContent { WpisnikTheme { Screen(s) } }
         val states = mapOf(
@@ -491,14 +534,13 @@ class HomeScreenTest {
             val rules = rule.onAllNodesWithTag("site-rule", useUnmergedTree = true).fetchSemanticsNodes().map { it.boundsInRoot }.sortedBy { it.top }
             val root = rule.onRoot().fetchSemanticsNode()
             val density = root.layoutInfo.density
-            val inset = with(density) { 16.dp.toPx() }
             val hairline = with(density) { 1.dp.toPx() }
             val width = root.boundsInRoot.width
             assertEquals("$name: the whole list is on the page", few.size, rows.size)
             assertEquals("$name: one rule in each gap between two rows", rows.size - 1, rules.size)
             rules.forEachIndexed { i, line ->
-                assertEquals("$name rule $i starts 16 dp from the start edge", inset, line.left, 0.5f)
-                assertEquals("$name rule $i ends 16 dp from the end edge", width - inset, line.right, 0.5f)
+                assertEquals("$name rule $i starts at the start edge", 0f, line.left, 0.5f)
+                assertEquals("$name rule $i ends at the end edge", width, line.right, 0.5f)
                 assertEquals("$name rule $i is a hairline", hairline, line.height, 0.5f)
                 assertEquals("$name rule $i stands right under row $i", rows[i].bottom, line.top, 0.5f)
                 assertEquals("$name rule $i stands right over row ${i + 1}", rows[i + 1].top, line.bottom, 0.5f)
@@ -506,8 +548,7 @@ class HomeScreenTest {
         }
     }
 
-    /** The new-post button is a 56 dp circle: the corner of its box shows the page, its rim the container. */
-    @Test fun newPostButtonIsACircle() {
+    @Test fun newPostButtonIsARoundedSquare() {
         rule.setContent { WpisnikTheme(dark = false, dynamicColor = false) { Screen(home) } }
         val button = rule.onNode(hasContentDescription("New post") and hasClickAction())
         val node = button.fetchSemanticsNode()
@@ -518,53 +559,48 @@ class HomeScreenTest {
         val box = node.boundsInRoot
         val pixels = rule.onRoot().captureToImage().toPixelMap()
         fun at(dx: Float, dy: Float) = pixels[(box.left + with(density) { dx.dp.toPx() }).toInt(), (box.top + with(density) { dy.dp.toPx() }).toInt()]
-        val container = wpisnikColors(false, null).tertiaryContainer
-        // A 16 dp rounded square would cover (5, 5) dp; a 56 dp circle leaves it out and covers (10, 10) dp.
-        for ((x, y) in listOf(5f to 5f, 51f to 5f, 5f to 51f, 51f to 51f)) {
+        val container = Color(0xffc7e9e1)
+        for ((x, y) in listOf(1f to 1f, 55f to 1f, 1f to 55f, 55f to 55f)) {
             assertFalse("the corner at ($x, $y) dp is the button's colour", near(at(x, y), container))
         }
-        for ((x, y) in listOf(10f to 10f, 46f to 10f, 10f to 46f, 46f to 46f, 28f to 3f, 3f to 28f)) {
-            assertTrue("($x, $y) dp lies inside the circle: ${at(x, y)}", near(at(x, y), container))
+        for ((x, y) in listOf(6f to 6f, 50f to 6f, 6f to 50f, 50f to 50f, 28f to 3f, 3f to 28f)) {
+            assertTrue("($x, $y) dp lies inside the rounded square: ${at(x, y)}", near(at(x, y), container))
         }
     }
 
     private fun near(a: Color, b: Color) =
         maxOf(abs(a.red - b.red), abs(a.green - b.green), abs(a.blue - b.blue)) <= 4f / 255f
 
-    /** The excerpt of a titled post stands up to font scale 1.3 and is left out above it, and for blank text. */
-    @Test fun excerptHidesAboveScaleOnePointThree() {
+    @Test fun excerptScalesWithThePostAndIsOmittedOnlyWhenBlank() {
         var scale by mutableStateOf(1f)
-        var s by mutableStateOf(home)
+        var s by mutableStateOf(home.copy(posts = listOf(titled, posts[4])))
         rule.setContent {
             WpisnikTheme {
                 val density = LocalDensity.current
                 CompositionLocalProvider(LocalDensity provides Density(density.density, scale)) { Screen(s) }
             }
         }
-        rule.onNodeWithText(titledText).assertIsDisplayed()
-        rule.onNodeWithText(draftText).assertIsDisplayed()
-        rule.onAllNodesWithTag("post-excerpt", useUnmergedTree = true).assertCountEquals(2)
-        scale = 1.3f
-        rule.onNodeWithText(titledText).assertExists()
-        scale = 1.31f
-        rule.onNodeWithText(checkNotNull(titled.title)).assertExists()
-        rule.onNodeWithText(titledText).assertDoesNotExist()
-        rule.onAllNodesWithTag("post-excerpt", useUnmergedTree = true).assertCountEquals(0)
-        scale = 1f
+        for (size in listOf(1f, 1.3f, 1.31f)) {
+            scale = size
+            rule.onNodeWithText(titledText, useUnmergedTree = true).assertIsDisplayed()
+            rule.onNodeWithText(draftText, useUnmergedTree = true).assertIsDisplayed()
+            rule.onAllNodesWithTag("post-excerpt", useUnmergedTree = true).assertCountEquals(2)
+        }
         s = home.copy(posts = listOf(titled.copy(text = " \n "), fog))
         rule.onNodeWithText(checkNotNull(titled.title)).assertIsDisplayed()
         rule.onNodeWithText(fogText).assertIsDisplayed()
         rule.onAllNodesWithTag("post-excerpt", useUnmergedTree = true).assertCountEquals(0)
     }
 
-    /** Above font scale 1.3 the excerpt's line goes to the title, so a title of ordinary length is not cut. */
     @Test @Config(qualifiers = "pl-w320dp-h560dp-xhdpi")
-    fun titleTakesTheExcerptsLineAtLargeText() {
+    fun longTitleUsesTwoLinesAndKeepsItsWholeAccessibleName() {
         RuntimeEnvironment.setFontScale(2f)
         rule.setContent { WpisnikTheme { Screen(home.copy(posts = listOf(titled))) } }
-        val layout = rule.onNode(hasText(checkNotNull(titled.title)), useUnmergedTree = true).textLayout()
-        assertEquals(3, layout.lineCount)
-        assertFalse(layout.hasVisualOverflow)
+        val layout = rule.onNode(hasText(checkNotNull(titled.title)) and
+            SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult), useUnmergedTree = true).textLayout()
+        assertEquals(2, layout.lineCount)
+        assertTrue(layout.isLineEllipsized(1))
+        rule.onNodeWithTag("post-row").assertTextEquals(checkNotNull(titled.title))
     }
 
     /** Polish at twice the font size on a narrow phone: the site name shrinks to stay whole on one line. */
@@ -576,7 +612,7 @@ class HomeScreenTest {
         rule.setContent {
             WpisnikTheme {
                 measurer = rememberTextMeasurer()
-                style = MaterialTheme.typography.titleLarge
+                style = MaterialTheme.typography.titleLarge.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.SansSerif, fontWeight = androidx.compose.ui.text.font.FontWeight.Normal)
                 Screen(home.copy(problem = HomeProblem.KeyChanged(pinned, offered)))
             }
         }
@@ -602,17 +638,18 @@ class HomeScreenTest {
      */
     @Test fun aRowIsOneSpokenNodeWithRefresh() {
         val calls = mutableListOf<String>()
-        rule.setContent { WpisnikTheme { Screen(home, calls) } }
+        rule.setContent { WpisnikTheme { Screen(home.copy(posts = listOf(posts[0], titled, fog, posts[4])), calls) } }
         val spoken = mapOf(
             posts[0].text to "Bread from the new oven came out flat and still good, 14 Nov, EN, 3 photos",
-            checkNotNull(titled.title) to "Three days on the coast road, one flat tyre, 13 Nov, EN, 2 photos",
+            checkNotNull(titled.title) to "Three days on the coast road, one flat tyre, $titledText, 13 Nov, EN, 2 photos",
             fogText to "$fogText, 12 Nov, EN",
-            "A short note written on the night train" to "A short note written on the night train, Draft, 12 Nov, EN",
+            "A short note written on the night train" to "A short note written on the night train, $draftText, Site draft, 12 Nov, EN",
         )
-        val rows = rule.onAllNodesWithTag("site-row", useUnmergedTree = true).fetchSemanticsNodes()
         for ((text, expected) in spoken) {
+            rule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(text))
+            val rows = rule.onAllNodesWithTag("site-row", useUnmergedTree = true).fetchSemanticsNodes()
             val row = rows.single { r -> r.descendants().any { n -> SemanticsProperties.Text in n.config && n.config[SemanticsProperties.Text].any { it.text == text } } }
-            val heard = row.reachable().filter { n ->
+            val heard = row.postStops().filter { n ->
                 SemanticsProperties.HideFromAccessibility !in n.config &&
                     (SemanticsProperties.Text in n.config || SemanticsProperties.ContentDescription in n.config)
             }
@@ -620,8 +657,8 @@ class HomeScreenTest {
             assertEquals("post-row", one.config[SemanticsProperties.TestTag])
             assertEquals(listOf(text), one.config[SemanticsProperties.Text].map { it.text })
             assertEquals(listOf(expected), one.config[SemanticsProperties.ContentDescription])
-            // Neither the row container nor anything else in the row is a second stop.
-            for (other in (listOf(row) + row.reachable()).filter { it.id != one.id && SemanticsProperties.HideFromAccessibility !in it.config }) {
+            // The action buttons have their own stops, apart from the post text.
+            for (other in row.postStops().filter { it.id != one.id && SemanticsProperties.HideFromAccessibility !in it.config }) {
                 val stops = other.config.map { it.key }.filter { key ->
                     other.config[key] is AccessibilityAction<*> || key in listOf(
                         SemanticsActions.CustomActions, SemanticsProperties.Focused, SemanticsProperties.Role,
@@ -646,10 +683,13 @@ class HomeScreenTest {
 
     /** A note longer than the row's cut ends in three dots, on the screen and in speech. */
     @Test fun aShortenedNoteSaysSoInTheRowAndInSpeech() {
-        val long = "We walked the whole ridge today. " + "The wind came and went, the path kept turning back on itself. ".repeat(4)
+        val long = "We walked the whole ridge today. " + "The wind came and went, the path kept turning back on itself. ".repeat(10)
         val note = meta("p/9.md", "We walked the whole ridge today.", "2026-11-10T10:00:00Z", "en", 0, text = long)
         rule.setContent { WpisnikTheme { Screen(home.copy(posts = listOf(note))) } }
-        val line = long.substring(0, 200).trimEnd() + "..."
+        val layout = rule.onNodeWithTag("post-note", useUnmergedTree = true).textLayout()
+        assertEquals(6, layout.lineCount)
+        assertTrue(layout.isLineEllipsized(5))
+        val line = long.substring(0, 512).trimEnd() + "..."
         rule.onNodeWithTag("post-row").assertTextEquals(line).assert(hasContentDescription("$line, 10 Nov, EN"))
     }
 
@@ -660,7 +700,7 @@ class HomeScreenTest {
 
     /**
      * At twice the font size in Polish on a narrow phone, every line of every text of each row kind starts and ends inside
-     * the row's two 16 dp insets. The three-line limit may end a note in an ellipsis; nothing may be cut across.
+     * the row's two 16 dp insets. The six-line limit may end a note in an ellipsis; nothing may be cut across.
      */
     @Test @Config(qualifiers = "pl-w320dp-h560dp-xhdpi")
     fun rowsAreWholeAcrossAtLargePolishText() {
@@ -669,8 +709,8 @@ class HomeScreenTest {
         rule.setContent { WpisnikTheme { Screen(home.copy(posts = listOf(fog, titled, draft, missing))) } }
         val kinds = listOf(
             listOf(fogText, "12 lis", "EN"),
-            listOf(checkNotNull(titled.title), "13 lis", "EN", "2 zdjęcia"),
-            listOf(checkNotNull(draft.title), "Szkic", "12 lis", "EN"),
+            listOf(checkNotNull(titled.title), "13 lis  ·  EN", "2", titledText),
+            listOf(checkNotNull(draft.title), "Szkic na stronie", "12 lis  ·  EN", draftText),
             listOf("long-walk.md", "Nie pobrano"),
         )
         for (texts in kinds) {
@@ -681,7 +721,6 @@ class HomeScreenTest {
             val inset = with(row.layoutInfo.density) { 16.dp.toPx() }
             val laid = row.descendants().filter { SemanticsActions.GetTextLayoutResult in it.config }
             for (text in texts) assertTrue("${texts.first()}: \"$text\" is laid out in its row", laid.any { it.says(text) })
-            assertTrue("the excerpts are left out at scale 2.0", laid.none { it.says(titledText) || it.says(draftText) })
             for (node in laid) {
                 val layouts = mutableListOf<TextLayoutResult>()
                 node.config[SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
@@ -798,6 +837,12 @@ class HomeScreenTest {
     private fun SemanticsNode.descendants(): List<SemanticsNode> = children.flatMap { listOf(it) + it.descendants() }
 
     /** What a screen reader can reach under this node: cleared semantics replace their children, as on a phone. */
+    private fun SemanticsNode.postStops(): List<SemanticsNode> {
+        val actions = children.first { it.config.getOrElseNullable(SemanticsProperties.TestTag) { null } == "post-actions" }
+        val controls = (actions.reachable() + actions).map { it.id }.toSet()
+        return reachable().filter { it.id !in controls }
+    }
+
     private fun SemanticsNode.reachable(): List<SemanticsNode> =
         children.flatMap { listOf(it) + if (it.config.isClearingSemantics) emptyList() else it.reachable() }
 
@@ -882,10 +927,11 @@ class HomeScreenTest {
     }
 
     @Composable
-    private fun CardScreen(state: HomeState, calls: CardCalls = CardCalls()) {
+    private fun CardScreen(state: HomeState, calls: CardCalls = CardCalls(), phone: Boolean = true) {
         if (!cardShown) return
         HomeScreen(
             state = state,
+            phone = phone,
             onRefresh = { calls.other += "refresh" },
             onSearch = { calls.other += "search" },
             onCloseSearch = {},
@@ -1077,7 +1123,7 @@ class HomeScreenTest {
         val label = rule.onNode(hasText("On this phone") and isHeading()).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         val card = bounds("outbox-card")
         val first = rule.onAllNodesWithTag("outbox-row", useUnmergedTree = true).fetchSemanticsNodes().minOf { it.boundsInRoot.top }
-        assertTrue("the label $label heads the card $card", label.top > card.top && label.bottom < first)
+        assertTrue("the label $label heads the card $card", label.bottom <= card.top && label.bottom < first)
     }
 
     /** D.4 against the drawing: where the card stands, its label, a row's paddings, the rules, the dots and the action. */
@@ -1090,29 +1136,28 @@ class HomeScreenTest {
             s = home.copy(outbox = fourStates(), problem = if (banner) HomeProblem.SignInRefused else null)
             rule.waitForIdle()
             val card = bounds("outbox-card")
-            // Under the banner the card's 4 dp fall into the banner's 12 dp, as the drawing's margins do.
-            val top = if (banner) bounds("home-problem").bottom + dp(12f) else rule.onNode(hasScrollToIndexAction()).fetchSemanticsNode().boundsInRoot.top + dp(4f)
-            assertEquals("banner $banner: the card's top", top, card.top, 0.5f)
-            assertEquals("banner $banner: 12 dp from the start edge", dp(12f), card.left, 0.5f)
-            assertEquals("banner $banner: 12 dp from the end edge", width - dp(12f), card.right, 0.5f)
-            val site = rule.onAllNodesWithTag("site-row", useUnmergedTree = true).fetchSemanticsNodes().minOf { it.boundsInRoot.top }
-            assertEquals("banner $banner: the first site row 10 dp under the card", card.bottom + dp(10f), site, 0.5f)
+            val top = if (banner) bounds("home-problem").bottom + dp(12f)
+                else rule.onNode(hasScrollToIndexAction()).fetchSemanticsNode().boundsInRoot.top
+            assertEquals("queue under banner $banner", top, card.top, 0.5f)
+            assertEquals(0f, card.left, 0.5f)
+            assertEquals(width, card.right, 0.5f)
+            rule.onAllNodesWithTag("site-row").assertCountEquals(0)
         }
         val card = bounds("outbox-card")
-        val start = card.left + dp(1f + 16f)
-        val end = card.right - dp(1f + 16f)
+        val start = card.left + dp(16f)
+        val end = card.right - dp(16f)
         val label = rule.onNode(hasText("On this phone")).fetchSemanticsNode().boundsInRoot
-        assertEquals("the label 12 dp inside the border", card.top + dp(1f + 12f), label.top, 0.5f)
+        assertTrue(label.bottom <= card.top)
         assertEquals("the label on the inset", start, label.left, 0.5f)
         val texts = rule.onAllNodesWithTag("outbox-row", useUnmergedTree = true).fetchSemanticsNodes().map { it.boundsInRoot }.sortedBy { it.top }
         assertEquals(4, texts.size)
-        assertEquals("the first row's text 10 dp under the label", label.bottom + dp(10f), texts[0].top, 0.5f)
+        assertEquals("the first row's text 10 dp below the toolbar", card.top + dp(10f), texts[0].top, 0.5f)
         texts.forEach { assertEquals("a row's text on the inset", start, it.left, 0.5f) }
         val rules = rule.onAllNodesWithTag("outbox-rule", useUnmergedTree = true).fetchSemanticsNodes().map { it.boundsInRoot }.sortedBy { it.top }
         assertEquals("one rule between two rows", 3, rules.size)
         rules.forEachIndexed { i, line ->
-            assertEquals("rule $i starts on the inset", start, line.left, 0.5f)
-            assertEquals("rule $i ends on the inset", end, line.right, 0.5f)
+            assertEquals("rule $i starts at the edge", card.left, line.left, 0.5f)
+            assertEquals("rule $i ends at the edge", card.right, line.right, 0.5f)
             assertEquals("rule $i is a hairline", dp(1f), line.height, 0.5f)
             assertEquals("row ${i + 1}'s text 10 dp under rule $i", line.bottom + dp(10f), texts[i + 1].top, 0.5f)
         }
@@ -1139,23 +1184,23 @@ class HomeScreenTest {
         val delivered = posts.first().copy(path = "src/content/post/post-9.md", title = null, text = "Rain on the pier.")
         val queue = cardRows(item(9, OutboxState.Waiting(null), delivered.text))
         var state by mutableStateOf(home.copy(outbox = queue, online = false))
-        rule.setContent { WpisnikTheme { CardScreen(state) } }
-        val card = rule.onNodeWithTag("outbox-card", useUnmergedTree = true)
-        card.assertIsDisplayed()
+        rule.setContent { WpisnikTheme { CardScreen(state, phone = false) } }
+        val badge = rule.onNodeWithTag("phone-count", useUnmergedTree = true)
+        badge.assertIsDisplayed()
         // The outbox and post cache reach the screen through separate collectors.
         val listing = listOf(delivered) + posts
         if (cardLeavesFirst) {
             state = home.copy(sentPaths = setOf(delivered.path))
-            card.assertDoesNotExist()
+            badge.assertDoesNotExist()
             rule.onNodeWithText(posts.first().text).assertIsDisplayed()
             rule.onNodeWithText(delivered.text).assertDoesNotExist()
         } else {
             state = state.copy(posts = listing)
-            card.assertIsDisplayed()
-            rule.onAllNodesWithText(delivered.text).assertCountEquals(2)
+            badge.assertIsDisplayed()
+            rule.onAllNodesWithText(delivered.text).assertCountEquals(1)
         }
         state = home.copy(posts = listing, sentPaths = setOf(delivered.path))
-        card.assertDoesNotExist()
+        badge.assertDoesNotExist()
         rule.onNodeWithText(delivered.text).assertIsDisplayed()
         rule.onNodeWithText("Sent", useUnmergedTree = true).assertIsDisplayed()
     }
@@ -1163,6 +1208,12 @@ class HomeScreenTest {
     @Test fun deliveryKeepsTheReadersPlaceFurtherDownTheList() {
         var state by mutableStateOf(home)
         rule.setContent { WpisnikTheme { Screen(state) } }
+        rule.onNodeWithText(posts.first().text).assertIsDisplayed()
+        state = home.copy(searching = true, query = "o")
+        rule.waitForIdle()
+        val latest = posts.first().copy(path = "p/light.md", title = null, text = "First light.")
+        state = home.copy(posts = listOf(latest) + posts)
+        rule.onNodeWithText(latest.text).assertIsDisplayed()
         rule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(posts.last().text))
         val before = rule.onNodeWithText(posts.last().text).fetchSemanticsNode().boundsInRoot
         val delivered = posts.first().copy(path = "p/rain.md", title = null, text = "Rain on the pier.")
@@ -1170,14 +1221,19 @@ class HomeScreenTest {
         assertEquals(before, rule.onNodeWithText(posts.last().text).fetchSemanticsNode().boundsInRoot)
     }
 
-    /** A card that comes while the list is at its start is shown there; one that comes while the list is scrolled moves nothing. */
-    @Test fun aCardThatComesAtTheStartIsShown() {
+    @Test fun failureAppearsAtTheTopWithoutInterruptingReadingOrSearch() {
         var s by mutableStateOf(home)
-        rule.setContent { WpisnikTheme { CardScreen(s) } }
+        var phone by mutableStateOf(false)
+        rule.setContent { WpisnikTheme { CardScreen(s, phone = phone) } }
         val list = rule.onNode(hasScrollToIndexAction())
+        rule.onNodeWithText(posts.first().text).assertIsDisplayed()
+        phone = true
+        rule.waitForIdle()
         s = home.copy(outbox = refused())
         rule.waitForIdle()
-        assertEquals("the card at the top", list.fetchSemanticsNode().boundsInRoot.top + dp(4f), bounds("outbox-card").top, 0.5f)
+        phone = false
+        rule.waitForIdle()
+        assertEquals(list.fetchSemanticsNode().boundsInRoot.top, bounds("home-attention").top, 0.5f)
         s = home
         rule.waitForIdle()
         list.performScrollToNode(hasText(posts.last().text))
@@ -1185,17 +1241,9 @@ class HomeScreenTest {
         s = home.copy(outbox = refused())
         rule.waitForIdle()
         assertEquals("the post stays where it was", before, rule.onNodeWithText(posts.last().text).fetchSemanticsNode().boundsInRoot)
-        // A search whose query does not change, its results scrolled down and back to their start: the card is brought
-        // into view in the list that is shown.
-        s = home.copy(searching = true, query = "o", posts = posts.take(6))
-        rule.waitForIdle()
-        list.performTouchInput { swipeUp() }
-        rule.waitForIdle()
-        list.performTouchInput { swipeDown() }
-        rule.waitForIdle()
-        s = s.copy(outbox = refused())
-        rule.waitForIdle()
-        assertEquals("the card at the top of the search results", list.fetchSemanticsNode().boundsInRoot.top + dp(4f), bounds("outbox-card").top, 0.5f)
+        s = s.copy(searching = true, query = "o")
+        rule.onNodeWithTag("home-attention").assertDoesNotExist()
+        rule.onNodeWithTag("nav-phone").assertIsDisplayed()
         // While a drag is in progress at the start, nothing is requested: the drag goes on and the list keeps its first item.
         s = home
         rule.waitForIdle()
@@ -1265,19 +1313,19 @@ class HomeScreenTest {
     /** Where Compose writes, for tests, the node a screen reader visits after this one. */
     private val traversalBeforeKey = "android.view.accessibility.extra.EXTRA_DATA_TEST_TRAVERSALBEFORE_VAL"
 
-    @Test fun eachSiteRowOffersOneEditActionBesideTheOutbox() {
-        rule.setContent { WpisnikTheme { CardScreen(home.copy(posts = posts.take(2), outbox = fourStates())) } }
-        val siteRows = rule.onAllNodesWithTag("site-row", useUnmergedTree = true).fetchSemanticsNodes()
-        assertEquals(2, siteRows.size)
-        for (row in siteRows) {
-            val only = (listOf(row) + row.descendants()).single { SemanticsActions.OnClick in it.config }
-            assertEquals("post-row", only.config[SemanticsProperties.TestTag])
-            assertEquals("Edit", only.config[SemanticsActions.OnClick].label)
-        }
-        rule.onAllNodesWithTag("post-row", useUnmergedTree = true).assertCountEquals(2)
-        val cardTexts = rule.onAllNodesWithTag("outbox-row", useUnmergedTree = true).fetchSemanticsNodes()
-            .map { it.config[SemanticsProperties.Text].single().text }
-        assertEquals(listOf(ferry, bay, valley, tent), cardTexts)
+    @Test fun siteRowsKeepTheirEditActionsSeparateFromThePhoneQueue() {
+        var state by mutableStateOf(home.copy(posts = posts.take(2), outbox = fourStates()))
+        rule.setContent { WpisnikTheme { CardScreen(state, phone = false) } }
+        val rows = rule.onAllNodesWithTag("post-row").fetchSemanticsNodes()
+        assertEquals(2, rows.size)
+        for (row in rows) assertEquals("Edit", row.config[SemanticsActions.OnClick].label)
+        rule.onAllNodesWithText("Edit").assertCountEquals(2)
+        rule.onAllNodesWithTag("outbox-row", useUnmergedTree = true).assertCountEquals(0)
+        rule.onNodeWithTag("nav-phone").assertTarget48()
+        state = state.copy(searching = true, query = "a")
+        rule.onAllNodesWithTag("post-row").assertCountEquals(2)
+        rule.onAllNodesWithTag("post-menu").assertCountEquals(2)
+        rule.onNodeWithText("Edit").assertDoesNotExist()
     }
 
     @Test fun menuItemsAndDialogButtonsAreNamed() {
@@ -1392,23 +1440,22 @@ class HomeScreenTest {
         list.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 100_000f) }
         rule.waitForIdle()
         assertClear(line)
-        val node = rule.onNodeWithText(emptyHelpPl)
+        val node = rule.onNodeWithText(line)
         val layout = node.textLayout()
         val bottom = node.fetchSemanticsNode().positionInRoot.y + layout.getLineBottom(layout.lineCount - 1)
         assertTrue("the list ends at $bottom px, under the button's top ${fab.top} px", bottom <= fab.top + 0.5f)
     }
 
-    @Test fun cardAbsentWithoutItems() {
+    @Test fun emptyQueueKeepsItsOwnDestination() {
         var s by mutableStateOf(home.copy(outbox = refused(), unreadable = 1))
         rule.setContent { WpisnikTheme { CardScreen(s) } }
         rule.onNodeWithTag("outbox-card", useUnmergedTree = true).assertExists()
         rule.onNodeWithText("1 saved post could not be read").assertIsDisplayed()
         s = home
         rule.onNodeWithTag("outbox-card", useUnmergedTree = true).assertDoesNotExist()
-        rule.onNodeWithText("On this phone").assertDoesNotExist()
-        val list = rule.onNode(hasScrollToIndexAction()).fetchSemanticsNode().boundsInRoot
-        val first = rule.onAllNodesWithTag("site-row", useUnmergedTree = true).fetchSemanticsNodes().minOf { it.boundsInRoot.top }
-        assertEquals("the first site row stands at the top of the list", list.top, first, 0.5f)
+        rule.onNodeWithText("On this phone").assertIsDisplayed()
+        rule.onNodeWithText("No posts on this phone").assertIsDisplayed()
+        rule.onAllNodesWithTag("site-row", useUnmergedTree = true).assertCountEquals(0)
         s = home.copy(unreadable = 1)
         rule.onNodeWithTag("outbox-card", useUnmergedTree = true).assertExists()
         s = home.copy(outbox = refused())
@@ -1545,7 +1592,7 @@ class HomeScreenTest {
      */
     private fun assertCardLabelsWhole() {
         val card = rule.onNodeWithTag("outbox-card", useUnmergedTree = true).fetchSemanticsNode()
-        val inner = card.box().let { Rect(it.left + dp(1f), it.top, it.right - dp(1f), it.bottom) }
+        val inner = card.box()
         val labels = card.descendants().filter {
             SemanticsActions.GetTextLayoutResult in it.config && it.config.getOrElseNullable(SemanticsProperties.TestTag) { null } != "outbox-row" &&
                 it.config[SemanticsProperties.Text].single().text != hook
@@ -1596,7 +1643,7 @@ class HomeScreenTest {
         val button = rule.target("Napraw").assertTarget48().fetchSemanticsNode().boundsInRoot
         assertTrue("Napraw $button stands under its chip $chip", button.top >= chip.bottom - 0.5f)
         val card = bounds("outbox-card")
-        val end = card.right - dp(1f + 16f)
+        val end = card.right - dp(16f)
         val label = rule.onNode(hasText("Napraw") and !hasClickAction(), useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
         assertEquals("Napraw ends on the inset", end, label.right, 1f)
         val others = rule.onNodeWithTag("outbox-card", useUnmergedTree = true).fetchSemanticsNode().descendants()
@@ -1804,18 +1851,20 @@ class HomeScreenTest {
 
     @Test fun goldenPhotoPreviewsAreOnlyOnLocalRows() {
         rule.shot("home-photos") { CardScreen(photoListing()) }
-        rule.onAllNodesWithTag("home-thumbnail", useUnmergedTree = true).assertCountEquals(2)
+        rule.onAllNodesWithTag("home-thumbnail", useUnmergedTree = true).assertCountEquals(1)
         val thumb = rule.onAllNodesWithTag("home-thumbnail", useUnmergedTree = true)[0].fetchSemanticsNode().boundsInRoot
         assertTrue(thumb.right <= rule.target("More options").fetchSemanticsNode().boundsInRoot.left)
         val count = rule.onNodeWithText("2 photos", useUnmergedTree = true).assertIsDisplayed()
         val chip = rule.onNodeWithText("Waiting for connection", useUnmergedTree = true).fetchSemanticsNode()
         assertTrue(count.fetchSemanticsNode().boundsInRoot.center.y in chip.boundsInRoot.top..chip.boundsInRoot.bottom)
-        rule.onNodeWithText("4 photos", useUnmergedTree = true).assertIsDisplayed()
+        rule.onNodeWithTag("post-row").assertDoesNotExist()
     }
 
     @Test fun goldenPhotoPreviewsDark() {
-        rule.shot("home-photos-dark", dark = true) { CardScreen(photoListing()) }
-        rule.onAllNodesWithTag("home-thumbnail", useUnmergedTree = true).assertCountEquals(2)
+        rule.shot("home-photos-dark", dark = true) { CardScreen(photoListing(), phone = false) }
+        assertEquals(dp(46f), bounds("home-thumbnail").width, 0.5f)
+        rule.onNode(hasContentDescription("4 photos", substring = true)).assertIsDisplayed()
+        rule.onAllNodesWithTag("home-thumbnail", useUnmergedTree = true).assertCountEquals(1)
     }
 
     @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
@@ -1986,7 +2035,7 @@ class HomeScreenTest {
         assertFalse("$action ${undo.touchBoundsInRoot} covers the button ${fab.touchBoundsInRoot}",
             undo.touchBoundsInRoot.overlaps(fab.touchBoundsInRoot))
         assertFalse("the snackbar $bar covers the button ${fab.touchBoundsInRoot}", bar.overlaps(fab.touchBoundsInRoot))
-        assertEquals("the snackbar stands on the button", fab.boundsInRoot.top, bar.bottom, 0.5f)
+        assertTrue("the snackbar clears the docked button", bar.bottom <= fab.boundsInRoot.top)
         val card = rule.onAllNodes(hasClickAction() and hasAnyAncestor(hasTestTag("outbox-card"))).fetchSemanticsNodes()
         for (target in card) assertFalse("the snackbar $bar covers ${target.config} ${target.touchBoundsInRoot}", bar.overlaps(target.touchBoundsInRoot))
     }
@@ -2048,8 +2097,7 @@ class HomeScreenTest {
         val app = RuntimeEnvironment.getApplication()
         val dots = hasContentDescription(app.getString(pl.rycerz.wpisnik.R.string.setup_more_options)) and hasClickAction()
         val bar = rule.onNode(snackbar).fetchSemanticsNode().boundsInRoot
-        val atRest = rule.onNode(dots).fetchSemanticsNode().touchBoundsInRoot
-        assertTrue("at rest the bar $bar lies over the dots $atRest", atRest.overlaps(bar))
+        assertTrue("the list stops above Undo", rule.onNode(hasScrollToIndexAction()).fetchSemanticsNode().boundsInRoot.bottom <= bar.top)
         repeat(3) { rule.onNode(hasScrollToIndexAction()).performTouchInput { swipeUp() } }
         val list = rule.onNode(hasScrollToIndexAction()).fetchSemanticsNode().boundsInRoot
         val card = rule.onNodeWithTag("outbox-card", useUnmergedTree = true).fetchSemanticsNode()
@@ -2068,33 +2116,34 @@ class HomeScreenTest {
         rule.setContent { WpisnikTheme { Screen(home.copy(posts = listOf(posts[0], draft, fog), sentPaths = marked)) } }
         val spoken = mapOf(
             posts[0].text to "Bread from the new oven came out flat and still good, Sent, 14 Nov, EN, 3 photos",
-            checkNotNull(draft.title) to "A short note written on the night train, Draft, Sent, 12 Nov, EN",
+            checkNotNull(draft.title) to "A short note written on the night train, $draftText, Site draft, Sent, 12 Nov, EN",
             fogText to "$fogText, 12 Nov, EN",
         )
-        val rows = rule.onAllNodesWithTag("site-row", useUnmergedTree = true).fetchSemanticsNodes()
         for ((text, expected) in spoken) {
+            rule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(text))
+            val rows = rule.onAllNodesWithTag("site-row", useUnmergedTree = true).fetchSemanticsNodes()
             val row = rows.single { r -> r.descendants().any { it.says(text) } }
-            val heard = row.reachable().filter { n ->
+            val heard = row.postStops().filter { n ->
                 SemanticsProperties.HideFromAccessibility !in n.config &&
                     (SemanticsProperties.Text in n.config || SemanticsProperties.ContentDescription in n.config)
             }
             val one = heard.singleOrNull() ?: error("$text is heard as ${heard.map { it.config }}")
             assertEquals("post-row", one.config[SemanticsProperties.TestTag])
             assertEquals(listOf(expected), one.config[SemanticsProperties.ContentDescription])
-            val editable = (listOf(row) + row.descendants()).single { SemanticsActions.OnClick in it.config }
+            val editable = row.postStops().single { SemanticsActions.OnClick in it.config }
             assertEquals(one.id, editable.id)
             assertEquals("Edit", editable.config[SemanticsActions.OnClick].label)
         }
-        // The check: 14 dp at this font scale, before the word, which is drawn and hidden from speech.
+        // The check: 17 dp at this font scale, before the word, which is drawn and hidden from speech.
         val checks = rule.onAllNodesWithTag("sent-check", useUnmergedTree = true).fetchSemanticsNodes().sortedBy { it.boundsInRoot.top }
         val words = rule.onAllNodes(hasText("Sent"), useUnmergedTree = true).fetchSemanticsNodes().sortedBy { it.boundsInRoot.top }
         assertEquals(2, checks.size)
         assertEquals(2, words.size)
         for ((check, word) in checks.zip(words)) {
-            assertEquals(dp(14f), check.size.width.toFloat(), 0.5f)
-            assertEquals(dp(14f), check.size.height.toFloat(), 0.5f)
+            assertEquals(dp(17f), check.size.width.toFloat(), 0.5f)
+            assertEquals(dp(17f), check.size.height.toFloat(), 0.5f)
             assertEquals("4 dp between the check and the word", check.boundsInRoot.right + dp(4f), word.boundsInRoot.left, 0.5f)
-            assertTrue(SemanticsProperties.HideFromAccessibility in word.config)
+            assertTrue(generateSequence(word.parent) { it.parent }.any { it.config.isClearingSemantics })
         }
     }
 
@@ -2106,7 +2155,7 @@ class HomeScreenTest {
         lateinit var colors: ColorScheme
         rule.setContent {
             WpisnikTheme(dark = dark, dynamicColor = false) {
-                colors = MaterialTheme.colorScheme
+                HomeTheme { colors = MaterialTheme.colorScheme }
                 CardScreen(home.copy(outbox = refused()))
             }
         }
@@ -2122,8 +2171,8 @@ class HomeScreenTest {
                 previews += Preview(node, text, lines)
             }
         }
-        for (text in listOf(titledText, draftText)) preview(text, 1, "post-excerpt")
-        preview(fogText, 3, "post-row")
+        for (text in listOf(titledText, draftText)) preview(text, 3, "post-excerpt")
+        preview(fogText, 6, "post-note")
         for (text in listOf(tent, ferry, valley, bay, ferryNote)) preview(text, 2, "outbox-row")
         preview(hook, 3)
         // assertUndoClear verifies the actions. Only the scrolling post text can pass behind the snackbar.

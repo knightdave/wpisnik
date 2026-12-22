@@ -1414,10 +1414,10 @@ class ComposerScreenTest {
         rule.onAllNodes(hasClickAction() and hasAnyAncestor(hasTestTag("composer-title-line")), useUnmergedTree = true).assertCountEquals(0)
         line.assertTarget48().performClick()
         assertEquals(listOf("toggle"), calls)
-        // The automatic title is the owner's words, muted, in the serif face of a note.
+        // The automatic title is the owner's words, muted, in the system sans of a note.
         val auto = rule.onNode(hasText(FOG_TITLE) and hasAnyAncestor(hasTestTag("composer-title-line")), useUnmergedTree = true)
-        assertEquals(FontFamily.Serif, auto.textLayout().layoutInput.style.fontFamily)
-        assertEquals(17f, auto.textLayout().layoutInput.style.fontSize.value, 0f)
+        assertEquals(FontFamily.SansSerif, auto.textLayout().layoutInput.style.fontFamily)
+        assertEquals(16f, auto.textLayout().layoutInput.style.fontSize.value, 0f)
         // With no text yet it says where the title will come from, in the app's voice: sans, bodyMedium, muted.
         rule.runOnIdle { state = base }
         assertEquals(listOf("Title", "From the first sentence"), line.fetchSemanticsNode().config[SemanticsProperties.Text].map { it.text })
