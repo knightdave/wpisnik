@@ -995,6 +995,18 @@ class HomeScreenTest {
         rule.onNodeWithTag("sign-in-user").performScrollTo().performTextInput("writer")
         rule.onNodeWithTag("sign-in-secret").performScrollTo().performTextInput("photo")
         save.performScrollTo().assertIsEnabled().assertTarget48()
+
+        val folder = "travel/photos"
+        rule.runOnIdle { prompt.value = PhotoPrompt("2", Attention.PhotoUpload(LfsProblem.Consent, request), folder = folder) }
+        rule.onNodeWithText(if (polish) "Serwer zdjęć dla folderu „travel/photos” wskazał inny adres do wysyłania plików."
+            else "The folder “travel/photos” uses Git LFS for photos. Allow Wpisnik to connect to this server?").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText(origin).performScrollTo().assertIsDisplayed()
+        rule.runOnIdle {
+            prompt.value = PhotoPrompt("2", Attention.PhotoUpload(LfsProblem.Access, request.copy(origin = service)),
+                folder = folder)
+        }
+        rule.onNodeWithText(if (polish) "Podaj osobne dane logowania dla tego serwera. Wpisnik zapisze je na tym telefonie tylko dla folderu „travel/photos”."
+            else "Use a separate sign-in for this server. Wpisnik saves it on this phone only for the folder “travel/photos”.").performScrollTo().assertIsDisplayed()
     }
 
     @Test fun goldenLfsMissing() {

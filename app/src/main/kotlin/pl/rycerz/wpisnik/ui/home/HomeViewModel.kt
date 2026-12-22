@@ -486,8 +486,8 @@ class HomeViewModel(
         val shown = row.reason as? Attention.PhotoUpload ?: return
         if (shown.request == null || prompt.value != null || isWorking(row.id) ||
             row.action !in setOf(RowAction.AllowPhotos, RowAction.PhotoLogin)) return
-        if (actions.items.value.any { it.id == row.id && reasonOf(it) == shown })
-            prompt.value = PhotoPrompt(row.id, shown)
+        val item = actions.items.value.firstOrNull { it.id == row.id && reasonOf(it) == shown } ?: return
+        prompt.value = PhotoPrompt(row.id, shown, folder = item.queued?.folders?.problem?.root)
     }
 
     internal fun closePhotos(ask: PhotoPrompt, checkAgain: Boolean = false) {
