@@ -247,6 +247,7 @@ class SharePhotosScenario {
         check(1, "connect-writing") {
             ui.launch()
             ui.tapDesc("Settings")
+            ui.tap("site")
             ui.tap("Where posts go")
             ui.tap("New posts go to")
             ui.tap("writing")
