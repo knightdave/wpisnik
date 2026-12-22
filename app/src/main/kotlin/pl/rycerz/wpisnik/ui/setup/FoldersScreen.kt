@@ -36,6 +36,8 @@ import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -170,10 +172,25 @@ fun FoldersScreen(
     editingEnabled: Boolean = true,
     onSiteUrl: (String) -> Unit = {},
     onPermalink: (String, String) -> Unit = { _, _ -> },
+    onCheck: (String, Boolean) -> Unit = { _, _ -> },
+    resumeMedia: Boolean? = null,
+    onResumed: () -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
     val profile = state.profile
     var dialog by rememberSaveable { mutableStateOf<FoldersDialog?>(null) }
+    val repositories = state.repositories
+    val required = repositories.required(profile)
+    LaunchedEffect(resumeMedia) {
+        if (resumeMedia != null) {
+            dialog = if (resumeMedia) FoldersDialog.MEDIA else FoldersDialog.DEFAULT
+            onResumed()
+        }
+    }
+    fun inspect(path: String, media: Boolean) {
+        dialog = null
+        onCheck(path, media)
+    }
     Scaffold(
         modifier = Modifier.fillMaxSize().imePadding(),
         containerColor = colors.background,
@@ -214,8 +231,31 @@ fun FoldersScreen(
                 onClick = { dialog = FoldersDialog.DEFAULT },
             )
             MediaRows(profile.media, editingEnabled, onMedia = { dialog = FoldersDialog.MEDIA }, onAddress = { dialog = FoldersDialog.ADDRESS })
-            val others = profile.folders.filter { it.path != profile.defaultFolder }
-            if (state.noneFound) {
+            if (state.failed) Text(stringResource(R.string.child_changed), Modifier.padding(16.dp), color = colors.error)
+            if (required != null) {
+                val reason = when {
+                    required in repositories.nested -> R.string.child_nested
+                    required in repositories.stale -> R.string.child_reload
+                    else -> R.string.child_needed
+                }
+                Text(stringResource(reason), Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodyMedium)
+                if (repositories.enabled && required !in repositories.nested && required !in repositories.stale) {
+                    CheckFolder(required, editingEnabled) { inspect(required, profile.media.folder.startsWith(required)) }
+                }
+            }
+            repositories.connected.forEach { child ->
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                    Text(child.path, style = PostType.code)
+                    Text(child.address, style = PostType.codeSmall)
+                    BranchLabel(child.branch)
+                    if (child.tip != child.pin && child.path !in repositories.stale) {
+                        Text(stringResource(R.string.child_ahead), style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+                CheckFolder(child.path, editingEnabled) { inspect(child.path, false) }
+            }
+            val others = profile.folders.filter { it.path != profile.defaultFolder && repositories.blocked(it.path) == null }
+            if (state.noneFound && required == null) {
                 Text(
                     stringResource(R.string.folders_none_found),
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
@@ -254,7 +294,12 @@ fun FoldersScreen(
     }
     when (dialog) {
         FoldersDialog.DEFAULT -> DefaultFolderDialog(
-            folders = profile.folders.filter { it.listed || it.path == profile.defaultFolder },
+            folders = profile.folders.filter { folder ->
+                (folder.listed || folder.path == profile.defaultFolder || repositories.connected.any { it.contains(folder.path) }) &&
+                    repositories.blocked(folder.path) == null
+            },
+            repositories = repositories,
+            check = { inspect(it, false) },
             selected = profile.defaultFolder,
             counts = state.counts,
             onDismiss = { dialog = null },
@@ -262,9 +307,18 @@ fun FoldersScreen(
         )
         FoldersDialog.MEDIA -> MediaFolderDialog(
             media = profile.media,
-            choices = mediaChoices,
+            choices = (mediaChoices + repositories.directories).distinct().filter { repositories.blocked(it) == null },
+            repositories = repositories,
+            check = { inspect(it, true) },
             onDismiss = { dialog = null },
-            onChoose = { dialog = null; onMedia(it) },
+            onChoose = { path ->
+                val blocked = repositories.blocked(path)
+                if (blocked != null && repositories.enabled) inspect(blocked, true)
+                else {
+                    dialog = null
+                    onMedia(path)
+                }
+            },
         )
         FoldersDialog.ADDRESS -> AddressDialog(
             prefix = profile.media.urlPrefix,
@@ -401,8 +455,31 @@ private fun Preview(state: FoldersState) {
 }
 
 @Composable
+private fun CheckFolder(path: String, enabled: Boolean, check: () -> Unit) {
+    TextButton(onClick = check, enabled = enabled, modifier = Modifier.padding(horizontal = 8.dp).heightIn(min = 48.dp)) {
+        Text(stringResource(R.string.child_refresh) + " " + path)
+    }
+}
+
+@Composable
+private fun RepositoryChoices(repositories: FolderRepositories, check: (String) -> Unit) {
+    if (!repositories.enabled) return
+    for (path in repositories.unconnected + repositories.nested) {
+        val label = if (path in repositories.nested) R.string.child_inner else R.string.child_link
+        TextButton(onClick = { check(path) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+            Column(Modifier.fillMaxWidth()) {
+                Text(stringResource(label))
+                Text(path, style = PostType.codeSmall)
+            }
+        }
+    }
+}
+
+@Composable
 private fun DefaultFolderDialog(
     folders: List<Folder>,
+    repositories: FolderRepositories,
+    check: (String) -> Unit,
     selected: String,
     counts: Map<String, Int>,
     onDismiss: () -> Unit,
@@ -415,20 +492,31 @@ private fun DefaultFolderDialog(
             Column(Modifier.selectableGroup()) {
                 folders.forEach { folder ->
                     RadioRow(
-                        label = folderWithCount(folder.path, counts[folder.path], posts = folder.detected),
+                        label = if (repositories.connected.any { it.path == folder.path })
+                            stringResource(R.string.child_root) + " " + folder.path
+                        else folderWithCount(folder.path, counts[folder.path], posts = folder.detected),
                         mono = true,
                         selected = folder.path == selected,
                         onClick = { onChoose(folder.path) },
                     )
                 }
             }
+            repositories.directories.filter { path ->
+                repositories.blocked(path) == null && folders.none { it.path == path }
+            }.forEach { path ->
+                RadioRow(path, mono = true, selected = false) { onChoose(path) }
+            }
+            RepositoryChoices(repositories, check)
             DialogButtons { DialogButton(R.string.setup_cancel, onClick = onDismiss) }
         }
     }
 }
 
 @Composable
-private fun MediaFolderDialog(media: MediaRule, choices: List<String>, onDismiss: () -> Unit, onChoose: (String) -> Unit) {
+private fun MediaFolderDialog(
+    media: MediaRule, choices: List<String>, repositories: FolderRepositories, check: (String) -> Unit,
+    onDismiss: () -> Unit, onChoose: (String) -> Unit,
+) {
     val current = media.folder.takeUnless { media.naming == BESIDE_POST }.orEmpty()
     // null: nothing chosen yet; "" with another = true: the text field.
     var choice by rememberSaveable { mutableStateOf(current.takeIf { it in choices }) }
@@ -442,10 +530,13 @@ private fun MediaFolderDialog(media: MediaRule, choices: List<String>, onDismiss
             Column {
                 Column(Modifier.selectableGroup()) {
                     choices.forEach { path ->
-                        RadioRow(path, mono = true, selected = !another && choice == path, onClick = { another = false; choice = path })
+                        val label = if (repositories.connected.any { it.path == path })
+                            stringResource(R.string.child_root) + " " + path else path
+                        RadioRow(label, mono = true, selected = !another && choice == path, onClick = { another = false; choice = path })
                     }
                     RadioRow(stringResource(R.string.folders_another_folder), mono = false, selected = another, onClick = { another = true })
                 }
+                RepositoryChoices(repositories, check)
                 if (another) {
                     OutlinedTextField(
                         value = typed,
@@ -508,7 +599,7 @@ private fun RadioRow(label: String, mono: Boolean, selected: Boolean, onClick: (
 
 /** A dialog's title (D.15): the theme's headlineSmall, marked as a heading. */
 @Composable
-private fun DialogTitle(text: String) {
+internal fun DialogTitle(text: String) {
     Text(text, modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
 }
 
@@ -518,7 +609,7 @@ private fun DialogTitle(text: String) {
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun DialogButtons(content: @Composable () -> Unit) {
+internal fun DialogButtons(content: @Composable () -> Unit) {
     FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { content() }
 }
 

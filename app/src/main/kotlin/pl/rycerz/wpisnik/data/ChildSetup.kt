@@ -30,9 +30,13 @@ internal fun SiteStore.checkRequest(request: ChildRequest) {
 internal fun SiteSetup.connectChild(
     request: ChildRequest, separate: Auth?, download: SetupDownload, stage: (SetupStage) -> Unit = {},
 ): ConnectOutcome {
-    if (!sites.childFolders || request.useSiteAccess != (separate == null)) return ConnectOutcome.Failed
+    if (!sites.childFolders || request.reuse != (separate == null)) return ConnectOutcome.Failed
     val access = try {
-        separate ?: sites.parentAccess(request)
+        when {
+            separate != null -> separate
+            request.useSavedAccess -> sites.childAuth(request.parent, checkNotNull(request.previous))
+            else -> sites.parentAccess(request)
+        }
     } catch (_: CredentialsUnreadable) {
         return ConnectOutcome.SignInUnreadable
     }
@@ -63,7 +67,7 @@ internal fun ChildRequest.readPin(
         return ConnectOutcome.PinUnavailable
     }
     val child = ChildRepository(module.path, module.url, module.branch, remote.url, branch, bound.branch,
-        module.pin, tip, dir.name, "", fingerprint)
+        module.pin, tip, dir.name, "", fingerprint, fullTip = !checked.filterSupported)
     val files = entries.map { it.copy(path = "${child.path}/${it.path}") }
     val byPath = files.associateBy { it.path }
     val preset = Presets.all.first { it.generator == parent.profile.generator }
@@ -72,7 +76,11 @@ internal fun ChildRequest.readPin(
         byPath[path]?.let { publisher.readLocal(it, 1 shl 20) }
     }
     val counts = profile.folders.associate { it.path to PostFiles.of(files, it.path).size }
-    val folders = files.mapTo(sortedSetOf(child.path)) { it.path.substringBeforeLast('/') }
+    val folders = sortedSetOf(child.path)
+    for (file in files) {
+        var path = file.path.substringBeforeLast('/')
+        while (path != child.path && folders.add(path)) path = path.substringBeforeLast('/')
+    }
     return ConnectOutcome.Ready(remote, bound.branch, profile, counts, folders.toList(), dir.name,
         child = child, links = files.filter { it.mode == 0xe000 }.map { it.path })
 }

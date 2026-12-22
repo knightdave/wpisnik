@@ -55,6 +55,7 @@ import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -70,7 +71,9 @@ import pl.rycerz.wpisnik.R
 import pl.rycerz.wpisnik.core.git.Identity
 import pl.rycerz.wpisnik.core.post.PostFile
 import pl.rycerz.wpisnik.core.site.Folder
+import pl.rycerz.wpisnik.data.ChildRequest
 import pl.rycerz.wpisnik.data.ConnectOutcome
+import pl.rycerz.wpisnik.data.mapping
 import pl.rycerz.wpisnik.data.PostCache
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteStore
@@ -106,7 +109,12 @@ import pl.rycerz.wpisnik.ui.settings.SettingsScreen
 import pl.rycerz.wpisnik.ui.settings.SettingsViewModel
 import pl.rycerz.wpisnik.ui.setup.AddSiteScreen
 import pl.rycerz.wpisnik.ui.setup.AddSiteViewModel
+import pl.rycerz.wpisnik.ui.setup.AheadQuestion
+import pl.rycerz.wpisnik.ui.setup.ChildAccess
+import pl.rycerz.wpisnik.ui.setup.FolderCheck
+import pl.rycerz.wpisnik.ui.setup.FolderRepositories
 import pl.rycerz.wpisnik.ui.setup.FolderScan
+import pl.rycerz.wpisnik.ui.setup.folderRepositories
 import pl.rycerz.wpisnik.ui.setup.FoldersScreen
 import pl.rycerz.wpisnik.ui.setup.FoldersViewModel
 import pl.rycerz.wpisnik.ui.setup.KeyImportDialog
@@ -119,6 +127,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 sealed interface Route {
     data object AddSite : Route
     data object Repair : Route
+    class Child internal constructor(val request: ChildRequest, val connected: (ConnectOutcome.Ready) -> Unit) : Route
     data class Download(val generation: String, val destination: Destination) : Route
     data object Home : Route
     data class Folders(val ready: ConnectOutcome.Ready? = null) : Route
@@ -217,7 +226,7 @@ private fun AppContainer.saveAuthor(author: Identity): Deferred<Boolean> =
     settingsStorage.submit { siteStore.update { it.copy(author = author) } }
 
 fun guard(top: Route, hasSite: Boolean): Route = when (top) {
-    Route.AddSite -> top
+    Route.AddSite, is Route.Child -> top
     is Route.Folders -> if (top.ready != null || hasSite) top else Route.AddSite
     Route.Repair, is Route.Download, Route.Home, is Route.Composer, Route.Settings -> if (hasSite) top else Route.AddSite
 }
@@ -249,7 +258,7 @@ fun AppNav(container: AppContainer) {
     // Wait for adoption and avoid stacking two editors, including while editing folder settings.
     LaunchedEffect(incoming, owner, hasSite) {
         val id = incoming?.draftId ?: return@LaunchedEffect
-        if (hasSite && nav.isTop(owner) && route != Route.AddSite && route !is Route.Folders &&
+        if (hasSite && nav.isTop(owner) && route != Route.AddSite && route !is Route.Folders && route !is Route.Child &&
             nav.routes.none { it is Route.Composer }) {
             inbox.consume(incoming)
             nav.go(Route.Composer(id))
@@ -277,6 +286,7 @@ fun AppNav(container: AppContainer) {
                     val routeTag = if (route == Route.Home) Modifier else Modifier.testTag("route-$name")
                     Box(entryModifier.then(routeTag)) {
                         when (route) {
+                            is Route.Child -> SetupRoute(container, nav, owner, repair = false, child = route)
                             is Route.Download -> SetupRoute(container, nav, owner, repair = true, download = route)
                             Route.AddSite, Route.Repair -> SetupRoute(container, nav, owner, repair = route == Route.Repair)
                             Route.Home -> homeState.SaveableStateProvider("home") { HomeRoute(container, nav, owner) }
@@ -396,7 +406,11 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
             onSettings = { if (nav.isTop(owner)) nav.go(Route.Settings) },
             onFix = {
                 if (nav.isTop(owner)) {
-                    if (state.problem == HomeProblem.NoFilter) download() else nav.go(Route.Repair)
+                    when (state.problem) {
+                        HomeProblem.NoFilter -> download()
+                        HomeProblem.CheckFolder -> nav.go(Route.Folders())
+                        else -> nav.go(Route.Repair)
+                    }
                 }
             },
             onNewPost = { if (nav.isTop(owner)) nav.go(Route.Composer()) },
@@ -513,6 +527,7 @@ private fun SettingsRoute(container: AppContainer, nav: NavState, owner: ViewMod
 @Composable
 private fun SetupRoute(
     container: AppContainer, nav: NavState, owner: ViewModelStoreOwner, repair: Boolean, download: Route.Download? = null,
+    child: Route.Child? = null,
 ) {
     val repairSite = if (repair) {
         val stored by produceState<Site?>(null, container, owner) {
@@ -539,9 +554,19 @@ private fun SetupRoute(
             credentials = container.credentials,
             hostKeys = container.hostKeys,
             setup = container::siteSetup,
-            onReady = { if (nav.isTop(owner)) nav.go(Route.Folders(it)) },
+            onReady = { ready ->
+                when {
+                    !nav.isTop(owner) -> process.launch(Dispatchers.IO) { container.siteStore.discardStaged(ready) }
+                    child == null -> nav.go(Route.Folders(ready))
+                    else -> {
+                        child.connected(ready)
+                        nav.back()
+                    }
+                }
+            },
+            child = child?.request,
             repairSite = repairSite,
-            reuseAccess = download != null,
+            reuseAccess = download != null || child?.request?.reuse == true,
             repaired = { ready, base ->
                 val adopted = nav.isTop(owner) && withContext(Dispatchers.IO) {
                     val stored = if (download != null) {
@@ -574,10 +599,10 @@ private fun SetupRoute(
     val state by model.state.collectAsState()
     val context = LocalContext.current
     val clipLabel = stringResource(R.string.app_name)
-    LocalAccessPrompt(model.localAccess)
+    LocalAccessPrompt(model.localAccess, child?.request?.remote?.url)
     AddSiteScreen(
         state = state,
-        onBack = if (repair) ({ nav.back() }) else null,
+        onBack = if (repair || child != null) ({ if (nav.isTop(owner)) nav.back() }) else null,
         onAddress = model::onAddress,
         onConnect = model::connect,
         onApproveDownload = model::approveDownload,
@@ -597,7 +622,13 @@ private fun SetupRoute(
         onImportKey = model::importKey,
         onSignIn = {
             // Back from sign-in returns to Home without retrying the failed download.
-            if (nav.isTop(owner) && model.state.value.canRepairAccess && nav.back()) nav.go(Route.Repair)
+            if (nav.isTop(owner) && model.state.value.canRepairAccess && nav.back()) {
+                if (child == null) nav.go(Route.Repair)
+                else {
+                    val request = child.request
+                    nav.go(Route.Child(ChildRequest(request.parent, request.module, request.remote, false), child.connected))
+                }
+            }
         },
         onOpenSettings = { nav.go(Route.Settings) },
     )
@@ -605,13 +636,21 @@ private fun SetupRoute(
 }
 
 /** What "Where posts go" starts from: the site to edit, its post counts and the photo folder choices. */
-private data class FoldersStart(val site: Site, val counts: Map<String, Int>, val mediaChoices: List<String>)
+private data class FoldersStart(
+    val site: Site, val counts: Map<String, Int>, val mediaChoices: List<String>, val repositories: FolderRepositories,
+)
 
 /**
  * The storage side of one "Where posts go" entry. From setup it starts from the route's own [ready]; from Settings it reads
  * the stored site and the local repository once, on IO. Done writes on IO, and only while this entry is still open.
  */
-private class FoldersEntry(private val container: AppContainer, private val ready: ConnectOutcome.Ready?) : ViewModel() {
+private class FoldersEntry(
+    private val container: AppContainer, private val ready: ConnectOutcome.Ready?, private val process: CoroutineScope,
+) : ViewModel() {
+    private val store = container.siteStore
+    private val staged = mutableListOf<ConnectOutcome.Ready>()
+    val check = MutableStateFlow<FolderCheck?>(null)
+    val resumeMedia = MutableStateFlow<Boolean?>(null)
     private val loaded = MutableStateFlow(ready?.let { fromSetup(it) })
     val start: StateFlow<FoldersStart?> = loaded.asStateFlow()
     private val missing = MutableStateFlow(false)
@@ -632,6 +671,7 @@ private class FoldersEntry(private val container: AppContainer, private val read
             credentialId = ready.credentialId),
         ready.counts,
         mediaChoices(ready.profile.media, ready.mediaDirs),
+        FolderRepositories(roots = ready.links, enabled = store.childFolders),
     )
 
     /** Blocking: the site record and the local repository, never the network. */
@@ -643,7 +683,38 @@ private class FoldersEntry(private val container: AppContainer, private val read
             // No key, an unreadable key or a damaged local repository: the rows show no counts.
             null
         } ?: FolderScan(emptyMap(), emptyList())
-        return FoldersStart(site, scan.counts, mediaChoices(site.profile.media, scan.mediaDirs))
+        val repositories = try {
+            store.folderRepositories(site, scan)
+        } catch (_: SiteStore.StaleGeneration) {
+            return null
+        }
+        return FoldersStart(site, scan.counts, mediaChoices(site.profile.media, scan.mediaDirs), repositories)
+    }
+
+    fun inspect(path: String, media: Boolean, nested: Boolean) {
+        if (!store.childFolders || check.value != null || leaving.get()) return
+        val site = start.value?.site ?: return
+        val loading = FolderCheck(path, media, reading = !nested, nested = nested)
+        check.value = loading
+        if (!nested) viewModelScope.launch {
+            val module = withContext(Dispatchers.IO) {
+                runCatching { store.mapping(site, path) }.getOrNull()
+            }
+            check.compareAndSet(loading, FolderCheck(path, media, module))
+        }
+    }
+
+    fun remember(connected: ConnectOutcome.Ready, media: Boolean) {
+        staged += connected
+        resumeMedia.value = media
+    }
+
+    override fun onCleared() {
+        // Already adopted generations and their secrets are protected by the store.
+        val discard = staged + listOfNotNull(ready)
+        if (discard.isNotEmpty()) process.launch(Dispatchers.IO) {
+            discard.forEach(store::discardStaged)
+        }
     }
 
     // Back and the writer compete for this entry. Back never waits for the store or disk.
@@ -659,16 +730,27 @@ private class FoldersEntry(private val container: AppContainer, private val read
         }
     }
 
-    fun adopt(site: Site): Boolean = write { it.create(site) }
+    fun adopt(site: Site) = if (site.children.isEmpty()) write { it.create(site) } else save(site)
 
-    fun update(site: Site): Boolean = write { store ->
-        store.update { stored -> stored.copy(profile = site.profile) }
+    fun update(site: Site) = if (site.children.isEmpty()) write { target ->
+        target.update { stored -> stored.copy(profile = site.profile) }
+    } else save(site)
+
+    private fun save(site: Site): Boolean {
+        val original = if (ready == null) checkNotNull(start.value).site else null
+        var claimed = false
+        val saved = store.adoptFolders(original, site) {
+            (viewModelScope.isActive && leaving.compareAndSet(false, true)).also { claimed = it }
+        }
+        if (claimed && !saved) leaving.set(false)
+        return saved
     }
 }
 
 @Composable
 private fun FoldersRoute(container: AppContainer, nav: NavState, owner: ViewModelStoreOwner, ready: ConnectOutcome.Ready?) {
-    val entry = viewModel { FoldersEntry(container, ready) }
+    val process = (LocalContext.current.applicationContext as WpisnikApp).processScope
+    val entry = viewModel { FoldersEntry(container, ready, process) }
     val back: () -> Unit = { if (nav.isTop(owner) && nav.canGoBack) entry.back { nav.back() } }
     BackHandler(enabled = nav.canGoBack, onBack = back)
     val missing by entry.siteMissing.collectAsState()
@@ -696,12 +778,27 @@ private fun FoldersRoute(container: AppContainer, nav: NavState, owner: ViewMode
             sample = sample,
             note = note,
             save = if (ready != null) entry::adopt else entry::update,
-        )
+        ).apply { useRepositories(start.repositories) }
     }
     SideEffect { model.bindPreview(sample, note) }
     val state by model.state.collectAsState()
     val saving by model.saving.collectAsState()
+    val resume by entry.resumeMedia.collectAsState()
+    val prompt by entry.check.collectAsState()
+    prompt?.let { shown ->
+        ChildAccess(start.site, shown, { entry.check.compareAndSet(shown, null) }) { request ->
+            if (nav.isTop(owner) && !saving && entry.check.compareAndSet(shown, null)) {
+                nav.go(Route.Child(request) { result ->
+                    entry.remember(result, shown.media)
+                    model.connected(result, shown.media)
+                })
+            }
+        }
+    }
     FoldersScreen(
+        onCheck = { path, media -> entry.inspect(path, media, path in state.repositories.nested) },
+        resumeMedia = resume,
+        onResumed = { entry.resumeMedia.value = null },
         state = state,
         mediaChoices = start.mediaChoices,
         onBack = back,
@@ -804,6 +901,14 @@ private fun ComposerRoute(
         if (entry.failed) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
             OpenMessage(OpenNotice.Unavailable, back, entry::load)
         }
+        return
+    }
+    var accepted by rememberSaveable { mutableStateOf(false) }
+    val ahead = source.ahead
+    if (!accepted && ahead != null) {
+        AheadQuestion(ahead.path, {
+            if (nav.isTop(owner) && !nav.back()) nav.replaceAll(Route.Home)
+        }, { accepted = true })
         return
     }
     val model = viewModel {
@@ -923,6 +1028,7 @@ private fun ComposerRoute(
 
 private fun routeName(route: Route): String = when (route) {
     Route.AddSite -> "AddSite"
+    is Route.Child -> "Child"
     Route.Repair -> "Repair"
     is Route.Download -> "Download"
     Route.Home -> "Home"

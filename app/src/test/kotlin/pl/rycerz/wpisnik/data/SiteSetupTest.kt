@@ -122,7 +122,11 @@ class SiteSetupTest {
         val posts = ready.profile.folders.single { it.path == "writing/posts" }.copy(listed = true)
         val profile = parent.profile.copy(folders = listOf(posts), media = MediaRule("writing/media", "/media", "sha256-sharded"))
         val next = parent.copy(profile = profile, children = listOf(child))
-        assertFalse(records(false).create(next))
+        val disabled = records(false)
+        assertFalse(disabled.create(next))
+        assertFalse(disabled.create(parent.copy(profile = profile)))
+        assertFalse(disabled.canChoose(parent, listOf("writing/posts")))
+        assertTrue(disabled.canChoose(parent, listOf("writing2/posts")))
         assertFalse(store.adoptFolders(null, next) { false })
         assertNull(store.load())
         assertFalse(store.adoptFolders(null, next.copy(profile = profile.copy(
@@ -144,6 +148,13 @@ class SiteSetupTest {
         val revision = checkNotNull(box.revisions.open(opened))
         assertEquals(path, revision.post.entry.path)
         assertArrayEquals(photo, reader.photo(saved, revision, "writing/media/pier.jpg"))
+
+        val absent = server.commitDirect("site", ".gitmodules", (config + " branch = missing\n").encodeToByteArray())
+        cold.open(saved, access().auth(saved), keys).use { assertEquals(absent, it.sync().tip) }
+        val missing = cold.mapping(saved, path)
+        assertEquals(ConnectOutcome.MissingBranch, SiteSetup(cold, keys).connectChild(
+            ChildRequest(saved, missing, missing.destination(), true), null, transfer(),
+        ))
 
         server.commitDirect("site", ".gitmodules", config.replace("../writing.git", "https://other.example.org/writing.git").encodeToByteArray())
         cold.open(saved, access().auth(saved), keys).use {

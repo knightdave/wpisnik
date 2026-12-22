@@ -41,10 +41,11 @@ import java.time.OffsetDateTime
 import javax.crypto.SecretKey
 
 /** The process shares the stores and their locks through the application's container. */
-open class AppContainer(
+open class AppContainer internal constructor(
     private val context: Context,
     keystoreKey: () -> SecretKey = ::androidKeystoreKey,
     val clock: () -> OffsetDateTime = { OffsetDateTime.now() },
+    childFolders: Boolean = false,
 ) {
     val prefs = AppPrefs(context)
     internal val settingsStorage = SettingsStorageQueue()
@@ -53,7 +54,7 @@ open class AppContainer(
 
     // One shared cache per generation, so that every writer's update reaches Home. Dropped only when the generation retires.
     private val postCaches = HashMap<String, PostCache>()
-    val siteStore = SiteStore(siteDir, retired = ::forgetPostCaches, credentials = credentials)
+    val siteStore = SiteStore(siteDir, retired = ::forgetPostCaches, credentials = credentials, childFolders = childFolders)
     val hostKeys = HostKeyStore(File(siteDir, "host-keys.json"))
     val outbox = Outbox(File(siteDir, "outbox"), SystemClock::elapsedRealtimeNanos)
     internal val photoInputs = PhotoInputs(context, outbox.photos) { prefs.photoSize.value }

@@ -85,6 +85,15 @@ class SiteStore internal constructor(
     private var clears = 0L
     private val allocatedAt = HashMap<String, Long>()
 
+    // Until adoption only setup owns this generation. Reuse its scan for the first settings write.
+    private val plainStages = mutableMapOf<String, Pair<String, String>>()
+
+    @Synchronized
+    internal fun rememberPlainStage(ready: ConnectOutcome.Ready) {
+        if (ready.child == null && ready.links.isEmpty() && ready.replacesTip == null &&
+            allocatedAt[ready.generation] == clears) plainStages[ready.generation] = ready.address.url to ready.branch
+    }
+
     private fun Site.validChildren(): Boolean {
         if (children.isEmpty()) return true
         if (!childFolders || children.map { it.path }.distinct().size != children.size) return false
@@ -150,6 +159,11 @@ class SiteStore internal constructor(
     ): Boolean {
         if (!generationId.matches(site.generation) || RemoteAddress.parse(site.address) == null || !site.validChildren()) return false
         if (site.children != previous?.children.orEmpty() && !foldersChecked) return false
+        if (!foldersChecked && previous?.profile != site.profile) {
+            val scanned = previous == null && site.branch == null &&
+                plainStages[site.generation] == (site.address to site.resolvedBranch)
+            if (!scanned && !canChoose(site)) return false
+        }
         if (site.children.isNotEmpty() && previous != null &&
             (previous.address != site.address || previous.branch != site.branch ||
                 previous.resolvedBranch != site.resolvedBranch)) return false
@@ -176,6 +190,7 @@ class SiteStore internal constructor(
             false
         }
         if (written) {
+            plainStages.remove(site.generation)
             revision++
             presence.value = true
             if (foldersChecked) for (child in previous?.children.orEmpty()) {
@@ -398,6 +413,7 @@ class SiteStore internal constructor(
         if (current == null && !recordIsAbsent()) return false
         if (current?.generation == id || current?.children.orEmpty().any { it.generation == id } ||
             allocatedAt[id] != clears) return false
+        plainStages.remove(id)
         if (isGenerationRootDirectory()) deleteTree(File(generations, id).toPath())
         return true
     }
@@ -455,6 +471,7 @@ class SiteStore internal constructor(
                 // Never discard a generation while the record could still name it.
                 if (!deletePath(record.toPath())) return false
                 presence.value = false
+                plainStages.clear()
                 clears++
                 val stageRemoved = deletePath(File(dir, "site.json.tmp").toPath())
                 val generationsRemoved = deleteTree(generations.toPath())

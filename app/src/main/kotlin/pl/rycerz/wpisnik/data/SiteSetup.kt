@@ -5,6 +5,7 @@ import pl.rycerz.wpisnik.core.git.GitError
 import pl.rycerz.wpisnik.core.git.GitTransfer
 import pl.rycerz.wpisnik.core.git.HostKeyOffer
 import pl.rycerz.wpisnik.core.git.HostKeyTrust
+import pl.rycerz.wpisnik.core.git.MissingRemoteBranch
 import pl.rycerz.wpisnik.core.git.Publisher
 import pl.rycerz.wpisnik.core.git.Publishers
 import pl.rycerz.wpisnik.core.git.RemoteAddress
@@ -148,7 +149,7 @@ open class SiteSetup(
         child: ChildRequest? = null,
     ): ConnectOutcome {
         if ((auth is Auth.Password) != (address.kind == RemoteAddress.Kind.HTTPS)) return ConnectOutcome.Failed
-        val trust = SetupTrust(hostKeys)
+        val trust = SetupTrust(hostKeys, child?.takeIf { it.useSavedAccess }?.previous?.fingerprint)
         return try {
             var lease = sites.lease()
             try {
@@ -195,6 +196,11 @@ open class SiteSetup(
                         if (rebuild != null) check(target == (rebuild.branch ?: rebuild.resolvedBranch))
                         if (child != null && target !in first.branches) return ConnectOutcome.MissingBranch
                         if (first.filterSupported) return read(publisher, target, first)
+                        val approved = child?.previous
+                        if (approved?.fullTip == true && approved.branch == target && download != null) {
+                            publisher.sync(download.transfer, target, allowFullTip = true) { download.progress(it.receivedBytes) }
+                            return read(publisher, target, first)
+                        }
                         target
                     }
                     if (download == null) return ConnectOutcome.NoFilter
@@ -234,6 +240,7 @@ open class SiteSetup(
                         else -> ready
                     }
                     if (download != null) download.discard = { sites.discardStaged(answer) }
+                    if (child == null && rebuild == null) sites.rememberPlainStage(answer)
                     keepGeneration = true
                     answer
                 } finally {
@@ -244,6 +251,7 @@ open class SiteSetup(
                 lease.release()
             }
         } catch (error: GitError) {
+            if (child != null && error.cause is MissingRemoteBranch) return ConnectOutcome.MissingBranch
             if (error is GitError.NoConnection) download?.onConnectionFailure?.invoke(error)
             runCatching { outcomeFor(error, address.kind, trust) }.getOrDefault(ConnectOutcome.Failed)
         } catch (_: Throwable) {
@@ -267,9 +275,9 @@ open class SiteSetup(
 }
 
 /** Retain only the observation made through this connect attempt's callback. */
-private class SetupTrust(private val hostKeys: HostKeyStore) : HostKeyTrust {
+private class SetupTrust(private val hostKeys: HostKeyStore, prior: String?) : HostKeyTrust {
     private var rejected: HostKeyStore.Challenge? = null
-    @Volatile var fingerprint: String? = null
+    @Volatile var fingerprint: String? = prior
         private set
 
     override fun accept(offer: HostKeyOffer): Boolean = synchronized(hostKeys) {

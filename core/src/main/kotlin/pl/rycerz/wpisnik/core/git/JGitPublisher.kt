@@ -367,6 +367,7 @@ internal class JGitPublisher(
         val refs = advertise(transfer = transfer)
         val head = headBranch(refs)
         val branches = refs.keys.filter { it.startsWith(HEADS) }.map { it.removePrefix(HEADS) }.sorted()
+        if (remote.branch != null && remote.branch !in branches) throw GitError.Unexpected(MissingRemoteBranch())
         val filterSupported = try {
             sync(allowFullTip = false, progress = {}, advertisedHead = head, transfer = transfer)
             true

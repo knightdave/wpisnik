@@ -157,6 +157,21 @@ internal class KeyImport(
         selected(candidate.publicLine)
     }
 
+    /** A separate repository gets a temporary key. Only Done can keep it on this phone. */
+    suspend fun generate() {
+        var key: SshKeys.Generated? = null
+        try {
+            withContext(io) { key = SshKeys.generateEd25519("wpisnik") }
+            val fresh = checkNotNull(key)
+            chosen?.privateKey?.fill(0)
+            chosen = SshKeys.Imported.Ok(fresh.privateKey, fresh.publicLine)
+            key = null
+            selected(fresh.publicLine)
+        } finally {
+            key?.privateKey?.fill(0)
+        }
+    }
+
     fun copyKey(): ByteArray? = chosen?.privateKey?.copyOf()
 
     fun dismiss() {

@@ -11,6 +11,7 @@ import pl.rycerz.wpisnik.core.post.PostPhotos
 import pl.rycerz.wpisnik.data.PostCache
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteStore
+import pl.rycerz.wpisnik.data.canChoose
 import java.time.Duration
 import java.time.OffsetDateTime
 
@@ -40,7 +41,20 @@ class OutboxActions(
     fun elapsed(): Long = outbox.elapsed()
 
     /** A null [id] creates a draft; null result: not saved. Call off the main thread. */
-    fun saveDraft(id: String?, draft: PostDraft): String? = outbox.saveDraft(id, draft)
+    fun saveDraft(id: String?, draft: PostDraft): String? {
+        // Check a new destination once. Never prevent saving more words in an existing draft.
+        val before = id?.let { items.value.singleOrNull { it.id == id }?.draft }
+        if (!draft.awaitingSetup && (before?.folder != draft.folder || before.photos.isEmpty() && draft.photos.isNotEmpty())) {
+            val site = sites.load()
+            if (site != null && !allowed(site, draft)) return null
+        }
+        return outbox.saveDraft(id, draft)
+    }
+
+    private fun allowed(site: Site, draft: PostDraft): Boolean {
+        val paths = if (draft.photos.isEmpty()) listOf(draft.folder) else listOf(draft.folder, site.profile.media.folder)
+        return sites.canChoose(site, paths)
+    }
 
     /** Check once when opening a draft. Send verifies the bytes again before queueing. */
     internal fun missingPhotos(photos: List<DraftPhoto>): Set<String> =
@@ -57,6 +71,7 @@ class OutboxActions(
         val site = sites.load() ?: return SendOutcome.NoSite
         val branch = site.branch ?: site.resolvedBranch ?: return SendOutcome.NoSite
         if (site.author == null) return SendOutcome.NoAuthor
+        if (!allowed(site, draft)) return SendOutcome.WriteFailed
         val problems = PostFile.validate(site.profile, draft, time)
         if (problems.isNotEmpty()) return SendOutcome.Refused(problems)
         if (dueAt == null && !scheduler.afterSend(Outbox.UNDO_WINDOW)) return SendOutcome.NotScheduled

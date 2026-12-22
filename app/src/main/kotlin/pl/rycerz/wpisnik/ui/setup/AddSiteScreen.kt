@@ -120,6 +120,7 @@ fun AddSiteScreen(
             TopAppBar(
                 title = {
                     BarTitle(stringResource(when {
+                        state.folder != null -> R.string.child_setup
                         state.reuseAccess -> R.string.setup_refresh_files
                         state.repair -> R.string.setup_sign_in
                         else -> R.string.setup_add_site
@@ -161,6 +162,14 @@ fun AddSiteScreen(
                 .verticalScroll(rememberScrollState()).padding(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            state.folder?.let { path ->
+                Text(path, style = PostType.code)
+                BranchLabel(state.branch)
+                if (!state.reuseAccess) {
+                    Text(stringResource(if (isSsh) R.string.child_key_help else R.string.child_access),
+                        style = MaterialTheme.typography.bodyMedium)
+                }
+            }
             // One child of the spaced column, so a hidden intro leaves no gap above the field.
             Column {
                 // The first screen introduces itself (E.1): the mark and one sentence. They leave with the stock animation
@@ -180,8 +189,8 @@ fun AddSiteScreen(
                     onValueChange = onAddress,
                     modifier = Modifier.fillMaxWidth().testTag("address-field"),
                     label = { Text(stringResource(R.string.setup_repository_address)) },
-                    singleLine = !state.repair,
-                    readOnly = state.repair,
+                    singleLine = !state.repair && state.folder == null,
+                    readOnly = state.repair || state.folder != null,
                     textStyle = PostType.code,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = ImeAction.Done),
                     // While the field is empty too, not only after an address that does not parse.
@@ -191,10 +200,22 @@ fun AddSiteScreen(
             state.signIn?.let { fields ->
                 SignInFields(fields, state.busy == null, state.outcome == ConnectOutcome.SignInRefused)
             }
-            SetupOutcome(state.outcome, state.parsed?.host.orEmpty(), state.repair, isSsh, onTrust, onOpenSettings)
+            val note = if (state.folder != null) when (state.outcome) {
+                ConnectOutcome.KeyNotOnServer -> R.string.child_refused.takeIf { state.reuseAccess }
+                ConnectOutcome.SignInRefused -> R.string.child_denied.takeIf { state.reuseAccess }
+                ConnectOutcome.NotFound -> R.string.child_missing
+                ConnectOutcome.ReadOnly -> R.string.child_read_only
+                else -> null
+            } else null
+            if (note != null) NoticeText(stringResource(note))
+            else SetupOutcome(state.outcome, state.parsed?.host.orEmpty(), state.repair, isSsh, onTrust, onOpenSettings)
             if (state.canRepairAccess) {
                 TextButton(onClick = onSignIn, modifier = Modifier.sizeIn(minHeight = 48.dp)) {
-                    Text(stringResource(R.string.setup_sign_in))
+                    Text(stringResource(when {
+                        state.folder == null -> R.string.setup_sign_in
+                        isSsh -> R.string.child_new_key
+                        else -> R.string.child_new_login
+                    }))
                 }
             }
             if (state.canRetryKey) {
@@ -213,21 +234,26 @@ fun AddSiteScreen(
     }
     val outcome = state.outcome
     if (outcome is ConnectOutcome.TrustNeeded) {
-        TrustDialog(outcome.challenge, onCopy, onCancelTrust, onTrust)
+        TrustDialog(outcome.challenge, onCopy, onCancelTrust, onTrust, state.folder?.let { state.address })
     }
     state.download?.takeIf { it.branch != null }?.let { active ->
-        DownloadDialog(active, { onApproveDownload(active) }, { onCancelDownload(active) })
+        DownloadDialog(active, { onApproveDownload(active) }, { onCancelDownload(active) }, state.folder?.let { state.address })
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun DownloadDialog(active: Download, approve: () -> Unit, cancel: () -> Unit) {
+private fun DownloadDialog(active: Download, approve: () -> Unit, cancel: () -> Unit, repository: String?) {
     val bytes = active.received
-    val title = stringResource(if (bytes == null) R.string.setup_download_title else R.string.setup_downloading)
+    val title = stringResource(when {
+        bytes != null -> R.string.setup_downloading
+        repository != null -> R.string.child_download
+        else -> R.string.setup_download_title
+    })
     WpisnikDialog(cancel, dismissOnClickOutside = bytes == null) {
         Column(Modifier.semantics { paneTitle = title }, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
+            if (repository != null) Text(repository, style = PostType.codeSmall)
             if (bytes == null) {
                 Text(stringResource(R.string.setup_download_cost), style = MaterialTheme.typography.bodyMedium)
                 Text(checkNotNull(active.branch), style = PostType.codeSmall)
