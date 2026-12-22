@@ -96,7 +96,7 @@ class OutboxActions(
                 if (!outbox.armTimer(scheduler, dueAt)) return SendOutcome.NotScheduled
             }
             outbox.queue(id, draft, prepared, time, Destination(site.address, branch), taken, scheduled = dueAt != null,
-                unconnected = unconnected)
+                unconnected = unconnected, children = site.children)
         }
         return afterQueue(id, queued, immediate = dueAt == null)
     }
@@ -109,7 +109,7 @@ class OutboxActions(
         val unconnected = sites.unconnectedLinks(site) ?: return SendOutcome.WriteFailed
         if (!scheduler.afterSend(Outbox.UNDO_WINDOW)) return SendOutcome.NotScheduled
         val taken = if (delete) emptySet() else postCache(site).knownPaths().toSet()
-        val queued = outbox.queueEdit(id, clock(), Destination(site.address, branch), delete, taken, unconnected)
+        val queued = outbox.queueEdit(id, clock(), Destination(site.address, branch), delete, taken, unconnected, site.children)
         return afterQueue(id, queued)
     }
 
@@ -122,7 +122,7 @@ class OutboxActions(
         val destination = Destination(site.address, branch)
         val time = clock()
         val sent = synchronized(outbox) {
-            when (val queued = outbox.queueDelete(revision, time, destination, unconnected)) {
+            when (val queued = outbox.queueDelete(revision, time, destination, unconnected, site.children)) {
                 is QueueResult.Queued -> SendOutcome.Queued(checkNotNull(outbox.editId(destination, queued.path)), queued.path)
                 QueueResult.NotADraft -> return SendOutcome.NotADraft
                 else -> return SendOutcome.WriteFailed
@@ -195,7 +195,8 @@ class OutboxActions(
         val unconnected = sites.unconnectedLinks(site) ?: return SendOutcome.WriteFailed
         if (!scheduler.afterSend(Outbox.UNDO_WINDOW)) return SendOutcome.NotScheduled
         val paths = postCache(site).knownPaths().toSet()
-        val result = outbox.keepAsNew(id, expected, clock(), Destination(site.address, branch), paths, { shared(site) }, unconnected) { fetch(site, it) }
+        val result = outbox.keepAsNew(id, expected, clock(), Destination(site.address, branch), paths, { shared(site) },
+            unconnected, site.children) { fetch(site, it) }
         return afterQueue(id, result)
     }
 

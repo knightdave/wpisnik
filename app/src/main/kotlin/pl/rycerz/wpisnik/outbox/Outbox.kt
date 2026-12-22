@@ -19,6 +19,7 @@ import pl.rycerz.wpisnik.core.post.PostPhotos
 import pl.rycerz.wpisnik.core.post.prepareCopy
 import pl.rycerz.wpisnik.core.site.DraftRule
 import pl.rycerz.wpisnik.core.site.PostFiles
+import pl.rycerz.wpisnik.data.ChildRepository
 import pl.rycerz.wpisnik.data.PhotoRequest
 import pl.rycerz.wpisnik.data.atomicWrite
 import pl.rycerz.wpisnik.photos.PhotoImport
@@ -82,7 +83,7 @@ data class OutboxItem(val id: String, val seq: Long, val draft: PostDraft, val q
 /** [attempted] is true while the record holds an attempt mark: a push of this item may have left the phone. */
 data class Queued(val title: String, val path: String, val sentAt: OffsetDateTime, val message: String,
     val destination: Destination, val attempted: Boolean, val deleting: Boolean = false, val copying: Boolean = false,
-    val dueAt: OffsetDateTime? = null)
+    val dueAt: OffsetDateTime? = null, val folders: FolderProgress? = null)
 
 sealed interface OutboxState {
     data object Unfinished : OutboxState
@@ -90,7 +91,8 @@ sealed interface OutboxState {
      * [undoUntil] is the Undo deadline on [Outbox.elapsed]. The store does not emit when it passes: the screen compares
      * it with [Outbox.elapsed] and redraws at that moment. [Outbox.undo] refuses from the deadline on.
      */
-    data class Waiting(val undoUntil: Long?) : OutboxState           // on Outbox.elapsed(); null: Undo is not offered
+    /** [undoUntil] uses Outbox.elapsed(). Null means Undo is unavailable. */
+    data class Waiting(val undoUntil: Long?, val behindFolder: Boolean = false) : OutboxState
     data object Sending : OutboxState
     data class NeedsAttention(val reason: Attention) : OutboxState
 }
@@ -144,7 +146,9 @@ internal data class Attempt(val base: String, val path: String, val blob: String
     @OptIn(ExperimentalSerializationApi::class)
     @EncodeDefault(EncodeDefault.Mode.NEVER) val removals: List<Int> = emptyList(),
     @OptIn(ExperimentalSerializationApi::class)
-    @EncodeDefault(EncodeDefault.Mode.NEVER) val prepared: PreparedAttempt? = null)
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val prepared: PreparedAttempt? = null,
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val pair: PairReceipt? = null)
 
 internal class Payload(val path: String, val bytes: ByteArray, val blobId: String)
 
@@ -152,7 +156,7 @@ internal class Payload(val path: String, val bytes: ByteArray, val blobId: Strin
 internal class Claim(val id: String, val layout: PostFile.Layout, val renderedPath: String, val path: String,
     val message: String, val sentAt: OffsetDateTime, val destination: Destination, val draftRule: DraftRule?,
     val attempt: Attempt?, val files: List<FileRecord>, val size: Long, val change: PostChange? = null,
-    private val dueAt: String? = null) {
+    private val dueAt: String? = null, val targets: List<RepositoryTarget> = emptyList()) {
     val blob: String get() = files.firstOrNull()?.blob ?: requireNotNull(change).original.blobId
     val absent: Set<String> get() = buildSet {
         if (change?.delete == true) add(path)
@@ -278,7 +282,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     @Synchronized
     fun queue(id: String, draft: PostDraft, prepared: PostFile.Prepared, sentAt: OffsetDateTime,
         destination: Destination, taken: Collection<String>, scheduled: Boolean = false,
-        unconnected: List<String> = emptyList()): QueueResult {
+        unconnected: List<String> = emptyList(), children: List<ChildRepository> = emptyList()): QueueResult {
         if (!ensureListed()) return QueueResult.WriteFailed
         val current = records[id]?.takeIf { it.queued == null && it.editing == null && id !in claims }
             ?: return QueueResult.NotADraft
@@ -291,7 +295,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         val path = PostFile.freePath(prepared.layout, prepared.renderedPath, taken + reservedPaths(id))
             ?: return QueueResult.NoFreeName
         if (!photos.fits(draft.photos) || prepared.photos.size > PostPhotos.LIMIT) return QueueResult.WriteFailed
-        return enqueue(current, draft, prepared, sentAt, destination, path, scheduled = scheduled, unconnected = unconnected)
+        return enqueue(current, draft, prepared, sentAt, destination, path, scheduled = scheduled, unconnected = unconnected, children = children)
     }
 
     @Synchronized
@@ -333,18 +337,18 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
 
     @Synchronized
     internal fun queueEdit(id: String, sentAt: OffsetDateTime, destination: Destination, delete: Boolean = false,
-        used: Set<String> = emptySet(), unconnected: List<String> = emptyList()): QueueResult {
+        used: Set<String> = emptySet(), unconnected: List<String> = emptyList(), children: List<ChildRepository> = emptyList()): QueueResult {
         val current = records[id]?.takeIf { it.queued == null } ?: return QueueResult.NotADraft
         val editing = current.editing ?: return QueueResult.NotADraft
         val base = revisions.open(editing.revision) ?: return QueueResult.WriteFailed
-        return enqueueEdit(current, base, sentAt, destination, delete, used, unconnected)
+        return enqueueEdit(current, base, sentAt, destination, delete, used, unconnected, children)
     }
 
     /** A site row has no draft yet. Write the confirmed deletion in one step, without
      * replacing an unfinished edit or leaving a new one behind if the write fails. */
     @Synchronized
     internal fun queueDelete(revision: String, sentAt: OffsetDateTime, destination: Destination,
-        unconnected: List<String> = emptyList()): QueueResult {
+        unconnected: List<String> = emptyList(), children: List<ChildRepository> = emptyList()): QueueResult {
         if (!ensureListed()) return QueueResult.WriteFailed
         val base = revisions.open(revision) ?: return QueueResult.WriteFailed
         if (destination != base.destination) return QueueResult.WriteFailed
@@ -353,11 +357,11 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         val editing = Editing(revision, destination, base.post.entry, original.strip)
         val current = OutboxRecord(EDIT_VERSION, drawId() ?: return QueueResult.WriteFailed, nextSeq(null),
             original.draft, null, null, editing)
-        return enqueueEdit(current, base, sentAt, destination, delete = true, used = emptySet(), unconnected = unconnected)
+        return enqueueEdit(current, base, sentAt, destination, delete = true, used = emptySet(), unconnected = unconnected, children = children)
     }
 
     private fun enqueueEdit(current: OutboxRecord, base: Revision, sentAt: OffsetDateTime, destination: Destination,
-        delete: Boolean, used: Set<String>, unconnected: List<String>): QueueResult {
+        delete: Boolean, used: Set<String>, unconnected: List<String>, children: List<ChildRepository>): QueueResult {
         val id = current.id
         val editing = current.editing ?: return QueueResult.NotADraft
         if (destination != editing.destination || !editing.matches(base)) return QueueResult.WriteFailed
@@ -385,13 +389,13 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         val message = PostFile.message(if (delete) "delete" else "edit", title, layout, path)
         val prepared = PostFile.Prepared(layout, path, update?.bytes ?: byteArrayOf(), message, title,
             if (draft.draft && !delete) folder.draft else null, update?.photos.orEmpty())
-        return enqueue(current, draft, prepared, sentAt, destination, path, change, unconnected = unconnected)
+        return enqueue(current, draft, prepared, sentAt, destination, path, change, unconnected = unconnected, children = children)
     }
 
     private fun enqueue(current: OutboxRecord, draft: PostDraft, prepared: PostFile.Prepared, sentAt: OffsetDateTime,
         destination: Destination, path: String, change: PostChange? = null,
         bundle: Map<TreeEntry, ByteArray> = emptyMap(), scheduled: Boolean = false,
-        unconnected: List<String>): QueueResult {
+        unconnected: List<String>, children: List<ChildRepository>): QueueResult {
         val id = current.id
         val content = linkedMapOf<String, ByteArray>()
         val entries = mutableListOf<FileRecord>()
@@ -429,16 +433,16 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         val date = ISO_OFFSET_DATE_TIME.format(sentAt)
         val queued = QueuedRecord(prepared.title, prepared.layout, prepared.renderedPath, path, date,
             prepared.message, destination, prepared.draftRule, entries, attempt = null, failures = 0, change = change,
-            dueAt = if (scheduled) date else null)
+            dueAt = if (scheduled) date else null, targets = targetsFor(children, path, entries, change))
         val version = when {
-            entries.any { it.photo != null } -> guardedVersion(queued)
+            queued.targets.isNotEmpty() || entries.any { it.photo != null } -> guardedVersion(queued)
             scheduled -> SCHEDULED_VERSION
             else -> current.version
         }
         val record = current.copy(version = version,
             seq = nextSeq(except = id), draft = draft, queued = queued, attention = null)
         val bytes = encode(record, NEW_RECORD_LIMIT) ?: return QueueResult.WriteFailed
-        if (change != null) {
+        if (change != null && queued.targets.isEmpty()) {
             // Reserve enough room for every possible removal plus a later refusal.
             val all = change.removals.mapTo(hashSetOf()) { it.path }
             val largest = claimOf(record, 0).attemptOn("0".repeat(40), all)
@@ -468,7 +472,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
                     true -> Unit
                 }
                 files.write(target.toFile(), data)
-            } && (entries.size == 1 || files.sync(payloadDir.toFile()))
+            } && (entries.size == 1 && queued.targets.isEmpty() || files.sync(payloadDir.toFile()))
             // Copying photos may have used up the time left to confirm the schedule.
             expired = ready && scheduled && !canSchedule(sentAt)
             ready && !expired && files.write(recordFile(id), bytes)
@@ -554,7 +558,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         val attention = current.attention
         if (attention is Attention.Stale && (attention.photo || attention.existing)) return false
         if (attention == null || attention is Attention.Uncertain || attention != expected || id in claims) return false
-        return rewrite(current.copy(queued = queued.copy(failures = 0), attention = null))
+        return rewrite(current.copy(queued = queued.copy(failures = 0, folderProblem = null), attention = null))
     }
 
     @Synchronized
@@ -592,7 +596,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     /** Download only original bundle bytes, without locking the queue. A concurrent decision wins. */
     internal fun keepAsNew(id: String, expected: Attention.Stale, sentAt: OffsetDateTime,
         destination: Destination, taken: Set<String>, shared: () -> Map<String, TreeEntry>,
-        unconnected: List<String> = emptyList(), fetch: (TreeEntry) -> ByteArray?): QueueResult {
+        unconnected: List<String> = emptyList(), children: List<ChildRepository> = emptyList(), fetch: (TreeEntry) -> ByteArray?): QueueResult {
         val record = synchronized(this) { conflict(id, expected) } ?: return QueueResult.NotADraft
         val editing = record.editing ?: return QueueResult.NotADraft
         val change = record.queued?.change ?: return QueueResult.NotADraft
@@ -643,7 +647,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
                 return QueueResult.WriteFailed
             val copy = PostChange(editing.original, delete = false, if (copying) emptyList() else sources,
                 removals = emptyList(), required = emptyList(), asNew = true, copied = bundle.keys.toList())
-            return enqueue(record, record.draft, prepared, sentAt, destination, path, copy, bundle, unconnected = unconnected)
+            return enqueue(record, record.draft, prepared, sentAt, destination, path, copy, bundle, unconnected = unconnected, children = children)
         }
     }
 
@@ -652,14 +656,14 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     fun sendAgain(id: String): Boolean {
         val current = records[id] ?: return false
         val queued = current.queued ?: return false
-        if (current.attention !is Attention.Uncertain || id in claims) return false
+        if (current.attention !is Attention.Uncertain || id in claims || queued.attempt?.pair != null) return false
         return rewrite(current.copy(queued = queued.copy(attempt = null), attention = null))
     }
 
-    /** Deletes an unclaimed item in any state: the record first, then its payload. */
+    /** A partial publication keeps its only receipt, including while it waits for repair. */
     @Synchronized
     fun discard(id: String): Boolean {
-        if (id !in records || id in claims) return false
+        if (id !in records || id in claims || records[id]?.queued?.attempt?.pair != null) return false
         if (!files.delete(recordFile(id).toPath())) return false
         files.sync(dir)
         records.remove(id)
@@ -724,12 +728,40 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
 
     /** Future posts wait for the next timer. They never keep the connected worker retrying. */
     @Synchronized
-    internal fun hasReady(): Boolean = !ensureListed() || records.values.any(::ready)
+    internal fun hasReady(): Boolean = !ensureListed() || records.values.any(readyToClaim())
 
-    private fun ready(record: OutboxRecord): Boolean {
-        if (!isWaiting(record)) return false
-        val due = record.queued?.dueAt ?: return true
-        return delayUntil(parseSentAt(due)) <= Duration.ZERO
+    /**
+     * A pending push owns its old pins until it is reconciled, even while deferred or held.
+     * When a reference reused every pin, the saved site tip is the only replay guard.
+     * Rebuild the reservations once per queue scan, including after a restart.
+     */
+    private fun blockedByFolder(): (OutboxRecord) -> Boolean {
+        val sites = hashMapOf<Destination, String>()
+        val folders = hashMapOf<Destination, MutableMap<String, String>>()
+        for (record in records.values) {
+            val queued = record.queued ?: continue
+            val pair = queued.attempt?.pair ?: continue
+            if (pair.reservesSite) sites[queued.destination] = record.id
+            val owners = folders.getOrPut(queued.destination) { hashMapOf() }
+            for (target in queued.targets) owners[target.root] = record.id
+        }
+        return blocked@{ record ->
+            val queued = record.queued ?: return@blocked false
+            val site = sites[queued.destination]
+            if (site != null && site != record.id) return@blocked true
+            val owners = folders[queued.destination] ?: return@blocked false
+            queued.targets.any { owners[it.root]?.let { id -> id != record.id } == true }
+        }
+    }
+
+    private fun readyToClaim(): (OutboxRecord) -> Boolean {
+        val blocked = blockedByFolder()
+        return eligible@{ record ->
+            val queued = record.queued ?: return@eligible false
+            if (!isWaiting(record) || blocked(record)) return@eligible false
+            val due = queued.dueAt
+            queued.attempt?.pair != null || due == null || delayUntil(parseSentAt(due)) <= Duration.ZERO
+        }
     }
 
     /** Null while another run is active. */
@@ -751,13 +783,13 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     // A prepared push comes before fresh work. A post that became ready later can have a lower
     // sequence number than its parent, so reconstruct each chain from the recorded Git identities.
     private fun sendOrder(): List<OutboxRecord> {
-        val queue = ordered()
+        val (pairs, queue) = ordered().partition { it.queued?.attempt?.pair != null }
         val (prepared, fresh) = queue.partition { it.queued?.attempt?.prepared != null }
-        if (prepared.isEmpty()) return queue
+        if (prepared.isEmpty()) return pairs + queue
         fun OutboxRecord.receipt() = checkNotNull(queued?.attempt?.prepared)
         val byParent = prepared.groupBy { it.receipt().parent }
         val seen = hashSetOf<String>()
-        return buildList(queue.size) {
+        return buildList(records.size) {
             for (record in prepared) {
                 if (record.receipt().parent != record.queued?.attempt?.base) continue
                 var current = record
@@ -768,6 +800,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
             }
             // An incomplete chain still needs reconciliation, even when its first post is gone.
             prepared.filterTo(this) { it.id !in seen }
+            addAll(pairs)
             addAll(fresh)
         }
     }
@@ -787,6 +820,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         val taken = mutableListOf<Claim>()
         var total = 0L
         try {
+            val ready = readyToClaim()
             for (record in sendOrder()) {
                 if (taken.size >= maxItems) break
                 if (!ready(record) || inGrace(record.id, now)) continue
@@ -799,9 +833,11 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
                     records[record.id] = damaged
                     continue
                 }
-                if (taken.isNotEmpty() && total + size > maxBytes) break
+                val paired = record.queued!!.targets.isNotEmpty()
+                if (taken.isNotEmpty() && (paired || total + size > maxBytes)) break
                 claims[record.id] = Held(run, size)
                 taken += claimOf(record, size)
+                if (paired) break
                 total += size
             }
         } catch (e: IOException) {
@@ -864,7 +900,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     @Synchronized
     internal fun nanosUntilClaimable(): Long? {
         val now = clock()
-        return records.values.filter(::ready).mapNotNull { r -> deadlines[r.id]?.let { it.until - now }?.takeIf { it > 0 } }.minOrNull()
+        return records.values.filter(readyToClaim()).mapNotNull { r -> deadlines[r.id]?.let { it.until - now }?.takeIf { it > 0 } }.minOrNull()
     }
 
     /** Unfinished work has no final bytes to scan. Keep the photos if any such use is possible. */
@@ -929,7 +965,12 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         val (current, held) = held(run, id)
         val queued = current.queued!!
         require(attempt.fits(queued)) { "The mark must name the item's path, its blob and a commit" }
-        if (queued.change != null) {
+        if (attempt.pair != null) {
+            val previous = queued.attempt
+            require(previous == null || previous.base == attempt.base &&
+                attempt.pair.follows(requireNotNull(previous.pair)))
+            if (!validRevision(current)) return null
+        } else if (queued.change != null) {
             // A legacy replay may add a receipt, but must keep every original expectation.
             val previous = queued.attempt
             require(previous == null || previous == attempt ||
@@ -951,6 +992,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     @Synchronized
     internal fun clearAttempt(run: Run, id: String): Claim? {
         val (current, held) = held(run, id)
+        if (current.queued?.attempt?.pair != null) return null
         return update(current.copy(queued = current.queued!!.copy(attempt = null)), held)
     }
 
@@ -999,13 +1041,14 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
      * synced as for any attention. Null: nothing was written and the claim stays.
      */
     @Synchronized
-    internal fun countFailure(run: Run, id: String, limit: Int): Int? {
+    internal fun countFailure(run: Run, id: String, limit: Int, folder: FolderProblem? = null): Int? {
         require(limit >= 1) { "The limit must be at least 1" }
         val (current, _) = held(run, id)
         val queued = current.queued!!
         val count = queued.failures + 1
         if (count < limit) return if (rewrite(current.copy(queued = queued.copy(failures = count)))) count else null
-        return if (stopForAttention(current.copy(queued = queued.copy(failures = count), attention = Attention.Failed))) count else null
+        return if (stopForAttention(current.copy(queued = queued.copy(failures = count, folderProblem = folder),
+                attention = Attention.Failed))) count else null
     }
 
     /**
@@ -1044,11 +1087,14 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
      * that could not be reconciled. False: the record could not be written and the claim stays.
      */
     @Synchronized
-    internal fun attention(run: Run, id: String, reason: Attention, clearMark: Boolean): Boolean {
+    internal fun attention(run: Run, id: String, reason: Attention, clearMark: Boolean,
+        folder: FolderProblem? = null): Boolean {
         val (current, _) = held(run, id)
         require(!clearMark || reason !is Attention.Uncertain) { "Uncertain keeps its mark until Send again" }
         val queued = current.queued!!
-        return stopForAttention(current.copy(queued = if (clearMark) queued.copy(attempt = null) else queued, attention = reason))
+        val attempt = queued.attempt?.takeUnless { clearMark && it.pair == null }
+        val problem = folder.takeIf { queued.targets.isNotEmpty() }
+        return stopForAttention(current.copy(queued = queued.copy(attempt = attempt, folderProblem = problem), attention = reason))
     }
 
     /**
@@ -1120,18 +1166,22 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         revision++
         val now = clock()
         deadlines.values.removeIf { it.until - now <= 0 }
+        val blocked = blockedByFolder()
         shown.value = ordered().map { record ->
             val queued = record.queued
             val state = when {
                 queued == null -> OutboxState.Unfinished
                 record.attention != null -> OutboxState.NeedsAttention(record.attention)
                 record.id in claims -> OutboxState.Sending
-                else -> OutboxState.Waiting(deadlines[record.id]?.until)
+                else -> OutboxState.Waiting(deadlines[record.id]?.until, behindFolder = blocked(record))
             }
             OutboxItem(record.id, record.seq, record.draft, queued?.let {
                 Queued(it.title, it.path, parseSentAt(it.sentAt), it.message, it.destination, attempted = it.attempt != null,
                     deleting = it.change?.delete == true, copying = it.change?.asNew == true,
-                    dueAt = it.dueAt?.let(::parseSentAt))
+                    dueAt = it.dueAt?.let(::parseSentAt),
+                    folders = if (it.targets.isEmpty()) null else FolderProgress(it.targets.map { target -> target.root },
+                        it.attempt?.pair?.let { receipt -> receipt.folders.take(receipt.confirmed).any { step -> step.changed } }
+                            ?: false, it.folderProblem))
             }, state, editing = record.editing != null)
         }
     }
@@ -1139,7 +1189,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     private fun claimOf(record: OutboxRecord, size: Long): Claim {
         val q = record.queued!!
         return Claim(record.id, q.layout, q.renderedPath, q.path, q.message, parseSentAt(q.sentAt), q.destination, q.draftRule,
-            q.attempt, q.files, size, q.change, q.dueAt)
+            q.attempt, q.files, size, q.change, q.dueAt, q.targets)
     }
 
     /** A well-formed record still cannot authorize a change to an unrelated image. */
@@ -1383,6 +1433,10 @@ private data class QueuedRecord(
     @EncodeDefault(EncodeDefault.Mode.NEVER) val change: PostChange? = null,
     @OptIn(ExperimentalSerializationApi::class)
     @EncodeDefault(EncodeDefault.Mode.NEVER) val dueAt: String? = null,
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val targets: List<RepositoryTarget> = emptyList(),
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val folderProblem: FolderProblem? = null,
 )
 
 @Serializable
@@ -1402,8 +1456,13 @@ private const val SCHEDULED_VERSION = 3
 // A reader that ignores new fields must never substitute raw media or lose a chosen time.
 private const val GUARDED_VERSION = 4
 private const val GUARDED_SCHEDULED_VERSION = 5
-private fun guardedVersion(queue: QueuedRecord) =
-    if (queue.dueAt == null) GUARDED_VERSION else GUARDED_SCHEDULED_VERSION
+private const val PAIR_VERSION = 6
+private const val PAIR_SCHEDULED_VERSION = 7
+private fun guardedVersion(queue: QueuedRecord) = when {
+    queue.targets.isNotEmpty() -> if (queue.dueAt == null) PAIR_VERSION else PAIR_SCHEDULED_VERSION
+    queue.dueAt == null -> GUARDED_VERSION
+    else -> GUARDED_SCHEDULED_VERSION
+}
 private const val RECORD = ".json"
 private const val STAGE = ".tmp"
 /** The sent history: not a record, though it ends in [RECORD]. */
@@ -1458,7 +1517,7 @@ private fun OutboxRecord.isReadable(): Boolean {
     if (!idPattern.matches(id) || seq < 1) return false
     val scheduled = queued?.dueAt != null
     val guarded = queued != null && version == guardedVersion(queued)
-    if (!guarded && queued?.attempt?.prepared != null) return false
+    if (!guarded && (queued?.attempt?.prepared != null || !queued?.targets.isNullOrEmpty())) return false
     if (scheduled) {
         if ((!guarded && version != SCHEDULED_VERSION) || editing != null || draft.draft || draft.awaitingSetup ||
             queued.draftRule != null || queued.dueAt != queued.sentAt) return false
@@ -1498,6 +1557,9 @@ private fun OutboxRecord.isReadable(): Boolean {
     }
     if (copies.isNotEmpty()) return false
     if (q.files.any { !blobPattern.matches(it.blob) }) return false
+    if (q.targets.any { !isSafePath(it.root) || it.binding.length != 64 } ||
+        q.targets.distinctBy { it.root }.size != q.targets.size) return false
+    if (q.folderProblem?.root != null && q.targets.none { it.root == q.folderProblem.root }) return false
     if (q.attempt != null && !q.attempt.fits(q)) return false
     val paths = listOf(q.path, q.renderedPath) + q.files.map { it.path }
     if (!paths.all(::isSafePath) || (q.layout.folder.isNotEmpty() && !isSafePath(q.layout.folder))) return false
@@ -1568,6 +1630,9 @@ private fun manifest(files: List<FileRecord>, change: PostChange?, removals: Lis
 
 private fun Attempt.fits(queued: QueuedRecord): Boolean {
     val change = queued.change
+    if ((pair != null) != queued.targets.isNotEmpty()) return false
+    if (pair != null && (prepared != null || removals.isNotEmpty() ||
+            !pair.matches(this, queued.destination, queued.sentAt, queued.message, queued.targets, queued.files))) return false
     if (removals.isNotEmpty()) {
         if (change == null || removals.any { it !in change.removals.indices } ||
             removals.zipWithNext().any { (a, b) -> a >= b }) return false

@@ -47,6 +47,7 @@ data class Site(
     @EncodeDefault(EncodeDefault.Mode.NEVER) val photoAccess: PhotoAccess? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val rebuiltBytes: Long? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val children: List<ChildRepository> = emptyList(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val folderPhotos: Map<String, PhotoAccess> = emptyMap(),
 )
 
 /**
@@ -95,9 +96,13 @@ class SiteStore internal constructor(
     }
 
     private fun Site.validChildren(): Boolean {
-        if (children.isEmpty()) return true
+        if (children.isEmpty()) return folderPhotos.isEmpty()
         if (!childFolders || children.map { it.path }.distinct().size != children.size) return false
         val slots = mutableSetOf(credentialId, photoAccess?.credentialId)
+        if (folderPhotos.any { (path, access) ->
+                children.none { it.path == path && it.generation == access.connection } ||
+                    access.credentialId?.let { !credentialIdPattern.matches(it) || !slots.add(it) } == true
+            }) return false
         val dirs = mutableSetOf(generation)
         return children.all { child ->
             generationId.matches(child.generation) && child.generation != "0" && dirs.add(child.generation) &&
@@ -144,6 +149,12 @@ class SiteStore internal constructor(
         }
     }
 
+    /** A folder may have been removed or reconnected since the settings screen opened. */
+    private fun Site.retainedPhotoAccess(previous: Site?): Map<String, PhotoAccess> =
+        previous?.folderPhotos.orEmpty().filter { (path, access) ->
+            children.any { it.path == path && it.generation == access.connection }
+        }
+
     /**
      * Under the store's lock. [previous] is the record the caller checked, null when none exists; its generation is deleted
      * when the write replaces it, so a caller passes another generation than [site]'s only while it holds the permit.
@@ -152,12 +163,13 @@ class SiteStore internal constructor(
         site: Site, previous: Site?, rebuiltBytes: Long? = null,
         commit: (() -> Boolean) -> Boolean = { it() },
         foldersChecked: Boolean = false,
+        grants: Map<String, PhotoAccess> = site.retainedPhotoAccess(previous),
         photos: PhotoAccess? = previous?.photoAccess?.takeIf {
             site.generation == previous.generation && site.address == previous.address &&
                 site.branch == previous.branch && site.resolvedBranch == previous.resolvedBranch
         },
     ): Boolean {
-        if (!generationId.matches(site.generation) || RemoteAddress.parse(site.address) == null || !site.validChildren()) return false
+        if (!generationId.matches(site.generation) || RemoteAddress.parse(site.address) == null || !site.copy(folderPhotos = grants).validChildren()) return false
         if (site.children != previous?.children.orEmpty() && !foldersChecked) return false
         if (!foldersChecked && previous?.profile != site.profile) {
             val scanned = previous == null && site.branch == null &&
@@ -183,7 +195,7 @@ class SiteStore internal constructor(
         val written = try {
             val next = if (previous != null && previous.generation != site.generation)
                 site.copy(rebuiltBytes = rebuiltBytes) else site
-            val bytes = siteJson.encodeToString(next.copy(photoAccess = photos)).encodeToByteArray(throwOnInvalidSequence = true)
+            val bytes = siteJson.encodeToString(next.copy(photoAccess = photos, folderPhotos = grants)).encodeToByteArray(throwOnInvalidSequence = true)
             Files.createDirectories(dir.toPath())
             commit { atomicWrite(record, bytes) }
         } catch (_: IOException) {
@@ -201,6 +213,9 @@ class SiteStore internal constructor(
                 }
                 if (site.children.none { it.credentialId == child.credentialId }) credentials?.retire(child.credentialId)
             }
+            for ((path, access) in previous?.folderPhotos.orEmpty()) {
+                access.credentialId?.takeUnless { it == grants[path]?.credentialId }?.let { credentials?.retire(it) }
+            }
             previous?.photoAccess?.credentialId?.takeUnless { it == photos?.credentialId || it == site.credentialId }
                 ?.let { credentials?.retire(it) }
         }
@@ -213,22 +228,39 @@ class SiteStore internal constructor(
         return written
     }
 
+    /** Reuse the same origin and endpoint rules with the folder's own address and access slot. */
+    private fun Site.photoOwner(child: ChildRepository?): Site {
+        if (child == null) return this
+        require(child in children)
+        return copy(address = child.address, branch = child.branch, resolvedBranch = child.branch,
+            generation = child.generation, credentialId = null, photoAccess = folderPhotos[child.path])
+    }
+
+    private fun writePhotos(current: Site, folder: String?, access: PhotoAccess?,
+        commit: (() -> Boolean) -> Boolean = { it() }): Boolean {
+        if (folder == null) return write(current, current, commit = commit, photos = access)
+        val grants = if (access == null) current.folderPhotos - folder else current.folderPhotos + (folder to access)
+        return write(current, current, commit = commit, grants = grants)
+    }
+
     /** The publisher lease excludes approval changes for the duration of a send. */
     @Synchronized
-    internal fun approvedPhotos(site: Site, batch: LfsTarget, actions: Set<String>?): Set<String> {
+    internal fun approvedPhotos(site: Site, batch: LfsTarget, actions: Set<String>?, child: ChildRepository? = null): Set<String> {
         requireCurrent(site)
         val current = load() ?: throw StaleGeneration()
-        val observed = current.observed(batch, actions)
-        if (observed != current.photoAccess && !write(current, current, photos = observed))
+        val owner = current.photoOwner(child)
+        val observed = owner.observed(batch, actions)
+        if (observed != owner.photoAccess && !writePhotos(current, child?.path, observed))
             throw LfsFailure(LfsProblem.Invalid)
         return observed?.allowed.orEmpty()
     }
 
     @Synchronized
-    internal fun photoLogin(site: Site, batch: LfsTarget): Auth.Password? {
+    internal fun photoLogin(site: Site, batch: LfsTarget, child: ChildRepository? = null): Auth.Password? {
         requireCurrent(site)
-        val access = load()?.photoAccess ?: throw LfsFailure(LfsProblem.Consent, batch)
-        if (!access.matches(site, batch) || batch.origin !in access.allowed)
+        val owner = (load() ?: throw StaleGeneration()).photoOwner(child)
+        val access = owner.photoAccess ?: throw LfsFailure(LfsProblem.Consent, batch)
+        if (!access.matches(owner, batch) || batch.origin !in access.allowed)
             throw LfsFailure(LfsProblem.Consent, batch)
         val id = access.credentialId ?: return null
         return try {
@@ -239,11 +271,13 @@ class SiteStore internal constructor(
     }
 
     @Synchronized
-    internal fun photoRequest(site: Site, target: LfsTarget): PhotoRequest? {
+    internal fun photoRequest(site: Site, target: LfsTarget, child: ChildRepository? = null): PhotoRequest? {
         val current = load() ?: return null
-        val access = current.photoAccess ?: return null
-        if (site.generation != current.generation || target.repository != current.address ||
-            access.endpointId != current.endpointId(target.endpoint, access.connection)) return null
+        if (site.generation != current.generation || child != null && child !in current.children) return null
+        val owner = current.photoOwner(child)
+        val access = owner.photoAccess ?: return null
+        if (target.repository != owner.address ||
+            access.endpointId != owner.endpointId(target.endpoint, access.connection)) return null
         return access.request(target.origin)
     }
 
@@ -267,7 +301,8 @@ class SiteStore internal constructor(
         if (!schedule()) return@changePhotoAccess false
         synchronized(this) {
             val current = load() ?: return@synchronized false
-            val access = current.photoAccess ?: return@synchronized false
+            val folder = current.folderPhotos.entries.singleOrNull { it.value.revision == request.revision }
+            val access = folder?.value ?: current.photoAccess ?: return@synchronized false
             if (request != access.request(request.origin)) return@synchronized false
             val next = if (login == null) {
                 access.copy(allowed = access.allowed + request.origin)
@@ -280,7 +315,7 @@ class SiteStore internal constructor(
                 }
                 access.copy(credentialId = id)
             }
-            val saved = write(current, current, commit = commit, photos = next)
+            val saved = writePhotos(current, folder?.key, next, commit)
             if (!saved && next.credentialId != access.credentialId) next.credentialId?.let { credentials?.retire(it) }
             saved
         }
@@ -289,7 +324,8 @@ class SiteStore internal constructor(
     internal fun forgetPhotos(expected: PhotoAccess): Boolean = changePhotoAccess {
         synchronized(this) {
             val current = load() ?: return@synchronized false
-            current.photoAccess == expected && write(current, current, photos = null)
+            val folder = current.folderPhotos.entries.singleOrNull { it.value == expected }
+            (folder != null || current.photoAccess == expected) && writePhotos(current, folder?.key, null)
         }
     }
 
@@ -358,7 +394,8 @@ class SiteStore internal constructor(
     /** One adoption after all folders are ready. Neither the old downloads nor their keys
      * are retired until the new set is durable and all old readers have left. */
     internal fun adoptFolders(original: Site?, next: Site, confirm: () -> Boolean): Boolean = withPermit {
-        if (!childFolders || !next.validChildren() || original != null && original.generation != next.generation)
+        if (!childFolders || original != null && original.generation != next.generation ||
+            !next.copy(folderPhotos = next.retainedPhotoAccess(original)).validChildren())
             return@withPermit false
         val valid = try {
             if (original == null && !stillStaged(generationDir(next), null)) return@withPermit false
@@ -388,6 +425,21 @@ class SiteStore internal constructor(
     internal fun stageChild(parent: Site, child: ChildRepository, auth: Auth): ChildRepository {
         check(childFolders)
         return checkNotNull(credentials).stageChild(parent, child, auth)
+    }
+
+    /** The caller holds the parent lease. Change only observed revisions, keeping concurrent settings. */
+    @Synchronized
+    internal fun advancePins(site: Site, verified: List<ChildRepository>): Site? {
+        requireCurrent(site)
+        val current = load() ?: return null
+        val updated = current.children.map { child ->
+            val next = verified.singleOrNull { it.path == child.path } ?: return@map child
+            require(child.copy(pin = next.pin, tip = next.tip) == next)
+            revalidate(current, next)
+            next
+        }
+        val next = current.copy(children = updated)
+        return next.takeIf { current == next || write(next, current, foldersChecked = true) }
     }
 
     internal fun childAuth(site: Site, child: ChildRepository): Auth {
@@ -460,8 +512,11 @@ class SiteStore internal constructor(
         presence.value = current != null
         if (current == null && !recordIsAbsent()) return
         val selected = current?.children.orEmpty()
-        if (current == null || RemoteAddress.parse(current.address) != null)
-            credentials?.sweepSlots(current?.credentialId, current?.photoAccess?.credentialId, selected.map { it.credentialId }.toSet())
+        if (current == null || RemoteAddress.parse(current.address) != null) {
+            val active = selected.mapTo(hashSetOf()) { it.credentialId }
+            current?.folderPhotos?.values?.mapNotNullTo(active) { it.credentialId }
+            credentials?.sweepSlots(current?.credentialId, current?.photoAccess?.credentialId, active)
+        }
         if (!isGenerationRootDirectory()) return
         val children = try { generations.listFiles() } catch (_: SecurityException) { null } ?: return
         for (child in children) {
