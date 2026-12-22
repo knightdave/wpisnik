@@ -136,6 +136,9 @@ internal class SavedCopies(
             val data = bytes(post, photo) ?: return false
             if (!outbox.retainImage(post, entry, data)) return false
         }
+        // A reattached photo can supply an original path too. Its queued file
+        // already keeps these bytes alive, even when the change omits that path.
+        for (file in post.files) blobs.remove(file.blob)
         return actions.keepCopy(post, blobs.toList())
     }
 

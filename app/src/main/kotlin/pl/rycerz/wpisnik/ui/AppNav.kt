@@ -677,9 +677,13 @@ private fun SetupRoute(
                     if (stored) process.launch {
                         val destination = Destination(ready.address.url, ready.branch)
                         if (access != null) {
-                            val saved = container.siteStore.load()
-                            if (saved?.generation == ready.generation) container.outboxActions.retryAfterRepair(access.issue, saved)
-                        } else if (download != null) container.outboxActions.retryDownload(destination, download.row)
+                            val saved = container.siteStore.load() ?: return@launch
+                            if (saved.generation != ready.generation) return@launch
+                            container.outboxActions.retryAfterRepair(access.issue, saved)
+                        }
+                        // A site repair also covers ordinary posts at this destination.
+                        // Other folder posts still need their own confirmation.
+                        if (reuseSite) container.outboxActions.retryDownload(destination, download?.row)
                         else container.outboxActions.retryAccess(destination)
                     }
                     stored

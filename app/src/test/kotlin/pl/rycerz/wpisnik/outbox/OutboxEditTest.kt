@@ -342,6 +342,44 @@ class OutboxEditTest {
         assertEquals(json, File(dir, "$old.json").readText())
     }
 
+    @Test fun anInterruptedEditCanKeepAPhotoAttachedAgainUnderTheSameName() = runBlocking {
+        val bytes = byteArrayOf(21, 22, 23)
+        val photo = box.photos.save(ImportedPhoto(bytes, "webp"))!!
+        val draft = original.draft.copy(photos = listOf(photo))
+        val added = PostFile.prepare(workedExample, draft, time).photos.single()
+        val source = raw.decodeToString().replace("/media/img.webp", added.url).encodeToByteArray()
+        val file = post.copy(blobId = Publishers.blobId(source))
+        val existing = image.copy(path = added.path, blobId = Publishers.blobId(bytes))
+        val revision = box.revisions.capture(target, workedExample, file, source, listOf(file, existing))!!
+        val opened = box.revisions.open(revision)!!.post.initial
+        val edit = opened.copy(draft = opened.draft.copy(photos = listOf(photo)))
+        val id = box.saveEdit(null, revision, edit)!!
+        assertEquals(QueueResult.Queued(post.path), box.queueEdit(id, time, target, children = listOf(folderRepository)))
+        now += 6_000_000_000L
+        val run = box.beginRun()!!
+        val claim = box.claim(run, 1, 2000).single()
+        assertTrue(claim.change!!.retained.isEmpty())
+        assertEquals(existing.blobId, claim.files.last().blob)
+        val receipt = PairReceipt("Ola", "ola@example.org", claim.files.map { it.blob },
+            listOf(RepositoryStep(folderRepository.pin, "2".repeat(40))))
+        assertNotNull(box.markAttempt(run, id, claim.bindPair("3".repeat(40), receipt)))
+        box.endRun(run)
+
+        val sites = SiteStore(File(temp.root, "site"))
+        fun reader(store: Outbox) = SavedCopies(store, sites,
+            OutboxActions(store, sites, { error("no sync") }, RecordingScheduler()) { time },
+            { _, _ -> error("already on the phone") }, { ImportedPhoto(it, "webp") })
+        val copies = reader(box)
+        val reading = copies.read(box.posts.value.getValue(id))
+        assertEquals(2, reading.photos.size)
+        assertTrue(copies.keep(reading))
+        val cold = store()
+        val saved = reader(cold).read(cold.posts.value.getValue(id))
+        assertTrue(cold.items.value.isEmpty())
+        assertTrue(saved.photos.all { it.available })
+        assertEquals(listOf("A", photo.description), saved.photos.map { it.description })
+    }
+
     @Test fun stoppingADeleteKeepsOnlyLocalImagesAndStartsAFreshDraftOnlyOnRequest() = runBlocking {
         val site = Site(target.address, target.branch, workedExample)
         val sites = SiteStore(File(temp.root, "site"))

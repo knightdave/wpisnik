@@ -739,6 +739,25 @@ class HomeRouteTest {
             back()
             waitFor(hasTestTag("route-Home"))
             assertEquals(OutboxState.NeedsAttention(Attention.NoFilter), state(id))
+            // A successful parent download also clears ordinary download holds for that site.
+            val waiting = stopped("Low tide.", Attention.NoFilter)
+            app.setupFactory = { cc -> SiteSetup(cc.siteStore, cc.hostKeys) { _, _, _ ->
+                FakeSite(emptyMap(), { true }, offer)
+            } }
+            val fix = inRow("Morning ferry", hasText("Fix"))
+            waitFor(fix)
+            val originalHome = scenario.nav().topOwner
+            rule.onNode(fix).performScrollTo().performClick()
+            rule.waitUntil(10_000) {
+                rule.onAllNodes(hasTestTag("route-Home")).fetchSemanticsNodes().isNotEmpty() &&
+                    scenario.nav().topOwner !== originalHome
+            }
+            assertTrue(checkNotNull(c.siteStore.load()).generation != download.generation)
+            app.awaitProcessWork()
+            assertTrue(state(waiting) is OutboxState.Waiting)
+            assertTrue(box.discard(waiting))
+            // The folder is no longer connected, so the exact retry still refuses this pair.
+            assertEquals(OutboxState.NeedsAttention(Attention.NoFilter), state(id))
             assertTrue(box.retry(id, Attention.NoFilter))
             val check = box.beginRun()!!
             assertEquals(id, box.claim(check, 20, Long.MAX_VALUE).single().id)
