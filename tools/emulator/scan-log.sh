@@ -31,6 +31,11 @@ scan_scenario_names() {
         scenario-together) printf '%s\n' 'both-sent immediate-kept' ;;
         scenario-natural) printf '%s\n' 'timed-wake app-background' ;;
         scenario-arrived) printf '%s\n' 'wake-sent wake-single' ;;
+        scenario-untrusted) printf '%s\n' 'tracked-photo reject-ca' ;;
+        scenario-missing) printf '%s\n' 'service-missing' ;;
+        scenario-uploaded) printf '%s\n' 'restore-photo send-pointer' ;;
+        scenario-paused) printf '%s\n' 'connect-writing site-refusal' ;;
+        scenario-finished) printf '%s\n' 'resume-site' ;;
         scenario-keyboard) printf '%s\n' 'software-keys style-word correct-word delete-mark move-cursor edit-link arrow-keys wide-keyboard' ;;
         *) return 2 ;;
     esac

@@ -184,6 +184,104 @@ class SharePhotosScenario {
         }
     }
 
+    private fun held(label: String) {
+        require(ui.await(35_000) { label in ui.cardRowWords(POST) && !ui.siteRowContains(POST, "Sent") }) {
+            ui.screen()
+        }
+    }
+
+    private fun sent(title: String) {
+        require(ui.await(40_000) {
+            ui.rowTitles().any { it.startsWith(title) && ui.siteRowContains(it, "Sent") } &&
+                !ui.hasText("On this phone")
+        }) { ui.screen() }
+    }
+
+    @Test fun untrusted() = phase("untrusted") {
+        check(1, "tracked-photo") {
+            samples()
+            share(POST, files.take(1))
+            editor(POST)
+            for (file in files) require(File(source.cacheDir, file).delete())
+            ui.tapEnabled("composer-send")
+            held("Photo server approval")
+            "tracked photo awaits approval"
+        }
+        check(2, "reject-ca") {
+            ui.tap("Review")
+            ui.waitText("Use this photo server?")
+            val origin = requireNotNull(InstrumentationRegistry.getArguments().getString("address"))
+            ui.waitText(origin)
+            ui.tapReady("Allow and retry")
+            held("Check photo server")
+            "the installed app refused the fixture certificate"
+        }
+    }
+
+    @Test fun missing() = phase("missing") {
+        check(1, "service-missing") {
+            ui.launch()
+            held("Check photo server")
+            ui.tapOutbox("Retry")
+            held("No Git LFS service")
+            "photo held after the batch endpoint returned 404"
+        }
+    }
+
+    @Test fun uploaded() = phase("uploaded") {
+        check(1, "restore-photo") {
+            ui.launch()
+            held("No Git LFS service")
+            ui.tap(POST)
+            editor(POST)
+            "reopened the saved words and photo without the source grant"
+        }
+        check(2, "send-pointer") {
+            ui.tapEnabled("composer-send")
+            sent("Quiet bay")
+            "sent after restoring the service"
+        }
+    }
+
+    @Test fun paused() = phase("paused") {
+        check(1, "connect-writing") {
+            ui.launch()
+            ui.tapDesc("Settings")
+            ui.tap("site")
+            ui.tap("Where posts go")
+            ui.tap("New posts go to")
+            ui.tap("writing")
+            ui.waitText("Connect to this repository?")
+            ui.waitText("Branch preview")
+            ui.tapReady("Use site key")
+            ui.tapReady("writing/src/content/post, 12 posts", 30_000)
+            ui.tapReady("Done")
+            ui.waitText("Settings")
+            ui.tapDesc("Back")
+            ui.waitResText("post-row", 20_000)
+            "confirmed the writing repository and its preview branch"
+        }
+        check(2, "site-refusal") {
+            ui.tapDesc("New post")
+            ui.waitText("Write your post")
+            ui.typeInto("composer-text", "Rain on the pier. Nobody fished.")
+            ui.tapEnabled("composer-send")
+            ui.waitText("Check write access and branch rules for the site’s own repository before retrying.", 45_000)
+            ui.waitText("Retry")
+            "the folder was published and the site update was held"
+        }
+    }
+
+    @Test fun finished() = phase("finished") {
+        check(1, "resume-site") {
+            ui.launch()
+            ui.waitText("Check write access and branch rules for the site’s own repository before retrying.")
+            ui.tapOutbox("Retry")
+            sent("Rain on the pier")
+            "resumed the site update after restart"
+        }
+    }
+
     private companion object {
         const val DRAFT = "Harbour wall."
         const val POST = "Quiet bay. Two small boats."
