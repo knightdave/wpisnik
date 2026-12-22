@@ -47,18 +47,15 @@ class OutboxActions(
         val before = id?.let { items.value.singleOrNull { it.id == id }?.draft }
         if (!draft.awaitingSetup && (before?.folder != draft.folder || before.photos.isEmpty() && draft.photos.isNotEmpty())) {
             val site = sites.load()
-            if (site != null && !allowedDraft(site, draft)) return null
+            if (site != null && !canDraftIn(site, draft.folder, draft.photos.isNotEmpty())) return null
         }
         return outbox.saveDraft(id, draft)
     }
 
-    private fun allowedDraft(site: Site, draft: PostDraft): Boolean {
-        val paths = if (draft.photos.isEmpty()) listOf(draft.folder) else listOf(draft.folder, site.profile.media.folder)
+    internal fun canDraftIn(site: Site, folder: String, withPhotos: Boolean, originalMedia: String? = null): Boolean {
+        val paths = if (withPhotos) listOfNotNull(folder, site.profile.media.folder, originalMedia) else listOf(folder)
         return sites.canChoose(site, paths, savingDraft = true)
     }
-
-    internal fun canAddPhoto(site: Site, folder: String, originalMedia: String = site.profile.media.folder): Boolean =
-        sites.canChoose(site, listOf(folder, site.profile.media.folder, originalMedia), savingDraft = true)
 
     /** Check once when opening a draft. Send verifies the bytes again before queueing. */
     internal fun missingPhotos(photos: List<DraftPhoto>): Set<String> =

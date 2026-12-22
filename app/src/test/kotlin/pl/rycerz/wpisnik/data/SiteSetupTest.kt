@@ -160,6 +160,7 @@ class SiteSetupTest {
         val draft = PostDraft("Low water", "posts")
         assertNotNull(actions.saveDraft(null, draft))
         assertNotNull(actions.saveDraft(null, draft.copy(folder = "writing/posts")))
+        assertEquals(listOf("writing"), cold.unconnectedLinks(original))
         val now = cold.mapping(original, path)
         fun reuse(site: Site) = ChildRequest(site, now, now.destination(), false, useSavedAccess = true)
         server.git("writing", "config", "uploadpack.allowFilter", "false")

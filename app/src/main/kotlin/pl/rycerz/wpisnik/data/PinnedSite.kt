@@ -60,15 +60,32 @@ internal fun SiteProfile.destinations(): List<String> =
 
 /** Collect the boundaries before locking the outbox. Only the final prepared paths tell us
  * where a placed photo or an older edit will write, independently of today's media rule. */
-internal fun SiteStore.unconnectedLinks(site: Site): List<String>? {
-    if (site.children.isEmpty() && !File(repoDir(generationDir(site)), "config").exists()) return emptyList()
-    return try {
-        siteTree(site).entries.mapNotNull { entry ->
-            entry.path.takeIf { entry.mode == 0xe000 && site.children.none { child -> child.path == entry.path } }
+internal fun SiteStore.unconnectedLinks(site: Site): List<String>? = try {
+    readGeneration(site) { generation ->
+        val dir = repoDir(generation)
+        if (site.children.isEmpty() && !File(dir, "config").exists()) return@readGeneration emptyList()
+        val parent = Publishers.localTree(dir, site.address, site.branch)
+        if (parent.branch != (site.branch ?: site.resolvedBranch)) throw PostChanged()
+        val blocked = parent.entries.filter { it.mode == 0xe000 }.mapTo(linkedSetOf()) { it.path }
+        for (child in site.children) {
+            // A moved pin or a damaged child blocks its own paths. Other repositories remain usable.
+            val local = try {
+                revalidate(site, child, parent.commit)
+                Publishers.localTree(childDir(site, child), child.address, child.requestedBranch, child.pin)
+                    .takeIf { it.branch == child.branch }
+            } catch (_: Exception) {
+                null
+            }
+            if (local == null) blocked.add(child.path)
+            else {
+                blocked.remove(child.path)
+                for (file in local.entries) if (file.mode == 0xe000) blocked.add("${child.path}/${file.path}")
+            }
         }
-    } catch (_: Exception) {
-        null
+        blocked.toList()
     }
+} catch (_: Exception) {
+    null
 }
 
 /** Only a known link can rule out a local draft. Publishing also needs a readable, current tree. */

@@ -194,6 +194,7 @@ class ComposerViewModel(
     private val session = DraftSession(outbox, writer, io, ::read, ::revised, ::automaticSaveFailed, ::saveRecovered) { originals }
 
     private enum class Failed { Save, Send, Close }
+    private enum class Blocked { Post, Photos }
 
     /** What the user chose, or the stored draft holds; with the three fields it makes the editor's draft. */
     private data class Choice(val folder: String, val language: String?, val draft: Boolean)
@@ -281,7 +282,7 @@ class ComposerViewModel(
     private suspend fun photoSite(): Site? {
         val folder = choice.folder
         return withContext(plain) {
-            site()?.takeIf { PostPhotos.usable(it.profile.media) && outbox.canAddPhoto(it, folder) }
+            site()?.takeIf { PostPhotos.usable(it.profile.media) && outbox.canDraftIn(it, folder, withPhotos = true) }
         }
     }
 
@@ -461,8 +462,19 @@ class ComposerViewModel(
         }
         val (index, photo) = removed ?: return
         if (!canChangePhotos()) return
-        removed = null
-        updatePhotos(photos.toMutableList().apply { add(index, photo) })
+        busy = Busy.Saving
+        publish()
+        viewModelScope.launch {
+            val current = photoSite()
+            busy = null
+            if (current == null) {
+                photoIssue = PhotoIssue.Folder
+                publish()
+            } else {
+                removed = null
+                updatePhotos(photos.toMutableList().apply { add(index, photo) })
+            }
+        }
     }
 
     fun forgetRemoval(id: Long) {
@@ -533,10 +545,31 @@ class ComposerViewModel(
 
     private fun changeFolder(path: String) {
         val target = folderOf(path) ?: return
-        val language = choice.language?.takeIf { target.languageKey != null && it in target.languages }
-            ?: languageFor(target)
-        // A folder without a draft rule sets the visibility back to Public (D.14).
-        choose(Choice(path, language, choice.draft && target.draft != null))
+        val withPhotos = photos.isNotEmpty()
+        busy = Busy.Saving
+        publish()
+        viewModelScope.launch {
+            val refusal = withContext(plain) {
+                val current = site()
+                when {
+                    current == null -> Blocked.Post
+                    outbox.canDraftIn(current, path, withPhotos) -> null
+                    withPhotos && outbox.canDraftIn(current, path, withPhotos = false) -> Blocked.Photos
+                    else -> Blocked.Post
+                }
+            }
+            busy = null
+            if (refusal != null) {
+                if (refusal == Blocked.Photos) photoIssue = PhotoIssue.Folder
+                else message = ComposerMessage.CannotSendHere
+                publish()
+                return@launch
+            }
+            val language = choice.language?.takeIf { target.languageKey != null && it in target.languages }
+                ?: languageFor(target)
+            // A folder without a draft rule sets the visibility back to Public (D.14).
+            choose(Choice(path, language, choice.draft && target.draft != null))
+        }
     }
 
     fun chooseLanguage(code: String) {

@@ -305,6 +305,7 @@ class ComposerViewModelTest {
         first.removePhoto(0)
         assertEquals(listOf(bay.copy(description = "The bay")), first.now.photos)
         first.undoRemoval()
+        runCurrent()
         first.close()
         runCurrent()
         val id = fake.drafts.keys.single()
@@ -541,7 +542,11 @@ class ComposerViewModelTest {
     @Test fun aLinkedPhotoFolderDoesNotStopSavingTheWords() = composerTest {
         val sites = SiteStore(File(tmp.root, "site"))
         val linked = selectedFolder(sites)
-        val profile = workedExample.copy(media = MediaRule("writing/images", "/images", "slug-n"))
+        val linkedPath = "writing/posts"
+        val profile = workedExample.copy(
+            media = MediaRule("writing/images", "/images", "slug-n"),
+            folders = workedExample.folders + workedExample.folders.first().copy(path = linkedPath),
+        )
         val current = linked.copy(profile = profile, generation = sites.newGeneration().name, author = ola)
         assertTrue(sites.create(current))
         val dir = File(tmp.root, "outbox")
@@ -573,6 +578,30 @@ class ComposerViewModelTest {
         runCurrent()
         assertEquals("Still writing", box.items.value.single().draft.text)
         assertNull(m.now.message)
+
+        m.chooseFolder(linkedPath)
+        runCurrent()
+        assertEquals(post, m.now.folder)
+        assertEquals(ComposerMessage.CannotSendHere, m.now.message)
+
+        // A saved photo can predate the change. Neither a folder switch nor Undo may stall later saves.
+        val old = checkNotNull(box.saveDraft(null, draft.copy(photos = listOf(photo))))
+        val saved = vm(actions.asComposerOutbox(), old, site = current)
+        saved.chooseFolder(pleroma)
+        runCurrent()
+        assertEquals(post, saved.now.folder)
+        assertEquals(PhotoIssue.Folder, saved.now.photoIssue)
+        saved.removePhoto(0)
+        runCurrent()
+        saved.undoRemoval()
+        runCurrent()
+        assertTrue(saved.now.photos.isEmpty())
+        assertEquals(PhotoIssue.Folder, saved.now.photoIssue)
+        type(saved.text, "The tide turned")
+        saved.onBackground()
+        runCurrent()
+        assertEquals("The tide turned", box.items.value.single { it.id == old }.draft.text)
+        assertNull(saved.now.message)
 
         // Existing edits retain the original photo rule even if the current settings point elsewhere.
         val existing = Real(actions, dir, scheduler, current, box).existing()
@@ -1305,6 +1334,7 @@ class ComposerViewModelTest {
         val fake = FakeOutbox { currentTime }
         val untouched = vm(fake)
         untouched.chooseFolder(pleroma)
+        runCurrent()
         untouched.close()
         runCurrent()
         assertTrue(untouched.now.closed)
@@ -1485,6 +1515,7 @@ class ComposerViewModelTest {
         m.chooseLanguage("en")
         assertTrue(m.now.draft)
         m.chooseFolder(pleroma)           // offers "en" but no Draft
+        runCurrent()
         assertEquals(Triple(pleroma, "en", false), Triple(m.now.folder, m.now.language, m.now.draft))
         assertFalse(m.now.draftAllowed)
         m.chooseDraft(true)
@@ -1512,14 +1543,17 @@ class ComposerViewModelTest {
         assertTrue(m.now.folderWarning.isEmpty())
         m.chooseFolder(pleroma)
         m.answerFolderWarning(true)
+        runCurrent()
         assertEquals(pleroma, m.now.folder)
         assertTrue(m.now.folderWarning.isEmpty())
 
         m.chooseFolder(post)
+        runCurrent()
         current = current.copy(children = listOf(child.copy(tip = child.pin)))
         m.reloadFolders()
         runCurrent()
         m.chooseFolder(pleroma)
+        runCurrent()
         assertEquals(pleroma, m.now.folder)
         assertTrue(m.now.folderWarning.isEmpty())
     }
