@@ -37,6 +37,7 @@ internal class PairedPublish(
     private val open: (File, RemoteSpec, HostKeyTrust) -> Publisher,
     private val beforeCall: (String) -> Unit,
     private val persist: (Attempt) -> Claim,
+    private val sitePushed: (Snapshot) -> Unit,
     private val upload: (ChildRepository?, Publisher, Snapshot, Item) -> Boolean,
 ) {
     var affected: ChildRepository? = null
@@ -64,7 +65,6 @@ internal class PairedPublish(
 
     /** Resolve each mapping on this parent before getting any access for that folder. */
     fun publish(claim: Claim, base: Snapshot, rejected: RepositoryStep?, read: (Snapshot) -> Item?): Site? {
-        checkNetwork(null)
         // Release the site even if the folder is now unreachable. Remember the move through
         // restarts so returning to the old base cannot make an uncertain push safe to repeat.
         val mark = claim.attempt
@@ -72,6 +72,9 @@ internal class PairedPublish(
         val current = if (old != null && old.reservesSite && old.parent?.base != base.tip && old.parent != rejected)
             persist(claim.bindPair(mark.base, old.copy(siteMoved = true)))
         else claim
+        if (targetsFor(site.children, claim.path, claim.files, claim.change) != claim.targets)
+            stop(FolderProblem.Cause.Destination)
+        checkNetwork(null)
         val modules = claim.targets.mapIndexed { i, target ->
             val child = site.children.single { it.path == target.root }
             val module = parent.submodule(base.tip, child.path) ?: stop(FolderProblem.Cause.Destination)
@@ -231,6 +234,9 @@ internal class PairedPublish(
             if (fresh == base.tip || failure is ParentMoved) throw failure
             throw ParentMoved()
         }
+        // Only a successful push by this call excludes other prepared pushes from the same
+        // base. Finding an existing result during recovery gives no such proof.
+        sitePushed(base)
         // Verify the visible tree independently of the server's acknowledgement.
         val tip = parent.syncedTip() ?: stop()
         val visible = parent.list().associateByTo(linkedMapOf()) { it.path }

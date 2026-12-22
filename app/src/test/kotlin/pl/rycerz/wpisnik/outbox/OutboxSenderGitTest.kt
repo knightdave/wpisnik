@@ -129,6 +129,11 @@ class OutboxSenderGitTest {
             "[submodule \"$path\"]\n path = $path\n url = ../$path.git\n"
         server.commitDirect("site", ".gitmodules", config.encodeToByteArray())
         pin(path, pin)
+        attachFolder(path)
+        return pin
+    }
+
+    private fun App.attachFolder(path: String) {
         sites.open(site, auth(), keys()).use { it.sync() }
         val module = sites.mapping(site, path)
         val request = ChildRequest(site, module, module.destination(), false)
@@ -139,7 +144,6 @@ class OutboxSenderGitTest {
             profile = site.profile.copy(folders = site.profile.folders + folder.copy(listed = true)))
         assertTrue(sites.adoptFolders(site, next) { true })
         site = next
-        return pin
     }
 
     @Test fun sitePostCanPassAChangedUnrelatedFolderWithoutChangingItsPin() {
@@ -200,6 +204,7 @@ class OutboxSenderGitTest {
 
     @Test fun revertedSiteEditUsingAnUnchangedFolderPhotoIsNotSentAgain() {
         val app = App(dying)
+        val plain = site
         val pin = app.selectFolder(existing = true)
         val id = app.existingPost(delete = false, media = sharded.copy(folder = "writing/public/media"))
         val base = main()
@@ -208,6 +213,9 @@ class OutboxSenderGitTest {
         assertTrue("pier" in serverBytes(rain).decodeToString())
         assertEquals(pin, server.git("site", "rev-parse", "main:writing"))
         val reverted = server.commitDirect("site", rain, originalBytes)
+        // The site must be released even if this folder is no longer configured.
+        assertTrue(app.sites.adoptFolders(site, plain) { true })
+        site = plain
         val cold = App()
         assertEquals(SendRun.Finished, cold.sender.run())
         assertEquals(reverted, main())
@@ -227,6 +235,7 @@ class OutboxSenderGitTest {
         // Even a return to the exact original tip cannot erase the observed change.
         server.git("site", "update-ref", "refs/heads/main", base, main())
         val restored = App()
+        restored.attachFolder("writing")
         assertTrue(restored.outbox.retry(id, Attention.OtherDestination))
         assertEquals(SendRun.Finished, restored.sender.run())
         assertEquals(base, main())
@@ -263,11 +272,20 @@ class OutboxSenderGitTest {
     }
 
     @Test fun aNewFolderPostUsesTheNextFreeNameBeforeItsFirstPush() {
+        val interrupted = App(dyingBeforeThePush)
+        interrupted.selectFolder(existing = true)
+        val ordinary = interrupted.queue("Fog", fog)
+        now += 5 * second
+        assertThrows(Death::class.java) { interrupted.sender.run() }
         val app = App()
-        app.selectFolder(existing = true)
+        app.park(ordinary)
         app.queueInFolder("Rain", rain.substringAfterLast('/'))
         assertEquals(SendRun.Finished, app.sender.run())
-        assertTrue(app.outbox.items.value.isEmpty())
+        // A successful push on this base proves the earlier site post did not land.
+        val waiting = app.outbox.items.value.single()
+        assertEquals(ordinary, waiting.id)
+        assertTrue(!waiting.queued!!.attempted)
+        assertTrue(app.outbox.discard(ordinary))
         val writing = server.root.resolve("writing.git")
         assertArrayEquals(originalBytes, GitProcess.run(writing, "cat-file", "blob", "main:$rain"))
         assertArrayEquals(post("Rain"), GitProcess.run(writing, "cat-file", "blob",

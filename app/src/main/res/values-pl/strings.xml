@@ -491,6 +491,7 @@
     <string name="pair_delete_warning">Wpis mógł już zostać usunięty z osobnego repozytorium.</string>
     <string name="pair_updating">Aktualizacja strony</string>
     <string name="pair_waiting">Czeka na aktualizację folderu</string>
+    <string name="pair_waiting_delete">Usunięcie po aktualizacji folderu</string>
     <string name="pair_pending">Trwa aktualizacja strony.</string>
     <string name="pair_offline">Po połączeniu Wpisnik sprawdzi wszystkie repozytoria.</string>
     <string name="pair_check">Sprawdź repozytoria</string>

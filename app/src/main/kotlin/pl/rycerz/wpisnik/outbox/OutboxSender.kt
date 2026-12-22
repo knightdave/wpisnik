@@ -366,8 +366,9 @@ class OutboxSender(
             val author = checkNotNull(site.author)
 
             val here = live.filter { claim ->
-                val same = claim.destination.branch == branch &&
-                    targetsFor(site.children, claim.path, claim.files, claim.change) == claim.targets
+                // The paired route records a moved site tip before checking the folder settings.
+                val same = claim.destination.branch == branch && (claim.targets.isNotEmpty() ||
+                    targetsFor(site.children, claim.path, claim.files, claim.change).isEmpty())
                 if (!same) hold(claim, Attention.OtherDestination, clearMark = false)
                 same
             }
@@ -486,6 +487,8 @@ class OutboxSender(
                 }, persist = { attempt ->
                     marked += claim.id
                     stored(outbox.markAttempt(run, claim.id, attempt)).also { claim = it }
+                }, sitePushed = { base ->
+                    retireEarlier(base, listOf(claim))
                 }, upload = { child, owner, tree, item ->
                     // A matching commit id in two repositories does not imply shared LFS storage.
                     uploadedAt = null
@@ -715,10 +718,7 @@ class OutboxSender(
                     when (result) {
                         is PublishResult.Done -> {
                             val sent = items.map { it.claim }
-                            val retired = outbox.retireAttempts(run, snapshot.tip, sent) { claim ->
-                                snapshot.canReplay(claim) && !snapshot.holds(claim) && !snapshot.hasPostOnly(claim)
-                            }
-                            if (!retired) storeFailed()
+                            retireEarlier(snapshot, sent)
                             deliver(site, publisher, sent)
                             return null
                         }
@@ -817,6 +817,14 @@ class OutboxSender(
         private fun partial(claim: Claim, snapshot: Snapshot, replay: Boolean) {
             if (replay) hold(claim, Attention.Uncertain(claim.path), clearMark = false)
             else hold(claim, snapshot.photoConflict(claim), clearMark = true)
+        }
+
+        /** Only a successful guarded push rules out deferred attempts from this base. */
+        private fun retireEarlier(snapshot: Snapshot, sent: List<Claim>) {
+            val retired = outbox.retireAttempts(run, snapshot.tip, sent) { claim ->
+                snapshot.canReplay(claim) && !snapshot.holds(claim) && !snapshot.hasPostOnly(claim)
+            }
+            if (!retired) storeFailed()
         }
 
         /** The posts are on the server: refresh the cache Home shows (a failure there changes nothing), then end each item. */
