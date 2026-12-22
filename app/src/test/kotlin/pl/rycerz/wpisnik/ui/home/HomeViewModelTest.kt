@@ -718,7 +718,7 @@ class HomeViewModelTest {
         return id
     }
 
-    @Test fun approvingTheDisplayedServerRetriesItsPostsAfterAnOfflineRoundTrip() = outboxTest {
+    @Test(timeout = 30_000) fun approvingTheDisplayedServerRetriesItsPostsAfterAnOfflineRoundTrip() = outboxTest {
         val sites = SiteStore(File(tmp.root, "site"))
         val site = Site(destination.address, destination.branch, workedExample)
         assertTrue(sites.create(site))
@@ -729,7 +729,7 @@ class HomeViewModelTest {
         val first = failed("First", reason)
         val second = failed("Second", reason)
         val other = failed("Other", Attention.PhotoUpload(LfsProblem.Consent))
-        vm(Fake(files))
+        vm(Fake(files), actions = OutboxActions(outbox, sites, { cache }, scheduler) { sentAt })
         advanceUntilIdle()
         assertEquals(RowAction.Retry, row(other).action)
         assertEquals(RowAction.AllowPhotos, row(second).action)
@@ -745,8 +745,19 @@ class HomeViewModelTest {
         assertTrue(ask === m.photoPrompt.value)
         online.value = true
         advanceUntilIdle()
-        m.confirmPhotos(ask)
-        m.confirmPhotos(ask)
+        val lease = sites.lease(site)
+        try {
+            m.confirmPhotos(ask)
+            advanceUntilIdle()
+            assertTrue(m.photoPrompt.value!!.failed)
+            assertTrue(sites.approvedPhotos(site, target, null).isEmpty())
+            assertEquals(OutboxState.NeedsAttention(reason), state(second))
+        } finally {
+            lease.release()
+        }
+        val retry = m.photoPrompt.value!!
+        m.confirmPhotos(retry)
+        m.confirmPhotos(retry)
         advanceUntilIdle()
         assertNull(m.photoPrompt.value)
         assertEquals(setOf(host), sites.approvedPhotos(site, target, null))

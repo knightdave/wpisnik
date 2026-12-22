@@ -42,6 +42,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.test.espresso.Espresso.pressBack
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -94,13 +95,14 @@ class SettingsScreenTest {
         )
     }
 
+    private val storage = "https://storage.example.org"
+    private val photoAccess = PhotoAccess("endpoint", "https://git.example.org", "0", setOf(storage), setOf(storage),
+        revision = "approved")
+
     @Test fun forgetPhotoAccessNamesTheApprovedStorageServer() {
-        val storage = "https://storage.example.org"
-        val access = PhotoAccess("endpoint", "https://git.example.org", "0", setOf(storage), setOf(storage),
-            revision = "approved")
         val calls = mutableListOf<String>()
         val label = "Forget photo access"
-        setLight(screen(s.copy(photos = access), calls))
+        setLight(screen(s.copy(photos = photoAccess), calls))
         rule.onNodeWithText(storage, useUnmergedTree = true).assertIsDisplayed()
         rule.target(label).assertTarget48().performSemanticsAction(SemanticsActions.OnClick)
         rule.assertNamedDialog("Forget photo access for blog.example.org?")
@@ -342,6 +344,17 @@ class SettingsScreenTest {
         rule.target(keyTitle).performScrollTo().performClick()
         rule.assertDialogTitleWhole(keyTitle); rule.assertInsidePanel("Zamknij")
         inDialog("Zamknij").performClick(); rule.onNode(isDialog()).assertDoesNotExist()
+        rule.runOnIdle { state = state.copy(photos = photoAccess, forgetFailed = true, siteName = "Zatoka") }
+        rule.onNodeWithText("Dostęp do zdjęć jest nadal zapisany", substring = true, useUnmergedTree = true)
+            .performScrollTo().assertIsDisplayed()
+        val forget = "Usuń dostęp do zdjęć"
+        rule.target(forget).performScrollTo().performClick()
+        val question = "Usunąć dostęp do zdjęć dla strony Zatoka?"
+        rule.assertNamedDialog(question)
+        rule.assertDialogTitleWhole(question)
+        inDialog(forget).performScrollTo().assertTarget48().assertIsDisplayed()
+        pressBack()
+        rule.onNode(isDialog()).assertDoesNotExist()
         rule.runOnIdle { state = state.copy(authorEdit = AuthorEdit(1, s.author)) }
         rule.assertNamedDialog("Autor"); rule.assertDialogTitleWhole("Autor")
         for (button in listOf("Anuluj", "Zapisz")) rule.assertInsidePanel(button)

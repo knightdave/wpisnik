@@ -976,7 +976,8 @@ class HomeScreenTest {
         rule.onNodeWithText(origin).assertIsDisplayed()
         rule.captureWindows(if (polish) "home-lfs-storage-pl" else "home-lfs-approve")
         rule.onNodeWithText(if (polish) "Zezwól i ponów" else "Allow and retry")
-            .performScrollTo().assertTarget48().performClick()
+            // The next dialog reuses this button position. Capture it without a fading press.
+            .performScrollTo().assertTarget48().performSemanticsAction(SemanticsActions.OnClick)
         rule.runOnIdle {
             assertEquals(1, confirmed)
             prompt.value = PhotoPrompt("1", Attention.PhotoUpload(LfsProblem.Access, request.copy(origin = service)),
