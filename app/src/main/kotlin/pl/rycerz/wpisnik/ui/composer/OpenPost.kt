@@ -77,6 +77,10 @@ internal class OpenPost(private val container: AppContainer) : ViewModel() {
                     val destination = Destination(site.address, site.branch ?: site.resolvedBranch ?: return@readOrNull null)
                     val box = container.outbox
                     val id = box.editId(destination, row.path)
+                    if (id == null && box.reservedForCopy(destination, row.path)) {
+                        failure = OpenNotice.Pending
+                        return@readOrNull null
+                    }
                     if (id != null) {
                         if (box.items.value.none { it.id == id && it.state == OutboxState.Unfinished }) {
                             failure = OpenNotice.Pending
@@ -86,7 +90,11 @@ internal class OpenPost(private val container: AppContainer) : ViewModel() {
                         id to key
                     } else {
                         try {
-                            null to container.postReader.open(site, row.path, row.blobId)
+                            val revision = container.postReader.open(site, row.path, row.blobId)
+                            if (box.reservedForCopy(destination, row.path)) {
+                                failure = OpenNotice.Pending
+                                null
+                            } else null to revision
                         } catch (_: PostChanged) {
                             failure = OpenNotice.Changed
                             null

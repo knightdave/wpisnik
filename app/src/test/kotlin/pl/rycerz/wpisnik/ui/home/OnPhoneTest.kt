@@ -55,6 +55,23 @@ class OnPhoneTest {
             return current.copy(queued = current.queued!!.copy(deleting = deleting,
                 folders = FolderProgress(listOf("writing", "pictures"), true, FolderProblem(child))))
         }
+        for (cause in listOf(Attention.SignInRefused, Attention.NoFilter, Attention.KeyNotOnServer,
+            Attention.KeyUnreadable, Attention.NotFound, Attention.ServerNotTrusted)) {
+            assertEquals(cause.toString(), RowAction.CheckFolder, rows(stopped(cause, "writing")).single().action)
+            assertEquals(cause.toString(), RowAction.Fix, rows(stopped(cause, null)).single().action)
+        }
+        assertEquals(RowAction.CheckFolder, rows(stopped(Attention.KeyChanged("git.example.org", 22), "pictures")).single().action)
+        for (root in listOf(null, "pictures")) {
+            val post = stopped(Attention.SignInRefused, root)
+            val queued = post.queued!!
+            val progress = queued.folders!!.copy(problem = FolderProblem(root, generation = "previous"), revision = Any())
+            val items = listOf(post.copy(queued = queued.copy(folders = progress)))
+            val repaired = onPhoneRows(items, true, null, noMismatch, now) { it.id == post.id && it.root == root }.single()
+            assertEquals(RowAction.Retry, repaired.action)
+            assertEquals(text(R.string.pair_retry), repaired.sentence)
+            assertTrue(repaired.repair!!.revision === progress.revision)
+            assertEquals(if (root == null) RowAction.Fix else RowAction.CheckFolder, rows(items.single()).single().action)
+        }
         val refusal = Attention.PushRefused("Branch protected")
         val list = rows(stopped(refusal, null), stopped(refusal, "pictures", true), stopped(refusal, "writing"))
         for (row in list) {
@@ -78,6 +95,15 @@ class OnPhoneTest {
         val fresh = asking.copy(queued = asking.queued!!.copy(attempted = false,
             folders = FolderProgress(listOf("writing"), false, FolderProblem(cause = FolderProblem.Cause.Destination))))
         assertEquals(RowAction.CheckFolder, rows(fresh).single().action)
+        val missing = FolderProblem("writing", FolderProblem.Cause.MissingBranch)
+        for (attempted in listOf(false, true)) {
+            val item = fresh.copy(queued = fresh.queued!!.copy(attempted = attempted,
+                folders = FolderProgress(listOf("writing"), false, missing)))
+            val held = rows(item).single()
+            assertEquals(RowAction.CheckFolder, held.action)
+            assertEquals(text(R.string.pair_missing_branch), held.sentence)
+            assertEquals(if (attempted) RowMenu.None else RowMenu.EditDiscard, held.menu)
+        }
         val otherSite = fresh.copy(queued = fresh.queued!!.copy(folders = FolderProgress(listOf("writing"), false)))
         assertEquals(RowAction.Edit, rows(otherSite).single().action)
         assertEquals(R.string.home_att_other_site, rows(otherSite).single().chipLabel)

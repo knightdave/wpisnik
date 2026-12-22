@@ -3,6 +3,7 @@ package pl.rycerz.wpisnik.outbox
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -434,6 +435,20 @@ class OutboxSenderGitTest {
         val app = App()
         val pin = app.selectFolder()
         val id = app.queueInFolder("Rain")
+        // A repair elsewhere should offer this post a retry, even after a restart.
+        val denied = App { _, _, _ -> throw GitError.AuthRefused(null) }
+        assertEquals(SendRun.Finished, denied.sender.run())
+        val cold = App()
+        val version = cold.outbox.items.value.single().queued!!.folders!!.revision!!
+        val login = FolderRepair(id, Destination(site.address, "main"), Attention.KeyNotOnServer, null, version)
+        assertEquals(NeedsAttention(login.reason), cold.state(id))
+        val renewed = site.copy(generation = "renewed")
+        assertFalse(cold.outbox.repaired(login, site))
+        assertFalse(cold.outbox.repaired(login, renewed.copy(resolvedBranch = "other")))
+        assertFalse(cold.outbox.repaired(login.copy(revision = Any()), renewed))
+        assertTrue(cold.outbox.repaired(login, renewed))
+        assertTrue(cold.outbox.retry(login, site.children))
+
         // The site may already trust a replacement key which this folder has never confirmed.
         val changedKey = offer.copy(fingerprint = "SHA256:" + "C".repeat(43))
         val rotated = App { dir, remote, trust ->
@@ -447,7 +462,19 @@ class OutboxSenderGitTest {
         val reason = Attention.KeyChanged(offer.host, offer.port)
         assertEquals(NeedsAttention(reason), rotated.state(id))
         keys().trustForTest(offer)
-        assertTrue(rotated.outbox.retry(id, reason))
+        val progress = rotated.outbox.items.value.single().queued!!.folders!!
+        val savedSite = rotated.sites.load()!!
+        val repair = FolderRepair(id, Destination(site.address, "main"), reason,
+            progress.problem?.root, requireNotNull(progress.revision))
+        val actions = OutboxActions(rotated.outbox, rotated.sites, rotated::cache, RecordingScheduler()) { sentAt }
+        assertEquals("writing", repair.root)
+        assertFalse(rotated.outbox.repaired(repair, renewed))
+        assertTrue(rotated.outbox.repaired(repair, site.copy(children = site.children.map { it.copy(generation = "renewed") })))
+        assertFalse(actions.retryAfterRepair(repair.copy(revision = Any()), savedSite))
+        assertFalse(actions.retryAfterRepair(repair.copy(root = "elsewhere"), savedSite))
+        assertFalse(actions.retryAfterRepair(repair, savedSite.copy(children = emptyList())))
+        assertEquals(NeedsAttention(reason), rotated.state(id))
+        assertTrue(actions.retryAfterRepair(repair, savedSite))
         val other = server.commitDirect("writing", "other", byteArrayOf(3))
         fun held(tip: String, locked: Boolean, cause: FolderProblem.Cause? = null) {
             val cold = App()
@@ -460,6 +487,11 @@ class OutboxSenderGitTest {
             if (locked) assertTrue(!cold.outbox.discard(id))
             assertTrue(cold.outbox.retry(id, reason))
         }
+        // The default branch was renamed. Never follow the new default or retry the missing branch blindly.
+        server.git("writing", "branch", "-m", "main", "renamed")
+        held(main(), false, FolderProblem.Cause.MissingBranch)
+        assertEquals(other, server.git("writing", "rev-parse", "renamed"))
+        server.git("writing", "branch", "-m", "renamed", "main")
         val mapping = serverBytes(".gitmodules")
         held(server.commitDirect("site", ".gitmodules", "[broken".encodeToByteArray()),
             false, FolderProblem.Cause.Destination)
@@ -625,9 +657,21 @@ class OutboxSenderGitTest {
         // Where posts go starts from the saved site, including the folder's photo access.
         val current = approved.sites.load()!!
         assertEquals(folder.generation, current.folderPhotos["writing"]?.connection)
-        val profile = current.profile.copy(folders = current.profile.folders.filterNot { it.path.startsWith("writing/") })
-        val detached = current.copy(profile = profile, children = emptyList())
-        assertTrue(approved.sites.adoptFolders(current, detached) { true })
+        val permission = current.folderPhotos.getValue("writing")
+        // A site-level action must never act on a folder, even with its current permission.
+        assertFalse(approved.sites.forgetPhotos(permission))
+        assertFalse(approved.sites.forgetPhotos(permission, "different"))
+        assertTrue(approved.sites.forgetPhotos(permission, "writing"))
+        assertEquals(current.copy(folderPhotos = emptyMap()), approved.sites.load())
+        val published = current.children.single()
+        assertTrue(approved.sites.approvedPhotos(current, target, null, published).isEmpty())
+        val request = approved.sites.photoRequest(current, target, published)!!
+        assertTrue(approved.sites.allowPhotos(request, null) { it() })
+        assertFalse(approved.sites.forgetPhotos(permission, "writing"))
+        val renewed = approved.sites.load()!!
+        val profile = renewed.profile.copy(folders = renewed.profile.folders.filterNot { it.path.startsWith("writing/") })
+        val detached = renewed.copy(profile = profile, children = emptyList())
+        assertTrue(approved.sites.adoptFolders(renewed, detached) { true })
         assertEquals(detached.copy(folderPhotos = emptyMap()), approved.sites.load())
     }
 

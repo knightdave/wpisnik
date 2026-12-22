@@ -98,7 +98,10 @@ class DraftPhotosTest {
         file(photo).writeBytes(byteArrayOf(3, 2, 1))
         assertNull(box.photos.read(photo))
         assertNull(box.photos.save(input))
+        assertNull(box.photos.restore(photo, byteArrayOf(4)))
         assertArrayEquals(byteArrayOf(3, 2, 1), file(photo).readBytes())
+        assertEquals(photo, box.photos.restore(photo, input.bytes))
+        assertArrayEquals(input.bytes, box.photos.read(photo))
         assertEquals(draft(), box.items.value.single().draft)
     }
 
@@ -111,6 +114,7 @@ class DraftPhotosTest {
         Files.createSymbolicLink(link.toPath(), outside.toPath())
         assertNull(box.photos.read(photo))
         assertNull(box.photos.save(input))
+        assertNull(box.photos.restore(photo, input.bytes))
         assertNull(box.saveDraft(null, draft(photo)))
         Files.delete(link.toPath())
         Files.delete(link.parentFile!!.toPath())

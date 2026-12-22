@@ -95,6 +95,9 @@ import pl.rycerz.wpisnik.ui.composer.TestPhoto
 import pl.rycerz.wpisnik.core.git.LfsProblem
 import pl.rycerz.wpisnik.data.PhotoRequest
 import pl.rycerz.wpisnik.outbox.Attention
+import pl.rycerz.wpisnik.outbox.CopyContent
+import pl.rycerz.wpisnik.outbox.CopyPhoto
+import pl.rycerz.wpisnik.outbox.SavedPost
 import pl.rycerz.wpisnik.outbox.Destination
 import pl.rycerz.wpisnik.outbox.FolderProblem
 import pl.rycerz.wpisnik.outbox.FolderProgress
@@ -1866,11 +1869,56 @@ class HomeScreenTest {
         rule.target("Zapisz zdjęcie").assertTarget48().assertIsDisplayed()
     }
 
+    private fun rescued(polish: Boolean = false): CopyContent {
+        val title = if (polish) "Poranny prom" else "The morning ferry"
+        val words = if (polish) "Przypływ już minął. Załoga odwiązuje ostatnią linę.\n\n#port"
+            else "The tide has turned. The crew are untying the last rope.\n\n#harbour"
+        val draft = PostDraft(words, "writing/posts", title,
+            if (polish) "Pierwszy rejs po burzy" else "First crossing after the storm")
+        val post = SavedPost("1", title, Destination("https://blog.example.org/site.git", "main"),
+            "writing/posts/ferry.md", listOf("writing/photos"), draft, null, emptyList(), null,
+            savedAt = null, sending = false, waiting = false, token = Any())
+        return CopyContent(post, listOf(CopyPhoto("pier.jpg", "", size = 100, include = true),
+            CopyPhoto("harbour.jpg", "")), missingBase = false)
+    }
+
+    @Test fun goldenRescueConfirmation() {
+        val content = rescued()
+        var confirming by mutableStateOf(false)
+        var stopped = 0
+        rule.shot("home-folder-rescue") {
+            PostCopyScreen(content.post, content, true, false, null, {}) { confirming = true }
+            if (confirming) RescueDialog(RescueQuestion(content), { confirming = false }, {}) { stopped++ }
+        }
+        val keep = rule.target("Keep a copy")
+        keep.performScrollTo().assertTarget48().performClick()
+        rule.assertNamedDialog("Stop this update?")
+        rule.captureWindows("saved-copy-confirm")
+        rule.target("Cancel").performClick()
+        assertEquals(0, stopped)
+        keep.performClick()
+        rule.target("Stop and keep a copy").performScrollTo().assertTarget48().performClick()
+        assertEquals(1, stopped)
+    }
+
+    @Test @Config(qualifiers = "pl-w320dp-h760dp-xhdpi")
+    fun goldenRescuePolish() {
+        RuntimeEnvironment.setFontScale(1.3f)
+        val content = rescued(polish = true)
+        rule.shot("saved-copy-pl-large", dark = true) {
+            PostCopyScreen(content.post, content, false, false, null, {}) {}
+        }
+        rule.target("Zachowaj kopię").performScrollTo().assertIsDisplayed().assertTarget48()
+    }
+
     @Test fun goldenPairPending() {
         val post = item(1, OutboxState.Sending, "The morning ferry", language = "en", attempted = true)
         val entry = post.copy(queued = post.queued!!.copy(folders = FolderProgress(listOf("writing/photos"), true)))
         val later = item(2, OutboxState.Waiting(null, behindFolder = true), "Last crossing", language = "en")
-        rule.shot("home-pair-pending") { CardScreen(home.copy(outbox = cardRows(entry, later, online = true))) }
+        val calls = CardCalls()
+        rule.shot("home-pair-pending") { CardScreen(home.copy(outbox = cardRows(entry, later, online = true)), calls) }
+        rule.target("Read post").assertTarget48().performClick()
+        assertEquals(RowAction.Read, calls.actions.single().action)
         rule.onNodeWithText("Waiting for a folder update", useUnmergedTree = true).assertIsDisplayed()
         rule.onNodeWithText("Updating site", useUnmergedTree = true).assertIsDisplayed()
     }

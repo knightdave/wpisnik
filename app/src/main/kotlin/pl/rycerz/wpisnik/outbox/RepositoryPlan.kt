@@ -11,11 +11,26 @@ data class FolderProgress(
     val roots: List<String>,
     val updated: Boolean,
     val problem: FolderProblem? = null,
+    internal val revision: Any? = null,
+)
+
+/** Only the exact row which led to the successful repair can be retried. */
+data class FolderRepair internal constructor(
+    val id: String,
+    val destination: Destination,
+    val reason: Attention,
+    val root: String?,
+    internal val revision: Any,
 )
 
 @Serializable
-data class FolderProblem(val root: String? = null, val cause: Cause? = null) {
-    enum class Cause { Version, Destination, Files }
+data class FolderProblem(
+    val root: String? = null,
+    val cause: Cause? = null,
+    // The local download that failed. A replacement can offer Retry without another sign-in.
+    internal val generation: String? = null,
+) {
+    enum class Cause { Version, Destination, Files, MissingBranch }
 }
 
 /** A change belongs to the confirmed branch, even if the user later reconfigures the same folder.

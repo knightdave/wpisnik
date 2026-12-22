@@ -93,6 +93,10 @@ class PostCache(private var file: File, private val keepPreview: (DraftPhoto) ->
             next.update(publisher, profile)
         }
 
+    internal fun keepList(target: File) {
+        PostCache(target).save(snapshot())
+    }
+
     /** Keep Home and ongoing searches subscribed when identical content moves to a smaller cache. */
     @Synchronized
     internal fun adopt(rebuilt: PostCache, generation: String) {

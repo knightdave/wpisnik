@@ -35,6 +35,9 @@ data class PhotoAccess(
     val credentialId: String? = null,
     val revision: String,
 ) {
+    /** Never display a URL path, even if a saved grant is malformed. */
+    internal fun origins() = allowed.filter(::validOrigin).sorted()
+
     internal fun request(origin: String): PhotoRequest? =
         PhotoRequest(revision, service, origin).takeIf { it.valid() && (origin == service || origin in storage) }
 

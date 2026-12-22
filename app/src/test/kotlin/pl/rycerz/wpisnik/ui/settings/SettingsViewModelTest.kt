@@ -33,7 +33,9 @@ import org.robolectric.annotation.Config
 import pl.rycerz.wpisnik.core.git.HostKeyOffer
 import pl.rycerz.wpisnik.core.git.Identity
 import pl.rycerz.wpisnik.core.git.RemoteAddress
+import kotlinx.serialization.json.Json
 import pl.rycerz.wpisnik.data.AppPrefs
+import pl.rycerz.wpisnik.data.ChildRepository
 import pl.rycerz.wpisnik.data.HostKeyStore
 import pl.rycerz.wpisnik.data.SettingsStorageQueue
 import pl.rycerz.wpisnik.data.Site
@@ -52,7 +54,7 @@ class SettingsViewModelTest {
     private val a = HostKeyOffer("git.example.org", 22, "ssh-ed25519", "SHA256:" + "A".repeat(43))
     private val b = a.copy(fingerprint = "SHA256:" + "B".repeat(43))
     private val sites by lazy {
-        SiteStore(tmp.root).also {
+        SiteStore(tmp.root, {}, childFolders = true).also {
             assertTrue(it.save(Site("git@git.example.org:ola/blog.git", "main", workedExample)))
         }
     }
@@ -267,11 +269,30 @@ class SettingsViewModelTest {
         runCurrent()
         assertTrue(m.loaded.forgetFailed)
         assertEquals(setOf(host), m.loaded.photos!!.allowed)
-        m.forgetPhotos(m.loaded.photos!!)
+        val current = m.loaded.photos!!
+        m.forgetPhotos(current)
         runCurrent()
         assertFalse(m.loaded.forgetFailed)
         assertNull(m.loaded.photos)
         assertEquals(site, sites.load())
+
+        // Load a previously connected folder with its own grant.
+        val child = ChildRepository("src", "../writing.git", null, "git@git.example.org:ola/writing.git",
+            null, "main", "1".repeat(40), "1".repeat(40), "b".repeat(16), "c".repeat(32), a.fingerprint)
+        val grant = current.copy(connection = child.generation)
+        val connected = site.copy(children = listOf(child), folderPhotos = mapOf(child.path to grant))
+        File(tmp.root, "site.json").writeText(Json.encodeToString(connected))
+        m.reload()
+        runCurrent()
+        assertEquals(grant, m.loaded.folderPhotos[child.path])
+        m.forgetPhotos(shown, child.path)
+        runCurrent()
+        assertEquals(child.path, m.loaded.failedFolder)
+        assertFalse(m.loaded.forgetFailed)
+        m.forgetPhotos(grant, child.path)
+        runCurrent()
+        assertNull(m.loaded.failedFolder)
+        assertEquals(connected.copy(folderPhotos = emptyMap()), sites.load())
     }
 
     @Test fun reloadShowsWhatWherePostsGoChanged() = runTest {

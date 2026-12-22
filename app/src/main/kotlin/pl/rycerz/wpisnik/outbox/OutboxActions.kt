@@ -161,6 +161,18 @@ class OutboxActions(
      */
     fun retry(id: String, expected: Attention): Boolean = alone(id) { scheduled { outbox.retry(id, expected) } }
 
+    /** One read per Home projection, only if a paired post needs access. */
+    internal fun repairedAccess(): (FolderRepair) -> Boolean {
+        val saved by lazy(LazyThreadSafetyMode.NONE) { sites.load() }
+        return { repair -> saved?.let { outbox.repaired(repair, it) } == true }
+    }
+
+    internal fun retryAfterRepair(repair: FolderRepair, saved: Site? = sites.load()): Boolean = alone(repair.id) {
+        if (saved == null || saved.address != repair.destination.address ||
+            (saved.branch ?: saved.resolvedBranch) != repair.destination.branch) return@alone false
+        scheduled { sites.load() == saved && outbox.retry(repair, saved.children) }
+    }
+
     /** A stopped post can authorize only the destination it displayed. Lock order is site, then queue. */
     internal fun allowPhotos(id: String, expected: Attention.PhotoUpload, login: Auth.Password?): Boolean {
         val request = expected.request ?: return false
@@ -211,6 +223,13 @@ class OutboxActions(
 
     /** Deletes an unclaimed item in any state. Call off the main thread. */
     fun discard(id: String): Boolean = removingTime(id) { outbox.discard(id) }
+
+    internal fun keepCopy(post: SavedPost, blobs: List<String>): Boolean {
+        if (!removingTime(post.id) { outbox.keepCopy(post, blobs) }) return false
+        // An interrupted update can be the only thing holding the next post back.
+        if (outbox.hasReady()) runAfterTheWrite()
+        return true
+    }
 
     // If renewal fails, the previous, earlier timer will still recheck the durable queue.
     private inline fun <T> removingTime(id: String, change: () -> T): T = synchronized(outbox) {

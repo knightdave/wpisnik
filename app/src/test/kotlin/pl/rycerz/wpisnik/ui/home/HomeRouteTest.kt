@@ -75,6 +75,11 @@ import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.repoDir
 import pl.rycerz.wpisnik.data.trustForTest
 import pl.rycerz.wpisnik.data.SiteSetup
+import pl.rycerz.wpisnik.data.ChildRepository
+import pl.rycerz.wpisnik.outbox.FolderProblem
+import pl.rycerz.wpisnik.outbox.PairReceipt
+import pl.rycerz.wpisnik.outbox.RepositoryStep
+import pl.rycerz.wpisnik.outbox.bindPair
 import pl.rycerz.wpisnik.outbox.Attention
 import pl.rycerz.wpisnik.outbox.Destination
 import pl.rycerz.wpisnik.outbox.Outbox
@@ -693,6 +698,115 @@ class HomeRouteTest {
         app.publisherFactory = { FakeSite(files, { true }, offer) }
         assertTrue(c.siteStore.create(Site(address, "main", workedExample, Identity("Ola", "ola@example.org"),
             generation = root.name)))
+    }
+
+    @Test fun interruptedFolderPostCanOnlyBecomeANewDraftByExplicitChoice() {
+        savedSite()
+        val box = c.outbox
+        val draft = post("Morning ferry")
+        val id = box.saveDraft(null, draft)!!
+        val pin = "1".repeat(40)
+        val child = ChildRepository("src", "../writing.git", null, "ssh://git@git.example.org/sample/writing.git",
+            null, "main", pin, pin, "saved", "secret", "previous")
+        assertTrue(box.queue(id, draft, PostFile.prepare(workedExample, draft, queuedAt), queuedAt,
+            Destination(address, "main"), emptyList(), children = listOf(child)) is QueueResult.Queued)
+        ShadowSystemClock.advanceBy(Outbox.UNDO_WINDOW)
+        val run = box.beginRun()!!
+        assertEquals(id, box.claim(run, 20, Long.MAX_VALUE).single().id)
+        val claim = box.repath(run, id, "src/content/post/post-12.md")!!
+        val receipt = PairReceipt("Ola", "ola@example.org", listOf(claim.blob), listOf(RepositoryStep(pin, "2".repeat(40))))
+        assertNotNull(box.markAttempt(run, id, claim.bindPair("3".repeat(40), receipt)))
+        assertTrue(box.attention(run, id, Attention.NoFilter, clearMark = false))
+        box.endRun(run)
+        c.credentials.ensureSshKey().privateKey.fill(0)
+        app.setupFactory = { cc -> SiteSetup(cc.siteStore, cc.hostKeys) { _, _, _ -> throw GitError.AuthRefused(null) } }
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            fun tap(label: String) {
+                waitFor(hasText(label) and hasClickAction())
+                rule.target(label).performScrollTo().performClick()
+            }
+            fun back() = scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+            // Leaving the sign-in form must keep the original attempt on hold.
+            tap("Fix")
+            waitFor(hasText("The server does not know this key yet. Add it there, then connect again."))
+            val download = scenario.nav().routes.last() as Route.PostAccess
+            assertTrue(download.reuse)
+            assertEquals(id, download.issue.id)
+            tap("Sign-in")
+            waitFor(hasText("Connect"))
+            assertEquals(download.copy(reuse = false), scenario.nav().routes.last())
+            back()
+            waitFor(hasTestTag("route-Home"))
+            assertEquals(OutboxState.NeedsAttention(Attention.NoFilter), state(id))
+            // A successful parent download also clears ordinary download holds for that site.
+            val waiting = stopped("Low tide.", Attention.NoFilter)
+            app.setupFactory = { cc -> SiteSetup(cc.siteStore, cc.hostKeys) { _, _, _ ->
+                FakeSite(emptyMap(), { true }, offer)
+            } }
+            val fix = inRow("Morning ferry", hasText("Fix"))
+            waitFor(fix)
+            val originalHome = scenario.nav().topOwner
+            rule.onNode(fix).performScrollTo().performClick()
+            rule.waitUntil(10_000) {
+                rule.onAllNodes(hasTestTag("route-Home")).fetchSemanticsNodes().isNotEmpty() &&
+                    scenario.nav().topOwner !== originalHome
+            }
+            assertTrue(checkNotNull(c.siteStore.load()).generation != download.generation)
+            app.awaitProcessWork()
+            assertTrue(state(waiting) is OutboxState.Waiting)
+            assertTrue(box.discard(waiting))
+            // The folder is no longer connected, so the exact retry still refuses this pair.
+            assertEquals(OutboxState.NeedsAttention(Attention.NoFilter), state(id))
+            assertTrue(box.retry(id, Attention.NoFilter))
+            val check = box.beginRun()!!
+            assertEquals(id, box.claim(check, 20, Long.MAX_VALUE).single().id)
+            assertTrue(box.attention(check, id, Attention.SignInRefused, clearMark = false, FolderProblem("src")))
+            box.endRun(check)
+            // The folder has disappeared. Only an explicit repair may wake this post.
+            tap("Check folder")
+            waitFor(hasText("Check the folder settings"))
+            rule.onNodeWithText("src").assertIsDisplayed()
+            tap("OK")
+            back()
+            tap("Read post")
+            assertEquals(OutboxState.NeedsAttention(Attention.SignInRefused), state(id))
+            waitFor(hasText(draft.text))
+            tap("Keep a copy")
+            assertTrue(box.retry(id, Attention.SignInRefused))
+            val resumed = box.beginRun()!!
+            assertEquals(id, box.claim(resumed, 20, Long.MAX_VALUE).single().id)
+            waitFor(hasText(app.getString(R.string.copy_busy)))
+            rule.onNodeWithText("Stop and keep a copy").assertDoesNotExist()
+            assertTrue(box.attention(resumed, id, Attention.Failed, clearMark = false))
+            box.endRun(resumed)
+            tap("Keep a copy")
+            scenario.recreate()
+            tap("Stop and keep a copy")
+            waitFor(hasText("Saved copy"))
+            assertTrue(items().isEmpty())
+            back()
+            waitFor(hasText("Post 12"))
+            rule.onNodeWithText("Post 12").performClick()
+            waitFor(hasText("Post reserved on this phone"))
+            tap("Read saved copy")
+            waitFor(hasText("Saved copy"))
+            back()
+            waitFor(hasText("Post 12"))
+            rule.target("Settings").performClick()
+            waitFor(hasTestTag("route-Settings"))
+            tap("Saved copies")
+            tap("Morning ferry")
+            tap("Start a new draft")
+            assertTrue(items().isEmpty())
+            tap("Start draft")
+            awaitComposer()
+            assertEquals(draft.text, composerText())
+            assertEquals(OutboxState.Unfinished, items().single().state)
+            assertFalse(id == items().single().id)
+            assertNotNull(box.posts.value[id]?.savedAt)
+            assertEquals(listOf(Route.Home, Route.Composer(items().single().id)), scenario.nav().routes)
+        }
     }
 
     @Test fun existingOpenFailureDoesNotReturnFromSettings() {

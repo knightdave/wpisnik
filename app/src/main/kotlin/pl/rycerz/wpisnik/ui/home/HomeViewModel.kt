@@ -56,6 +56,7 @@ import pl.rycerz.wpisnik.data.syncSaved
 import pl.rycerz.wpisnik.outbox.Attention
 import pl.rycerz.wpisnik.outbox.Destination
 import pl.rycerz.wpisnik.outbox.EditResult
+import pl.rycerz.wpisnik.outbox.FolderRepair
 import pl.rycerz.wpisnik.outbox.OutboxActions
 import pl.rycerz.wpisnik.outbox.OutboxItem
 import pl.rycerz.wpisnik.outbox.OutboxState
@@ -262,7 +263,8 @@ class HomeViewModel(
             val mismatch = { host: String, port: Int -> hostKeys.mismatch(host, port) != null }
             val marked = sentHere(inputs.sent, wall)
             val offered = offeredItem(inputs.items, elapsed)
-            val rows = onPhoneRows(inputs.items, inputs.online, inputs.problem, mismatch, elapsed, wall)
+            val rows = onPhoneRows(inputs.items, inputs.online, inputs.problem, mismatch, elapsed, wall,
+                actions.repairedAccess())
             val due = rows.mapNotNull { it.dueAt?.toInstant()?.toEpochMilli() }.filter { it > wall }.minOrNull()
             Projection(
                 rows = rows,
@@ -400,8 +402,14 @@ class HomeViewModel(
      * call holds is left to that call, and nothing starts while [id] itself is held. Clearing the model starts no further
      * retry; an unexpected error in one item does not keep the others from theirs, and is thrown after them.
      */
-    fun retry(id: String, shown: Attention?) {
+    fun retry(id: String, shown: Attention?, repair: FolderRepair? = null) {
         if (shown == null) return
+        if (repair != null) {
+            if (repair.id == id && repair.reason == shown) call(id) {
+                withContext(io) { actions.retryAfterRepair(repair) }
+            }
+            return
+        }
         if (shown is Attention.PhotoUpload && shown.problem == LfsProblem.LocalNetwork && needsLocalAccess()) {
             localAccess.offer { retry(id, shown) }
             return

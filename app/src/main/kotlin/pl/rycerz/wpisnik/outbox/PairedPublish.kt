@@ -2,10 +2,12 @@ package pl.rycerz.wpisnik.outbox
 
 import pl.rycerz.wpisnik.core.git.Change
 import pl.rycerz.wpisnik.core.git.ChildDestination
+import pl.rycerz.wpisnik.core.git.GitError
 import pl.rycerz.wpisnik.core.git.GitTransfer
 import pl.rycerz.wpisnik.core.git.GitlinkUpdate
 import pl.rycerz.wpisnik.core.git.HostKeyTrust
 import pl.rycerz.wpisnik.core.git.Identity
+import pl.rycerz.wpisnik.core.git.MissingRemoteBranch
 import pl.rycerz.wpisnik.core.git.PhotoWrite
 import pl.rycerz.wpisnik.core.git.Preparation
 import pl.rycerz.wpisnik.core.git.PublishResult
@@ -93,7 +95,12 @@ internal class PairedPublish(
             try {
                 val remote = RemoteSpec(child.address, child.requestedBranch, auth)
                 return open(sites.childDir(site, child), remote, child.trust(trust)).use { git ->
-                    val access = git.check()
+                    val access = try {
+                        git.check()
+                    } catch (error: GitError.Unexpected) {
+                        if (error.cause is MissingRemoteBranch) stop(FolderProblem.Cause.MissingBranch)
+                        throw error
+                    }
                     if (!access.canPush) throw PairStopped(Attention.ReadOnly)
                     val destination = module.bind(module.destination(child.address), access, child.branch)
                     val tip = git.refresh(child)

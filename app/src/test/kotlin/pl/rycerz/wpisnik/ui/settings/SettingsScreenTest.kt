@@ -91,7 +91,8 @@ class SettingsScreenTest {
             onToggleDynamicColor = { calls += "dynamic" },
             onPhotoSize = { calls += "photo:$it" },
             keyDialogOpen = keyDialogOpen,
-            onForgetPhotos = { calls += "forget:${it.revision}" },
+            onForgetPhotos = { access, path -> calls += "forget:" + (path ?: access.revision) },
+            onSavedCopies = if (st.folderPhotos.isEmpty()) null else ({ calls += "copies" }),
         )
     }
 
@@ -113,6 +114,20 @@ class SettingsScreenTest {
         rule.target(label).performClick()
         inDialog(label).assertTarget48().performClick()
         assertEquals(listOf("forget:approved"), calls)
+    }
+
+    @Test fun aFolderPermissionAndTheLocalLibraryHaveSeparateActions() {
+        val calls = mutableListOf<String>()
+        val path = "writing/photos"
+        val grant = photoAccess.copy(allowed = setOf(storage, "$storage/signed"), revision = "folder")
+        setLight(screen(s.copy(photos = photoAccess, folderPhotos = mapOf(path to grant)), calls))
+        rule.onNodeWithText("$path\n$storage", useUnmergedTree = true).assertIsDisplayed()
+        rule.captureWindows("settings-saved-copies")
+        rule.target("Forget photo access for this folder").assertTarget48().performClick()
+        rule.assertNamedDialog("Forget photo access for this folder?")
+        inDialog("Forget photo access").assertTarget48().performClick()
+        rule.target("Saved copies").assertTarget48().performClick()
+        assertEquals(listOf("forget:$path", "copies"), calls)
     }
 
     @Test fun golden() = rule.shot("settings") { screen(s)() }

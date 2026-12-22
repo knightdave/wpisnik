@@ -57,6 +57,15 @@ class HostKeyStore(private val file: File) : HostKeyTrust {
         return verdict == Verdict.Trusted
     }
 
+    // An already trusted endpoint can still differ from the key saved for one folder.
+    // These observations cannot be used to replace a host pin through pin().
+    @Synchronized
+    internal fun trustedSighting(offer: HostKeyOffer): Challenge? {
+        val seen = sightings[offer.endpoint] ?: return null
+        if (seen.offer != offer || seen.verdict != Verdict.Trusted || verdict(offer) != Verdict.Trusted) return null
+        return Challenge(offer, Verdict.Trusted, seen.observation)
+    }
+
     @Synchronized
     fun challenge(offer: HostKeyOffer): Challenge? {
         val seen = sightings[offer.endpoint] ?: return null

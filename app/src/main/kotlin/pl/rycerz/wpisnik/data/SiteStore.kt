@@ -321,11 +321,11 @@ class SiteStore internal constructor(
         }
     }
 
-    internal fun forgetPhotos(expected: PhotoAccess): Boolean = changePhotoAccess {
+    internal fun forgetPhotos(expected: PhotoAccess, folder: String? = null): Boolean = changePhotoAccess {
         synchronized(this) {
             val current = load() ?: return@synchronized false
-            val folder = current.folderPhotos.entries.singleOrNull { it.value == expected }
-            (folder != null || current.photoAccess == expected) && writePhotos(current, folder?.key, null)
+            val owner = if (folder == null) current.photoAccess else current.folderPhotos[folder]
+            owner == expected && writePhotos(current, folder, null)
         }
     }
 

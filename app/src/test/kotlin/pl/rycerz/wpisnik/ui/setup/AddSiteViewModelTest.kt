@@ -44,6 +44,9 @@ import pl.rycerz.wpisnik.data.HostKeyStore
 import pl.rycerz.wpisnik.data.SetupDownload
 import pl.rycerz.wpisnik.data.SetupStage
 import pl.rycerz.wpisnik.data.Site
+import pl.rycerz.wpisnik.data.ChildRepository
+import pl.rycerz.wpisnik.data.ChildRequest
+import pl.rycerz.wpisnik.data.mapping
 import pl.rycerz.wpisnik.data.SiteSetup
 import pl.rycerz.wpisnik.data.SiteStore
 import pl.rycerz.wpisnik.data.open
@@ -279,6 +282,28 @@ class AddSiteViewModelTest {
         assertEquals(HostKeyStore.Verdict.Trusted, keys().verdict(offer))
         assertEquals(ConnectOutcome.KeyNotOnServer, model.state.value.outcome)
         assertEquals(2, connects)
+
+        // The global confirmation is not permission to change a connected folder's own key.
+        val access = newCredentials("writing")
+        access.ensureSshKey()
+        val store = SiteStore(tmp.newFolder("folder"), {}, credentials = access, childFolders = true)
+        val parent = selectedFolder(store)
+        val module = store.mapping(parent, "writing")
+        val remote = module.destination()
+        val folder = ChildRepository("writing", module.url, module.branch, remote.url, "main", "main",
+            module.pin, module.pin, "saved", "secret", change.pinned!!.fingerprint)
+        val child = ChildRequest(parent.copy(children = listOf(folder)), module, remote, useSiteAccess = true)
+        val reconnect = AddSiteViewModel(access, keys, {
+            SiteSetup(store, keys) { _, _, trust ->
+                if (!trust.accept(offer)) throw GitError.HostKeyRejected(offer)
+                throw GitError.AuthRefused(null)
+            }
+        }, { error("unexpected success") }, io = UnconfinedTestDispatcher(testScheduler), child = child)
+        advanceUntilIdle()
+        val question = reconnect.state.value.outcome as ConnectOutcome.FolderKey
+        reconnect.trust(question.challenge)
+        advanceUntilIdle()
+        assertEquals(ConnectOutcome.KeyNotOnServer, reconnect.state.value.outcome)
     }
 
     @Test fun aFailedTrustWriteIsFailedAndDoesNotConnect() = runTest {

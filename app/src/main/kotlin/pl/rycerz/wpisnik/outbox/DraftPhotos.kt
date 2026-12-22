@@ -29,16 +29,27 @@ internal class DraftPhotos(private val dir: Path, private val files: OutboxFiles
         null
     }
 
+    fun save(input: ImportedPhoto): DraftPhoto? = save(input, repair = false)
+
+    fun restore(photo: DraftPhoto, bytes: ByteArray): DraftPhoto? {
+        val input = ImportedPhoto(bytes, photo.extension)
+        if (input.sha256 != photo.sha256) return null
+        return save(input, repair = true)
+    }
+
     @Synchronized
-    fun save(input: ImportedPhoto): DraftPhoto? = onDisk {
+    private fun save(input: ImportedPhoto, repair: Boolean): DraftPhoto? = onDisk {
         val photo = DraftPhoto(input.sha256, input.extension)
         if (!valid(photo) || input.bytes.size !in 1..PhotoImport.MAX_PHOTO) return null
         if (Files.notExists(dir, NOFOLLOW_LINKS)) Files.createDirectory(dir)
         if (!Files.isDirectory(dir, NOFOLLOW_LINKS)) return null
         val path = dir.resolve(input.sha256)
-        if (Files.notExists(path, NOFOLLOW_LINKS)) {
+        // A verified copy in a queued payload can repair a damaged regular file.
+        val absent = Files.notExists(path, NOFOLLOW_LINKS)
+        if (absent || read(photo) == null) {
+            if (!absent && (!repair || !Files.isRegularFile(path, NOFOLLOW_LINKS))) return null
             if (digest(input.bytes) != photo.sha256 || !files.write(path.toFile(), input.bytes)) return null
-        } else if (read(photo) == null) return null
+        }
         if (!files.sync(dir.toFile())) return null
         photo
     }

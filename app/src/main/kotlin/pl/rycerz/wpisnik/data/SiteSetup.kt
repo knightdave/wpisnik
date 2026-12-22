@@ -40,6 +40,10 @@ sealed interface ConnectOutcome {
         val child: ChildRepository? = null,
     ) : ConnectOutcome
 
+    class FolderKey internal constructor(val request: ChildRequest, val challenge: HostKeyStore.Challenge) : ConnectOutcome {
+        val saved = requireNotNull(request.previous?.fingerprint)
+    }
+
     data class TrustNeeded(val challenge: HostKeyStore.Challenge) : ConnectOutcome
     data class KeyChanged(val challenge: HostKeyStore.Challenge) : ConnectOutcome {
         val pinned: HostKeyOffer? get() = (challenge.previous as HostKeyStore.Verdict.Changed).pinned
@@ -132,7 +136,6 @@ open class SiteSetup(
     internal fun rebuild(
         original: Site, auth: Auth, download: SetupDownload, stage: (SetupStage) -> Unit,
     ): ConnectOutcome {
-        if (original.children.isNotEmpty()) return ConnectOutcome.Failed
         val address = RemoteAddress.parse(original.address) ?: return ConnectOutcome.Failed
         return attempt(address, auth, original.branch, download, stage, saveAccess = false, original)
     }
@@ -147,9 +150,11 @@ open class SiteSetup(
         saveAccess: Boolean,
         rebuild: Site? = null,
         child: ChildRequest? = null,
+        confirmed: ConnectOutcome.FolderKey? = null,
     ): ConnectOutcome {
         if ((auth is Auth.Password) != (address.kind == RemoteAddress.Kind.HTTPS)) return ConnectOutcome.Failed
-        val trust = SetupTrust(hostKeys, child?.takeIf { it.useSavedAccess }?.previous?.fingerprint)
+        if (confirmed != null && confirmed.request !== child) return ConnectOutcome.Failed
+        val trust = SetupTrust(hostKeys, child, confirmed)
         return try {
             var lease = sites.lease()
             try {
@@ -171,10 +176,21 @@ open class SiteSetup(
                         return child.readPin(publisher, checked, checkNotNull(download).transfer, dir, trust.fingerprint)
                     }
                     if (rebuild != null) {
-                        val previews = PostCache(File(sites.generationDir(rebuild), "post-cache.json"))
-                            .posts().mapNotNull { post -> post.thumbnail?.let { (post.path to post.blobId) to it } }.toMap()
+                        val previous = PostCache(File(sites.generationDir(rebuild), "post-cache.json"))
+                        val previews = previous.posts().mapNotNull { post -> post.thumbnail?.let { (post.path to post.blobId) to it } }.toMap()
                         val file = File(dir, "post-cache.json")
-                        PostCache(file).update(publisher, rebuild.profile, previews)
+                        // The parent is staged. Reuse only the saved folder pins, after
+                        // rechecking each mapping against that exact parent generation.
+                        val view = if (rebuild.children.isEmpty()) publisher
+                            else PinnedSite(sites, rebuild.copy(generation = dir.name), publisher)
+                        try {
+                            PostCache(file).update(view, rebuild.profile, previews)
+                        } catch (moved: ChildChanged) {
+                            if (rebuild.children.isEmpty()) throw moved
+                            // Home can now inspect the new parent and ask to reconnect the
+                            // folder. Keep the last complete list until its pin is confirmed.
+                            previous.keepList(file)
+                        }
                         check(file.isFile)
                         return ConnectOutcome.Ready(address, effective, rebuild.profile, emptyMap(), emptyList(),
                             dir.name, rebuild.credentialId, previousTip)
@@ -277,15 +293,31 @@ open class SiteSetup(
 }
 
 /** Retain only the observation made through this connect attempt's callback. */
-private class SetupTrust(private val hostKeys: HostKeyStore, prior: String?) : HostKeyTrust {
+private class SetupTrust(
+    private val hostKeys: HostKeyStore,
+    private val child: ChildRequest?,
+    private val confirmed: ConnectOutcome.FolderKey?,
+) : HostKeyTrust {
+    private var folder: ConnectOutcome.FolderKey? = null
+    private var connected = false
     private var rejected: HostKeyStore.Challenge? = null
-    @Volatile var fingerprint: String? = prior
+    @Volatile var fingerprint: String? = child?.previous?.fingerprint
         private set
 
     override fun accept(offer: HostKeyOffer): Boolean = synchronized(hostKeys) {
+        val approved = confirmed != null && confirmed.challenge == hostKeys.trustedSighting(offer)
         val accepted = hostKeys.accept(offer)
+        folder = null
         if (accepted) {
-            if (fingerprint != null && fingerprint != offer.fingerprint) return false
+            if (fingerprint != null && fingerprint != offer.fingerprint) {
+                // A second connection during this check must use the first connection's key too.
+                if (connected || child == null) return false
+                if (!approved) {
+                    folder = hostKeys.trustedSighting(offer)?.let { ConnectOutcome.FolderKey(child, it) }
+                    return false
+                }
+            }
+            connected = true
             fingerprint = offer.fingerprint
         }
         rejected = if (accepted) null else hostKeys.challenge(offer)
@@ -293,6 +325,9 @@ private class SetupTrust(private val hostKeys: HostKeyStore, prior: String?) : H
     }
 
     fun rejectedKey(offer: HostKeyOffer): ConnectOutcome = synchronized(hostKeys) {
+        folder?.let {
+            return@synchronized if (it.challenge == hostKeys.trustedSighting(offer)) it else ConnectOutcome.Failed
+        }
         val challenge = rejected ?: return@synchronized ConnectOutcome.Failed
         if (challenge.offered != offer || hostKeys.challenge(offer) != challenge ||
             hostKeys.verdict(offer) != challenge.previous
