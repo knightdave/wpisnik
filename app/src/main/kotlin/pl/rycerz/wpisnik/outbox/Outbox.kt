@@ -19,6 +19,7 @@ import pl.rycerz.wpisnik.core.post.PostPhotos
 import pl.rycerz.wpisnik.core.post.prepareCopy
 import pl.rycerz.wpisnik.core.site.DraftRule
 import pl.rycerz.wpisnik.core.site.PostFiles
+import pl.rycerz.wpisnik.data.PhotoRequest
 import pl.rycerz.wpisnik.data.atomicWrite
 import pl.rycerz.wpisnik.photos.PhotoImport
 import java.io.File
@@ -123,7 +124,11 @@ sealed interface Attention {                  // @SerialName values are the pers
     @Serializable @SerialName("no-author") data object NoAuthor : Attention
     @Serializable @SerialName("damaged") data object Damaged : Attention
     @Serializable @SerialName("failed") data object Failed : Attention
-    @Serializable @SerialName("photo-upload") data class PhotoUpload(val problem: LfsProblem) : Attention
+    @OptIn(ExperimentalSerializationApi::class)
+    @Serializable @SerialName("photo-upload") data class PhotoUpload(
+        val problem: LfsProblem,
+        @EncodeDefault(EncodeDefault.Mode.NEVER) val request: PhotoRequest? = null,
+    ) : Attention
 }
 
 /** A run's token: only the active run may claim, change or release items. */
@@ -543,6 +548,15 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         if (attention is Attention.Stale && (attention.photo || attention.existing)) return false
         if (attention == null || attention is Attention.Uncertain || attention != expected || id in claims) return false
         return rewrite(current.copy(queued = queued.copy(failures = 0), attention = null))
+    }
+
+    @Synchronized
+    internal fun approvePhoto(
+        id: String, expected: Attention.PhotoUpload, destination: Destination, commit: () -> Boolean,
+    ): Boolean {
+        val record = records[id] ?: return false
+        if (id in claims || record.attention != expected || record.queued?.destination != destination) return false
+        return commit()
     }
 
     /** A decision applies only to the conflict the writer saw, never an ambiguous attempt. */
@@ -1449,6 +1463,10 @@ private fun OutboxRecord.isReadable(): Boolean {
     }
     if (draft.photos.size > PostPhotos.LIMIT || draft.photos.any { !DraftPhotos.valid(it) }) return false
     val q = queued ?: return attention == null
+    if (attention is Attention.PhotoUpload && attention.request != null) {
+        if (!attention.request.valid() || attention.problem != LfsProblem.Consent &&
+            (attention.problem != LfsProblem.Access || attention.request.origin != attention.request.service)) return false
+    }
     if (editing == null) {
         if (q.change != null) return false
     } else {

@@ -469,6 +469,62 @@ class HomeViewModel(
     /** Asked and confirmed on the screen; the store refuses an item a run holds, and then nothing changes. */
     fun discard(id: String) = call(id) { withContext(io) { actions.discard(id) } }
 
+    private val prompt = MutableStateFlow<PhotoPrompt?>(null)
+    internal val photoPrompt = prompt.asStateFlow()
+
+    internal fun askForPhotos(row: OnPhoneRow) {
+        val shown = row.reason as? Attention.PhotoUpload ?: return
+        if (shown.request == null || prompt.value != null || isWorking(row.id) ||
+            row.action !in setOf(RowAction.AllowPhotos, RowAction.PhotoLogin)) return
+        if (actions.items.value.any { it.id == row.id && reasonOf(it) == shown })
+            prompt.value = PhotoPrompt(row.id, shown)
+    }
+
+    internal fun closePhotos(ask: PhotoPrompt, checkAgain: Boolean = false) {
+        if (ask.saving || prompt.value !== ask) return
+        ask.fields?.clear()
+        prompt.value = null
+        if (checkAgain) retry(ask.id, ask.reason)
+    }
+
+    override fun onCleared() {
+        prompt.value?.fields?.clear()
+    }
+
+    internal fun confirmPhotos(ask: PhotoPrompt) {
+        if (ask.saving || prompt.value !== ask || ask.fields?.complete == false) return
+        val owner = Any()
+        val rows = actions.items.value.filter { reasonOf(it) == ask.reason }.map { it.id }
+        if (ask.id !in rows) {
+            closePhotos(ask)
+            return
+        }
+        val taken = reserve(rows, owner, ask.id)
+        if (taken.isEmpty()) return
+        prompt.value = ask.copy(saving = true)
+        val job = viewModelScope.launch {
+            val login = ask.fields?.access()
+            val saved = try {
+                withContext(io) { actions.allowPhotos(ask.id, ask.reason, login) }
+            } finally {
+                login?.secret?.fill('\u0000')
+            }
+            if (!saved) {
+                prompt.value = ask.copy(failed = true)
+                return@launch
+            }
+            ask.fields?.clear()
+            prompt.value = null
+            withContext(io) {
+                for (id in taken) if (id != ask.id) {
+                    ensureActive()
+                    actions.retry(id, ask.reason)
+                }
+            }
+        }
+        holdUntilDone(taken, owner, job)
+    }
+
     /** The author dialog for the row [id]'s action Author; one ask at a time. */
     fun openAuthor(id: String) {
         if (state.value.author != null || isWorking(id)) return

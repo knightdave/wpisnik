@@ -7,6 +7,7 @@ import java.security.KeyStoreException
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import javax.crypto.KeyGenerator
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -17,6 +18,9 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import pl.rycerz.wpisnik.core.git.Auth
+import pl.rycerz.wpisnik.core.git.LfsFailure
+import pl.rycerz.wpisnik.core.git.LfsProblem
+import pl.rycerz.wpisnik.core.git.LfsTarget
 import pl.rycerz.wpisnik.core.git.RemoteAddress
 import pl.rycerz.wpisnik.core.git.SshKeys
 import pl.rycerz.wpisnik.workedExample
@@ -86,6 +90,90 @@ class CredentialStoreTest {
         file.copyTo(File(tmp.root, "$other.enc"), overwrite = true)
         assertThrows(CredentialsUnreadable::class.java) { credentials.auth(site.copy(credentialId = other)) }
         assertThrows(CredentialsUnreadable::class.java) { credentials.auth(site.copy(credentialId = "../$id")) }
+    }
+
+    @Test fun photoAccessFollowsOneSiteAndOneExactEndpointAcrossRestarts() {
+        val url = "https://git.example.org/a.git"
+        val git = store().stage(RemoteAddress.parse(url)!!, Auth.Password("ola", charArrayOf('x')))
+        val initial = Site(url, "main", workedExample, credentialId = git)
+        fun sites() = SiteStore(tmp.root, retired = {}, credentials = store())
+        val sites = sites()
+        assertTrue(sites.create(initial))
+        val host = "https://media.example.org:8443"
+        val endpoint = LfsTarget(url, "$host/album", host)
+        val storage = "https://store.example.org"
+        val login = Auth.Password("photo-user", "photo-secret".toCharArray())
+        assertTrue(sites.approvedPhotos(initial, endpoint, null).isEmpty())
+        val ask = sites.photoRequest(initial, endpoint)!!
+        assertFalse(sites.allowPhotos(ask, login) { it() })
+        assertFalse(sites.allowPhotos(ask, null) { false })
+        assertTrue(sites.approvedPhotos(initial, endpoint, null).isEmpty())
+        assertTrue(sites.allowPhotos(ask, null) { it() })
+        assertTrue(sites.allowPhotos(ask, login) { it() })
+        val cold = sites()
+        cold.sweep()
+        assertArrayEquals(login.secret, cold.photoLogin(initial, endpoint)!!.secret)
+        val saved = cold.load()!!.photoAccess!!
+        val slot = File(tmp.root, "${saved.credentialId}.enc")
+        val bytes = slot.readBytes()
+        assertFalse(bytes.decodeToString().contains("photo-secret"))
+        val record = File(tmp.root, "site.json").readText()
+        for (text in listOf("photo-user", "photo-secret", "/album")) assertFalse(record.contains(text))
+        slot.writeBytes(File(tmp.root, "$git.enc").readBytes())
+        assertEquals(LfsProblem.Access, assertThrows(LfsFailure::class.java) {
+            cold.photoLogin(initial, endpoint)
+        }.problem)
+        slot.writeBytes(bytes)
+        assertEquals(setOf(host), cold.approvedPhotos(initial, endpoint, setOf(storage)))
+        val objectAsk = cold.photoRequest(initial, endpoint.copy(origin = storage))!!
+        assertFalse(cold.allowPhotos(objectAsk, login) { it() })
+        assertTrue(cold.allowPhotos(objectAsk, null) { it() })
+        assertEquals(setOf(host, storage), cold.approvedPhotos(initial, endpoint, setOf(storage)))
+        // A batch with nothing to upload says nothing about the next storage destination.
+        assertEquals(setOf(host, storage), cold.approvedPhotos(initial, endpoint, emptySet()))
+        assertEquals(setOf(host, storage), cold.approvedPhotos(initial, endpoint, setOf(storage)))
+        cold.approvedPhotos(initial, endpoint, setOf(host))
+        assertEquals(setOf(host), cold.approvedPhotos(initial, endpoint, setOf(storage)))
+        assertFalse(cold.allowPhotos(objectAsk, null) { it() })
+        val changed = endpoint.copy(endpoint = "$host/other")
+        assertTrue(cold.approvedPhotos(initial, changed, null).isEmpty())
+        assertFalse(slot.exists())
+        assertTrue(cold.approvedPhotos(initial, endpoint, null).isEmpty())
+        assertFalse(cold.allowPhotos(ask, null) { it() })
+        val again = cold.photoRequest(initial, endpoint)!!
+        assertTrue(cold.allowPhotos(again, null) { it() })
+        assertTrue(cold.allowPhotos(again, login) { it() })
+        val active = cold.load()!!.photoAccess!!
+        assertFalse(cold.forgetPhotos(saved))
+        assertTrue(cold.forgetPhotos(active))
+        assertFalse(File(tmp.root, "${active.credentialId}.enc").exists())
+        assertEquals(initial, cold.load())
+        assertEquals("ola", (store().auth(initial) as Auth.Password).user)
+    }
+
+    @Test fun photoDecisionsDoNotWaitForAnotherSend() {
+        val site = Site("https://git.example.org/a.git", "main", workedExample)
+        val sites = SiteStore(tmp.root)
+        assertTrue(sites.create(site))
+        val batch = LfsTarget(site.address, "https://git.example.org/a.git/info/lfs", "https://git.example.org")
+        val host = "https://store.example.org"
+        sites.approvedPhotos(site, batch, setOf(host))
+        val request = sites.photoRequest(site, batch.copy(origin = host))!!
+        assertTrue(sites.allowPhotos(request, null) { it() })
+        val shown = sites.load()!!.photoAccess!!
+        val lease = sites.lease(site)
+        val worker = Executors.newSingleThreadExecutor()
+        try {
+            worker.submit<Unit> {
+                assertFalse(sites.forgetPhotos(shown))
+                assertFalse(sites.allowPhotos(request, null) { it() })
+            }.get(2, TimeUnit.SECONDS)
+        } finally {
+            worker.shutdownNow()
+            lease.release()
+        }
+        assertEquals(setOf(host), sites.approvedPhotos(site, batch, emptySet()))
+        assertTrue(sites.forgetPhotos(shown))
     }
 
     @Test fun replacingASiteRetiresOnlyItsOldSecretAfterCommit() {

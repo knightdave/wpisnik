@@ -389,6 +389,8 @@ private fun RowAction.label(): Int = when (this) {
     RowAction.Edit -> R.string.home_edit
     RowAction.SavePhoto -> R.string.home_photo_save
     RowAction.Resolve -> R.string.home_resolve
+    RowAction.AllowPhotos -> R.string.home_lfs_check
+    RowAction.PhotoLogin -> R.string.home_lfs_sign_in
 }
 
 /**

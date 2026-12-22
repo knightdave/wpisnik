@@ -127,6 +127,29 @@ class CredentialStore(private val dir: File, private val key: () -> SecretKey = 
             ?: throw CredentialsUnreadable()
     }
 
+    // Use a distinct binding so a photo password can never replace a Git password, or vice versa.
+    private fun photoBinding(id: String, endpoint: String) = "wpisnik/photos/v1/$id/$endpoint".encodeToByteArray()
+
+    @Synchronized
+    internal fun stagePhoto(endpoint: String, login: Auth.Password): String {
+        if (login.user.isBlank() || login.user.any { it == ':' || it.isISOControl() } ||
+            login.secret.isEmpty() || login.secret.any { it.isISOControl() }) throw CredentialsUnreadable()
+        val id = ByteArray(16).also { SecureRandom().nextBytes(it) }.toHexString()
+        val file = File(dir, "$id.enc")
+        if (storageOperation {
+                Files.notExists(file.toPath(), NOFOLLOW_LINKS) &&
+                    writePassword(file, login.user, login.secret, photoBinding(id, endpoint))
+            } != true) throw CredentialsUnreadable()
+        return id
+    }
+
+    @Synchronized
+    internal fun photoLogin(id: String, endpoint: String): Auth.Password {
+        if (!credentialIdPattern.matches(id)) throw CredentialsUnreadable()
+        return storageOperation { readPassword(File(dir, "$id.enc"), photoBinding(id, endpoint)) }
+            ?: throw CredentialsUnreadable()
+    }
+
     private fun binding(id: String, address: RemoteAddress) =
         "wpisnik/v1/$id/${address.kind}/${address.host}/${address.port}/${address.url}".encodeToByteArray()
 
@@ -137,14 +160,14 @@ class CredentialStore(private val dir: File, private val key: () -> SecretKey = 
 
     /** Only at startup before any staging, or during an explicit clear. */
     @Synchronized
-    internal fun sweepSlots(keep: String?): Boolean = storageOperation {
+    internal fun sweepSlots(keep: String?, photos: String? = null): Boolean = storageOperation {
         if (Files.notExists(dir.toPath(), NOFOLLOW_LINKS)) return true
         if (!Files.isDirectory(dir.toPath(), NOFOLLOW_LINKS)) return false
         var cleared = true
         for (file in dir.listFiles() ?: return false) {
             val name = file.name.removeSuffix(".tmp")
             if (!name.endsWith(".enc") || !credentialIdPattern.matches(name.removeSuffix(".enc"))) continue
-            if (keep != null && file.name == "$keep.enc") continue
+            if (keep != null && file.name == "$keep.enc" || photos != null && file.name == "$photos.enc") continue
             if (storageOperation { Files.deleteIfExists(file.toPath()) } == null) cleared = false
         }
         cleared
