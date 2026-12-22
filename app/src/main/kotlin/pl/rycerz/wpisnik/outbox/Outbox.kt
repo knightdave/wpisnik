@@ -727,13 +727,34 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
 
     /** Future posts wait for the next timer. They never keep the connected worker retrying. */
     @Synchronized
-    internal fun hasReady(): Boolean = !ensureListed() || records.values.any(::ready)
+    internal fun hasReady(): Boolean = !ensureListed() || records.values.any(readyToClaim())
 
-    private fun ready(record: OutboxRecord): Boolean {
-        if (!isWaiting(record)) return false
-        if (record.queued?.attempt?.pair != null) return true
-        val due = record.queued?.dueAt ?: return true
-        return delayUntil(parseSentAt(due)) <= Duration.ZERO
+    /**
+     * A pending push owns its old pins until it is reconciled, even while deferred or held.
+     * When a reference reused every pin, the saved site tip is the only replay guard.
+     * Rebuild the reservations once per queue scan, including after a restart.
+     */
+    private fun readyToClaim(): (OutboxRecord) -> Boolean {
+        val sites = hashMapOf<Destination, String>()
+        val folders = hashMapOf<Destination, MutableMap<String, String>>()
+        for (record in records.values) {
+            val queued = record.queued ?: continue
+            val pair = queued.attempt?.pair ?: continue
+            if (pair.parent != null && pair.folders.none { it.changed }) sites[queued.destination] = record.id
+            val owners = folders.getOrPut(queued.destination) { hashMapOf() }
+            for (target in queued.targets) owners[target.root] = record.id
+        }
+        return eligible@{ record ->
+            val queued = record.queued ?: return@eligible false
+            if (!isWaiting(record)) return@eligible false
+            val site = sites[queued.destination]
+            if (site != null && site != record.id) return@eligible false
+            val owners = folders[queued.destination]
+            if (owners != null && queued.targets.any { owners[it.root]?.let { id -> id != record.id } == true })
+                return@eligible false
+            val due = queued.dueAt
+            queued.attempt?.pair != null || due == null || delayUntil(parseSentAt(due)) <= Duration.ZERO
+        }
     }
 
     /** Null while another run is active. */
@@ -755,13 +776,14 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     // A prepared push comes before fresh work. A post that became ready later can have a lower
     // sequence number than its parent, so reconstruct each chain from the recorded Git identities.
     private fun sendOrder(): List<OutboxRecord> {
-        val queue = ordered()
+        val (pairs, queue) = ordered().partition { it.queued?.attempt?.pair != null }
         val (prepared, fresh) = queue.partition { it.queued?.attempt?.prepared != null }
-        if (prepared.isEmpty()) return queue
+        if (prepared.isEmpty()) return pairs + queue
         fun OutboxRecord.receipt() = checkNotNull(queued?.attempt?.prepared)
         val byParent = prepared.groupBy { it.receipt().parent }
         val seen = hashSetOf<String>()
-        return buildList(queue.size) {
+        return buildList(records.size) {
+            addAll(pairs)
             for (record in prepared) {
                 if (record.receipt().parent != record.queued?.attempt?.base) continue
                 var current = record
@@ -791,6 +813,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         val taken = mutableListOf<Claim>()
         var total = 0L
         try {
+            val ready = readyToClaim()
             for (record in sendOrder()) {
                 if (taken.size >= maxItems) break
                 if (!ready(record) || inGrace(record.id, now)) continue
@@ -870,7 +893,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     @Synchronized
     internal fun nanosUntilClaimable(): Long? {
         val now = clock()
-        return records.values.filter(::ready).mapNotNull { r -> deadlines[r.id]?.let { it.until - now }?.takeIf { it > 0 } }.minOrNull()
+        return records.values.filter(readyToClaim()).mapNotNull { r -> deadlines[r.id]?.let { it.until - now }?.takeIf { it > 0 } }.minOrNull()
     }
 
     /** Unfinished work has no final bytes to scan. Keep the photos if any such use is possible. */

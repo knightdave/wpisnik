@@ -458,7 +458,6 @@ class OutboxSender(
             return snapshot.holds(claim, outputs)
         }
 
-        /** Claims for another address than the record's never reach the repository: OtherDestination, before anything opens. */
         /** Remote receipt verification comes first, even if the device has lost its local payload. */
         private fun pairedItem(claim: Claim, snapshot: Snapshot): Item? {
             if (dependsOnDeferred(claim, snapshot)) {
@@ -519,6 +518,11 @@ class OutboxSender(
                     folderProblem = FolderProblem(pair.affected?.path, stopped.causeOfHold)
                     val reason = if (claim.attempt != null && stopped.reason is Attention.Stale)
                         Attention.OtherDestination else stopped.reason
+                    if (reason is Attention.Stale && reason.photo) {
+                        // Only the affected folders were read. Preserve known paths from all others.
+                        val cache = postCache(site)
+                        synchronized(cache) { cache.rememberPaths(cache.knownPaths() + reason.path) }
+                    }
                     hold(claim, reason, clearMark = false)
                     return null
                 } catch (e: StoreFailed) {
@@ -544,6 +548,7 @@ class OutboxSender(
             }
         }
 
+        /** Hold claims for another address before opening either repository. */
         private fun sameAddress(claims: List<Claim>, site: Site): List<Claim> = claims.filter { claim ->
             val same = claim.destination.address == site.address
             if (!same) hold(claim, Attention.OtherDestination, clearMark = false)
@@ -882,7 +887,11 @@ class OutboxSender(
                         if (error.offer.host.length <= MAX_HOST_UNITS) Outcome.Hold(Attention.KeyChanged(error.offer.host, error.offer.port))
                         else Outcome.Count
                     HostKeyStore.Verdict.Unknown -> Outcome.Hold(Attention.ServerNotTrusted)
-                    HostKeyStore.Verdict.Trusted -> Outcome.Count
+                    HostKeyStore.Verdict.Trusted ->
+                        if (child?.fingerprint != null && child.fingerprint != error.offer.fingerprint &&
+                            error.offer.host.length <= MAX_HOST_UNITS)
+                            Outcome.Hold(Attention.KeyChanged(error.offer.host, error.offer.port))
+                        else Outcome.Count
                 }
                 is GitError.NoSuchRepository -> Outcome.Hold(Attention.NotFound)
                 is GitError.NoFilter -> Outcome.Hold(Attention.NoFilter)

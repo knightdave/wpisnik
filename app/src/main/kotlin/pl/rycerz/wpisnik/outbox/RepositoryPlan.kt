@@ -19,7 +19,8 @@ data class FolderProblem(val root: String? = null, val cause: Cause? = null) {
 }
 
 /** A change belongs to the confirmed branch, even if the user later reconfigures the same folder.
- * Pins may advance while the item waits. Credentials and local cache names are replaceable. */
+ * Pins may advance while the item waits. Reconnecting can explicitly confirm a replacement
+ * host key. The active folder's key and trust store are both checked on every connection. */
 @Serializable
 internal data class RepositoryTarget(val root: String, val binding: String)
 
@@ -38,7 +39,6 @@ internal fun targetsFor(children: List<ChildRepository>, path: String, files: Li
             field(child.address)
             field(child.requestedBranch.orEmpty())
             field(child.branch)
-            field(child.fingerprint.orEmpty())
         })
     }
 

@@ -213,6 +213,10 @@ class OutboxSenderGitTest {
         assertEquals(NeedsAttention(Attention.OtherDestination), cold.state(id))
         assertTrue(cold.outbox.items.value.single().queued!!.attempted)
         assertTrue(!cold.outbox.discard(id))
+        // With no changed pin even a site-only commit could invalidate the last known base.
+        cold.queue("Fog", fog)
+        now += 5 * second
+        assertTrue(!cold.outbox.hasReady())
     }
 
     @Test fun aFolderOutageWaitsWithoutBlockingTheSiteOrConflictingWithADependentEdit() {
@@ -255,15 +259,39 @@ class OutboxSenderGitTest {
         assertArrayEquals(post("Rain"), GitProcess.run(writing, "cat-file", "blob",
             "main:${rain.removeSuffix(".md")}-2.md"))
         assertEquals(server.git("writing", "rev-parse", "main"), server.git("site", "rev-parse", "main:writing"))
+
+        // A numbered photo path, unlike the post, is already part of the text.
+        site = app.sites.load()!!
+        val (id, prepared) = app.queuePicture("Light", MediaRule("images", "/images", "slug-n"),
+            folder = "writing/${layout.folder}")
+        val image = prepared.photos.single().path
+        val other = byteArrayOf(8, 1, 0)
+        val tip = server.commitDirect("site", image, other)
+        now += 5 * second
+        assertEquals(SendRun.Finished, app.sender.run())
+        assertEquals(NeedsAttention(Attention.Stale(image, Publishers.blobId(other), photo = true)), app.state(id))
+        assertTrue(image in app.cache(site).knownPaths())
+        assertTrue(app.outbox.edit(id) is EditResult.Opened)
+        assertEquals(tip, main())
     }
 
     @Test fun recoveringEachPushKeepsOneFolderCommitAndOneSiteUpdate() {
-        val before = App(dyingBeforeThePush)
+        var first = true
+        val before = App(interrupted(afterPush = false) {
+            if (first) {
+                first = false
+                throw GitError.NoConnection(null)
+            }
+        })
         val pin = before.selectFolder()
         val parent = main()
         val id = before.queueInFolder("Rain")
+        val sibling = before.queueInFolder("Later", "later.md")
         fun child() = server.git("writing", "rev-parse", "main")
-        assertThrows(Death::class.java) { before.sender.run() }
+        assertEquals(SendRun.Retry, before.sender.run())
+        assertTrue(!first)
+        assertTrue(before.state(sibling) is OutboxState.Waiting)
+        assertTrue(before.outbox.discard(sibling))
         assertEquals(pin, child())
         assertEquals(parent, main())
         val afterFolder = App(dying)
@@ -369,6 +397,20 @@ class OutboxSenderGitTest {
         val app = App()
         val pin = app.selectFolder()
         val id = app.queueInFolder("Rain")
+        // The site may already trust a replacement key which this folder has never confirmed.
+        val changedKey = offer.copy(fingerprint = "SHA256:" + "C".repeat(43))
+        val rotated = App { dir, remote, trust ->
+            if (remote.url != site.address) {
+                keys().trustForTest(changedKey)
+                throw GitError.HostKeyRejected(changedKey)
+            }
+            Publishers.open(dir, remote, trust)
+        }
+        assertEquals(SendRun.Finished, rotated.sender.run())
+        val reason = Attention.KeyChanged(offer.host, offer.port)
+        assertEquals(NeedsAttention(reason), rotated.state(id))
+        keys().trustForTest(offer)
+        assertTrue(rotated.outbox.retry(id, reason))
         val other = server.commitDirect("writing", "other", byteArrayOf(3))
         val parent = main()
         fun held(tip: String, locked: Boolean) {
@@ -401,13 +443,16 @@ class OutboxSenderGitTest {
     private val dying = interrupted(afterPush = true)
     private val dyingBeforeThePush = interrupted(afterPush = false)
 
-    private fun interrupted(afterPush: Boolean): (File, RemoteSpec, HostKeyTrust) -> Publisher = { dir, remote, trust ->
+    private fun interrupted(
+        afterPush: Boolean, before: () -> Unit = {},
+    ): (File, RemoteSpec, HostKeyTrust) -> Publisher = { dir, remote, trust ->
         val inner = Publishers.open(dir, remote, trust)
         object : Publisher by inner {
             override fun prepare(changes: List<Change>, author: Identity): Preparation =
                 when (val plan = inner.prepare(changes, author)) {
                     is Preparation.Stopped -> plan
                     is Preparation.Ready -> Preparation.Ready(plan.commits) {
+                        before()
                         if (afterPush) plan.push()
                         throw Death()
                     }
@@ -418,8 +463,9 @@ class OutboxSenderGitTest {
     private val picture = ImportedPhoto(byteArrayOf(3, 5, 7, 0), "webp")
     private val sharded = MediaRule("public/media", "/media", "sha256-sharded")
 
-    private fun App.queuePicture(title: String, media: MediaRule = sharded): Pair<String, PostFile.Prepared> {
-        val draft = PostDraft(title, layout.folder, title = title, language = "en",
+    private fun App.queuePicture(title: String, media: MediaRule = sharded,
+        folder: String = layout.folder): Pair<String, PostFile.Prepared> {
+        val draft = PostDraft(title, folder, title = title, language = "en",
             photos = listOf(outbox.photos.save(picture)!!))
         val id = outbox.saveDraft(null, draft)!!
         val prepared = PostFile.prepare(site.profile.copy(media = media), draft, sentAt)

@@ -158,7 +158,10 @@ internal class PairedPublish(
         val mark = claim.attemptOn(claim.attempt?.base ?: base.tip)
         val change = item.change(snapshot, hashMapOf(), mark)
         for (path in change.writes.keys) {
-            if (change.expect[path] == null && tree.containsKey(path)) throw PairStopped(snapshot.stale(path))
+            if (change.expect[path] != null || path !in tree) continue
+            if (claim.change == null && old == null && path != claim.path)
+                throw PairStopped(Attention.Stale(path, tree.getValue(path).blobId, photo = true))
+            throw PairStopped(snapshot.stale(path))
         }
         val plans = folders.mapIndexed { i, folder ->
             checkNetwork(folder.child)

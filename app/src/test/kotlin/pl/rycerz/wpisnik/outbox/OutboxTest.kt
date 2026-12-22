@@ -642,8 +642,14 @@ class OutboxTest {
         val outbox = open(files = files)
         val pin = "1".repeat(40)
         val tip = "2".repeat(40)
-        val child = ChildRepository("src", "../writing.git", null, "https://git.example.org/ola/writing.git",
-            null, "main", pin, pin, "saved", "secret", null)
+        val child = ChildRepository("src", "../writing.git", null, "ssh://git@git.example.org/ola/writing.git",
+            null, "main", pin, pin, "saved", "secret", "previous")
+        val earlier = outbox.queued(renderedPath = p2)
+        now += 5 * second
+        val initial = outbox.beginRun()!!
+        assertEquals(earlier, outbox.claim(initial, 20, all).single().id)
+        assertTrue(outbox.attention(initial, earlier, Attention.Failed, clearMark = false))
+        outbox.endRun(initial)
         val id = outbox.saveDraft(null, draft)!!
         files.fail = { it == "sync" }
         assertEquals(QueueResult.WriteFailed, outbox.queue(id, draft, prepared(), sentAt, destination,
@@ -651,16 +657,23 @@ class OutboxTest {
         files.fail = { false }
         assertEquals(QueueResult.Queued(p), outbox.queue(id, draft, prepared(), sentAt, destination,
             emptyList(), children = listOf(child, child.copy(path = "unused"))))
-        outbox.queued(renderedPath = p2)
+        val sibling = outbox.saveDraft(null, draft)!!
+        assertEquals(QueueResult.Queued(p3), outbox.queue(sibling, draft, prepared(p3), sentAt, destination,
+            emptyList(), children = listOf(child)))
         now += 5 * second
         val run = outbox.beginRun()!!
         val claim = outbox.claim(run, 20, all).single()
         assertEquals(listOf("src"), claim.targets.map { it.root })
+        // The user can confirm a new host key separately without changing repository identity.
+        assertEquals(claim.targets, targetsFor(listOf(child.copy(fingerprint = "confirmed")),
+            claim.path, claim.files, claim.change))
         val receipt = PairReceipt("Ola", "ola@example.org", listOf(goldenBlob), listOf(RepositoryStep(pin, tip)))
         val mark = claim.bindPair("3".repeat(40), receipt)
         files.fail = { it == "sync" }
         assertNull(outbox.markAttempt(run, id, mark))
         outbox.endRun(run)
+        files.fail = { false }
+        assertTrue(outbox.retry(earlier, Attention.Failed))
 
         val cold = open()
         val next = cold.beginRun()!!
@@ -670,6 +683,9 @@ class OutboxTest {
         assertNotNull(cold.markAttempt(next, id, confirmed))
         assertThrows(IllegalArgumentException::class.java) { cold.markAttempt(next, id, mark) }
         assertTrue(cold.attention(next, id, Attention.Failed, clearMark = true))
+        // While the receipt is held a site-only post can pass, but its sibling must wait.
+        assertEquals(earlier, cold.claim(next, 20, all).single().id)
+        assertFalse(cold.hasReady())
         cold.endRun(next)
         assertFalse(cold.discard(id))
         assertFalse(cold.sendAgain(id))

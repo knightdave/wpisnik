@@ -110,9 +110,10 @@ private fun OnPhoneRow.withFolders(item: OutboxItem, online: Boolean): OnPhoneRo
     if (!locked && reason is Attention.Stale) return this
     val explanation = when (reason) {
         Attention.OtherDestination, Attention.DraftRuleChanged -> when {
+            reason == Attention.DraftRuleChanged -> R.string.pair_destination
             cause == FolderProblem.Cause.Files -> R.string.pair_files
             cause == FolderProblem.Cause.Version -> if (locked) R.string.pair_version else R.string.pair_differ
-            locked || reason == Attention.DraftRuleChanged -> R.string.pair_destination
+            locked -> R.string.pair_destination
             else -> R.string.pair_changed
         }
         Attention.NoFilter -> if (child) R.string.pair_folder_download else R.string.pair_site_download
@@ -215,7 +216,7 @@ private fun rowOf(item: OutboxItem, online: Boolean, hasMismatch: (String, Int) 
             val locked = attempted || state.reason is Attention.Uncertain ||
                 (state.reason as? Attention.Stale)?.missingFromPost == true
             val advice = when {
-                attempted && item.queued?.folders == null && state.reason is Attention.PhotoUpload -> attemptHelp
+                attempted && item.queued.folders == null && state.reason is Attention.PhotoUpload -> attemptHelp
                 state.reason !is Attention.Uncertain -> reason.sentence
                 deleting -> says(R.string.home_att_uncertain_delete)
                 editing -> says(R.string.home_att_uncertain_update)

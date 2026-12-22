@@ -70,6 +70,10 @@ class OnPhoneTest {
         val redirected = rows(stopped(Attention.Redirected("git.example.org"), "writing")).single()
         assertTrue(redirected.redirect)
         assertEquals(listOf("git.example.org"), redirected.sentence!!.args)
+        val rule = stopped(Attention.DraftRuleChanged, null)
+        val changed = rule.copy(queued = rule.queued!!.copy(
+            folders = FolderProgress(listOf("writing"), false, FolderProblem(cause = FolderProblem.Cause.Files))))
+        assertEquals(text(R.string.pair_destination), rows(changed).single().sentence)
         val asking = stopped(Attention.OtherDestination, null)
         val fresh = asking.copy(queued = asking.queued!!.copy(attempted = false))
         assertEquals(RowAction.CheckFolder, rows(fresh).single().action)
