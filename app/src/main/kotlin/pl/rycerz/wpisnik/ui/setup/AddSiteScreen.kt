@@ -164,7 +164,7 @@ fun AddSiteScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (onSavedCopies != null) {
-                TextButton(onClick = onSavedCopies, modifier = Modifier.sizeIn(minHeight = 48.dp)) {
+                TextButton(onClick = onSavedCopies, enabled = state.busy == null, modifier = Modifier.sizeIn(minHeight = 48.dp)) {
                     Text(stringResource(R.string.copies_title))
                 }
             }
@@ -239,6 +239,24 @@ fun AddSiteScreen(
         }
     }
     val outcome = state.outcome
+    if (outcome is ConnectOutcome.FolderKey) {
+        val title = stringResource(R.string.child_key_title)
+        WpisnikDialog(onCancelTrust) {
+            Column(Modifier.semantics { paneTitle = title }, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
+                Text(outcome.request.module.path + "\n" + outcome.request.remote.url, style = PostType.codeSmall)
+                Text(stringResource(R.string.child_key_description))
+                Text(stringResource(R.string.child_key_saved), style = MaterialTheme.typography.labelLarge)
+                Text(outcome.saved, style = PostType.codeSmall)
+                Text(stringResource(R.string.child_key_current), style = MaterialTheme.typography.labelLarge)
+                Text(outcome.challenge.offered.fingerprint, style = PostType.codeSmall)
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    DialogButton(R.string.setup_cancel, onCancelTrust)
+                    DialogButton(R.string.child_key_reconnect, { onTrust(outcome.challenge) })
+                }
+            }
+        }
+    }
     if (outcome is ConnectOutcome.TrustNeeded) {
         TrustDialog(outcome.challenge, onCopy, onCancelTrust, onTrust, state.folder?.let { state.address })
     }
@@ -447,7 +465,7 @@ private fun SetupOutcome(
     onOpenSettings: () -> Unit,
 ) {
     when (outcome) {
-        null, is ConnectOutcome.Ready, is ConnectOutcome.TrustNeeded -> Unit
+        null, is ConnectOutcome.Ready, is ConnectOutcome.TrustNeeded, is ConnectOutcome.FolderKey -> Unit
         is ConnectOutcome.KeyChanged -> SetupNotice(error = true) {
             KeyChangedOutcome(outcome, repair, onTrust, onOpenSettings)
         }

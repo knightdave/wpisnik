@@ -759,6 +759,7 @@ class HomeRouteTest {
             assertEquals(OutboxState.Unfinished, items().single().state)
             assertFalse(id == items().single().id)
             assertNotNull(box.posts.value[id]?.savedAt)
+            assertEquals(listOf(Route.Home, Route.Composer(items().single().id)), scenario.nav().routes)
         }
     }
 

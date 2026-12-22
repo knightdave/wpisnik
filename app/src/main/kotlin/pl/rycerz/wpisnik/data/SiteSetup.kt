@@ -40,6 +40,10 @@ sealed interface ConnectOutcome {
         val child: ChildRepository? = null,
     ) : ConnectOutcome
 
+    class FolderKey internal constructor(val request: ChildRequest, val challenge: HostKeyStore.Challenge) : ConnectOutcome {
+        val saved = requireNotNull(request.previous?.fingerprint)
+    }
+
     data class TrustNeeded(val challenge: HostKeyStore.Challenge) : ConnectOutcome
     data class KeyChanged(val challenge: HostKeyStore.Challenge) : ConnectOutcome {
         val pinned: HostKeyOffer? get() = (challenge.previous as HostKeyStore.Verdict.Changed).pinned
@@ -147,9 +151,11 @@ open class SiteSetup(
         saveAccess: Boolean,
         rebuild: Site? = null,
         child: ChildRequest? = null,
+        confirmed: ConnectOutcome.FolderKey? = null,
     ): ConnectOutcome {
         if ((auth is Auth.Password) != (address.kind == RemoteAddress.Kind.HTTPS)) return ConnectOutcome.Failed
-        val trust = SetupTrust(hostKeys, child?.takeIf { it.useSavedAccess }?.previous?.fingerprint)
+        if (confirmed != null && confirmed.request !== child) return ConnectOutcome.Failed
+        val trust = SetupTrust(hostKeys, child, confirmed)
         return try {
             var lease = sites.lease()
             try {
@@ -277,15 +283,31 @@ open class SiteSetup(
 }
 
 /** Retain only the observation made through this connect attempt's callback. */
-private class SetupTrust(private val hostKeys: HostKeyStore, prior: String?) : HostKeyTrust {
+private class SetupTrust(
+    private val hostKeys: HostKeyStore,
+    private val child: ChildRequest?,
+    private val confirmed: ConnectOutcome.FolderKey?,
+) : HostKeyTrust {
+    private var folder: ConnectOutcome.FolderKey? = null
+    private var connected = false
     private var rejected: HostKeyStore.Challenge? = null
-    @Volatile var fingerprint: String? = prior
+    @Volatile var fingerprint: String? = child?.previous?.fingerprint
         private set
 
     override fun accept(offer: HostKeyOffer): Boolean = synchronized(hostKeys) {
+        val approved = confirmed != null && confirmed.challenge == hostKeys.trustedSighting(offer)
         val accepted = hostKeys.accept(offer)
+        folder = null
         if (accepted) {
-            if (fingerprint != null && fingerprint != offer.fingerprint) return false
+            if (fingerprint != null && fingerprint != offer.fingerprint) {
+                // A second connection during this check must use the first connection's key too.
+                if (connected || child == null) return false
+                if (!approved) {
+                    folder = hostKeys.trustedSighting(offer)?.let { ConnectOutcome.FolderKey(child, it) }
+                    return false
+                }
+            }
+            connected = true
             fingerprint = offer.fingerprint
         }
         rejected = if (accepted) null else hostKeys.challenge(offer)
@@ -293,6 +315,9 @@ private class SetupTrust(private val hostKeys: HostKeyStore, prior: String?) : H
     }
 
     fun rejectedKey(offer: HostKeyOffer): ConnectOutcome = synchronized(hostKeys) {
+        folder?.let {
+            return@synchronized if (it.challenge == hostKeys.trustedSighting(offer)) it else ConnectOutcome.Failed
+        }
         val challenge = rejected ?: return@synchronized ConnectOutcome.Failed
         if (challenge.offered != offer || hostKeys.challenge(offer) != challenge ||
             hostKeys.verdict(offer) != challenge.previous

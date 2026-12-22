@@ -546,4 +546,9 @@
     <string name="copy_loading">Reading files on this phone…</string>
     <string name="copy_online">Waiting to check the site</string>
     <string name="copy_sent_note">This post is no longer waiting. Check the site for the result.</string>
+    <string name="child_key_title">Folder server key</string>
+    <string name="child_key_description">The server key saved for this folder differs from the current key. Confirm the new fingerprint with the owner before you reconnect.</string>
+    <string name="child_key_saved">Saved fingerprint</string>
+    <string name="child_key_current">Current fingerprint</string>
+    <string name="child_key_reconnect">Reconnect</string>
 </resources>

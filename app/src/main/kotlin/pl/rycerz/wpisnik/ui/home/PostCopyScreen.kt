@@ -120,20 +120,21 @@ private class ReadCopy(private val app: AppContainer, val id: String) : ViewMode
         question = null
         busy = true
         viewModelScope.launch {
-            if (shown.site == null) {
+            val failed = if (shown.site == null) {
                 val kept = withContext(Dispatchers.IO) { app.savedCopies.keep(shown.content) }
-                if (!kept && current(shown.content)) {
-                    val refreshed = withContext(Dispatchers.IO) { app.savedCopies.read(shown.content.post) }
-                    if (current(shown.content)) {
-                        failure = R.string.copy_failed
-                        content = refreshed
-                    }
-                }
+                if (kept) null else R.string.copy_failed
             } else {
                 created = withContext(Dispatchers.IO) {
                     app.savedCopies.start(shown.content, shown.site, requireNotNull(shown.selected))
                 }
-                if (created == null) failure = R.string.copy_draft_failed
+                if (created != null) null else R.string.copy_draft_failed
+            }
+            if (failed != null && current(shown.content)) {
+                val refreshed = withContext(Dispatchers.IO) { app.savedCopies.read(shown.content.post) }
+                if (current(shown.content)) {
+                    failure = failed
+                    content = refreshed
+                }
             }
             busy = false
         }

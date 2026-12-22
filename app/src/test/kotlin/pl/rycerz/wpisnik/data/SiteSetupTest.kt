@@ -163,6 +163,37 @@ class SiteSetupTest {
         assertEquals(listOf("writing"), cold.unconnectedLinks(original))
         val now = cold.mapping(original, path)
         fun reuse(site: Site) = ChildRequest(site, now, now.destination(), false, useSavedAccess = true)
+        // The site now trusts a different key at this endpoint. The folder still has its own pin.
+        val known = HostKeyOffer("127.0.0.1", server.sshPort, "ssh-ed25519", server.hostKeyFingerprint)
+        val changedKey = known.copy(fingerprint = "SHA256:" + "C".repeat(43))
+        keys.trustForTest(changedKey)
+        val savedAccess = reuse(original)
+        var accepted = 0
+        val probeKey = SiteSetup(cold, keys) { _, _, trust ->
+            object : Publisher by OfflinePublisher {
+                override fun check(transfer: GitTransfer): CheckResult {
+                    if (!trust.accept(changedKey)) throw GitError.HostKeyRejected(changedKey)
+                    accepted++
+                    return CheckResult("main", listOf("main"), canPush = false, filterSupported = true)
+                }
+            }
+        }
+        val warning = probeKey.connectChild(savedAccess, null, transfer())
+        assertEquals(0, accepted)
+        assertTrue(warning is ConnectOutcome.FolderKey)
+        val firstKey = warning as ConnectOutcome.FolderKey
+        assertEquals(known.fingerprint, firstKey.saved)
+        assertEquals(changedKey, firstKey.challenge.offered)
+        assertEquals(HostKeyStore.PinResult.STALE, keys.pin(firstKey.challenge))
+        assertEquals(ConnectOutcome.Failed, probeKey.connectChild(reuse(original), null, transfer(), firstKey))
+        // A more recent observation invalidates the question even if the global pin is unchanged.
+        assertTrue(keys.accept(changedKey))
+        val currentKey = probeKey.connectChild(savedAccess, null, transfer(), firstKey) as ConnectOutcome.FolderKey
+        assertEquals(0, accepted)
+        assertEquals(ConnectOutcome.ReadOnly, probeKey.connectChild(savedAccess, null, transfer(), currentKey))
+        assertEquals(1, accepted)
+        assertEquals(original, cold.load())
+        keys.trustForTest(known)
         server.git("writing", "config", "uploadpack.allowFilter", "false")
         var requests = 0
         val approved = SetupDownload({ choice, branch ->

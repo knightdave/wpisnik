@@ -249,6 +249,7 @@ class AddSiteViewModel(
         if (current.repair && shown.previous != HostKeyStore.Verdict.Unknown) return
         val offered = when (val outcome = current.outcome) {
             is ConnectOutcome.TrustNeeded -> outcome.challenge
+            is ConnectOutcome.FolderKey -> outcome.challenge
             is ConnectOutcome.KeyChanged -> outcome.challenge
             else -> null
         }
@@ -259,7 +260,8 @@ class AddSiteViewModel(
 
     fun dismissTrust() {
         val current = _state.value
-        if (current.outcome is ConnectOutcome.TrustNeeded) _state.value = current.copy(outcome = null)
+        if (current.outcome is ConnectOutcome.TrustNeeded || current.outcome is ConnectOutcome.FolderKey)
+            _state.value = current.copy(outcome = null)
     }
 
     suspend fun reconcileHostKey(awaitSettings: suspend () -> Unit) {
@@ -330,7 +332,8 @@ class AddSiteViewModel(
             localFailure = attemptScope.isActive && needsLocalAccess() && address.failedLocally(error)
         }
         val result = withContext(io) {
-            if (shown != null && hostKeys.pin(shown) == HostKeyStore.PinResult.WRITE_FAILED) {
+            val folderKey = (current.outcome as? ConnectOutcome.FolderKey)?.takeIf { it.challenge == shown }
+            if (shown != null && folderKey == null && hostKeys.pin(shown) == HostKeyStore.PinResult.WRITE_FAILED) {
                 return@withContext Attempt.Answer(ConnectOutcome.Failed)
             }
             // SiteSetup isolates each attempt in its own generation. A previous host may
@@ -349,7 +352,7 @@ class AddSiteViewModel(
             when {
                 child != null -> {
                     val separate = password ?: imported?.let { Auth.SshKey(it) }
-                    Attempt.Answer(setup().connectChild(child, separate, transfer, report))
+                    Attempt.Answer(setup().connectChild(child, separate, transfer, folderKey, report))
                 }
                 reuseAccess -> {
                     val site = checkNotNull(repairSite)

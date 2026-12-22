@@ -218,12 +218,6 @@ private fun CardRow(
             Text(stringResource(path.id, *path.args.toTypedArray()), modifier = Modifier.padding(top = 6.dp),
                 color = colors.onSurfaceVariant, style = PostType.codeSmall)
         }
-        if (row.warning != null) {
-            TextButton(
-                onClick = { onAction(row.copy(action = RowAction.Read)) },
-                modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
-            ) { Text(stringResource(R.string.copy_read)) }
-        }
         row.server?.let { words ->
             Text(
                 words,
@@ -233,6 +227,12 @@ private fun CardRow(
                 maxLines = if (large) 6 else 3,
                 overflow = TextOverflow.Ellipsis,
             )
+        }
+        if (row.warning != null) {
+            TextButton(
+                onClick = { onAction(row.copy(action = RowAction.Read)) },
+                modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
+            ) { Text(stringResource(R.string.copy_read)) }
         }
     }
 }

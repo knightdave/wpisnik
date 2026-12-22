@@ -544,7 +544,7 @@
     <string name="copy_draft">Utwórz szkic</string>
     <string name="copy_offline">Czeka na połączenie</string>
     <string name="copy_failed">Nie udało się zapisać kopii. Wpis nadal jest na telefonie. Sprawdź wolne miejsce i spróbuj ponownie.</string>
-    <string name="copy_reserved">Wpis zarezerwowany na telefonie</string>
+    <string name="copy_reserved">Wpis chroniony</string>
     <string name="copy_reserved_help">Po zatrzymaniu zmiany ta ścieżka pozostaje zarezerwowana. Możesz przeczytać zapisaną kopię lub utworzyć nowy szkic. Na tym telefonie nie można edytować ani usunąć tego wpisu ze strony.</string>
     <string name="copy_open">Czytaj zapisaną kopię</string>
     <string name="copy_busy">Trwa aktualizacja</string>
@@ -562,4 +562,9 @@
     <string name="copy_loading">Odczytywanie plików na telefonie…</string>
     <string name="copy_online">Czeka na sprawdzenie strony</string>
     <string name="copy_sent_note">Ten wpis nie czeka już na wysłanie. Sprawdź wynik na stronie.</string>
+    <string name="child_key_title">Klucz serwera folderu</string>
+    <string name="child_key_description">Klucz zapisany dla tego folderu różni się od bieżącego klucza serwera. Przed ponownym połączeniem potwierdź nowy odcisk klucza u właściciela.</string>
+    <string name="child_key_saved">Zapisany odcisk</string>
+    <string name="child_key_current">Bieżący odcisk</string>
+    <string name="child_key_reconnect">Połącz ponownie</string>
 </resources>

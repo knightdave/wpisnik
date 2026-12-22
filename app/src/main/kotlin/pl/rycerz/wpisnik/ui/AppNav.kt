@@ -314,7 +314,13 @@ fun AppNav(container: AppContainer) {
                                                 android.widget.Toast.LENGTH_LONG).show()
                                         }
                                     },
-                                    edit = { id -> if (nav.isTop(owner)) nav.go(Route.Composer(id)) },
+                                    edit = { id ->
+                                        if (nav.isTop(owner)) {
+                                            // A separate draft returns to Home, including the usual Undo after Send.
+                                            nav.replaceAll(Route.Home)
+                                            nav.go(Route.Composer(id))
+                                        }
+                                    },
                                 )
                             }
                             is Route.Folders -> FoldersRoute(container, nav, owner, route.ready, route.recheck)
@@ -581,10 +587,12 @@ private fun SettingsRoute(container: AppContainer, nav: NavState, owner: ViewMod
 }
 
 @Composable
-private fun savedCopiesAction(container: AppContainer, nav: NavState, owner: ViewModelStoreOwner): (() -> Unit)? {
+private fun savedCopiesAction(
+    container: AppContainer, nav: NavState, owner: ViewModelStoreOwner, available: () -> Boolean = { true },
+): (() -> Unit)? {
     val copies by container.outbox.posts.collectAsState()
     if (copies.values.none { it.savedAt != null }) return null
-    return { if (nav.isTop(owner)) nav.go(Route.SavedCopies) }
+    return { if (nav.isTop(owner) && available()) nav.go(Route.SavedCopies) }
 }
 
 @Composable
@@ -665,7 +673,9 @@ private fun SetupRoute(
     LocalAccessPrompt(model.localAccess, child?.request?.remote?.url)
     AddSiteScreen(
         state = state,
-        onSavedCopies = if (!repair && child == null) savedCopiesAction(container, nav, owner) else null,
+        onSavedCopies = if (!repair && child == null) {
+            savedCopiesAction(container, nav, owner) { model.state.value.busy == null }
+        } else null,
         onBack = if (repair || child != null) ({ if (nav.isTop(owner)) nav.back() }) else null,
         onAddress = model::onAddress,
         onConnect = model::connect,
