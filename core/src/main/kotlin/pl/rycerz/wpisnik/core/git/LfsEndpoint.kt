@@ -9,6 +9,8 @@ enum class LfsProblem { Missing, Access, Trust, Invalid, Retry, Consent, LocalNe
 
 /** A storage approval belongs to one endpoint of one configured repository. Never retain signed URLs. */
 data class LfsTarget(val repository: String, val endpoint: String, val origin: String) {
+    fun atGitOrigin() = repository.startsWith("https://") && URI(repository).lfsOrigin() == origin
+
     override fun toString() = "LfsTarget($origin)"
 }
 
