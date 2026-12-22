@@ -14,6 +14,7 @@ import org.junit.rules.Timeout
 import pl.rycerz.wpisnik.RecordingScheduler
 import pl.rycerz.wpisnik.core.git.Auth
 import pl.rycerz.wpisnik.core.git.Change
+import pl.rycerz.wpisnik.core.git.GitError
 import pl.rycerz.wpisnik.core.git.GitProcess
 import pl.rycerz.wpisnik.core.git.GitTestServer
 import pl.rycerz.wpisnik.core.git.GitTransfer
@@ -185,17 +186,75 @@ class OutboxSenderGitTest {
         fun state(id: String) = outbox.items.value.single { it.id == id }.state
     }
 
-    /** Publishes for real, then ends the process before the sender learns that the push landed. */
-    private fun App.queueInFolder(title: String): String {
+    private fun App.queueInFolder(title: String, file: String = "post.md"): String {
         val folder = "writing/${layout.folder}"
         val draft = PostDraft(title, folder)
         val id = outbox.saveDraft(null, draft)!!
-        val path = "$folder/post.md"
+        val path = "$folder/$file"
         val prepared = PostFile.Prepared(Layout(folder, "{slug}.md", false), path, post(title), "post: $title", title, null)
         assertEquals(QueueResult.Queued(path), outbox.queue(id, draft, prepared, sentAt,
             Destination(site.address, "main"), emptyList(), children = site.children))
         now += 5 * second
         return id
+    }
+
+    @Test fun revertedSiteEditUsingAnUnchangedFolderPhotoIsNotSentAgain() {
+        val app = App(dying)
+        val pin = app.selectFolder(existing = true)
+        val id = app.existingPost(delete = false, media = sharded.copy(folder = "writing/public/media"))
+        now += 5 * second
+        assertThrows(Death::class.java) { app.sender.run() }
+        assertTrue("pier" in serverBytes(rain).decodeToString())
+        assertEquals(pin, server.git("site", "rev-parse", "main:writing"))
+        val reverted = server.commitDirect("site", rain, originalBytes)
+        val cold = App()
+        assertEquals(SendRun.Finished, cold.sender.run())
+        assertEquals(reverted, main())
+        assertEquals(NeedsAttention(Attention.OtherDestination), cold.state(id))
+        assertTrue(cold.outbox.items.value.single().queued!!.attempted)
+        assertTrue(!cold.outbox.discard(id))
+    }
+
+    @Test fun aFolderOutageWaitsWithoutBlockingTheSiteOrConflictingWithADependentEdit() {
+        var unavailable = true
+        val app = App { dir, remote, trust ->
+            if (remote.url != site.address && unavailable) {
+                unavailable = false
+                throw GitError.NoConnection(null)
+            }
+            Publishers.open(dir, remote, trust)
+        }
+        val pin = app.selectFolder(existing = true)
+        val media = sharded.copy(folder = "writing/public/media")
+        val (provider, prepared) = app.queuePicture("A silver mast", media)
+        val path = prepared.photos.single().path
+        val dependent = app.existingPost(delete = false, media = media,
+            extra = "\n![Mast](${path.removePrefix("writing/public")})\n")
+        app.queue("Fog", fog)
+        now += 5 * second
+        assertEquals(SendRun.Retry, app.sender.run())
+        assertArrayEquals(post("Fog"), serverBytes(fog))
+        assertTrue(app.state(provider) is OutboxState.Waiting)
+        assertTrue(app.state(dependent) is OutboxState.Waiting)
+        assertEquals(pin, server.git("writing", "rev-parse", "main"))
+
+        server.authorize(key.publicLine, readOnly = true)
+        assertEquals(SendRun.Finished, app.sender.run())
+        assertEquals(NeedsAttention(Attention.ReadOnly), app.state(provider))
+        assertEquals("writing", app.outbox.items.value.single { it.id == provider }.queued!!.folders!!.problem?.root)
+    }
+
+    @Test fun aNewFolderPostUsesTheNextFreeNameBeforeItsFirstPush() {
+        val app = App()
+        app.selectFolder(existing = true)
+        app.queueInFolder("Rain", rain.substringAfterLast('/'))
+        assertEquals(SendRun.Finished, app.sender.run())
+        assertTrue(app.outbox.items.value.isEmpty())
+        val writing = server.root.resolve("writing.git")
+        assertArrayEquals(originalBytes, GitProcess.run(writing, "cat-file", "blob", "main:$rain"))
+        assertArrayEquals(post("Rain"), GitProcess.run(writing, "cat-file", "blob",
+            "main:${rain.removeSuffix(".md")}-2.md"))
+        assertEquals(server.git("writing", "rev-parse", "main"), server.git("site", "rev-parse", "main:writing"))
     }
 
     @Test fun recoveringEachPushKeepsOneFolderCommitAndOneSiteUpdate() {
@@ -227,6 +286,8 @@ class OutboxSenderGitTest {
         assertEquals(published, server.git("site", "rev-parse", "main:writing"))
         assertEquals("writing", server.git("site", "diff", "--name-only", moved, done))
         val later = server.commitDirect("writing", "elsewhere", byteArrayOf(2))
+        // Remote proof is enough even if the device has lost its only payload file.
+        assertTrue(File(siteDir, "outbox/$id").listFiles()!!.single().delete())
         val cold = App()
         assertEquals(SendRun.Finished, cold.sender.run())
         assertTrue(cold.outbox.items.value.isEmpty())
@@ -357,13 +418,13 @@ class OutboxSenderGitTest {
     private val picture = ImportedPhoto(byteArrayOf(3, 5, 7, 0), "webp")
     private val sharded = MediaRule("public/media", "/media", "sha256-sharded")
 
-    private fun App.queuePicture(title: String): Pair<String, PostFile.Prepared> {
+    private fun App.queuePicture(title: String, media: MediaRule = sharded): Pair<String, PostFile.Prepared> {
         val draft = PostDraft(title, layout.folder, title = title, language = "en",
             photos = listOf(outbox.photos.save(picture)!!))
         val id = outbox.saveDraft(null, draft)!!
-        val prepared = PostFile.prepare(site.profile.copy(media = sharded), draft, sentAt)
+        val prepared = PostFile.prepare(site.profile.copy(media = media), draft, sentAt)
         assertEquals(QueueResult.Queued(prepared.renderedPath), outbox.queue(id, draft, prepared,
-            sentAt, Destination(site.address, "main"), emptyList()))
+            sentAt, Destination(site.address, "main"), emptyList(), children = site.children))
         return id to prepared
     }
 
@@ -893,7 +954,7 @@ class OutboxSenderGitTest {
         extra: String = "",
     ): String {
         server.commitDirect("site", "docs/at-limit.md", "Index\n".encodeToByteArray())
-        server.commitDirect("site", media.originalImage, picture.bytes)
+        if (site.children.none { it.contains(media.originalImage) }) server.commitDirect("site", media.originalImage, picture.bytes)
         server.commitDirect("site", rain, source)
         val profile = site.profile.copy(media = media)
         val target = Destination(site.address, "main")
@@ -906,7 +967,7 @@ class OutboxSenderGitTest {
         val draft = original.draft.copy(text = original.draft.text.replace("square", "pier") + extra)
         val edit = original.copy(draft = draft, strip = if (remove) emptyList() else original.strip)
         val id = outbox.saveEdit(null, key, edit)!!
-        assertEquals(QueueResult.Queued(rain), outbox.queueEdit(id, sentAt, target, delete))
+        assertEquals(QueueResult.Queued(rain), outbox.queueEdit(id, sentAt, target, delete, children = site.children))
         return id
     }
 

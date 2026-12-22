@@ -471,7 +471,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
                     true -> Unit
                 }
                 files.write(target.toFile(), data)
-            } && (entries.size == 1 || files.sync(payloadDir.toFile()))
+            } && (entries.size == 1 && queued.targets.isEmpty() || files.sync(payloadDir.toFile()))
             // Copying photos may have used up the time left to confirm the schedule.
             expired = ready && scheduled && !canSchedule(sentAt)
             ready && !expired && files.write(recordFile(id), bytes)
@@ -1011,13 +1011,14 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
      * synced as for any attention. Null: nothing was written and the claim stays.
      */
     @Synchronized
-    internal fun countFailure(run: Run, id: String, limit: Int): Int? {
+    internal fun countFailure(run: Run, id: String, limit: Int, folder: FolderProblem? = null): Int? {
         require(limit >= 1) { "The limit must be at least 1" }
         val (current, _) = held(run, id)
         val queued = current.queued!!
         val count = queued.failures + 1
         if (count < limit) return if (rewrite(current.copy(queued = queued.copy(failures = count)))) count else null
-        return if (stopForAttention(current.copy(queued = queued.copy(failures = count), attention = Attention.Failed))) count else null
+        return if (stopForAttention(current.copy(queued = queued.copy(failures = count, folderProblem = folder),
+                attention = Attention.Failed))) count else null
     }
 
     /**

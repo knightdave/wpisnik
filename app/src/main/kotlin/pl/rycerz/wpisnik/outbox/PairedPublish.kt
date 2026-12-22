@@ -25,7 +25,7 @@ import pl.rycerz.wpisnik.data.syncSaved
 import java.io.File
 
 internal class PairStopped(val reason: Attention, val causeOfHold: FolderProblem.Cause = FolderProblem.Cause.Files) : Exception()
-internal class ParentMoved : Exception()
+internal class ParentMoved(val rejected: RepositoryStep? = null) : Exception()
 
 /** Keep the parent lease for the entire operation. Never hold the queue lock during a Git call.
  * The public site changes only when the parent commit exposes every folder at once. */
@@ -63,7 +63,7 @@ internal class PairedPublish(
     }
 
     /** Resolve each mapping on this parent before getting any access for that folder. */
-    fun publish(claim: Claim, payload: List<Payload>, base: Snapshot): Site? {
+    fun publish(claim: Claim, base: Snapshot, rejected: RepositoryStep?, read: (Snapshot) -> Item?): Site? {
         checkNetwork(null)
         val modules = claim.targets.mapIndexed { i, target ->
             val child = site.children.single { it.path == target.root }
@@ -76,14 +76,16 @@ internal class PairedPublish(
         }
         val folders = mutableListOf<Folder>()
         fun connect(index: Int): Site? {
-            if (index == modules.size) return finish(claim, payload, base, folders)
+            if (index == modules.size) return finish(claim, base, folders, rejected, read)
             val (child, module) = modules[index]
             checkNetwork(child)
             val auth = sites.childAuth(site, child)
             try {
                 val remote = RemoteSpec(child.address, child.requestedBranch, auth)
                 return open(sites.childDir(site, child), remote, child.trust(trust)).use { git ->
-                    val destination = module.bind(module.destination(child.address), git.check(), child.branch)
+                    val access = git.check()
+                    if (!access.canPush) throw PairStopped(Attention.ReadOnly)
+                    val destination = module.bind(module.destination(child.address), access, child.branch)
                     val tip = git.refresh(child)
                     git.cachePin(destination, GitTransfer())
                     val entries = Publishers.localTree(sites.childDir(site, child), child.address, child.requestedBranch,
@@ -98,9 +100,9 @@ internal class PairedPublish(
         return connect(0)
     }
 
-    private fun finish(initial: Claim, payload: List<Payload>, base: Snapshot, folders: List<Folder>): Site? {
-        var claim = initial
-        val old = claim.attempt?.pair
+    private fun finish(initial: Claim, base: Snapshot, folders: List<Folder>, rejected: RepositoryStep?,
+        read: (Snapshot) -> Item?): Site? {
+        val old = initial.attempt?.pair
         val author = old?.author ?: checkNotNull(site.author)
         val tree = base.tree.toMutableMap()
         for (folder in folders) {
@@ -112,21 +114,15 @@ internal class PairedPublish(
         }
         checkNetwork(null)
         val snapshot = Snapshot(base.tip, tree)
-        val paths = buildSet {
-            add(claim.path)
-            claim.files.forEach { add(it.path) }
-            claim.change?.retained?.forEach { add(it.path) }
-            addAll(claim.change?.required.orEmpty())
-        }
-        // A nested link is never a directory we can write through.
-        for (entry in tree.values) if (entry.mode == 0xe000 && folders.none { it.child.path == entry.path } &&
-            paths.any { it == entry.path || it.startsWith(entry.path + "/") }) stop(FolderProblem.Cause.Files)
-
         if (old != null) {
             val pins = folders.map { it.destination.module.pin }
             if (pins == old.folders.map { it.result } && snapshot.holds(initial, old.blobs))
                 return adopt(folders, pins)
             if (pins != old.folders.map { it.base }) stop(FolderProblem.Cause.Files)
+            // A reused photo leaves the same pin whether or not the post was published. After a
+            // lost reply a newer site may have removed it. Only a definite refusal permits a rebase.
+            if (old.parent != null && old.parent.base != base.tip && old.parent != rejected &&
+                old.folders.none { it.changed }) stop(FolderProblem.Cause.Files)
         }
         for ((i, folder) in folders.withIndex()) {
             affected = folder.child
@@ -137,13 +133,27 @@ internal class PairedPublish(
         }
 
         affected = null
+        val pending = read(snapshot) ?: return null
+        var claim = pending.claim
+        if (targetsFor(site.children, claim.path, claim.files, claim.change) != claim.targets)
+            stop(FolderProblem.Cause.Destination)
+        val paths = buildSet {
+            add(claim.path)
+            claim.files.forEach { add(it.path) }
+            claim.change?.retained?.forEach { add(it.path) }
+            addAll(claim.change?.required.orEmpty())
+        }
+        // A nested link is never a directory we can write through.
+        for (entry in tree.values) if (entry.mode == 0xe000 && folders.none { it.child.path == entry.path } &&
+            paths.any { it == entry.path || it.startsWith(entry.path + "/") }) stop(FolderProblem.Cause.Files)
+
         val rule = claim.draftRule
         if (rule != null && site.profile.folders.none { it.path == claim.layout.folder && it.draft == rule })
             throw PairStopped(Attention.DraftRuleChanged)
         snapshot.conflict(claim, emptySet())?.let { throw PairStopped(it) }
         if (!snapshot.canReplay(claim)) throw PairStopped(snapshot.stale(claim.path))
 
-        val item = planPhotos(Item(claim, payload, replay = old != null), base, folders) ?: return null
+        val item = planPhotos(pending, base, folders) ?: return null
         if (old != null && old.blobs != item.outputs) stop()
         val mark = claim.attemptOn(claim.attempt?.base ?: base.tip)
         val change = item.change(snapshot, hashMapOf(), mark)
@@ -177,7 +187,12 @@ internal class PairedPublish(
             if (plan != null) {
                 verify(base, folders, steps, i)
                 checkNetwork(folder.child)
-                push(plan)
+                try {
+                    push(plan)
+                } catch (failure: Exception) {
+                    if (folder.publisher.refusesWritesAfter(failure)) throw PairStopped(Attention.ReadOnly)
+                    throw failure
+                }
             }
             if (step.changed) {
                 if (folder.publisher.refresh(folder.child) != step.result) stop()
@@ -204,7 +219,7 @@ internal class PairedPublish(
             val fresh = parent.syncSaved().tip
             for (folder in folders) folder.publisher.refresh(folder.child)
             checkNetwork(null)
-            if (fresh == base.tip) throw failure
+            if (fresh == base.tip || failure is ParentMoved) throw failure
             throw ParentMoved()
         }
         // Verify the visible tree independently of the server's acknowledgement.
@@ -255,7 +270,7 @@ internal class PairedPublish(
     private fun push(plan: Preparation.Ready) {
         pushing = true
         when (val result = plan.push()) {
-            is PublishResult.Moved -> if (affected == null) throw ParentMoved() else stop()
+            is PublishResult.Moved -> if (affected == null) throw ParentMoved(plan.step()) else stop()
             is PublishResult.Stale -> stop()
             is PublishResult.Done -> if (result.commits != listOf(plan.step().result) || result.tip != plan.step().result) stop()
         }

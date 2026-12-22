@@ -271,13 +271,13 @@ class OutboxSender(
                 claim.change?.required.orEmpty().any { it in waitingPhotos && snapshot[it] == null }
 
         private fun stopPhoto(claim: Claim, reason: Attention.PhotoUpload): Boolean {
-            if (reason.problem == LfsProblem.Retry) retryPhoto(claim)
+            if (reason.problem == LfsProblem.Retry) countOrDefer(claim)
             else hold(claim, reason, clearMark = false)
             return false
         }
 
-        private fun retryPhoto(claim: Claim) {
-            if (stored(outbox.countFailure(run, claim.id, MAX_FAILURES)) < MAX_FAILURES) defer(claim)
+        private fun countOrDefer(claim: Claim) {
+            if (stored(outbox.countFailure(run, claim.id, MAX_FAILURES, folderProblem)) < MAX_FAILURES) defer(claim)
         }
 
         /** A failed photo must never keep another post from being sent. A retry stays claimed until endRun. */
@@ -306,7 +306,7 @@ class OutboxSender(
                     if (denied) hold(item.claim, Attention.PhotoUpload(LfsProblem.LocalNetwork), clearMark = false)
                     else when (val outcome = outcomeOf(failed(e), site)) {
                         is Outcome.Hold -> hold(item.claim, outcome.reason, clearMark = false)
-                        Outcome.Count -> retryPhoto(item.claim)
+                        Outcome.Count -> countOrDefer(item.claim)
                         Outcome.Release -> defer(item.claim)
                     }
                     null
@@ -459,17 +459,26 @@ class OutboxSender(
         }
 
         /** Claims for another address than the record's never reach the repository: OtherDestination, before anything opens. */
-        private fun paired(first: Claim, site: Site, publisher: Publisher): SendRun? {
-            var claim = first
-            val data = try {
-                outbox.payload(run, claim)
-            } catch (e: IOException) {
-                throw storeFailure(e)
-            }
-            if (data == null) {
-                hold(claim, Attention.Damaged, clearMark = false)
+        /** Remote receipt verification comes first, even if the device has lost its local payload. */
+        private fun pairedItem(claim: Claim, snapshot: Snapshot): Item? {
+            if (dependsOnDeferred(claim, snapshot)) {
+                defer(claim)
                 return null
             }
+            val named = if (claim.change == null && claim.attempt == null) {
+                name(claim, snapshot.paths) ?: throw PairStopped(Attention.NoFreeName)
+            } else claim
+            val data = try {
+                outbox.payload(run, named)
+            } catch (e: IOException) {
+                throw storeFailure(e)
+            } ?: throw PairStopped(Attention.Damaged)
+            return Item(named, data, replay = named.attempt != null)
+        }
+
+        private fun paired(first: Claim, site: Site, publisher: Publisher): SendRun? {
+            var claim = first
+            var rejected: RepositoryStep? = null
             while (true) {
                 folderProblem = null
                 val pair = PairedPublish(sites, site, publisher, hostKeys, open, beforeCall = { address ->
@@ -488,12 +497,15 @@ class OutboxSender(
                     }
                 })
                 try {
-                    val updated = pair.publish(claim, data, snapshot(publisher)) ?: return null
+                    val updated = pair.publish(claim, snapshot(publisher), rejected) { tree ->
+                        pairedItem(claim, tree)?.also { claim = it.claim }
+                    } ?: return null
                     deliver(updated, publisher, listOf(claim))
                     close(null)
                     opened = null
                     return null
-                } catch (_: ParentMoved) {
+                } catch (move: ParentMoved) {
+                    if (move.rejected != null) rejected = move.rejected
                     if (++moves >= MAX_MOVES || remaining() <= 0) return SendRun.Retry
                     try {
                         remote {
@@ -520,7 +532,14 @@ class OutboxSender(
                         return null
                     }
                     val failure = e as? RemoteFailure ?: failed(e, pair.pushing)
-                    return endAfter(failure, listOf(claim), site, setOf(claim.id))
+                    val child = pair.affected ?: return endAfter(failure, listOf(claim), site, setOf(claim.id))
+                    // Only this folder is blocked. Leave a retry claimed so later posts have a turn.
+                    when (val outcome = outcomeOf(failure, site, child)) {
+                        is Outcome.Hold -> hold(claim, outcome.reason, clearMark = false)
+                        Outcome.Release -> defer(claim)
+                        Outcome.Count -> countOrDefer(claim)
+                    }
+                    return null
                 }
             }
         }
@@ -842,22 +861,20 @@ class OutboxSender(
             return SendRun.Retry
         }
 
-        private fun outcomeOf(failure: RemoteFailure, site: Site): Outcome {
+        private fun outcomeOf(failure: RemoteFailure, site: Site, child: ChildRepository? = null): Outcome {
             val error = failure.error
-            val refused = error is GitError.AuthRefused || error is GitError.NoSuchRepository ||
-                error is GitError.PushRefused || error is GitError.Unexpected
+            val owner = RemoteAddress.parse(child?.address ?: site.address)
             if (error is LfsFailure) return Outcome.Hold(Attention.PhotoUpload(error.problem), clearMark = failure.afterPublish)
-            if (error is GitError && needsLocalAccess() && RemoteAddress.parse(site.address)?.failedLocally(error) == true)
+            if (error is GitError && needsLocalAccess() && owner?.failedLocally(error) == true)
                 return Outcome.Hold(Attention.PhotoUpload(LfsProblem.LocalNetwork))
-            val current = publisher
-            if (failure.afterPublish && refused && current != null && canPush(current) == false) {
+            if (child == null && failure.afterPublish && publisher?.refusesWritesAfter(error) == true) {
                 // A definite refusal proves nothing was pushed. After Unexpected the push may have landed: the mark stays.
                 return Outcome.Hold(Attention.ReadOnly, clearMark = error !is GitError.Unexpected)
             }
             return when (error) {
                 is GitError.NoConnection -> Outcome.Release
                 is GitError.AuthRefused -> Outcome.Hold(
-                    if (RemoteAddress.parse(site.address)?.kind == RemoteAddress.Kind.SSH) Attention.KeyNotOnServer
+                    if (owner?.kind == RemoteAddress.Kind.SSH) Attention.KeyNotOnServer
                     else Attention.SignInRefused,
                 )
                 is GitError.HostKeyRejected -> when (hostKeys.verdict(error.offer)) {
@@ -874,14 +891,17 @@ class OutboxSender(
                 else -> Outcome.Count
             }
         }
+    }
+}
 
-        /** check() once, right after the failed publish it belongs to (the run then ends); null when it failed too. */
-        private fun canPush(publisher: Publisher): Boolean? = try {
-            publisher.check().canPush
-        } catch (e: Exception) {
-            if (e.isCancellation()) throw e
-            null
-        }
+internal fun Publisher.refusesWritesAfter(error: Exception): Boolean {
+    if (error !is GitError.AuthRefused && error !is GitError.NoSuchRepository &&
+        error !is GitError.PushRefused && error !is GitError.Unexpected) return false
+    return try {
+        !check().canPush
+    } catch (e: Exception) {
+        if (e.isCancellation()) throw e
+        false
     }
 }
 

@@ -645,6 +645,10 @@ class OutboxTest {
         val child = ChildRepository("src", "../writing.git", null, "https://git.example.org/ola/writing.git",
             null, "main", pin, pin, "saved", "secret", null)
         val id = outbox.saveDraft(null, draft)!!
+        files.fail = { it == "sync" }
+        assertEquals(QueueResult.WriteFailed, outbox.queue(id, draft, prepared(), sentAt, destination,
+            emptyList(), children = listOf(child)))
+        files.fail = { false }
         assertEquals(QueueResult.Queued(p), outbox.queue(id, draft, prepared(), sentAt, destination,
             emptyList(), children = listOf(child, child.copy(path = "unused"))))
         outbox.queued(renderedPath = p2)
