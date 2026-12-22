@@ -49,6 +49,7 @@ import pl.rycerz.wpisnik.core.site.MediaRule
 import pl.rycerz.wpisnik.core.site.SiteProfile
 import pl.rycerz.wpisnik.data.PostCache
 import pl.rycerz.wpisnik.data.SettingsStorageQueue
+import pl.rycerz.wpisnik.data.ChildRepository
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteStore
 import pl.rycerz.wpisnik.outbox.Outbox
@@ -152,6 +153,7 @@ class ComposerViewModelTest {
         clock: () -> java.time.Instant = java.time.Instant::now,
         restoredTime: OffsetDateTime? = null,
         startFormatted: Boolean = false,
+        readSite: () -> Site? = { site },
     ): ComposerViewModel {
         stores += store
         if (!::settings.isInitialized) {
@@ -165,7 +167,7 @@ class ComposerViewModelTest {
                     site = {
                         siteCalls++
                         onIo += "site" to TestIo.active
-                        site
+                        readSite()
                     },
                     saveAuthor = { author ->
                         onIo += "author" to TestIo.active
@@ -1438,6 +1440,36 @@ class ComposerViewModelTest {
         assertEquals(emptyList<FakeOutbox.Call>(), fake.calls)   // nothing authored yet
         type(m.text, rain)
         assertEquals(listOf(PostDraft(rain, pleroma, language = "en")), fake.saves.map { it.draft })
+    }
+
+    @Test fun changingFolderUsesTheVersionJustCheckedInSettings() = composerTest {
+        val fake = FakeOutbox { currentTime }
+        var current = site()
+        val m = vm(fake, readSite = { current })
+        val url = "https://git.example.org/notes.git"
+        val child = ChildRepository(pleroma, url, null, url, null, "main",
+            "1".repeat(40), "2".repeat(40), "notes", "key", null)
+        current = current.copy(children = listOf(child))
+        m.reloadFolders()
+        runCurrent()
+        m.chooseFolder(pleroma)
+        assertEquals(post, m.now.folder)
+        assertEquals(listOf(pleroma), m.now.folderWarning)
+        m.answerFolderWarning(false)
+        assertEquals(post, m.now.folder)
+        assertTrue(m.now.folderWarning.isEmpty())
+        m.chooseFolder(pleroma)
+        m.answerFolderWarning(true)
+        assertEquals(pleroma, m.now.folder)
+        assertTrue(m.now.folderWarning.isEmpty())
+
+        m.chooseFolder(post)
+        current = current.copy(children = listOf(child.copy(tip = child.pin)))
+        m.reloadFolders()
+        runCurrent()
+        m.chooseFolder(pleroma)
+        assertEquals(pleroma, m.now.folder)
+        assertTrue(m.now.folderWarning.isEmpty())
     }
 
     @Test fun languageShownWithoutChoicesMarksTheChip() = composerTest {

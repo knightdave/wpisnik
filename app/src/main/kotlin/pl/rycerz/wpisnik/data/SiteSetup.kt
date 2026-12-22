@@ -240,7 +240,9 @@ open class SiteSetup(
                         else -> ready
                     }
                     if (download != null) download.discard = { sites.discardStaged(answer) }
-                    if (child == null && rebuild == null) sites.rememberPlainStage(answer)
+                    // Only first setup uses the staged scan. A repair goes straight to the
+                    // guarded settings update after closing the publisher.
+                    if (child == null && rebuild == null && sites.recordIsAbsent()) sites.rememberPlainStage(answer)
                     keepGeneration = true
                     answer
                 } finally {

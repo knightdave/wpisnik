@@ -904,7 +904,7 @@ private fun ComposerRoute(
         return
     }
     var accepted by rememberSaveable { mutableStateOf(false) }
-    val ahead = source.ahead()
+    val ahead = source.ahead
     if (!accepted && ahead.isNotEmpty()) {
         AheadQuestion(ahead, {
             if (nav.isTop(owner) && !nav.back()) nav.replaceAll(Route.Home)
@@ -931,11 +931,9 @@ private fun ComposerRoute(
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { if (nav.isTop(owner)) model.onBackground() }
     val state by model.state.collectAsState()
     HandlePhotoResult(model, state, picker, container.photoInputs)
-    var pendingFolder by rememberSaveable { mutableStateOf<String?>(null) }
-    pendingFolder?.let { path ->
-        AheadQuestion(source.ahead(path), { pendingFolder = null }, {
-            pendingFolder = null
-            if (nav.isTop(owner)) model.chooseFolder(path)
+    if (state.folderWarning.isNotEmpty()) {
+        AheadQuestion(state.folderWarning, { model.answerFolderWarning(false) }, {
+            if (nav.isTop(owner)) model.answerFolderWarning(true)
         }, choosing = true)
     }
     var confirmingClose by rememberSaveable { mutableStateOf(false) }
@@ -996,10 +994,7 @@ private fun ComposerRoute(
         gate = model.gate,
         frozen = model::frozenNow,
         onClose = { askToClose() },
-        onFolder = { path ->
-            if (source.ahead(path).any { it !in source.ahead(state.folder) }) pendingFolder = path
-            else model.chooseFolder(path)
-        },
+        onFolder = model::chooseFolder,
         onLanguage = model::chooseLanguage,
         onDraft = model::chooseDraft,
         onTime = model::chooseTime,

@@ -98,8 +98,10 @@ internal fun selectedFolder(store: SiteStore, url: String = "../writing.git"): S
 class FoldersScreenTest {
     @get:Rule val rule = createComposeRule()
     private val time = OffsetDateTime.parse("2026-12-02T14:05:12+01:00")
-    private fun state(p: SiteProfile, counts: Map<String, Int>) = FoldersViewModel(Site("git@git.example.org:ola/blog.git", "main", p), counts,
-        { f -> PostFile.NewPost("A rainy day at the old bridge", "A rainy day at the old bridge.", listOf("travel"), f.languages.firstOrNull(), false, time, "x\n") }) { true }.state.value
+    private fun state(p: SiteProfile, counts: Map<String, Int>, repositories: FolderRepositories? = null) = FoldersViewModel(Site("git@git.example.org:ola/blog.git", "main", p), counts,
+        { f -> PostFile.NewPost("A rainy day at the old bridge", "A rainy day at the old bridge.", listOf("travel"), f.languages.firstOrNull(), false, time, "x\n") }) { true }.apply {
+            if (repositories != null) useRepositories(repositories)
+        }.state.value
     private val full = state(workedExample, mapOf("src/content/post" to 6, "src/content/pleroma" to 4, "src/content/tag" to 2))
     private val emptyPlain = SiteProfile("plain", listOf(Folder("posts", true, "yaml", Presets.all.last().template, "{slug}.md", false, null, null, null, emptyList(), false)),
         "posts", MediaRule("", "", "slug-n"), null, null)
@@ -243,6 +245,9 @@ class FoldersScreenTest {
         var done = 0; var s by mutableStateOf(full)
         rule.setContent { WpisnikTheme { screen(s, done = { done++ })() } }
         rule.target("Done").assertTarget48().performClick(); assertEquals(1, done)
+        s = state(emptyPlain.copy(media = workedExample.media), emptyMap(), FolderRepositories(roots = listOf("posts")))
+        rule.onNodeWithText("This folder belongs to a separate repository. This version of Wpisnik cannot use it.").assertExists()
+        rule.target("Done").assertIsNotEnabled()
         s = state(emptyPlain, mapOf("posts" to 0)); rule.target("Done").assertIsNotEnabled().performClick(); assertEquals(1, done)
         rule.onNodeWithText("Address on the site").assertDoesNotExist()                      // no address row while the folder is not known
         s = state(workedExample.copy(media = MediaRule("public/media", "//cdn.example.org/m", "sha256-sharded")), mapOf("src/content/post" to 6))

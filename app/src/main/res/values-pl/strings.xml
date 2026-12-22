@@ -473,13 +473,13 @@
     <string name="child_check">Sprawdź ustawienia folderu</string>
     <string name="child_unreadable">Nie udało się bezpiecznie odczytać adresu i gałęzi folderu. Sprawdź, czy w pliku .gitmodules nie brakuje wpisu, czy wpis się nie powtarza i czy adres jest obsługiwany. Sprawdź też nietypowe spacje i ukryte znaki, nawet w komentarzach.</string>
     <string name="child_nested">Wybierz inny folder. Ten folder należy do kolejnego repozytorium wewnątrz tego repozytorium. Wpisnik otwiera tylko pierwszy poziom.</string>
-    <string name="child_loading">Sprawdzanie folderu…</string>
+    <string name="child_loading">Sprawdzanie folderu...</string>
     <string name="child_reload">Na stronie jest inna wersja tego folderu niż w telefonie. Sprawdź folder, aby ją pobrać. Po anulowaniu nadal możesz czytać zapisane podglądy.</string>
     <string name="child_root">Folder repozytorium</string>
     <string name="child_link">Połącz repozytorium</string>
     <string name="child_inner">Zagnieżdżone repozytorium</string>
     <string name="child_changed">Nie udało się zapisać folderu. Sprawdź go ponownie.</string>
-    <string name="child_unavailable">Wybierz folder w repozytorium strony. Ta wersja aplikacji nie obsługuje osobnych repozytoriów.</string>
+    <string name="child_unavailable">Ten folder należy do osobnego repozytorium. Ta wersja aplikacji nie może z niego korzystać.</string>
     <string name="child_select">Wybierz folder</string>
     <string name="child_needed">Przed zapisaniem połącz się z tym folderem lub wybierz inny.</string>
     <string name="child_refresh">Sprawdź folder</string>

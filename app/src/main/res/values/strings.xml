@@ -457,13 +457,13 @@
     <string name="child_check">Check the folder settings</string>
     <string name="child_unreadable">Wpisnik could not read this folder’s address and branch safely. Check .gitmodules for a missing or duplicate entry, an unsupported address, or unusual spaces and hidden characters, even in comments.</string>
     <string name="child_nested">Choose another folder. This folder belongs to a repository inside another one. Wpisnik opens only the first level.</string>
-    <string name="child_loading">Checking folder…</string>
+    <string name="child_loading">Checking folder...</string>
     <string name="child_reload">The site uses a different version of this folder than your phone. Check the folder to load it. If you cancel, you can still read saved previews.</string>
     <string name="child_root">Repository folder</string>
     <string name="child_link">Connect repository</string>
     <string name="child_inner">Nested repository</string>
     <string name="child_changed">The folder could not be saved. Check it again before continuing.</string>
-    <string name="child_unavailable">Choose a folder in the site repository. This version cannot use a separate repository.</string>
+    <string name="child_unavailable">This folder belongs to a separate repository. This version of Wpisnik cannot use it.</string>
     <string name="child_select">Use folder</string>
     <string name="child_needed">Connect this folder or choose another one before saving.</string>
     <string name="child_refresh">Check folder</string>

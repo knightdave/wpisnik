@@ -107,10 +107,12 @@ internal class EditorSource(
     val base: Revision?,
     private val openedPath: String = base?.post?.entry?.path ?: site.profile.defaultFolder,
 ) {
-    fun ahead(folder: String = openedPath): List<String> = site.children.filter { child ->
-        child.tip != child.pin && (child.contains(folder) || child.contains(site.profile.media.folder))
-    }.map { it.path }
+    val ahead = site.aheadFolders(openedPath)
 }
+
+internal fun Site.aheadFolders(folder: String): List<String> = children.filter { child ->
+    child.tip != child.pin && (child.contains(folder) || child.contains(profile.media.folder))
+}.map { it.path }
 
 /** Load the same immutable base for a site tap, an unfinished update, Undo and a restored camera trip. */
 internal class EditorEntry(

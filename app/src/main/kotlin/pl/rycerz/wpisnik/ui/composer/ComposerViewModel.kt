@@ -125,6 +125,7 @@ data class ComposerState(
     val dueAt: OffsetDateTime? = null,
     val formatted: Boolean = false,
     val formattingAvailable: Boolean = true,
+    val folderWarning: List<String> = emptyList(),
 )
 
 /**
@@ -214,7 +215,9 @@ class ComposerViewModel(
 
     // Main thread only.
     private var loaded = false
-    private var profile: SiteProfile? = null
+    private var folderSite: Site? = null
+    private val profile get() = folderSite?.profile
+    private var pendingFolder: String? = null
     private var choice = Choice("", null, false)
     private var check: Check? = null
     private var checking: Job? = null
@@ -338,7 +341,8 @@ class ComposerViewModel(
         if (!loaded || closed) return
         viewModelScope.launch {
             val current = withContext(plain) { site() } ?: return@launch
-            profile = current.profile
+            folderSite = current
+            pendingFolder = null
             if (PostPhotos.usable(current.profile.media)) photoIssue = null
             check = null
             scheduleCheck(0)
@@ -496,9 +500,23 @@ class ComposerViewModel(
     }
 
     fun chooseFolder(path: String) {
-        if (!editable() || opened != null) return
+        if (!editable() || opened != null || choice.folder == path || folderOf(path) == null) return
+        val current = folderSite ?: return
+        val known = current.aheadFolders(choice.folder)
+        if (current.aheadFolders(path).any { it !in known }) {
+            pendingFolder = path
+            publish()
+        } else changeFolder(path)
+    }
+
+    fun answerFolderWarning(use: Boolean) {
+        val path = pendingFolder ?: return
+        pendingFolder = null
+        if (use && editable() && opened == null) changeFolder(path) else publish()
+    }
+
+    private fun changeFolder(path: String) {
         val target = folderOf(path) ?: return
-        if (choice.folder == path) return
         val language = choice.language?.takeIf { target.languageKey != null && it in target.languages }
             ?: languageFor(target)
         // A folder without a draft rule sets the visibility back to Public (D.14).
@@ -731,7 +749,7 @@ class ComposerViewModel(
             publish()
             return
         }
-        profile = current?.profile
+        folderSite = current
         // An empty title or description is automatic, as an empty field is.
         val base = when {
             stored == null -> newDraft()
@@ -951,6 +969,7 @@ class ComposerViewModel(
             hasTitle = opened == null || opened.initial.draft.title != null,
             folders = if (opened == null) listed.map { it.path } else listOf(choice.folder),
             folder = choice.folder,
+            folderWarning = pendingFolder?.let { folderSite?.aheadFolders(it) }.orEmpty(),
             folderKnown = folder != null,
             languageShown = folder?.languageKey != null && (opened == null || opened.initial.draft.language != null),
             languages = folder?.languages.orEmpty(),
