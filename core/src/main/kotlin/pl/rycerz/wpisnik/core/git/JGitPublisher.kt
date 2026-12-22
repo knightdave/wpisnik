@@ -13,6 +13,7 @@ import org.eclipse.jgit.lib.ObjectId
 import org.eclipse.jgit.lib.Ref
 import org.eclipse.jgit.lib.RefUpdate
 import org.eclipse.jgit.lib.Repository
+import org.eclipse.jgit.revwalk.RevCommit
 import org.eclipse.jgit.revwalk.RevWalk
 import org.eclipse.jgit.storage.file.FileBasedConfig
 import org.eclipse.jgit.storage.file.FileRepositoryBuilder
@@ -475,6 +476,27 @@ internal class JGitPublisher(
             transfer, remainingMillis)
     }
 
+    override fun submodule(expectedTip: String, folder: String): Submodule? = gitIo {
+        val base = requireNotNull(tip())
+        require(base.name() == expectedTip)
+        val branch = requireNotNull(storedBranch())
+        val mapping = selectedSubmodule(remote.url, branch, expectedTip, folder, entriesAt(repo, base, ""), ::readLocal)
+        require(tip() == base)
+        mapping
+    }
+
+    override fun confirmGitlink(destination: ChildDestination, expectedCommit: String): GitlinkUpdate = gitIo {
+        require(remote.url == destination.remote.url && storedBranch() == destination.branch)
+        val id = requireNotNull(tip())
+        require(id.name() == expectedCommit && expectedCommit != destination.module.pin)
+        // A shallow walk can hide the parent. Inspect the commit's own bytes without following it.
+        val raw = repo.open(id, Constants.OBJ_COMMIT).getBytes(1024 * 1024)
+        val commit = RevCommit.parse(raw)
+        require(commit.id == id && commit.parentCount == 1 && commit.getParent(0).name() == destination.module.pin)
+        require(tip() == id)
+        GitlinkUpdate(destination.module, expectedCommit)
+    }
+
     override fun prepare(changes: List<Change>, author: Identity): Preparation {
         require(changes.isNotEmpty() && changes.all { it.expectedTip != null })
         return build(changes, author, 1)
@@ -499,6 +521,16 @@ internal class JGitPublisher(
 
     private fun build(changes: List<Change>, author: Identity, round: Int): Preparation {
         val branch = checkNotNull(storedBranch()) { "publish requires a successful sync" }
+        if (changes.any { it.gitlinks.isNotEmpty() }) {
+            // One logical parent change may contain several child pins and parent-owned files.
+            require(changes.size == 1)
+            val change = changes.single()
+            for (update in change.gitlinks) {
+                val module = update.module
+                require(module.parentUrl == remote.url && module.parentBranch == branch)
+                require(change.expectedTip == module.parentTip)
+            }
+        }
         changes.forEach(::validateWritePaths)
         val guards = changes.mapNotNull { it.expectedTip }.toSet()
         require(guards.size <= 1 && guards.all { ObjectId.isId(it) && ObjectId.fromString(it).name() == it })

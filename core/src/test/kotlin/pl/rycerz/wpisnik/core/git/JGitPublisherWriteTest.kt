@@ -343,6 +343,92 @@ class JGitPublisherWriteTest(transport: String) : JGitPublisherTestBase(transpor
         assertEquals(linkBefore, server.git("withsub", "ls-tree", "main", SiteRepoBuilder.GITLINK_PATH))
         assertEquals(modulesBefore, server.git("withsub", "rev-parse", "main:.gitmodules"))
         assertEquals(SiteRepoBuilder.GITLINK_ID, sub.gitlink)
+        if (transport == "ssh") checkSelectedContent(sub)
+    }
+
+    private fun checkSelectedContent(parent: SiteRepo) {
+        val path = "content/blog"
+        val config = GitProcess.run(parent.dir, "cat-file", "blob", "main:.gitmodules") +
+            "[submodule \"Blog\"]\n path = $path\n url = ../site.git\n branch = .\n".toByteArray()
+        val previous = server.commitDirect("withsub", ".gitmodules", config)
+        val old = server.git("site", "rev-parse", "main")
+        val env = mapOf("GIT_INDEX_FILE" to tmp.root.resolve("pin-index").absolutePath)
+        fun index(vararg args: String) = GitProcess.text(parent.dir, *args, env = env)
+        index("read-tree", previous)
+        index("update-index", "--add", "--cacheinfo", "160000,$old,$path")
+        val base = index("commit-tree", index("write-tree"), "-p", previous, "-m", "Select blog")
+        index("update-ref", "refs/heads/main", base, previous)
+
+        val cache = tmp.newFolder()
+        Publishers.open(cache, remote("withsub"), trustAll).use { parentGit ->
+            assertEquals(base, parentGit.sync().tip)
+            assertNull(parentGit.submodule(base, "content/blogs"))
+            assertThrows(IllegalArgumentException::class.java) { parentGit.submodule(previous, path) }
+            val mapping = parentGit.submodule(base, "$path/posts")!!
+            assertEquals(remote().url, mapping.url)
+            val bytes = post(57)
+            val update = Publishers.open(tmp.newFolder(), remote(), trustAll).use { child ->
+                val binding = mapping.bind(mapping.destination(), child.check())
+                assertEquals(old, child.syncedTip())
+                val write = change("Add a post", mapOf("new.md" to bytes)).copy(expectedTip = old)
+                val childPlan = child.prepare(listOf(write), author) as Preparation.Ready
+                val result = childPlan.commits.single()
+                assertThrows(IllegalArgumentException::class.java) { child.confirmGitlink(binding, result.id) }
+                assertEquals(result.id, (childPlan.push() as PublishResult.Done).tip)
+                assertThrows(IllegalArgumentException::class.java) { parentGit.confirmGitlink(binding, base) }
+                child.confirmGitlink(binding, result.id)
+            }
+            val pin = change("Update blog", emptyMap()).copy(expectedTip = base, gitlinks = listOf(update))
+            fun plan(commit: Change) = parentGit.prepare(listOf(commit), author)
+            for (file in listOf(path, "$path/new.md", "content", ".gitmodules")) {
+                assertThrows(IllegalArgumentException::class.java) { plan(pin.copy(writes = mapOf(file to bytes))) }
+                assertThrows(IllegalArgumentException::class.java) { plan(pin.copy(deletes = setOf(file))) }
+            }
+            assertThrows(IllegalArgumentException::class.java) { plan(pin.copy(gitlinks = listOf(update, update))) }
+            assertThrows(IllegalArgumentException::class.java) { parentGit.publish(listOf(pin.copy(expectedTip = null)), author) }
+            assertThrows(IllegalArgumentException::class.java) { parentGit.prepare(listOf(pin, pin), author) }
+            val parentWrite = "public/extra.md"
+            val mixed = plan(pin.copy(writes = mapOf(parentWrite to post(56)))) as Preparation.Ready
+            assertEquals(setOf(parentWrite, path), mixed.commits.single().writes.map { it.path }.toSet())
+            val pending = plan(pin) as Preparation.Ready
+            val moved = server.commitDirect("withsub", "note.txt", post(24))
+            assertEquals(PublishResult.Moved(moved), pending.push())
+            assertEquals(PublishResult.Moved(moved), (plan(pin) as Preparation.Stopped).result)
+            assertThrows(IllegalArgumentException::class.java) { plan(pin.copy(expectedTip = moved)) }
+
+            val next = server.git("site", "rev-parse", "main")
+            val fresh = parentGit.submodule(moved, path)!!
+            val repin = Publishers.open(tmp.newFolder(), remote(), trustAll).use { child ->
+                val checked = child.check()
+                val binding = fresh.bind(fresh.destination(), checked)
+                // A fresh depth-one fetch has no ancestry to walk. Only the actual parent in
+                // the commit is evidence. A valid commit with another parent cannot be pinned.
+                fun mapped(pinId: String, data: ByteArray): ChildDestination {
+                    val link = TreeEntry(path, pinId, 0xe000)
+                    val entry = TreeEntry(".gitmodules", Publishers.blobId(data), 0x81a4)
+                    val other = selectedSubmodule(remote("withsub").url, "main", moved, path, listOf(entry, link)) { _, _ -> data }
+                    return other!!.bind(binding.remote, checked)
+                }
+                assertThrows(IllegalArgumentException::class.java) { child.confirmGitlink(mapped(previous, config), next) }
+                val wrongFile = child.confirmGitlink(mapped(old, config + "# changed".toByteArray()), next)
+                val stale = plan(pin.copy(expectedTip = moved, gitlinks = listOf(wrongFile))) as Preparation.Stopped
+                assertEquals(PublishResult.Stale(0, ".gitmodules", Publishers.blobId(config)), stale.result)
+                child.confirmGitlink(binding, next)
+            }
+            val current = pin.copy(expectedTip = moved, gitlinks = listOf(repin))
+            val ready = plan(current) as Preparation.Ready
+            val expected = ready.commits.single()
+            assertEquals(listOf(TreeEntry(path, next, 0xe000)), expected.writes)
+            assertEquals(expected.id, (ready.push() as PublishResult.Done).tip)
+            assertEquals(moved, index("rev-parse", "main^"))
+            assertEquals(path, index("diff", "--name-only", moved, "main"))
+            assertEquals("160000 commit $next\t$path", index("ls-tree", "main", path))
+            assertArrayEquals(bytes, serverBlob("new.md"))
+            for (dir in listOf(cache, parent.dir)) repo(dir).use {
+                assertFalse(it.objectDatabase.has(ObjectId.fromString(next)))
+                assertFalse(it.objectDatabase.has(ObjectId.fromString(Publishers.blobId(bytes))))
+            }
+        }
     }
 
     // Review Focus 2
