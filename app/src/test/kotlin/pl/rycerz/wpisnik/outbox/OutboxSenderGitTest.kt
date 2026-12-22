@@ -140,8 +140,9 @@ class OutboxSenderGitTest {
         val ready = SiteSetup(sites, keys()).connectChild(request, auth(), SetupDownload({ _, _ -> error("download") }, {}))
             as ConnectOutcome.Ready
         val folder = site.profile.folders.single { it.path == layout.folder }.copy(path = "$path/${layout.folder}")
-        val next = site.copy(children = site.children + checkNotNull(ready.child),
-            profile = site.profile.copy(folders = site.profile.folders + folder.copy(listed = true)))
+        val next = site.copy(children = site.children.filterNot { it.path == path } + checkNotNull(ready.child),
+            profile = site.profile.copy(folders = site.profile.folders.filterNot { it.path == folder.path } +
+                folder.copy(listed = true)))
         assertTrue(sites.adoptFolders(site, next) { true })
         site = next
     }
@@ -327,6 +328,10 @@ class OutboxSenderGitTest {
         assertEquals(pin, child())
         assertEquals(parent, main())
         val afterFolder = App(dying)
+        // Reconnecting names the previously resolved default branch. The saved push still belongs to it.
+        assertNull(site.children.single().requestedBranch)
+        afterFolder.attachFolder("writing")
+        assertEquals("main", site.children.single().requestedBranch)
         assertTrue(!afterFolder.outbox.discard(id))
         assertThrows(Death::class.java) { afterFolder.sender.run() }
         val published = child()
@@ -455,7 +460,10 @@ class OutboxSenderGitTest {
             if (locked) assertTrue(!cold.outbox.discard(id))
             assertTrue(cold.outbox.retry(id, reason))
         }
-        held(main(), false, FolderProblem.Cause.Version)
+        val mapping = serverBytes(".gitmodules")
+        held(server.commitDirect("site", ".gitmodules", "[broken".encodeToByteArray()),
+            false, FolderProblem.Cause.Destination)
+        held(server.commitDirect("site", ".gitmodules", mapping), false, FolderProblem.Cause.Version)
         // The site now uses the same commit as the folder. Only the phone's settings are stale.
         held(pin("writing", other), false, FolderProblem.Cause.Destination)
         assertEquals(other, server.git("writing", "rev-parse", "main"))

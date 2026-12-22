@@ -37,7 +37,7 @@ internal fun targetsFor(children: List<ChildRepository>, path: String, files: Li
             field(child.declaredUrl)
             field(child.declaredBranch.orEmpty())
             field(child.address)
-            field(child.requestedBranch.orEmpty())
+            // Reconnecting can name the same branch that HEAD selected on first use.
             field(child.branch)
         })
     }

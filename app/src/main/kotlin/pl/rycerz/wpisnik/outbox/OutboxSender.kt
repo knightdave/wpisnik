@@ -532,7 +532,9 @@ class OutboxSender(
                     throw e
                 } catch (e: Exception) {
                     if (e.isCancellation()) throw e
-                    folderProblem = pair.affected?.let { FolderProblem(it.path) }
+                    folderProblem = if (e is IllegalArgumentException)
+                        FolderProblem(pair.affected?.path, FolderProblem.Cause.Destination)
+                    else pair.affected?.let { FolderProblem(it.path) }
                     if (e is IllegalArgumentException || e is CredentialsUnreadable) {
                         hold(claim, if (e is CredentialsUnreadable) Attention.KeyUnreadable else Attention.OtherDestination,
                             clearMark = false)
