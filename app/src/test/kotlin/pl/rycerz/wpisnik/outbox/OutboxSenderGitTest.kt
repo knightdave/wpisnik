@@ -460,6 +460,11 @@ class OutboxSenderGitTest {
             if (locked) assertTrue(!cold.outbox.discard(id))
             assertTrue(cold.outbox.retry(id, reason))
         }
+        // The default branch was renamed. Never follow the new default or retry the missing branch blindly.
+        server.git("writing", "branch", "-m", "main", "renamed")
+        held(main(), false, FolderProblem.Cause.MissingBranch)
+        assertEquals(other, server.git("writing", "rev-parse", "renamed"))
+        server.git("writing", "branch", "-m", "renamed", "main")
         val mapping = serverBytes(".gitmodules")
         held(server.commitDirect("site", ".gitmodules", "[broken".encodeToByteArray()),
             false, FolderProblem.Cause.Destination)

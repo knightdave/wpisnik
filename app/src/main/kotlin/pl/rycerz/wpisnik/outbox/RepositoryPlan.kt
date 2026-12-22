@@ -15,7 +15,7 @@ data class FolderProgress(
 
 @Serializable
 data class FolderProblem(val root: String? = null, val cause: Cause? = null) {
-    enum class Cause { Version, Destination, Files }
+    enum class Cause { Version, Destination, Files, MissingBranch }
 }
 
 /** A change belongs to the confirmed branch, even if the user later reconfigures the same folder.

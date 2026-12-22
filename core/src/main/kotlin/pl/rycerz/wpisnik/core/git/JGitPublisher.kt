@@ -365,9 +365,11 @@ internal class JGitPublisher(
 
     private fun checkRemote(transfer: GitTransfer?): CheckResult {
         val refs = advertise(transfer = transfer)
-        val head = headBranch(refs)
         val branches = refs.keys.filter { it.startsWith(HEADS) }.map { it.removePrefix(HEADS) }.sorted()
-        if (remote.branch != null && remote.branch !in branches) throw GitError.Unexpected(MissingRemoteBranch())
+        // Once sync has resolved HEAD, a different default cannot replace the saved branch.
+        val expected = storedBranch() ?: remote.branch
+        if (expected != null && expected !in branches) throw GitError.Unexpected(MissingRemoteBranch())
+        val head = headBranch(refs)
         val filterSupported = try {
             sync(allowFullTip = false, progress = {}, advertisedHead = head, transfer = transfer)
             true

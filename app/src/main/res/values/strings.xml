@@ -485,6 +485,7 @@
     <string name="pair_differ">The branch and the site point to different versions. Ask the site owner which version to use before retrying.</string>
     <string name="pair_destination">Restore the original site and folder settings before retrying.</string>
     <string name="pair_changed">The folder settings or the version used by the site changed. Check the folder in Where posts go. Done checks the pending change again.</string>
+    <string name="pair_missing_branch">Wpisnik could not find this folder’s branch. Ask the site owner to restore it, then check the folder.</string>
     <string name="pair_files">Check the site, folder settings and files. Retry checks whether the update can finish without replacing other changes.</string>
     <string name="pair_folder_login">Check access to this folder’s repository in Where posts go, then retry.</string>
     <string name="pair_site_login">Check access to the site’s own repository in Settings, then retry.</string>

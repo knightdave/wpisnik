@@ -501,6 +501,7 @@
     <string name="pair_differ">Gałąź i strona wskazują różne wersje. Przed ponowną próbą zapytaj właściciela strony, której wersji użyć.</string>
     <string name="pair_destination">Przed ponowną próbą przywróć pierwotne ustawienia strony i folderu.</string>
     <string name="pair_changed">Ustawienia folderu lub wersja używana na stronie uległy zmianie. Sprawdź folder na ekranie „Gdzie trafiają wpisy”. Przycisk „Gotowe” ponownie sprawdzi oczekującą zmianę.</string>
+    <string name="pair_missing_branch">Wpisnik nie znalazł gałęzi tego folderu. Poproś właściciela strony o jej przywrócenie, a potem sprawdź folder.</string>
     <string name="pair_files">Sprawdź stronę, ustawienia folderu i pliki. Ponów próbę, aby sprawdzić, czy można dokończyć aktualizację bez nadpisywania innych zmian.</string>
     <string name="pair_folder_login">Sprawdź dostęp do repozytorium tego folderu na ekranie „Gdzie trafiają wpisy” i ponów próbę.</string>
     <string name="pair_site_login">Sprawdź dostęp do głównego repozytorium strony w ustawieniach i ponów próbę.</string>

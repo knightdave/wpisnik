@@ -115,6 +115,7 @@ private fun OnPhoneRow.withFolders(item: OutboxItem, online: Boolean): OnPhoneRo
     val explanation = when (reason) {
         Attention.OtherDestination, Attention.DraftRuleChanged -> when {
             reason == Attention.DraftRuleChanged -> R.string.pair_destination
+            cause == FolderProblem.Cause.MissingBranch -> R.string.pair_missing_branch
             cause == FolderProblem.Cause.Files -> R.string.pair_files
             cause == FolderProblem.Cause.Version -> if (locked) R.string.pair_version else R.string.pair_differ
             locked -> R.string.pair_destination
@@ -131,7 +132,7 @@ private fun OnPhoneRow.withFolders(item: OutboxItem, online: Boolean): OnPhoneRo
         else -> null
     }
     val next = when {
-        explanation == R.string.pair_changed -> RowAction.CheckFolder
+        explanation == R.string.pair_changed || explanation == R.string.pair_missing_branch -> RowAction.CheckFolder
         reason == Attention.NoFilter && !child -> RowAction.Fix
         reason == Attention.NoAuthor -> RowAction.Author
         action == RowAction.AllowPhotos || action == RowAction.PhotoLogin -> action
