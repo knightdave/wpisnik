@@ -609,6 +609,14 @@ class OutboxSenderGitTest {
         val photo = prepared.photos.single().path.removePrefix("writing/")
         assertArrayEquals(pointerFor(picture), GitProcess.run(server.root.resolve("writing.git"), "cat-file", "blob", "main:$photo"))
         assertArrayEquals(prepared.bytes, serverBytes(prepared.renderedPath))
+
+        // Where posts go starts from the saved site, including the folder's photo access.
+        val current = approved.sites.load()!!
+        assertEquals(folder.generation, current.folderPhotos["writing"]?.connection)
+        val profile = current.profile.copy(folders = current.profile.folders.filterNot { it.path.startsWith("writing/") })
+        val detached = current.copy(profile = profile, children = emptyList())
+        assertTrue(approved.sites.adoptFolders(current, detached) { true })
+        assertEquals(detached.copy(folderPhotos = emptyMap()), approved.sites.load())
     }
 
     @Test fun photoUploadUsesTheApprovedServerAndItsSeparateSignInAfterRestart() {

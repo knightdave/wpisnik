@@ -149,6 +149,12 @@ class SiteStore internal constructor(
         }
     }
 
+    /** A folder may have been removed or reconnected since the settings screen opened. */
+    private fun Site.retainedPhotoAccess(previous: Site?): Map<String, PhotoAccess> =
+        previous?.folderPhotos.orEmpty().filter { (path, access) ->
+            children.any { it.path == path && it.generation == access.connection }
+        }
+
     /**
      * Under the store's lock. [previous] is the record the caller checked, null when none exists; its generation is deleted
      * when the write replaces it, so a caller passes another generation than [site]'s only while it holds the permit.
@@ -157,9 +163,7 @@ class SiteStore internal constructor(
         site: Site, previous: Site?, rebuiltBytes: Long? = null,
         commit: (() -> Boolean) -> Boolean = { it() },
         foldersChecked: Boolean = false,
-        grants: Map<String, PhotoAccess> = previous?.folderPhotos.orEmpty().filter { (path, access) ->
-            site.children.any { it.path == path && it.generation == access.connection }
-        },
+        grants: Map<String, PhotoAccess> = site.retainedPhotoAccess(previous),
         photos: PhotoAccess? = previous?.photoAccess?.takeIf {
             site.generation == previous.generation && site.address == previous.address &&
                 site.branch == previous.branch && site.resolvedBranch == previous.resolvedBranch
@@ -390,7 +394,8 @@ class SiteStore internal constructor(
     /** One adoption after all folders are ready. Neither the old downloads nor their keys
      * are retired until the new set is durable and all old readers have left. */
     internal fun adoptFolders(original: Site?, next: Site, confirm: () -> Boolean): Boolean = withPermit {
-        if (!childFolders || !next.validChildren() || original != null && original.generation != next.generation)
+        if (!childFolders || original != null && original.generation != next.generation ||
+            !next.copy(folderPhotos = next.retainedPhotoAccess(original)).validChildren())
             return@withPermit false
         val valid = try {
             if (original == null && !stillStaged(generationDir(next), null)) return@withPermit false
