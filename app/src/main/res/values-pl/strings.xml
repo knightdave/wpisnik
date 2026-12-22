@@ -559,7 +559,7 @@
     <string name="copy_folder">Wybierz folder na nowy szkic.</string>
     <string name="copy_delete_help">Wpis mógł już zniknąć z osobnego repozytorium. Przed wysłaniem nowego wpisu sprawdź stronę i odnośniki do zdjęć.</string>
     <string name="copy_bad_folder">Brak dostępnego folderu. Sprawdź ustawienia folderów wpisów.</string>
-    <string name="copy_loading">Odczytywanie plików na telefonie…</string>
+    <string name="copy_loading">Odczytywanie plików na telefonie...</string>
     <string name="copy_online">Czeka na sprawdzenie strony</string>
     <string name="copy_sent_note">Ten wpis nie czeka już na wysłanie. Sprawdź wynik na stronie.</string>
     <string name="child_key_title">Klucz serwera folderu</string>

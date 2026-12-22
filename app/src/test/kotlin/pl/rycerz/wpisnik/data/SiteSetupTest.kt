@@ -138,37 +138,50 @@ class SiteSetupTest {
 
         val cold = records(true)
         cold.sweep()
-        val original = checkNotNull(cold.load())
-        assertEquals(next, original)
-        val cache = PostCache(tmp.root.resolve("posts.json"))
+        val initial = checkNotNull(cold.load())
+        assertEquals(next, initial)
+        fun posts(site: Site) = PostCache(File(cold.generationDir(site), "post-cache.json"))
+        val before = posts(initial)
         val path = "writing/posts/fog.md"
         // A larger parent download must retain the posts at their saved folder pins.
-        val parentAuth = access().auth(original)
-        val rebuilt = try {
-            SiteSetup(cold, keys).rebuild(original, parentAuth, transfer()) {}
-        } finally {
-            parentAuth.erase()
+        fun rebuild(): ConnectOutcome.Ready {
+            val parentAuth = access().auth(initial)
+            val rebuilt = try {
+                SiteSetup(cold, keys).rebuild(initial, parentAuth, transfer()) {}
+            } finally {
+                parentAuth.erase()
+            }
+            assertTrue(rebuilt is ConnectOutcome.Ready)
+            return rebuilt as ConnectOutcome.Ready
         }
-        assertTrue(rebuilt is ConnectOutcome.Ready)
-        val stage = rebuilt as ConnectOutcome.Ready
-        val projection = PostCache(File(cold.generationDir(original.copy(generation = stage.generation)), "post-cache.json"))
+        val stage = rebuild()
+        val projection = posts(initial.copy(generation = stage.generation))
         assertEquals(path, projection.search("Seawall").single().path)
         cold.discardStaged(stage)
-        assertEquals(original, cold.load())
-        cold.open(original, access().auth(original), keys).use { cache.update(it, profile) }
-        assertEquals(path, cache.search("Seawall").single().path)
+        assertEquals(initial, cold.load())
+        cold.open(initial, access().auth(initial), keys).use { before.update(it, profile) }
+        assertEquals(path, before.search("Seawall").single().path)
         val box = Outbox(tmp.newFolder("outbox")) { 0L }
         val reader = PostReader(cold, box, keys, tmp.root) { error("Parent login used for a child photo") }
-        val opened = reader.open(original, path, Publishers.blobId(body))
+        val opened = reader.open(initial, path, Publishers.blobId(body))
         val revision = checkNotNull(box.revisions.open(opened))
         assertEquals(path, revision.post.entry.path)
-        assertArrayEquals(photo, reader.photo(original, revision, "writing/media/pier.jpg"))
+        assertArrayEquals(photo, reader.photo(initial, revision, "writing/media/pier.jpg"))
 
         // A pin move invalidates only this repository. Parent drafts still have a home.
         index("update-index", "--cacheinfo", "160000,$tip,writing")
         val moved = index("commit-tree", index("write-tree"), "-p", base, "-m", "New version")
         index("update-ref", "refs/heads/main", moved, base)
-        cold.open(original, access().auth(original), keys).use { assertEquals(moved, it.sync().tip) }
+        val replacementSite = rebuild()
+        assertTrue(cold.adoptDownload(initial, replacementSite) { true })
+        val original = checkNotNull(cold.load())
+        assertEquals(initial.copy(generation = replacementSite.generation), original)
+        assertEquals(moved, cold.savedTip(original))
+        val cache = posts(original)
+        assertEquals(path, cache.search("Seawall").single().path)
+        cold.open(original, access().auth(original), keys).use {
+            assertThrows(ChildChanged::class.java) { cache.update(it, profile) }
+        }
         val actions = OutboxActions(box, cold, { cache }, RecordingScheduler()) { OffsetDateTime.now() }
         val draft = PostDraft("Low water", "posts")
         assertNotNull(actions.saveDraft(null, draft))

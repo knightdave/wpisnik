@@ -543,7 +543,7 @@
     <string name="copy_folder">Choose a folder for the new draft.</string>
     <string name="copy_delete_help">The post may already be gone from a separate repository. Check the site and photo links before sending a new post.</string>
     <string name="copy_bad_folder">No available folder. Check Where posts go in Settings.</string>
-    <string name="copy_loading">Reading files on this phone…</string>
+    <string name="copy_loading">Reading files on this phone...</string>
     <string name="copy_online">Waiting to check the site</string>
     <string name="copy_sent_note">This post is no longer waiting. Check the site for the result.</string>
     <string name="child_key_title">Folder server key</string>

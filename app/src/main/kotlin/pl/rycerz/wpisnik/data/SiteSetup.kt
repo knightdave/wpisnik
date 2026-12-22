@@ -176,14 +176,21 @@ open class SiteSetup(
                         return child.readPin(publisher, checked, checkNotNull(download).transfer, dir, trust.fingerprint)
                     }
                     if (rebuild != null) {
-                        val previews = PostCache(File(sites.generationDir(rebuild), "post-cache.json"))
-                            .posts().mapNotNull { post -> post.thumbnail?.let { (post.path to post.blobId) to it } }.toMap()
+                        val previous = PostCache(File(sites.generationDir(rebuild), "post-cache.json"))
+                        val previews = previous.posts().mapNotNull { post -> post.thumbnail?.let { (post.path to post.blobId) to it } }.toMap()
                         val file = File(dir, "post-cache.json")
                         // The parent is staged. Reuse only the saved folder pins, after
                         // rechecking each mapping against that exact parent generation.
                         val view = if (rebuild.children.isEmpty()) publisher
                             else PinnedSite(sites, rebuild.copy(generation = dir.name), publisher)
-                        PostCache(file).update(view, rebuild.profile, previews)
+                        try {
+                            PostCache(file).update(view, rebuild.profile, previews)
+                        } catch (moved: ChildChanged) {
+                            if (rebuild.children.isEmpty()) throw moved
+                            // Home can now inspect the new parent and ask to reconnect the
+                            // folder. Keep the last complete list until its pin is confirmed.
+                            previous.keepList(file)
+                        }
                         check(file.isFile)
                         return ConnectOutcome.Ready(address, effective, rebuild.profile, emptyMap(), emptyList(),
                             dir.name, rebuild.credentialId, previousTip)
