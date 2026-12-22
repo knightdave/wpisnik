@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -288,8 +289,16 @@ fun AppNav(container: AppContainer) {
             WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
         } else WindowInsets.safeDrawing,
         snackbarHost = {
-            if (failure != null) ShareFailure(failure, failure.problem) { inbox.consume(failure) }
-            else if (copying > 0) ShareProgress()
+            if (failure != null || copying > 0) {
+                // Shares are hosted outside Home, so they need its bottom inset too.
+                val bottom = if (route == Route.Home) {
+                    Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
+                } else Modifier
+                Box(bottom) {
+                    if (failure != null) ShareFailure(failure, failure.problem) { inbox.consume(failure) }
+                    else ShareProgress()
+                }
+            }
         },
     ) { padding ->
         if (allowed == route) {

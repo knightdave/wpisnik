@@ -194,7 +194,9 @@ fun HomeScreen(
     val seen = remember { ListStart(banner, warning, firstPost) }
     if (!phone && !state.searching) SideEffect {
         if ((banner && !seen.banner) || (warning && !seen.warning) || firstPost != seen.firstPost) {
-            if (!homeList.canScrollBackward && !homeList.isScrollInProgress) {
+            // The restored index and offset are available before the first measurement.
+            if (homeList.firstVisibleItemIndex == 0 && homeList.firstVisibleItemScrollOffset == 0 &&
+                !homeList.isScrollInProgress) {
                 homeList.requestScrollToItem(0)
             }
         }

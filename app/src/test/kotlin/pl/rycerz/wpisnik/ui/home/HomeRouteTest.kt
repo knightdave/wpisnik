@@ -909,8 +909,10 @@ class HomeRouteTest {
         val c = app.container
         val path = "src/content/post/a.md"
         val source = "---\ntitle: Harbour notes\n---\n\nRain.\n"
-        val other = "src/content/post/b.md" to "---\ntitle: Ferry day\n---\n\nBoat.\n"
-        app.publisherFactory = { FakeSite(mapOf(path to source, other), { true }, offer) }
+        val other = "src/content/post/0.md" to "---\ntitle: Ferry day\n---\n\nBoat.\n"
+        val listing = mapOf(path to source, other) +
+            (1..9).associate { "src/content/post/z$it.md" to "---\ntitle: Stop $it\n---\n\nBy the lake." }
+        app.publisherFactory = { FakeSite(listing, { true }, offer) }
         assertTrue(c.siteStore.save(Site(address, "main", workedExample)))
         val bytes = source.encodeToByteArray()
         val entry = TreeEntry(path, Publishers.blobId(bytes), 0x81a4)
@@ -921,7 +923,10 @@ class HomeRouteTest {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             waitFor(hasText("Ferry day"))
             val home = scenario.nav().topOwner
+            rule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Stop 9"))
+            rule.onNodeWithText("Stop 9").assertIsDisplayed()
             rule.target("Search").performClick()
+            waitFor(hasText("Ferry day"))
             rule.onNodeWithTag("home-query").performTextInput("harbour")
             rule.waitUntil(10_000) { rule.onAllNodes(hasText("Ferry day")).fetchSemanticsNodes().isEmpty() }
             rule.onNodeWithTag("site-row", useUnmergedTree = true).performClick()
@@ -935,6 +940,9 @@ class HomeRouteTest {
             assertEquals("Fresh words.", box.loadEdit(id)!!.draft.text)
             assertEquals(listOf(id), box.items.value.map { it.id })
             rule.onNodeWithText("Ferry day").assertDoesNotExist()
+            scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+            rule.onNodeWithTag("home-query").assertDoesNotExist()
+            rule.onNodeWithText("Stop 9").assertIsDisplayed()
         }
     }
 
