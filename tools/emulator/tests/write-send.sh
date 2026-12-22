@@ -370,6 +370,7 @@ done
 
 # Exercise branch movement, exact post bytes, duplicate commits and photo retention.
 python3 -IB "$here/tests/edit-fixture.py" || fail_case 'edit fixture controls'
+python3 -IB "$here/tests/publishing.py" || fail_case 'publishing fixture controls'
 python3 -IB "$here/tests/delivery-fixture.py" "$t/delivery-history" || fail_case 'delivery fixture controls'
 
 # Run the shipping scheduler driver with a deterministic clock. The real server

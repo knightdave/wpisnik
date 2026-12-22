@@ -2,7 +2,9 @@
 """Loopback TLS smart Git HTTP for the two synthetic repositories."""
 
 import base64
+import hashlib
 import hmac
+import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
@@ -114,7 +116,53 @@ class Handler(BaseHTTPRequestHandler):
         scheme, _, token = auth[0].partition(' ')
         return scheme.lower() == 'basic' and hmac.compare_digest(token.encode('latin-1'), self.server.token)
 
+    def photo(self, state):
+        """One upload for the disposable site. No Git credential belongs here."""
+        if self.headers.get_all('Authorization') or self.headers.get_all('Cookie'):
+            self.reply(403)
+            return
+        try:
+            body = self.read_body()
+            with (state / 'events').open('a') as events:
+                if self.command == 'POST' and self.path == '/photos/objects/batch':
+                    request = json.loads(body)
+                    item, = request['objects']
+                    oid, size = item['oid'], item['size']
+                    if (not re.fullmatch('[a-f0-9]{64}', oid) or type(size) is not int or
+                            not 0 < size <= MAX_BODY or request['operation'] != 'upload' or
+                            request['transfers'] != ['basic'] or request['ref']['name'] != 'refs/heads/main'):
+                        raise BadBody
+                    if not (state / 'available').is_file():
+                        print('missing', file=events, flush=True)
+                        self.reply(404)
+                        return
+                    with (state / 'request').open('x') as pending:
+                        print(oid, size, file=pending)
+                    print('batch', file=events, flush=True)
+                    href = f'https://127.0.0.1:{self.server.server_port}/photos/{oid}'
+                    row = dict(oid=oid, size=size, actions={'upload': {'href': href}})
+                    payload = json.dumps(dict(transfer='basic', objects=[row])).encode()
+                    self.reply(200, [('Content-Type', 'application/vnd.git-lfs+json')], payload)
+                elif self.command == 'PUT' and self.path == '/photos/' + hashlib.sha256(body).hexdigest():
+                    oid = hashlib.sha256(body).hexdigest()
+                    if (state / 'request').read_text() != f'{oid} {len(body)}\n':
+                        raise BadBody
+                    with (state / 'photo').open('xb') as output:
+                        output.write(body)
+                    print('put', oid, len(body), file=events, flush=True)
+                    self.reply(200)
+                else:
+                    self.reply(404)
+        except (BadBody, KeyError, TypeError, ValueError, RecursionError):
+            self.reply(400)
+        except OSError:
+            self.reply(500)
+
     def handle_git(self):
+        state = self.server.root / 'publishing'
+        if self.path.startswith('/photos/') and state.is_dir():
+            self.photo(state)
+            return
         route = ROUTES.get((self.command, self.path))
         if route:
             self.route = route[1]
@@ -173,6 +221,12 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(status, headers, payload)
 
     do_GET = do_POST = handle_git
+
+    def do_PUT(self):
+        if self.path.startswith('/photos/'):
+            self.handle_git()
+        else:
+            self.reply(501)
 
 
 def cgi_response(data):
