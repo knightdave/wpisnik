@@ -75,5 +75,5 @@ private fun Attention.isCurable(): Boolean = when (this) {
     Attention.NoFilter, Attention.NotFound, Attention.KeyUnreadable, Attention.NoAuthor, Attention.Failed -> true
     is Attention.Stale -> !photo && !existing
     is Attention.Uncertain, Attention.OtherDestination, Attention.DraftRuleChanged, Attention.NoFreeName,
-    Attention.Damaged -> false
+    is Attention.PhotoUpload, Attention.Damaged -> false
 }

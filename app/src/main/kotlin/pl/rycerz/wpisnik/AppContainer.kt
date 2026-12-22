@@ -1,6 +1,7 @@
 package pl.rycerz.wpisnik
 
 import android.content.Context
+import pl.rycerz.wpisnik.ui.needsLocalAccess
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -163,7 +164,8 @@ open class AppContainer(
     protected open fun createOutboxScheduler(): OutboxScheduler = WorkOutboxScheduler(context)
 
     /** One blocking run of the sender, for the worker; call off the main thread. */
-    open fun runOutbox(): SendRun = OutboxSender(outbox, siteStore, hostKeys, ::access, ::postCache).run()
+    open fun runOutbox(): SendRun = OutboxSender(outbox, siteStore, hostKeys, ::access, ::postCache,
+        needsLocalAccess = context::needsLocalAccess).run()
 
     // Read a private copy while the slot is still current. Never generate a key for background work.
     private fun access(site: Site): Auth = siteStore.readGeneration(site) { credentials.auth(site) }

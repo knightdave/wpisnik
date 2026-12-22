@@ -4,18 +4,19 @@ import org.eclipse.jgit.lib.Config
 import java.net.URI
 import java.util.Base64
 
-internal enum class LfsProblem { Missing, Access, Trust, Invalid, Retry, Consent, LocalNetwork }
+enum class LfsProblem { Missing, Access, Trust, Invalid, Retry, Consent, LocalNetwork }
 
 /** A storage approval belongs to one endpoint of one configured repository. Never retain signed URLs. */
-internal data class LfsTarget(val repository: String, val endpoint: String, val origin: String)
+data class LfsTarget(val repository: String, val endpoint: String, val origin: String)
 
-internal class LfsAccess(
+class LfsAccess(
     val approvals: Set<LfsTarget>,
     val credentials: (LfsTarget) -> Auth.Password? = { null },
+    val deniedLocally: (host: String, port: Int, failure: Exception) -> Boolean = { _, _, _ -> false },
     val network: (host: String) -> Boolean,
 )
 
-internal class LfsFailure(
+class LfsFailure(
     val problem: LfsProblem,
     val target: LfsTarget? = null,
     val rejected: HostKeyOffer? = null,

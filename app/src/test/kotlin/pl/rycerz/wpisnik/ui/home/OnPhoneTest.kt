@@ -14,6 +14,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.w3c.dom.Element
 import pl.rycerz.wpisnik.R
+import pl.rycerz.wpisnik.core.git.LfsProblem
 import pl.rycerz.wpisnik.core.git.HostKeyOffer
 import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.outbox.Attention
@@ -91,6 +92,18 @@ class OnPhoneTest {
         Case(Attention.NotFound, R.string.home_att_not_found, text(R.string.setup_not_found), null, RowAction.Retry),
         Case(Attention.NoFilter, R.string.home_att_no_filter, text(R.string.setup_no_filter), null, RowAction.Fix),
         Case(Attention.Failed, R.string.home_att_failed, null, null, RowAction.Retry),
+        Case(Attention.PhotoUpload(LfsProblem.Missing), R.string.home_lfs_missing,
+            text(R.string.home_lfs_missing_help), null, null, attemptHelp, RowAction.Retry),
+        Case(Attention.PhotoUpload(LfsProblem.Access), R.string.home_lfs_access,
+            text(R.string.home_lfs_access_help), null, RowAction.Retry, attemptHelp),
+        Case(Attention.PhotoUpload(LfsProblem.Trust), R.string.home_lfs_trust,
+            text(R.string.home_lfs_trust_help), null, RowAction.Retry, attemptHelp),
+        Case(Attention.PhotoUpload(LfsProblem.Invalid), R.string.home_lfs_invalid,
+            text(R.string.home_lfs_invalid_help), null, RowAction.Retry, attemptHelp),
+        Case(Attention.PhotoUpload(LfsProblem.Consent), R.string.home_lfs_consent,
+            text(R.string.home_lfs_consent_help), null, null, attemptHelp),
+        Case(Attention.PhotoUpload(LfsProblem.LocalNetwork), R.string.home_lfs_local,
+            text(R.string.home_lfs_local_help), null, RowAction.Retry, attemptHelp),
         Case(Attention.Stale("src/content/post/rain.md", "2".repeat(40)), R.string.home_att_name_taken, null,
             "src/content/post/rain.md", RowAction.Retry),
         Case(Attention.Stale("images/rain-1.webp", "3".repeat(40), photo = true), R.string.home_att_name_taken,
@@ -214,7 +227,7 @@ class OnPhoneTest {
 
     @Test fun everyAttentionHasItsRow() {
         val every = Attention.serializer().descriptor.getElementDescriptor(1).elementNames.toSet()
-        assertEquals(18, every.size)
+        assertEquals(19, every.size)
         assertEquals(every, cases.map { serialName(it.reason) }.toSet())
         for (case in cases) for (attempted in listOf(false, true)) {
             val name = "${serialName(case.reason)}, attempted: $attempted"
@@ -509,7 +522,7 @@ class OnPhoneTest {
         val labels = (cases.map { failed(it.reason) } + item(Unfinished) + item(Waiting(null)) + item(Sending))
             .flatMap { listOf(rows(it, online = true).single().chipLabel, rows(it, online = false).single().chipLabel) }
             .toSet()
-        assertEquals(21, labels.size)
+        assertEquals(27, labels.size)
         val names = R.string::class.java.fields.associate { it.getInt(null) to it.name }
         for (file in listOf("src/main/res/values/strings.xml", "src/main/res/values-pl/strings.xml")) {
             val texts = strings(File(file))

@@ -29,6 +29,9 @@ import pl.rycerz.wpisnik.core.git.CheckResult
 import pl.rycerz.wpisnik.core.git.GitError
 import pl.rycerz.wpisnik.core.git.HostKeyOffer
 import pl.rycerz.wpisnik.core.git.Identity
+import pl.rycerz.wpisnik.core.git.LfsProblem
+import pl.rycerz.wpisnik.core.git.Preparation
+import pl.rycerz.wpisnik.core.git.PreparedCommit
 import pl.rycerz.wpisnik.core.git.PublishResult
 import pl.rycerz.wpisnik.core.git.Publisher
 import pl.rycerz.wpisnik.core.git.Publishers
@@ -153,6 +156,21 @@ class OutboxSenderTest {
         override fun read(path: String): ByteArray? = blobs[path]
         override fun fetch(paths: List<String>): Map<String, ByteArray> = error("unexpected call: fetch")
 
+        override fun prepare(changes: List<Change>, author: Identity): Preparation {
+            var parent = tip
+            val records = changes.map { change ->
+                check(change.expectedTip == tip)
+                val writes = change.writes.map { (path, data) ->
+                    TreeEntry(path, Publishers.blobId(data), change.writeModes[path] ?: REGULAR)
+                }
+                val id = Publishers.blobId(listOf(parent, author, change.time, change.message, writes, change.deletes)
+                    .joinToString().encodeToByteArray())
+                PreparedCommit(parent, id, author, change.time, change.message, writes, change.deletes.toList())
+                    .also { parent = id }
+            }
+            return Preparation.Ready(records) { publish(changes, author) }
+        }
+
         override fun publish(changes: List<Change>, author: Identity): PublishResult {
             calls += "publish"
             published += changes
@@ -231,8 +249,9 @@ class OutboxSenderTest {
             if (site != null) assertTrue(sites.create(site))
         }
 
+        var restricted = false
         fun sender() = OutboxSender(outbox, sites, keys, { onAuth(); authFailure?.let { throw it }; Auth.SshKey(ByteArray(0)) }, { cache },
-            { _, _, _ -> opened++; publisher }, limits) { sleeps += it; now += it.toNanos(); onSleep() }
+            { _, _, _ -> opened++; publisher }, limits, { restricted }) { sleeps += it; now += it.toNanos(); onSleep() }
 
         /** One run; afterwards no item is claimed and the publisher it opened is closed. */
         fun run(): SendRun = sender().run().also { settled() }
@@ -252,11 +271,11 @@ class OutboxSenderTest {
         }
 
         /** A row parked for the user: it keeps its name reserved but is not sent. */
-        fun park(id: String) {
+        fun park(id: String, reason: Attention = Attention.KeyNotOnServer) {
             val run = outbox.beginRun()!!
             try {
                 outbox.claim(run, 100, Long.MAX_VALUE).single { it.id == id }
-                assertTrue(outbox.attention(run, id, Attention.KeyNotOnServer, clearMark = false))
+                assertTrue(outbox.attention(run, id, reason, clearMark = false))
             } finally {
                 outbox.endRun(run)
             }
@@ -279,7 +298,19 @@ class OutboxSenderTest {
         fun gone(id: String) = outbox.items.value.none { it.id == id }
         fun record(id: String): JsonObject = Json.parseToJsonElement(File(dir, "$id.json").readText()).jsonObject
         private fun queued(id: String) = record(id).getValue("queued").jsonObject
-        fun attempt(id: String): Attempt? = queued(id).getValue("attempt").let { if (it is JsonNull) null else Json.decodeFromJsonElement<Attempt>(it) }
+        fun storedAttempt(id: String): Attempt? = queued(id).getValue("attempt").let { if (it is JsonNull) null else Json.decodeFromJsonElement<Attempt>(it) }
+
+        // Check the durable push inputs before comparing the fields common to all record versions.
+        fun attempt(id: String): Attempt? {
+            val attempt = storedAttempt(id) ?: return null
+            val plan = attempt.prepared ?: return attempt
+            assertEquals(attempt.blob, plan.blobs.first())
+            assertEquals(40, plan.commit.length)
+            assertEquals(40, plan.parent.length)
+            assertEquals(64, plan.checksum.length)
+            assertTrue(attempt.manifest!!.startsWith("v4:"))
+            return attempt.copy(prepared = null, manifest = attempt.manifest.removePrefix("v4:").ifEmpty { null })
+        }
         fun failures(id: String) = queued(id).getValue("failures").jsonPrimitive.int
         fun pathOf(id: String) = queued(id).getValue("path").jsonPrimitive.content
         fun payload(id: String, n: Int) = File(dir, "$id/${blob(n)}").readBytes()
@@ -1304,6 +1335,97 @@ class OutboxSenderTest {
         assertEquals(Attempt(e.tip, path(1, "-2"), blob(1)), e.attempt(id))
         assertTrue(e.outbox.discard(parked))         // the reservation of p is gone before the replay
         return e to id
+    }
+
+    @Test fun deniedLocalPermissionDoesNotEraseAPossiblyLandedPush() {
+        val e = Env("permission", site(address = "git@192.168.1.3:ola/blog.git"))
+        val id = e.queuedPastGrace(1).single()
+        e.publisher.script += { changes ->
+            e.publisher.land(changes)
+            throw Death()
+        }
+        assertThrows(Death::class.java) { e.sender().run() }
+        val receipt = requireNotNull(e.storedAttempt(id))
+        e.restricted = true
+        assertEquals(SendRun.Finished, e.run())
+        val reason = Attention.PhotoUpload(LfsProblem.LocalNetwork)
+        assertEquals(NeedsAttention(reason), e.state(id))
+        assertEquals(receipt, e.storedAttempt(id))
+        assertEquals(1, e.publisher.calls.count { it.startsWith("sync") })
+        e.restricted = false
+        assertTrue(e.outbox.retry(id, reason))
+        assertEquals(SendRun.Finished, e.run())
+        assertTrue(e.gone(id))
+        assertEquals(1, e.publisher.published.size)
+    }
+
+    @Test fun aNewlyReadyOlderPostDoesNotChangeTheParentOfAnInterruptedPush() {
+        val e = Env("older")
+        val older = e.queuedPastGrace(2).single()
+        e.park(older)
+        val id = e.queuedPastGrace(1).single()
+        e.publisher.script += { throw Death() }
+        assertThrows(Death::class.java) { e.sender().run() }
+        val receipt = requireNotNull(e.storedAttempt(id))
+        assertTrue(e.outbox.retry(older, Attention.KeyNotOnServer))
+        e.publisher.script += { throw Death() }
+        assertThrows(Death::class.java) { e.sender().run() }
+        val added = requireNotNull(e.storedAttempt(older))
+        assertEquals(receipt.prepared!!.commit, added.prepared!!.parent)
+        e.publisher.script += { changes ->
+            assertEquals(added, e.storedAttempt(older))
+            assertEquals(receipt, e.storedAttempt(id))
+            e.publisher.land(changes)
+        }
+        assertEquals(SendRun.Finished, e.run())
+        assertTrue(e.gone(id) && e.gone(older))
+        assertEquals(3, e.publisher.published.size)
+        e.publisher.published.drop(1).forEach { changes ->
+            assertEquals(listOf(path(1), path(2)), changes.map { it.path() })
+        }
+    }
+
+    @Test fun twoInterruptedPushesFromTheSameTipRecoverIndependently() {
+        for (differentAuthor in listOf(false, true)) {
+            val e = Env("separate-$differentAuthor")
+            val first = e.queuedPastGrace(1).single()
+            e.publisher.script += { throw Death() }
+            assertThrows(Death::class.java) { e.sender().run() }
+            e.park(first)
+            if (differentAuthor) assertTrue(e.sites.update { it.copy(author = Identity("Eva", "eva@example.org")) })
+            val second = e.queuedPastGrace(2).single()
+            e.publisher.script += { throw Death() }
+            assertThrows(Death::class.java) { e.sender().run() }
+            assertEquals(e.tip, e.storedAttempt(first)!!.prepared!!.parent)
+            assertEquals(e.tip, e.storedAttempt(second)!!.prepared!!.parent)
+            assertTrue(e.outbox.retry(first, Attention.KeyNotOnServer))
+            assertEquals(SendRun.Finished, e.run())
+            assertTrue(e.gone(first) && e.gone(second))
+            assertEquals(listOf(path(1), path(2)), e.publisher.published.drop(2).map { it.single().path() })
+        }
+    }
+
+    @Test fun aGuardedPushRetiresFailedAndAccessReceiptsButKeepsAnUncertainOne() {
+        val e = Env("held-replay")
+        val reasons = listOf(Attention.Failed, Attention.SignInRefused, Attention.KeyChanged("git.example.org", 22))
+        val ids = e.queuedPastGrace(1, 2, 3, 4)
+        e.publisher.script += { throw Death() }
+        assertThrows(Death::class.java) { e.sender().run() }
+        for ((id, reason) in ids.zip(reasons)) e.park(id, reason)
+        val uncertain = ids.last()
+        e.park(uncertain, Attention.Uncertain(path(4)))
+        val receipt = requireNotNull(e.storedAttempt(uncertain))
+        val other = e.queuedPastGrace(5).single()
+        assertEquals(SendRun.Finished, e.run())
+        assertTrue(e.gone(other))
+        assertEquals(receipt, e.storedAttempt(uncertain))
+        for ((id, reason) in ids.zip(reasons)) {
+            assertEquals(NeedsAttention(reason), e.state(id))
+            assertNull(e.storedAttempt(id))
+            assertTrue(e.outbox.retry(id, reason))
+        }
+        assertEquals(SendRun.Finished, e.run())
+        assertEquals(listOf(uncertain), e.outbox.items.value.map { it.id })
     }
 
     @Test fun replayGuardsTheWholeBatchButDoesNotStrandAFreshPost() {
