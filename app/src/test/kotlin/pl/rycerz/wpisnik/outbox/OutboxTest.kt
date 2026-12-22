@@ -717,6 +717,11 @@ class OutboxTest {
         val box = open(files = files)
         val reading = box.posts.value.getValue(id)
         assertTrue(reading.canKeep)
+        val published = TreeEntry(p, goldenBlob, 0x81a4)
+        val base = box.revisions.capture(destination, pl.rycerz.wpisnik.workedExample, published,
+            golden.encodeToByteArray(), listOf(published))!!
+        assertEquals(QueueResult.NotADraft, box.queueDelete(base, sentAt, destination))
+        assertNull(box.saveEdit(null, base, box.revisions.open(base)!!.post.initial))
         val active = box.beginRun()!!
         assertEquals(earlier, box.claim(active, 20, all).single().id)
         assertEquals(id, box.claim(active, 20, all).single().id)

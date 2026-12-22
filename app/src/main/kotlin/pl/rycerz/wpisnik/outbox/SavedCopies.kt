@@ -16,10 +16,27 @@ internal data class CopyPhoto(
     val description: String,
     val original: TreeEntry? = null,
     val added: DraftPhoto? = null,
-    val available: Boolean = false,
-)
+    val inline: Boolean = false,
+    val size: Int = 0,
+    val include: Boolean = false,
+) {
+    val available get() = size > 0
+}
 
 internal data class CopyContent(val post: SavedPost, val photos: List<CopyPhoto>, val missingBase: Boolean)
+
+/** Use the same limits as new posts. A file that does not fit leaves space for later small ones. */
+internal class CopyCapacity {
+    private var remaining = DraftPhotos.MAX_TOTAL
+    private var slots = PostPhotos.LIMIT
+
+    fun take(size: Int): Boolean {
+        if (slots == 0 || size !in 1..remaining) return false
+        remaining -= size
+        slots--
+        return true
+    }
+}
 
 /** A local reader, independent of the publisher. Read one photo at a time and never hold
  * the queue lock across a cache read or a decode. Only explicit confirmation creates a draft. */
@@ -45,7 +62,7 @@ internal class SavedCopies(
                 // A deletion keeps the saved words too, including any moved photo lines.
                 for (path in PostPhotos.localImages(editing.original.path, base.profile.media, post.draft)) {
                     if (path in attached) continue
-                    add(CopyPhoto(path, "", originals[path]))
+                    add(CopyPhoto(path, "", originals[path], inline = true))
                 }
             } else if (editing != null) {
                 for (entry in post.change?.let { it.retained + it.copied + it.removals }.orEmpty()) {
@@ -57,10 +74,19 @@ internal class SavedCopies(
                 add(CopyPhoto(path, photo.description, added = photo))
             }
         }
-        return CopyContent(post, photos.map { photo ->
-            val bytes = bytes(post, photo)
-            photo.copy(available = bytes != null && (photo.added != null || convert(bytes) != null))
-        }, editing != null && base == null)
+        // A post can link many more pictures than a new draft can carry. Keep them all
+        // locally. Give the strip and the writer's imports first choice of space in a draft.
+        val capacity = CopyCapacity()
+        val checked = photos.sortedBy { it.inline }.map { photo ->
+            val data = bytes(post, photo)
+            val size = when {
+                data == null -> 0
+                photo.added != null -> data.size
+                else -> convert(data)?.bytes?.size ?: 0
+            }
+            photo.copy(size = size, include = capacity.take(size))
+        }
+        return CopyContent(post, checked, editing != null && base == null)
     }
 
     private fun SavedPost.fileFor(photo: DraftPhoto) = files.firstOrNull { it.photo?.sha256 == photo.sha256 }
@@ -76,7 +102,11 @@ internal class SavedCopies(
         if (post.savedAt != null) return null
         return try {
             cache(post.destination, entry)?.takeIf { it.size in 1..PhotoImport.MAX_PHOTO && Publishers.blobId(it) == entry.blobId }
-        } catch (_: SiteStore.StaleGeneration) {
+        } catch (_: IllegalStateException) {
+            // The local repository may be missing or unfinished.
+            null
+        } catch (_: IllegalArgumentException) {
+            // The cached object may be too large for a photo.
             null
         } catch (_: GitError) {
             null
@@ -110,10 +140,10 @@ internal class SavedCopies(
         val post = shown.post
         if (post.savedAt == null || outbox.posts.value[post.id] != post || sites.load() != site ||
             site.profile.folders.none { it.path == folder } || read(post) != shown) return null
-        val available = shown.photos.filter { it.available }
-        if (available.size > PostPhotos.LIMIT || !actions.canDraftIn(site, folder, available.isNotEmpty())) return null
+        val included = shown.photos.filter { it.include }
+        if (!actions.canDraftIn(site, folder, included.isNotEmpty())) return null
         val sameSite = site.address == post.destination.address && (site.branch ?: site.resolvedBranch) == post.destination.branch
-        val photos = available.map { photo ->
+        val photos = included.map { photo ->
             val data = bytes(post, photo) ?: return null
             val added = photo.added
             val stored = if (added == null) outbox.photos.save(convert(data) ?: return null) ?: return null

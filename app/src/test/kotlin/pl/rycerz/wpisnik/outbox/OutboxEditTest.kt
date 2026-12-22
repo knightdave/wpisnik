@@ -15,7 +15,9 @@ import pl.rycerz.wpisnik.core.post.PostEdit
 import pl.rycerz.wpisnik.core.post.PostFile
 import pl.rycerz.wpisnik.core.post.PostPhotos
 import pl.rycerz.wpisnik.data.ChildRepository
+import pl.rycerz.wpisnik.data.HostKeyStore
 import pl.rycerz.wpisnik.data.PostCache
+import pl.rycerz.wpisnik.data.PostReader
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteStore
 import pl.rycerz.wpisnik.photos.ImportedPhoto
@@ -32,6 +34,8 @@ class OutboxEditTest {
     private val post = TreeEntry("src/content/post/fog.md", Publishers.blobId(raw), 0x81ed)
     private val image = TreeEntry("public/media/img.webp", "a".repeat(40), 0x81a4)
 
+    private val folderRepository = ChildRepository("src", "../writing.git", null,
+        "ssh://git@example.org/writing.git", null, "main", "1".repeat(40), "1".repeat(40), "saved", "secret", null)
     private val box by lazy { store() }
     private val base by lazy {
         requireNotNull(box.revisions.capture(target, workedExample, post, raw, listOf(post, image)))
@@ -210,8 +214,9 @@ class OutboxEditTest {
         assertEquals(OutboxState.Unfinished, cold.items.value.single().state)
     }
 
-    @Test fun oldPostsWithMoreThanTenImagesKeepTheirTextAndFullSetOfIdentities() {
-        val images = (1..15).map { image.copy(path = "public/media/$it.webp") }
+    @Test fun oldPostsWithMoreThanTenImagesKeepTheirTextAndFullSetOfIdentities() = runBlocking {
+        val bytes = (1..15).associate { "public/media/$it.webp" to byteArrayOf(it.toByte()) }
+        val images = bytes.map { (path, data) -> image.copy(path = path, blobId = Publishers.blobId(data)) }
         val lines = images.joinToString("\n") { "![](/media/" + it.path.substringAfterLast('/') + ")" }
         val source = "---\ntitle: Fog\n---\n\nPier.\n\n$lines\n".encodeToByteArray()
         val file = post.copy(blobId = Publishers.blobId(source))
@@ -220,12 +225,35 @@ class OutboxEditTest {
         assertTrue(initial.strip.isEmpty())
         val value = initial.copy(draft = initial.draft.copy(title = "Lake"))
         val id = box.saveEdit(null, revision, value)!!
-        assertEquals(QueueResult.Queued(post.path), box.queueEdit(id, time, target))
+        assertEquals(QueueResult.Queued(post.path), box.queueEdit(id, time, target, children = listOf(folderRepository)))
         val cold = store()
         val run = cold.beginRun()!!
         val claim = cold.claim(run, 1, 2000).single()
         assertEquals(images.toSet(), claim.change!!.retained.toSet())
         assertTrue(cold.payload(run, claim)!!.single().bytes.decodeToString().endsWith("$lines\n"))
+        val receipt = PairReceipt("Ola", "ola@example.org", claim.files.map { it.blob },
+            listOf(RepositoryStep(folderRepository.pin, "2".repeat(40))))
+        assertNotNull(cold.markAttempt(run, id, claim.bindPair("3".repeat(40), receipt)))
+        cold.endRun(run)
+        val sites = SiteStore(File(temp.root, "site"))
+        val site = Site(target.address, target.branch, workedExample)
+        assertTrue(sites.create(site))
+        val actions = OutboxActions(cold, sites, { error("no sync") }, RecordingScheduler()) { time }
+        val copies = SavedCopies(cold, sites, actions, { _, entry -> bytes[entry.path] }, { ImportedPhoto(it, "webp") })
+        assertTrue(copies.keep(copies.read(cold.posts.value.getValue(id))))
+        val saved = copies.read(cold.posts.value.getValue(id))
+        assertEquals(15, saved.photos.count { it.available })
+        assertEquals(5, saved.photos.count { !it.include })
+        val space = CopyCapacity()
+        repeat(3) { assertTrue(space.take(8 shl 20)) }
+        assertTrue(space.take((8 shl 20) - 1))
+        assertFalse(space.take(2))
+        assertTrue(space.take(1))
+        assertNotNull(copies.start(saved, site, value.draft.folder))
+        val fresh = cold.items.value.single()
+        assertEquals(value.draft.text, fresh.draft.text)
+        assertEquals(PostPhotos.LIMIT, fresh.draft.photos.size)
+        assertTrue(fresh.draft.photos.all { cold.photos.read(it) != null })
     }
 
     @Test fun deleteFromHomeRequiresPermissionToQueueAndNeverConsumesLocalWork() {
@@ -325,9 +353,8 @@ class OutboxEditTest {
         val extra = box.photos.save(ImportedPhoto(byteArrayOf(91, 92, 93), "webp"))!!
         val placed = PostPhotos.place(workedExample, edit.draft.copy(photos = listOf(extra)), 0, 0).draft
         val id = box.saveEdit(null, revision, edit.copy(draft = placed))!!
-        val pin = "1".repeat(40)
-        val child = ChildRepository("src", "../writing.git", null,
-            "ssh://git@example.org/writing.git", null, "main", pin, pin, "saved", "secret", null)
+        val child = folderRepository
+        val pin = child.pin
         assertEquals(QueueResult.Queued(post.path), box.queueEdit(id, time, target, delete = true, children = listOf(child)))
         now += 6_000_000_000L
         val run = box.beginRun()!!
@@ -343,10 +370,23 @@ class OutboxEditTest {
         val reading = box.posts.value.getValue(id)
         assertTrue(reading.deleting)
         assertFalse(copies(box) { byteArrayOf(0) }.read(reading).photos.first().available)
+        for (error in listOf(IllegalStateException(), IllegalArgumentException())) {
+            assertFalse(copies(box) { throw error }.read(reading).photos.first().available)
+        }
+        val reader = PostReader(sites, box, HostKeyStore(File(temp.root, "keys")), temp.root) {
+            error("a missing cache must not trigger sign-in")
+        }
+        val offlineRead = SavedCopies(box, sites,
+            OutboxActions(box, sites, { error("no sync") }, scheduler) { time }, reader::cachedImage)
+        assertFalse(offlineRead.read(reading).photos.first().available)
         val first = copies(box) { data }
         val checked = first.read(reading)
         assertTrue(checked.photos.all { it.available })
+        val payload = File(dir, "$id/${exact.blobId}")
+        payload.parentFile!!.mkdirs()
+        payload.writeBytes(byteArrayOf(0))
         assertTrue(first.keep(checked))
+        assertArrayEquals(data, payload.readBytes())
 
         val cold = store()
         val offline = copies(cold) { error("a saved copy must not need the cache") }

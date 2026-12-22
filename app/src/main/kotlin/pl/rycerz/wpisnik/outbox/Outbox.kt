@@ -236,6 +236,14 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
             it.queued?.destination == destination && (it.queued.path == path || it.editing?.original?.path == path)
         }?.id
 
+    /** A new post can already be visible in the folder while its site push is pending.
+     * Reserve its chosen name as soon as the folder send enters the queue, through retirement. */
+    private fun reservedForCopy(destination: Destination, path: String): Boolean =
+        reservedCopy(destination, path) != null || records.values.any { record ->
+            val queued = record.queued
+            queued != null && queued.destination == destination && queued.path == path && queued.targets.isNotEmpty()
+        }
+
     /** One atomic record replacement stops all future retries. Its files and original receipt
      * retain their identities. An old callback cannot stop a later revision of this post. */
     @Synchronized
@@ -344,7 +352,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         if (!photos.fits(draft.photos, records[id]?.draft?.photos.orEmpty())) return null
         val record = if (id == null) {
             if (editId(base.destination, base.post.entry.path) != null ||
-                reservedCopy(base.destination, base.post.entry.path) != null) return null
+                reservedForCopy(base.destination, base.post.entry.path)) return null
             OutboxRecord(EDIT_VERSION, drawId() ?: return null, nextSeq(null), draft, null, null, editing)
         } else {
             val current = records[id] ?: return null
@@ -386,7 +394,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         val base = revisions.open(revision) ?: return QueueResult.WriteFailed
         if (destination != base.destination) return QueueResult.WriteFailed
         if (editId(destination, base.post.entry.path) != null ||
-            reservedCopy(destination, base.post.entry.path) != null) return QueueResult.NotADraft
+            reservedForCopy(destination, base.post.entry.path)) return QueueResult.NotADraft
         val original = base.post.initial
         val editing = Editing(revision, destination, base.post.entry, original.strip)
         val current = OutboxRecord(EDIT_VERSION, drawId() ?: return QueueResult.WriteFailed, nextSeq(null),
@@ -941,7 +949,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         }
     }
 
-    /** Staging may race a retry. Only write under the original record and never replace queued bytes.
+    /** Staging may race a retry. Repair a damaged regular file only with its exact original bytes.
      * An interrupted save leaves at most an unlisted blob, swept during the next inventory. */
     @Synchronized
     internal fun retainImage(post: SavedPost, entry: TreeEntry, bytes: ByteArray): Boolean {
@@ -953,9 +961,10 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
             if (Files.notExists(directory, NOFOLLOW_LINKS)) Files.createDirectory(directory)
             if (!Files.isDirectory(directory, NOFOLLOW_LINKS)) return false
             val target = directory.resolve(entry.blobId)
-            val ok = if (Files.notExists(target, NOFOLLOW_LINKS)) files.write(target.toFile(), bytes)
-                else localPhoto(record.id, entry.blobId) != null
-            ok && files.sync(directory.toFile())
+            val regular = attributesOf(target)?.isRegularFile
+            if (regular == false) return false
+            val present = regular == true && localPhoto(record.id, entry.blobId) != null
+            (present || files.write(target.toFile(), bytes)) && files.sync(directory.toFile())
         } catch (_: IOException) {
             false
         } catch (_: SecurityException) {
@@ -1012,6 +1021,8 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         check(queued.change == null) { "An existing post keeps its original path" }
         check(queued.attempt == null) { "A marked item keeps its path until the mark is cleared" }
         require(isSafePath(path)) { "Not a relative repository path" }
+        // An edit can open after the sender took its snapshot of the reserved paths.
+        if (queued.targets.isNotEmpty() && path in reservedPaths(id)) return null
         val files = queued.files.mapIndexed { index, file ->
             when {
                 index == 0 -> file.copy(path = path)
