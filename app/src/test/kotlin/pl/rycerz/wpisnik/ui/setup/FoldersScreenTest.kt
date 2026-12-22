@@ -245,8 +245,10 @@ class FoldersScreenTest {
         var done = 0; var s by mutableStateOf(full)
         rule.setContent { WpisnikTheme { screen(s, done = { done++ })() } }
         rule.target("Done").assertTarget48().performClick(); assertEquals(1, done)
-        s = state(emptyPlain.copy(media = workedExample.media), emptyMap(), FolderRepositories(roots = listOf("posts")))
-        rule.onNodeWithText("This folder belongs to a separate repository. This version of Wpisnik cannot use it.").assertExists()
+        val path = "writing/posts"
+        val linked = emptyPlain.copy(defaultFolder = path, folders = listOf(emptyPlain.folders.single().copy(path = path)), media = workedExample.media)
+        s = state(linked, mapOf(path to 0), FolderRepositories(roots = listOf("writing")))
+        rule.onNodeWithText("$path\nThis folder belongs to a separate repository. This version of Wpisnik cannot use it.").assertExists()
         rule.target("Done").assertIsNotEnabled()
         s = state(emptyPlain, mapOf("posts" to 0)); rule.target("Done").assertIsNotEnabled().performClick(); assertEquals(1, done)
         rule.onNodeWithText("Address on the site").assertDoesNotExist()                      // no address row while the folder is not known

@@ -26,7 +26,11 @@ data class FolderRepositories(
     fun blocked(path: String): String? =
         (nested + unconnected + stale).firstOrNull { path == it || path.startsWith("$it/") }
 
-    fun required(profile: SiteProfile): String? = profile.destinations().firstNotNullOfOrNull(::blocked)
+    data class BlockedFolder(val path: String, val root: String)
+
+    fun required(profile: SiteProfile): BlockedFolder? = profile.destinations().firstNotNullOfOrNull { path ->
+        blocked(path)?.let { root -> BlockedFolder(path, root) }
+    }
 
     fun selected(profile: SiteProfile): List<ChildRepository> {
         val paths = profile.destinations()

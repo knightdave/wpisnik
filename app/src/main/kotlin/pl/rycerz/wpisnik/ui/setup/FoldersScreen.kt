@@ -180,7 +180,7 @@ fun FoldersScreen(
     val profile = state.profile
     var dialog by rememberSaveable { mutableStateOf<FoldersDialog?>(null) }
     val repositories = state.repositories
-    val required = repositories.required(profile)
+    val blocked = repositories.required(profile)
     LaunchedEffect(resumeMedia) {
         if (resumeMedia != null) {
             dialog = if (resumeMedia) FoldersDialog.MEDIA else FoldersDialog.DEFAULT
@@ -232,14 +232,20 @@ fun FoldersScreen(
             )
             MediaRows(profile.media, editingEnabled, onMedia = { dialog = FoldersDialog.MEDIA }, onAddress = { dialog = FoldersDialog.ADDRESS })
             if (state.failed) Text(stringResource(R.string.child_changed), Modifier.padding(16.dp), color = colors.error)
-            if (required != null) {
+            if (blocked != null) {
+                val required = blocked.root
                 val reason = when {
                     !repositories.enabled -> R.string.child_unavailable
                     required in repositories.nested -> R.string.child_nested
                     required in repositories.stale -> R.string.child_reload
                     else -> R.string.child_needed
                 }
-                Text(stringResource(reason), Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodyMedium)
+                val explanation = stringResource(reason)
+                val notice = buildAnnotatedString {
+                    withStyle(SpanStyle(fontFamily = PostType.code.fontFamily)) { appendLine(blocked.path) }
+                    append(explanation)
+                }
+                Text(notice, Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodyMedium)
                 if (repositories.enabled && required !in repositories.nested && required !in repositories.stale) {
                     CheckFolder(required, editingEnabled) { inspect(required, profile.media.folder == required || profile.media.folder.startsWith("$required/")) }
                 }
@@ -259,7 +265,7 @@ fun FoldersScreen(
             val others = profile.folders.filter {
                 it.path != profile.defaultFolder && (it.listed || repositories.blocked(it.path) == null)
             }
-            if (state.noneFound && required == null) {
+            if (state.noneFound && blocked == null) {
                 Text(
                     stringResource(R.string.folders_none_found),
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
