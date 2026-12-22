@@ -51,6 +51,37 @@ After a successful download, Wpisnik remembers your choice for that branch in th
 
 If the server stops supporting smaller downloads, tap **Fix** on Home to review the choice. If your saved sign-in no longer works, tap **Sign-in** to update it. Wpisnik skips automatic cache compaction on servers that require full downloads.
 
+### When your site uses Git LFS for photos
+
+Wpisnik checks the repository's `.gitattributes` for each new photo. For paths marked `filter=lfs`, it uploads the photo first and commits a small Git LFS pointer. Other photos go into Git as usual.
+
+Your host needs an HTTPS Git LFS service with upload access and a certificate Android trusts, even when you use SSH for Git. The service must support the batch API and basic transfers. Use its direct address because Wpisnik won't follow redirects.
+
+If the Git configuration and `.lfsconfig` don't specify an LFS address, Wpisnik finds the photo server based on how you connect to Git.
+
+- For HTTPS, Wpisnik uses the standard LFS address, such as `https://example.org/team/site.git/info/lfs`.
+- For SSH, Wpisnik asks the server for the address using `git-lfs-authenticate`.
+
+If **Photo server approval** appears on Home, tap **Review**. Check the address with your site owner before allowing it. Storage on another server may need a second approval. If a different photo server asks you to sign in, use credentials for that server. Wpisnik saves them separately. **Forget photo access** in **Settings** removes the saved photo sign-in and approval. For a linked folder, use **Forget photo access for this folder**. Your Git sign-in stays on the phone.
+
+If Home shows **No Git LFS service**, ask your host to enable Git LFS or correct the service address. Tap **Retry** if offered. Otherwise, reopen the post on your phone and send it again. Wpisnik won't put the full photo in Git in place of a pointer.
+
+### When a folder has its own Git repository
+
+Wpisnik supports one level of Git submodules. Leave unrelated folders such as themes unconnected.
+
+1. In **Settings**, tap your site and choose **Where posts go**. Under **New posts go to** or **Photos go to**, tap **Connect repository** for the folder.
+2. Check the address and branch. If the site hasn't specified a branch, Wpisnik remembers the repository's default branch when you connect. You need permission to publish to both that branch and the site's branch.
+3. Use the site's sign-in or key when offered, or set up separate access for the folder. Choose the folder inside the repository and tap **Done**.
+
+If the branch and the site point to different versions, you can read the site's version. Ask the site owner to align the versions before publishing. Once you connect a folder, Wpisnik leaves unused photo files on the server, including those in the main repository.
+
+Wpisnik publishes the folder change first, then updates the site to use that version. The folder change may already be public while the site update is pending. Follow the message on Home to check access, then tap **Retry**. Wpisnik checks what reached the server before continuing.
+
+If you permanently lose access, tap **Read post**, then **Keep a copy**. **Stop and keep a copy** is final. It leaves published changes in place and keeps the file names reserved on this phone. You won't be able to edit or delete the site post at that path from this phone.
+
+In **Settings**, open **Saved copies** to read your post. The list shows each photo's file name and whether it's on this phone. **Start a new draft** creates a separate post. Check the photos and links before you send it.
+
 ## Verify a release
 
 Use Android SDK Build Tools to check the downloaded APK. For version 0.1.0, for example, run:
