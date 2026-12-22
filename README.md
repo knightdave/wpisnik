@@ -57,7 +57,10 @@ Wpisnik checks the repository's `.gitattributes` for each new photo. For paths m
 
 Your host needs an HTTPS Git LFS service with upload access and a certificate Android trusts, even when you use SSH for Git. The service must support the batch API and basic transfers. Use its direct address because Wpisnik won't follow redirects.
 
-Wpisnik checks the configured LFS address, including `.lfsconfig`. If none is set, it uses the standard HTTPS address (for example, `https://example.org/team/site.git/info/lfs`) or asks the SSH server through `git-lfs-authenticate`.
+If the Git configuration and `.lfsconfig` don't specify an LFS address, Wpisnik finds the photo server based on how you connect to Git.
+
+- For HTTPS, Wpisnik uses the standard LFS address, such as `https://example.org/team/site.git/info/lfs`.
+- For SSH, Wpisnik asks the server for the address using `git-lfs-authenticate`.
 
 If **Photo server approval** appears on Home, tap **Review**. Check the address with your site owner before allowing it. Storage on another server may need a second approval. If a different photo server asks you to sign in, use credentials for that server. Wpisnik saves them separately. **Forget photo access** in **Settings** removes the saved photo sign-in and approval. For a linked folder, use **Forget photo access for this folder**. Your Git sign-in stays on the phone.
 
@@ -75,7 +78,9 @@ If the branch and the site point to different versions, you can read the site's 
 
 Wpisnik publishes the folder change first, then updates the site to use that version. The folder change may already be public while the site update is pending. Follow the message on Home to check access, then tap **Retry**. Wpisnik checks what reached the server before continuing.
 
-If you permanently lose access, tap **Read post**, then **Keep a copy**. **Stop and keep a copy** is final. It leaves published changes in place and keeps the file names reserved on this phone. You won't be able to edit or delete the site post at that path from this phone. In **Settings**, open **Saved copies** to read your words and see the available photos. **Start a new draft** creates a separate post. Check the photos and links before you send it.
+If you permanently lose access, tap **Read post**, then **Keep a copy**. **Stop and keep a copy** is final. It leaves published changes in place and keeps the file names reserved on this phone. You won't be able to edit or delete the site post at that path from this phone.
+
+In **Settings**, open **Saved copies** to read your post. The list shows each photo's file name and whether it's on this phone. **Start a new draft** creates a separate post. Check the photos and links before you send it.
 
 ## Verify a release
 
