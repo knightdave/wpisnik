@@ -36,6 +36,7 @@ data class Change(
     val expectedTip: String? = null,             // the entire batch is valid only on this commit
     val expectedModes: Map<String, Int> = emptyMap(),
     val writeModes: Map<String, Int> = emptyMap(),
+    val gitlinks: List<GitlinkUpdate> = emptyList(),
 )
 
 sealed interface PublishResult {
@@ -82,6 +83,12 @@ interface Publisher : AutoCloseable {
         read(entry.path)?.takeIf { it.size <= maxBytes && Publishers.blobId(it) == entry.blobId }
     /** Read this exact regular blob even if the path has changed. Return null for invalid or oversized entries. */
     fun fetchBlob(entry: TreeEntry, maxBytes: Int): ByteArray? = null
+    /** Resolve a folder at one synced parent revision, without fetching or opening a child. */
+    fun submodule(expectedTip: String, folder: String): Submodule? =
+        throw UnsupportedOperationException("This publisher cannot inspect submodules")
+    /** Confirm a known commit at the synced child tip after publishing or recovering it. */
+    fun confirmGitlink(destination: ChildDestination, expectedCommit: String): GitlinkUpdate =
+        throw UnsupportedOperationException("This publisher cannot verify a child commit")
     /** Complete the batch and every requested transfer and verification before preparing a push. */
     fun uploadPhotos(
         expectedTip: String, photos: Collection<ByteArray>, access: LfsAccess, transfer: GitTransfer,

@@ -65,7 +65,13 @@ internal fun regularMode(mode: Int) = mode == FileMode.REGULAR_FILE.bits || mode
 internal fun validateWritePaths(change: Change) {
     require(change.expectedModes.all { (path, mode) -> change.expect[path] != null && regularMode(mode) })
     require(change.writeModes.all { (path, mode) -> path in change.writes && regularMode(mode) })
-    val paths = change.touchedPaths()
+    val ordinary = change.touchedPaths()
+    val links = change.gitlinks.map { it.module.path }
+    if (links.isNotEmpty()) {
+        require(links.distinct().size == links.size && links.none { it in ordinary || it in change.expect })
+        require(ordinary.none { it == MODULES || it.startsWith("$MODULES/") })
+    }
+    val paths = ordinary + links
     require(change.requireRegular.all { change.expect[it] != null }) { "missing expected blob for reused file" }
     val encoder = Charsets.UTF_8.newEncoder()
     for (path in paths + change.expect.keys) {
@@ -102,7 +108,7 @@ internal fun buildCommitBatch(repo: Repository, base: ObjectId, changes: List<Ch
                     setCommitter(who)
                     setMessage(change.message)
                 })
-                val writes = change.writes.keys.map { path ->
+                val writes = (change.writes.keys + change.gitlinks.map { it.module.path }).map { path ->
                     val entry = checkNotNull(index.getEntry(path))
                     TreeEntry(path, entry.objectId.name(), entry.fileMode.bits)
                 }
@@ -116,6 +122,15 @@ internal fun buildCommitBatch(repo: Repository, base: ObjectId, changes: List<Ch
     }
 
 private fun staleChange(reader: ObjectReader, tree: ObjectId, index: Int, change: Change): PublishResult.Stale? {
+    for (update in change.gitlinks) {
+        val module = update.module
+        val file = entryAt(reader, tree, MODULES)
+        if (file?.id?.name() != module.modules.blobId || file.mode.bits != module.modules.mode)
+            return PublishResult.Stale(index, MODULES, file?.id?.name())
+        val link = entryAt(reader, tree, module.path)
+        if (link?.mode != FileMode.GITLINK || link.id.name() != module.pin)
+            return PublishResult.Stale(index, module.path, link?.id?.name())
+    }
     for ((path, expected) in change.expect) {
         val entry = entryAt(reader, tree, path)
         val actual = entry?.id?.name()
@@ -181,6 +196,14 @@ private fun applyChange(index: DirCache, ins: ObjectInserter, change: Change) {
                     entry.fileMode = FileMode.REGULAR_FILE
                 }
                 entry.setObjectId(id)
+            }
+        }.apply { setReplace(false) })
+    }
+    for (update in change.gitlinks) {
+        editor.add(object : DirCacheEditor.PathEdit(update.module.path) {
+            override fun apply(entry: DirCacheEntry) {
+                check(entry.fileMode == FileMode.GITLINK && entry.objectId.name() == update.module.pin)
+                entry.setObjectId(ObjectId.fromString(update.commit))
             }
         }.apply { setReplace(false) })
     }
