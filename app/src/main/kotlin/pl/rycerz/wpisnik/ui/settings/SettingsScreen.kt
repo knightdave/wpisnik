@@ -63,6 +63,7 @@ import pl.rycerz.wpisnik.ui.parts.GroupRule
 import pl.rycerz.wpisnik.ui.parts.WpisnikDialog
 import pl.rycerz.wpisnik.ui.parts.WpisnikMenu
 import pl.rycerz.wpisnik.ui.theme.AppBarHeight
+import pl.rycerz.wpisnik.ui.theme.PostType
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -144,7 +145,7 @@ fun SettingsScreen(
             state.photos?.let { access ->
                 SettingsRow(
                     title = stringResource(R.string.home_lfs_forget),
-                    detail = access.service,
+                    detail = access.allowed.sorted().joinToString("\n"),
                     modifier = Modifier.clickable(role = Role.Button) { forgetting = access.revision },
                     failure = if (state.forgetFailed) stringResource(R.string.home_lfs_forget_failed) else null,
                 )
@@ -214,7 +215,7 @@ fun SettingsScreen(
         WpisnikDialog({ forgetting = null }) {
             SettingsDialogPane(title) {
                 Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
-                Text(access.service, style = pl.rycerz.wpisnik.ui.theme.PostType.codeSmall)
+                Text(access.allowed.sorted().joinToString("\n"), style = PostType.codeSmall)
                 Text(stringResource(R.string.home_lfs_forget_help))
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     SettingsDialogButton(R.string.setup_cancel, { forgetting = null })

@@ -53,6 +53,7 @@ import pl.rycerz.wpisnik.core.git.HostKeyOffer
 import pl.rycerz.wpisnik.core.git.Identity
 import pl.rycerz.wpisnik.core.git.RemoteAddress
 import pl.rycerz.wpisnik.data.HostKeyStore
+import pl.rycerz.wpisnik.data.PhotoAccess
 import pl.rycerz.wpisnik.ui.assertTarget48
 import pl.rycerz.wpisnik.ui.captureWindows
 import pl.rycerz.wpisnik.ui.shot
@@ -89,7 +90,27 @@ class SettingsScreenTest {
             onToggleDynamicColor = { calls += "dynamic" },
             onPhotoSize = { calls += "photo:$it" },
             keyDialogOpen = keyDialogOpen,
+            onForgetPhotos = { calls += "forget:${it.revision}" },
         )
+    }
+
+    @Test fun forgetPhotoAccessNamesTheApprovedStorageServer() {
+        val storage = "https://storage.example.org"
+        val access = PhotoAccess("endpoint", "https://git.example.org", "0", setOf(storage), setOf(storage),
+            revision = "approved")
+        val calls = mutableListOf<String>()
+        val label = "Forget photo access"
+        setLight(screen(s.copy(photos = access), calls))
+        rule.onNodeWithText(storage, useUnmergedTree = true).assertIsDisplayed()
+        rule.target(label).assertTarget48().performSemanticsAction(SemanticsActions.OnClick)
+        rule.assertNamedDialog("Forget photo access for blog.example.org?")
+        rule.onNode(hasText(storage) and hasAnyAncestor(isDialog()), useUnmergedTree = true).assertIsDisplayed()
+        rule.captureWindows("settings-forget-photos")
+        inDialog("Cancel").assertTarget48().performClick()
+        assertTrue(calls.isEmpty())
+        rule.target(label).performClick()
+        inDialog(label).assertTarget48().performClick()
+        assertEquals(listOf("forget:approved"), calls)
     }
 
     @Test fun golden() = rule.shot("settings") { screen(s)() }

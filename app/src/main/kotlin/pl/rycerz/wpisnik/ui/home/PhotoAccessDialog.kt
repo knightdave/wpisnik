@@ -56,7 +56,7 @@ internal fun PhotoAccessDialog(
                 Text(request.service, style = PostType.codeSmall)
                 Text(stringResource(R.string.home_lfs_to), style = MaterialTheme.typography.labelLarge)
             }
-            Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium, color = colors.surfaceContainer) {
+            Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium, color = colors.surfaceContainerHigh) {
                 Text(request.origin, Modifier.padding(16.dp), style = PostType.codeSmall)
             }
             if (ask.fields != null) {

@@ -123,11 +123,11 @@
     <string name="home_lfs_allow">Allow and retry</string>
     <string name="home_lfs_save">Save and retry</string>
     <string name="home_lfs_refresh">Check again</string>
-    <string name="home_lfs_failed">Could not save access. Check the server again if the site has changed.</string>
+    <string name="home_lfs_failed">Could not save access. Try again after the site finishes syncing, or check the server again.</string>
     <string name="home_lfs_forget">Forget photo access</string>
     <string name="home_lfs_forget_ask">Forget photo access for %1$s?</string>
     <string name="home_lfs_forget_help">Wpisnik will forget the saved photo sign-in and ask before using a different server again. Your Git sign-in stays on this phone.</string>
-    <string name="home_lfs_forget_failed">Could not forget photo access. Try again.</string>
+    <string name="home_lfs_forget_failed">Photo access is still saved. Check the addresses and try again after the site finishes syncing.</string>
     <string name="home_lfs_local">Local network access</string>
     <string name="home_lfs_local_help">Allow access to the local network to send this post.</string>
     <string name="home_att_failed">Could not send</string>

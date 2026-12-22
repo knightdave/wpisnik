@@ -127,11 +127,11 @@
     <string name="home_lfs_allow">Zezwól i ponów</string>
     <string name="home_lfs_save">Zapisz i ponów</string>
     <string name="home_lfs_refresh">Sprawdź ponownie</string>
-    <string name="home_lfs_failed">Nie udało się zapisać dostępu. Jeśli strona się zmieniła, sprawdź serwer ponownie.</string>
+    <string name="home_lfs_failed">Nie udało się zapisać dostępu. Spróbuj po synchronizacji strony lub sprawdź serwer ponownie.</string>
     <string name="home_lfs_forget">Usuń dostęp do zdjęć</string>
     <string name="home_lfs_forget_ask">Usunąć dostęp do zdjęć dla strony %1$s?</string>
     <string name="home_lfs_forget_help">Wpisnik usunie dane logowania do zdjęć i ponownie zapyta o zgodę na inny serwer. Dane logowania do repozytorium pozostaną na telefonie.</string>
-    <string name="home_lfs_forget_failed">Nie udało się usunąć dostępu do zdjęć. Spróbuj ponownie.</string>
+    <string name="home_lfs_forget_failed">Dostęp do zdjęć jest nadal zapisany. Sprawdź adresy i spróbuj ponownie po synchronizacji strony.</string>
     <string name="home_lfs_local">Dostęp do sieci lokalnej</string>
     <string name="home_lfs_local_help">Zezwól na dostęp do sieci lokalnej, aby wysłać ten wpis.</string>
     <string name="home_att_failed">Nie udało się wysłać</string>
