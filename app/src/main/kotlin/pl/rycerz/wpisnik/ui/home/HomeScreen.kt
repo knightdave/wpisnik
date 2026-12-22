@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -187,11 +189,13 @@ fun HomeScreen(
     // Follow insertions at the very top without moving readers further down.
     val banner = state.problem != null
     val firstPost = posts.firstOrNull()?.path
-    val seen = remember(shown) { ListStart(banner, warning, firstPost) }
-    SideEffect {
+    // Compare with the last time the timeline was visible. Search results and the
+    // local queue must not overwrite its first post or the presence of a warning.
+    val seen = remember { ListStart(banner, warning, firstPost) }
+    if (!phone && !state.searching) SideEffect {
         if ((banner && !seen.banner) || (warning && !seen.warning) || firstPost != seen.firstPost) {
-            if (shown.firstVisibleItemIndex == 0 && shown.firstVisibleItemScrollOffset == 0 && !shown.isScrollInProgress) {
-                shown.requestScrollToItem(0)
+            if (!homeList.canScrollBackward && !homeList.isScrollInProgress) {
+                homeList.requestScrollToItem(0)
             }
         }
         seen.banner = banner
@@ -238,13 +242,15 @@ fun HomeScreen(
                         modifier = Modifier.testTag("home-snackbar"),
                     )
                 }
-                HomeNavigation(
-                    state.searching, phone, count, failures.size + state.unreadable, docked,
-                    home = { showPhone(false) },
-                    search = { if (!state.searching) onSearch() },
-                    queue = { showPhone(true) },
-                    write = onNewPost,
-                )
+                if (!state.searching || WindowInsets.ime.getBottom(LocalDensity.current) == 0) {
+                    HomeNavigation(
+                        state.searching, phone, count, failures.size + state.unreadable, docked,
+                        home = { showPhone(false) },
+                        search = { if (!state.searching) onSearch() },
+                        queue = { showPhone(true) },
+                        write = onNewPost,
+                    )
+                }
             }
         },
         floatingActionButton = {

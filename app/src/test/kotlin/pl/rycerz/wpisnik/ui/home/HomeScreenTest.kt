@@ -30,6 +30,7 @@ import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextEquals
@@ -310,7 +311,10 @@ class HomeScreenTest {
         assertEquals(dp(56f), bounds("home-thumbnail").width, 0.5f)
         searching = false
         rule.onAllNodesWithTag("post-row").assertCountEquals(2)
-        rule.onNodeWithText(state.siteName).performClick()
+        rule.onNodeWithText(state.siteName)
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "travel/coast"))
+            .performClick()
+        rule.onNode(hasText("travel/coast") and hasClickAction()).assertIsSelected()
         rule.onNodeWithText("All folders").performClick()
         rule.onNodeWithText(state.posts[2].text).assertExists()
     }
@@ -679,10 +683,13 @@ class HomeScreenTest {
 
     /** A note longer than the row's cut ends in three dots, on the screen and in speech. */
     @Test fun aShortenedNoteSaysSoInTheRowAndInSpeech() {
-        val long = "We walked the whole ridge today. " + "The wind came and went, the path kept turning back on itself. ".repeat(4)
+        val long = "We walked the whole ridge today. " + "The wind came and went, the path kept turning back on itself. ".repeat(10)
         val note = meta("p/9.md", "We walked the whole ridge today.", "2026-11-10T10:00:00Z", "en", 0, text = long)
         rule.setContent { WpisnikTheme { Screen(home.copy(posts = listOf(note))) } }
-        val line = long.substring(0, 200).trimEnd() + "..."
+        val layout = rule.onNodeWithTag("post-note", useUnmergedTree = true).textLayout()
+        assertEquals(6, layout.lineCount)
+        assertTrue(layout.isLineEllipsized(5))
+        val line = long.substring(0, 512).trimEnd() + "..."
         rule.onNodeWithTag("post-row").assertTextEquals(line).assert(hasContentDescription("$line, 10 Nov, EN"))
     }
 
@@ -693,7 +700,7 @@ class HomeScreenTest {
 
     /**
      * At twice the font size in Polish on a narrow phone, every line of every text of each row kind starts and ends inside
-     * the row's two 16 dp insets. The three-line limit may end a note in an ellipsis; nothing may be cut across.
+     * the row's two 16 dp insets. The six-line limit may end a note in an ellipsis; nothing may be cut across.
      */
     @Test @Config(qualifiers = "pl-w320dp-h560dp-xhdpi")
     fun rowsAreWholeAcrossAtLargePolishText() {
@@ -1201,6 +1208,12 @@ class HomeScreenTest {
     @Test fun deliveryKeepsTheReadersPlaceFurtherDownTheList() {
         var state by mutableStateOf(home)
         rule.setContent { WpisnikTheme { Screen(state) } }
+        rule.onNodeWithText(posts.first().text).assertIsDisplayed()
+        state = home.copy(searching = true, query = "o")
+        rule.waitForIdle()
+        val latest = posts.first().copy(path = "p/light.md", title = null, text = "First light.")
+        state = home.copy(posts = listOf(latest) + posts)
+        rule.onNodeWithText(latest.text).assertIsDisplayed()
         rule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(posts.last().text))
         val before = rule.onNodeWithText(posts.last().text).fetchSemanticsNode().boundsInRoot
         val delivered = posts.first().copy(path = "p/rain.md", title = null, text = "Rain on the pier.")
@@ -1210,9 +1223,15 @@ class HomeScreenTest {
 
     @Test fun failureAppearsAtTheTopWithoutInterruptingReadingOrSearch() {
         var s by mutableStateOf(home)
-        rule.setContent { WpisnikTheme { CardScreen(s, phone = false) } }
+        var phone by mutableStateOf(false)
+        rule.setContent { WpisnikTheme { CardScreen(s, phone = phone) } }
         val list = rule.onNode(hasScrollToIndexAction())
+        rule.onNodeWithText(posts.first().text).assertIsDisplayed()
+        phone = true
+        rule.waitForIdle()
         s = home.copy(outbox = refused())
+        rule.waitForIdle()
+        phone = false
         rule.waitForIdle()
         assertEquals(list.fetchSemanticsNode().boundsInRoot.top, bounds("home-attention").top, 0.5f)
         s = home

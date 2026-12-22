@@ -77,10 +77,10 @@ class ThemeTest {
 
     @Test fun typeScaleMatchesTheTable() {
         val t = WpisnikTypography
-        val serif = FontFamily.Serif; val sans = FontFamily.Default; val mono = FontFamily.Monospace
+        val sans = FontFamily.Default; val mono = FontFamily.Monospace
         val table: List<Pair<String, Pair<TextStyle, Spec>>> = listOf(
-            "headlineSmall" to (t.headlineSmall to Spec(serif, 24, 32, 400, 0f)),
-            "titleLarge" to (t.titleLarge to Spec(serif, 20, 28, 700, 0f)),
+            "headlineSmall" to (t.headlineSmall to Spec(FontFamily.SansSerif, 24, 32, 400, 0f)),
+            "titleLarge" to (t.titleLarge to Spec(FontFamily.SansSerif, 20, 28, 700, 0f)),
             "titleMedium" to (t.titleMedium to Spec(sans, 16, 24, 500, 0.1f)),
             "titleSmall" to (t.titleSmall to Spec(sans, 14, 20, 500, 0.1f)),
             "bodyLarge" to (t.bodyLarge to Spec(sans, 16, 24, 400, 0f)),

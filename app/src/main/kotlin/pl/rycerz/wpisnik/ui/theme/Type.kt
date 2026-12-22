@@ -9,7 +9,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
 
 // The type scale of the look: system sans for posts and controls, monospace for paths and keys.
-// All three families are the platform's; the app bundles no font. Monospace has one weight: never set it bold.
+// The app bundles no font. Use the regular weight for monospace.
 
 private val Material = Typography()
 
@@ -24,8 +24,8 @@ private fun TextStyle.set(family: FontFamily, size: Int, line: Int, weight: Int,
 /** Material's typography with the ten roles the app uses replaced; the roles it does not use keep Material's values. */
 val WpisnikTypography: Typography = Material.copy(
     // Balanced lines: a wrapped headline does not leave one word alone on its last line.
-    headlineSmall = Material.headlineSmall.set(FontFamily.Serif, 24, 32, 400, 0.sp).copy(lineBreak = LineBreak.Heading),
-    titleLarge = Material.titleLarge.set(FontFamily.Serif, 20, 28, 700, 0.sp),
+    headlineSmall = Material.headlineSmall.set(FontFamily.SansSerif, 24, 32, 400, 0.sp).copy(lineBreak = LineBreak.Heading),
+    titleLarge = Material.titleLarge.set(FontFamily.SansSerif, 20, 28, 700, 0.sp),
     titleMedium = Material.titleMedium.set(FontFamily.Default, 16, 24, 500, 0.1.sp),
     titleSmall = Material.titleSmall.set(FontFamily.Default, 14, 20, 500, 0.1.sp),
     bodyLarge = Material.bodyLarge.set(FontFamily.Default, 16, 24, 400, 0.sp),

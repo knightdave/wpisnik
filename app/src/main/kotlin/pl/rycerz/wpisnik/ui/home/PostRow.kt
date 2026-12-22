@@ -57,7 +57,12 @@ internal fun PostRow(
     val note = post.downloaded && post.isNote()
     val folder = owner?.substringAfterLast('/')?.ifEmpty { "/" }
     val count = if (post.photos > 0) pluralStringResource(R.plurals.home_photos, post.photos, post.photos) else null
-    val line = if (post.downloaded) post.rowText() else post.path.substringAfterLast('/')
+    // Bound the text sent to layout and accessibility while leaving room for six full lines.
+    val line = when {
+        !post.downloaded -> post.path.substringAfterLast('/')
+        compact -> post.rowText()
+        else -> post.rowText(noteLimit = 512)
+    }
     val title = line.ifBlank { count.orEmpty() }
     val excerpt = post.excerpt().takeIf { post.downloaded && !note && it.isNotBlank() }
     val status = when {

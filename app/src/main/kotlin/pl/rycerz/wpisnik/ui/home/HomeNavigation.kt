@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
@@ -33,12 +34,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -52,18 +54,20 @@ import pl.rycerz.wpisnik.ui.theme.LightPalette
 
 // Use the reader's paper and ink only with the built-in palettes. Leave wallpaper colors intact.
 @Composable
-internal fun HomeTheme(content: @Composable () -> Unit) {
+internal fun homeColors(): ColorScheme {
     val scheme = MaterialTheme.colorScheme
-    val colors = remember(scheme) {
+    return remember(scheme) {
         when (scheme) {
             LightPalette -> scheme.copy(
-                background = Color(0xfffafbf8), surface = Color(0xfffafbf8), onSurface = Color(0xff151b19),
+                background = Color(0xfffafbf8), surface = Color(0xfffafbf8),
+                onBackground = Color(0xff151b19), onSurface = Color(0xff151b19),
                 onSurfaceVariant = Color(0xff475652), outlineVariant = Color(0xffdce4df),
                 surfaceContainer = Color(0xffeff4f1), primary = Color(0xff08685f),
                 primaryContainer = Color(0xffc7e9e1), onPrimaryContainer = Color(0xff073c38),
             )
             DarkPalette -> scheme.copy(
-                background = Color(0xff101513), surface = Color(0xff101513), onSurface = Color(0xffe6ece9),
+                background = Color(0xff101513), surface = Color(0xff101513),
+                onBackground = Color(0xffe6ece9), onSurface = Color(0xffe6ece9),
                 onSurfaceVariant = Color(0xffb7c5c0), outlineVariant = Color(0xff303b37),
                 surfaceContainer = Color(0xff1b2220), primary = Color(0xff90d5c9),
                 primaryContainer = Color(0xff15534c), onPrimaryContainer = Color(0xffc7f5eb),
@@ -71,13 +75,14 @@ internal fun HomeTheme(content: @Composable () -> Unit) {
             else -> scheme
         }
     }
+}
+
+@Composable
+internal fun HomeTheme(content: @Composable () -> Unit) {
     val type = MaterialTheme.typography
     MaterialTheme(
-        colorScheme = colors,
-        typography = type.copy(
-            titleLarge = type.titleLarge.copy(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Normal, lineHeight = 26.sp),
-            headlineSmall = type.headlineSmall.copy(fontFamily = FontFamily.SansSerif),
-        ),
+        colorScheme = homeColors(),
+        typography = type.copy(titleLarge = type.titleLarge.copy(fontWeight = FontWeight.Normal, lineHeight = 26.sp)),
         content = content,
     )
 }
@@ -91,9 +96,13 @@ internal fun SiteTitle(site: String, phone: Boolean, folders: List<String>, sele
     val switchable = folders.size > 1
     var open by remember(folders) { mutableStateOf(false) }
     val label = stringResource(R.string.home_all_folders)
+    val switch = if (switchable) {
+        Modifier.clickable(role = Role.Button) { open = true }
+            .semantics { stateDescription = selected?.ifEmpty { "/" } ?: label }
+    } else Modifier
     Box {
         Row(
-            Modifier.heightIn(min = 48.dp).then(if (switchable) Modifier.clickable { open = true } else Modifier),
+            Modifier.heightIn(min = 48.dp).then(switch),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -102,11 +111,12 @@ internal fun SiteTitle(site: String, phone: Boolean, folders: List<String>, sele
                 Icon(WpisnikIcons.MarkLines, null, Modifier.requiredSize(44.dp), tint = MaterialTheme.colorScheme.primary)
             }
             BarTitle(site, Modifier.weight(1f, fill = false))
-            if (switchable) Icon(WpisnikIcons.ChevronDown, label, Modifier.size(20.dp))
+            if (switchable) Icon(WpisnikIcons.ChevronDown, null, Modifier.size(20.dp))
         }
         if (switchable) WpisnikMenu(expanded = open, onDismiss = { open = false }) {
             for (path in listOf(null) + folders) {
                 DropdownMenuItem(
+                    modifier = Modifier.semantics { this.selected = path == selected },
                     text = { Text(path?.ifEmpty { "/" } ?: label) },
                     trailingIcon = { if (path == selected) Icon(WpisnikIcons.Check, null) },
                     onClick = {
@@ -123,9 +133,9 @@ internal fun SiteTitle(site: String, phone: Boolean, folders: List<String>, sele
 private fun NavigationLabel(text: String, modifier: Modifier = Modifier) {
     Text(
         text, modifier, style = MaterialTheme.typography.labelMedium,
-        maxLines = if (' ' in text) 2 else 1,
+        maxLines = 1,
         textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-        autoSize = TextAutoSize.StepBased(minFontSize = 9.sp, maxFontSize = 12.sp, stepSize = 1.sp),
+        autoSize = TextAutoSize.StepBased(minFontSize = 7.sp, maxFontSize = 12.sp, stepSize = 1.sp),
     )
 }
 
@@ -153,6 +163,7 @@ internal fun HomeNavigation(
     val colors = MaterialTheme.colorScheme
     val itemColors = NavigationBarItemDefaults.colors(
         indicatorColor = colors.primaryContainer, selectedIconColor = colors.onPrimaryContainer,
+        selectedTextColor = colors.primary,
     )
     NavigationBar(containerColor = colors.surfaceContainer, tonalElevation = 0.dp) {
         NavigationBarItem(

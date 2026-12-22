@@ -60,10 +60,10 @@ data class PostMeta(
 fun PostMeta.isNote(): Boolean = title == null || title.endsWith("...") || text.startsWith(title)
 
 /**
- * The row's line as shown and spoken: a titled post's title, else the text cut to 200 units, ending in three dots
+ * The row's line as shown and spoken: a titled post's title, else the text cut to [noteLimit] units, ending in three dots
  * when the cut shortened it.
  */
-fun PostMeta.rowText(): String = if (isNote()) text.cut(200).marked(text) else checkNotNull(title)
+fun PostMeta.rowText(noteLimit: Int = 200): String = if (isNote()) text.cut(noteLimit).marked(text) else checkNotNull(title)
 
 /** The first 160 units of the text, the one line under a title, ending in three dots when the cut shortened it. */
 fun PostMeta.excerpt(): String = text.cut(160).marked(text)

@@ -315,6 +315,8 @@ class DeliveryScenario {
     @Test fun arrived() = phase("arrived") {
         check(1, "wake-sent") {
             ui.launch()
+            // The system can restore the queue that was open when we left the scheduled post.
+            ui.openTimeline()
             expect(30_000) { ui.siteRowContains(LIGHT, "Sent") && ui.queueEmpty() }
             "the scheduled post is marked Sent"
         }

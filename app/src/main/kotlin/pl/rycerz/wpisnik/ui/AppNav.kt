@@ -8,6 +8,8 @@ import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -100,6 +102,7 @@ import pl.rycerz.wpisnik.ui.composer.rememberPhotoPicker
 import pl.rycerz.wpisnik.ui.home.CopyQuestion
 import pl.rycerz.wpisnik.ui.home.HomeProblem
 import pl.rycerz.wpisnik.ui.home.HomeScreen
+import pl.rycerz.wpisnik.ui.home.homeColors
 import pl.rycerz.wpisnik.ui.home.HomeState
 import pl.rycerz.wpisnik.ui.home.HomeViewModel
 import pl.rycerz.wpisnik.ui.home.PhotoAccessDialog
@@ -279,7 +282,11 @@ fun AppNav(container: AppContainer) {
 
     Scaffold(
         modifier = Modifier.fillMaxSize().semantics { testTagsAsResourceId = true },
-        contentWindowInsets = WindowInsets.safeDrawing,
+        // Home paints the status bar with the feed. Its bottom bar handles the gesture inset itself.
+        containerColor = if (route == Route.Home) homeColors().background else MaterialTheme.colorScheme.background,
+        contentWindowInsets = if (route == Route.Home) {
+            WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+        } else WindowInsets.safeDrawing,
         snackbarHost = {
             if (failure != null) ShareFailure(failure, failure.problem) { inbox.consume(failure) }
             else if (copying > 0) ShareProgress()
