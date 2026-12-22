@@ -102,9 +102,12 @@ import pl.rycerz.wpisnik.ui.home.HomeScreen
 import pl.rycerz.wpisnik.ui.home.HomeState
 import pl.rycerz.wpisnik.ui.home.HomeViewModel
 import pl.rycerz.wpisnik.ui.home.PhotoAccessDialog
+import pl.rycerz.wpisnik.ui.home.PostCopyRoute
+import pl.rycerz.wpisnik.ui.home.ReservedQuestion
 import pl.rycerz.wpisnik.ui.home.RowAction
 import pl.rycerz.wpisnik.ui.home.deleteKey
 import pl.rycerz.wpisnik.ui.home.UndoOffer
+import pl.rycerz.wpisnik.ui.settings.SavedCopiesScreen
 import pl.rycerz.wpisnik.ui.settings.SettingsScreen
 import pl.rycerz.wpisnik.ui.settings.SettingsViewModel
 import pl.rycerz.wpisnik.ui.setup.AddSiteScreen
@@ -137,6 +140,8 @@ sealed interface Route {
         val restoredTime: OffsetDateTime? = null,
     ) : Route
     data object Settings : Route
+    data object SavedCopies : Route
+    data class ReadPost(val id: String) : Route
 }
 
 /** An activity's in-memory back stack. Access and mutate it on the main thread. */
@@ -226,7 +231,7 @@ private fun AppContainer.saveAuthor(author: Identity): Deferred<Boolean> =
     settingsStorage.submit { siteStore.update { it.copy(author = author) } }
 
 fun guard(top: Route, hasSite: Boolean): Route = when (top) {
-    Route.AddSite, is Route.Child -> top
+    Route.AddSite, is Route.Child, Route.SavedCopies, is Route.ReadPost -> top
     is Route.Folders -> if (top.ready != null || hasSite) top else Route.AddSite
     Route.Repair, is Route.Download, Route.Home, is Route.Composer, Route.Settings -> if (hasSite) top else Route.AddSite
 }
@@ -292,6 +297,26 @@ fun AppNav(container: AppContainer) {
                             Route.Home -> homeState.SaveableStateProvider("home") { HomeRoute(container, nav, owner) }
                             is Route.Composer -> ComposerRoute(container, nav, owner, route, picker, inbox, incoming)
                             Route.Settings -> SettingsRoute(container, nav, owner)
+                            Route.SavedCopies -> {
+                                val copies by container.outbox.posts.collectAsState()
+                                SavedCopiesScreen(copies.values.filter { it.savedAt != null },
+                                    onBack = { if (nav.isTop(owner)) nav.back() },
+                                    onRead = { if (nav.isTop(owner)) nav.go(Route.ReadPost(it)) })
+                            }
+                            is Route.ReadPost -> {
+                                val context = LocalContext.current
+                                PostCopyRoute(container, route.id,
+                                    back = { if (nav.isTop(owner)) nav.back() },
+                                    finished = {
+                                        if (nav.isTop(owner)) {
+                                            nav.back()
+                                            android.widget.Toast.makeText(context, R.string.copy_sent_note,
+                                                android.widget.Toast.LENGTH_LONG).show()
+                                        }
+                                    },
+                                    edit = { id -> if (nav.isTop(owner)) nav.go(Route.Composer(id)) },
+                                )
+                            }
                             is Route.Folders -> FoldersRoute(container, nav, owner, route.ready, route.recheck)
                         }
                     }
@@ -370,6 +395,29 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
     }
     val savePhoto = rememberSavePhoto(container.outbox)
     val opener = viewModel { OpenPost(container) }
+    val copies by container.outbox.posts.collectAsState()
+    val destination = (site.branch ?: site.resolvedBranch)?.let { Destination(site.address, it) }
+    var reservedPath by rememberSaveable(destination) { mutableStateOf<String?>(null) }
+
+    fun reserved(path: String): Boolean {
+        if (!nav.isTop(owner)) return true
+        val post = container.outbox.posts.value.values.firstOrNull {
+            it.reserves(destination, path)
+        } ?: return false
+        opener.clear()
+        if (post.savedAt != null) reservedPath = path else nav.go(Route.ReadPost(post.id))
+        return true
+    }
+
+    reservedPath?.let { path ->
+        val post = copies.values.firstOrNull {
+            it.savedAt != null && it.reserves(destination, path)
+        }
+        if (post != null) ReservedQuestion(path, { reservedPath = null }) {
+            reservedPath = null
+            if (nav.isTop(owner) && container.outbox.posts.value[post.id] == post) nav.go(Route.ReadPost(post.id))
+        }
+    }
     val version = nav.revision
     // A rotation keeps the same Home entry. Leaving it retires the request and its Retry action.
     DisposableEffect(opener, version) {
@@ -417,7 +465,7 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
             onPost = {
                 if (nav.isTop(owner) && !model.isWorking(it.deleteKey())) {
                     model.message(null)
-                    opener.open(site, it, show)
+                    if (!reserved(it.path)) opener.open(site, it, show)
                 }
             },
             address = { it.publicAddress(site.profile) },
@@ -432,8 +480,9 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
                     }
                 }
             },
+            onReserved = { reserved(it.path) },
             onDelete = { post ->
-                if (nav.isTop(owner)) {
+                if (!reserved(post.path)) {
                     opener.clear()
                     model.delete(post) { container.postReader.open(site, post.path, post.blobId) }
                 }
@@ -450,6 +499,9 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
                 when (row.action) {
                     // Like every other entry of a row, these two do nothing while a call holds it: a second input can
                     // reach the drawn control before the frame that disables it.
+                    RowAction.Read -> if (nav.isTop(owner) && row.id in container.outbox.posts.value) {
+                        nav.go(Route.ReadPost(row.id))
+                    }
                     RowAction.Fix -> if (!model.isWorking(row.id) && nav.isTop(owner)) {
                         if (row.reason != Attention.NoFilter) nav.go(Route.Repair)
                         else if (model.needsDownload(row.id)) download(row.id)
@@ -512,6 +564,7 @@ private fun SettingsRoute(container: AppContainer, nav: NavState, owner: ViewMod
     val state by model.state.collectAsState()
     SettingsScreen(
         state = state ?: return,
+        onSavedCopies = savedCopiesAction(container, nav, owner),
         onBack = { if (nav.isTop(owner)) nav.back() },
         onSignIn = { if (nav.isTop(owner)) nav.go(Route.Repair) },
         onFolders = { if (nav.isTop(owner)) nav.go(Route.Folders()) },
@@ -525,6 +578,13 @@ private fun SettingsRoute(container: AppContainer, nav: NavState, owner: ViewMod
         onPhotoSize = model::setPhotoSize,
         onForgetPhotos = model::forgetPhotos,
     )
+}
+
+@Composable
+private fun savedCopiesAction(container: AppContainer, nav: NavState, owner: ViewModelStoreOwner): (() -> Unit)? {
+    val copies by container.outbox.posts.collectAsState()
+    if (copies.values.none { it.savedAt != null }) return null
+    return { if (nav.isTop(owner)) nav.go(Route.SavedCopies) }
 }
 
 @Composable
@@ -605,6 +665,7 @@ private fun SetupRoute(
     LocalAccessPrompt(model.localAccess, child?.request?.remote?.url)
     AddSiteScreen(
         state = state,
+        onSavedCopies = if (!repair && child == null) savedCopiesAction(container, nav, owner) else null,
         onBack = if (repair || child != null) ({ if (nav.isTop(owner)) nav.back() }) else null,
         onAddress = model::onAddress,
         onConnect = model::connect,
@@ -1047,4 +1108,6 @@ private fun routeName(route: Route): String = when (route) {
     is Route.Folders -> "Folders"
     is Route.Composer -> "Composer"
     Route.Settings -> "Settings"
+    Route.SavedCopies -> "SavedCopies"
+    is Route.ReadPost -> "ReadPost"
 }

@@ -123,6 +123,17 @@ private fun DestructiveButton(label: Int, click: () -> Unit) {
 }
 
 @Composable
+internal fun ReservedQuestion(path: String, close: () -> Unit, read: () -> Unit) {
+    SiteQuestion(stringResource(R.string.copy_reserved), stringResource(R.string.copy_reserved_help), close) {
+        Text(path, style = MaterialTheme.typography.bodyMedium, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            DialogButton(R.string.new_post_close, close)
+            DialogButton(R.string.copy_open, read)
+        }
+    }
+}
+
+@Composable
 internal fun DeleteQuestion(post: PostMeta, cancel: () -> Unit, confirm: () -> Unit) {
     SiteQuestion(stringResource(R.string.home_delete_title), stringResource(R.string.home_delete_text, post.name()), cancel) {
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {

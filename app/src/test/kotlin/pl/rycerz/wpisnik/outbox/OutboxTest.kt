@@ -667,6 +667,7 @@ class OutboxTest {
         val run = outbox.beginRun()!!
         val claim = outbox.claim(run, 20, all).single()
         assertEquals(listOf("src"), claim.targets.map { it.root })
+        assertNull(outbox.repath(run, id, p3))
         // The user can confirm a new host key separately without changing repository identity.
         assertEquals(claim.targets, targetsFor(listOf(child.copy(fingerprint = "confirmed")),
             claim.path, claim.files, claim.change))

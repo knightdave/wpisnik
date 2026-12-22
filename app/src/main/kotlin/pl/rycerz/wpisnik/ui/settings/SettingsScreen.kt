@@ -421,7 +421,7 @@ private fun <T> ChoiceDialog(
     }
 }
 
-private val BackIcon = settingsIcon("Back", "M19,12 H5 M11,6 L5,12 L11,18")
+internal val BackIcon = settingsIcon("Back", "M19,12 H5 M11,6 L5,12 L11,18")
 private val ChevronIcon = settingsIcon("Chevron", "M9,6 L15,12 L9,18")
 
 private fun settingsIcon(name: String, path: String): ImageVector =

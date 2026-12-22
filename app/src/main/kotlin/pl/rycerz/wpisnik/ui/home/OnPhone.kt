@@ -25,7 +25,7 @@ enum class RowTap { OpenDraft, Edit, None }
 enum class RowMenu { EditDiscard, DiscardOnly, None }
 
 /** The one action on the state line of a failed item (E.3). */
-enum class RowAction { CheckFolder, Fix, Settings, Author, Retry, SendAgain, Edit, SavePhoto, Resolve, AllowPhotos, PhotoLogin }
+enum class RowAction { Read, CheckFolder, Fix, Settings, Author, Retry, SendAgain, Edit, SavePhoto, Resolve, AllowPhotos, PhotoLogin }
 
 /** One row of the card "On this phone" (D.4), ready to draw: every text is still a resource. */
 data class OnPhoneRow(

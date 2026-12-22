@@ -238,7 +238,8 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
 
     /** A new post can already be visible in the folder while its site push is pending.
      * Reserve its chosen name as soon as the folder send enters the queue, through retirement. */
-    private fun reservedForCopy(destination: Destination, path: String): Boolean =
+    @Synchronized
+    internal fun reservedForCopy(destination: Destination, path: String): Boolean =
         reservedCopy(destination, path) != null || records.values.any { record ->
             val queued = record.queued
             queued != null && queued.destination == destination && queued.path == path && queued.targets.isNotEmpty()

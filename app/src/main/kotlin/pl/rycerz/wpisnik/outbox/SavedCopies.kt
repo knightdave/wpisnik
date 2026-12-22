@@ -64,14 +64,17 @@ internal class SavedCopies(
                     if (path in attached) continue
                     add(CopyPhoto(path, "", originals[path], inline = true))
                 }
-            } else if (editing != null) {
-                for (entry in post.change?.let { it.retained + it.copied + it.removals }.orEmpty()) {
-                    add(CopyPhoto(entry.path, "", entry))
-                }
             }
             for (photo in post.draft.photos) {
                 val path = post.fileFor(photo)?.path ?: photo.placement?.name ?: "${photo.sha256}.${photo.extension}"
                 add(CopyPhoto(path, photo.description, added = photo))
+            }
+            // Without the source we cannot distinguish the strip from inline links.
+            // Keep the writer's attachments ahead of these recovered originals.
+            if (editing != null && base == null) {
+                for (entry in post.change?.let { it.retained + it.copied + it.removals }.orEmpty()) {
+                    add(CopyPhoto(entry.path, "", entry))
+                }
             }
         }
         // A post can link many more pictures than a new draft can carry. Keep them all

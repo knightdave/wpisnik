@@ -108,6 +108,7 @@ fun AddSiteScreen(
     onImportKey: () -> Unit,
     onSignIn: () -> Unit,
     onOpenSettings: () -> Unit,
+    onSavedCopies: (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val focus = LocalFocusManager.current
@@ -162,6 +163,11 @@ fun AddSiteScreen(
                 .verticalScroll(rememberScrollState()).padding(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            if (onSavedCopies != null) {
+                TextButton(onClick = onSavedCopies, modifier = Modifier.sizeIn(minHeight = 48.dp)) {
+                    Text(stringResource(R.string.copies_title))
+                }
+            }
             state.folder?.let { path ->
                 Text(path, style = PostType.code)
                 BranchLabel(state.branch)

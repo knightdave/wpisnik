@@ -21,6 +21,9 @@ internal data class SavedPost(
     val waiting: Boolean,
     val token: Any,
 ) {
+    fun reserves(site: Destination?, filename: String) =
+        destination == site && (path == filename || editing?.original?.path == filename)
+
     val canKeep get() = savedAt == null && !sending
     val deleting get() = change?.delete == true
 }
