@@ -77,7 +77,7 @@ internal suspend fun AppContainer.saveSharedDraft(
         val folder = profile?.defaultFolder.orEmpty()
         val offered = profile?.folders?.firstOrNull { it.path == folder && it.languageKey != null }?.languages.orEmpty()
         val language = prefs.defaultLanguage.value?.takeIf { it in offered } ?: offered.firstOrNull()
-        return outbox.saveDraft(null, PostDraft(share.text, folder, language = language, photos = photos,
+        return outboxActions.saveDraft(null, PostDraft(share.text, folder, language = language, photos = photos,
             awaitingSetup = profile == null)) ?: refuse()
     } catch (e: CancellationException) {
         throw e

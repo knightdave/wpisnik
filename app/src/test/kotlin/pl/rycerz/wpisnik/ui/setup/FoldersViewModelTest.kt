@@ -7,6 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import pl.rycerz.wpisnik.core.git.RemoteAddress
 import pl.rycerz.wpisnik.core.post.PostFile
 import pl.rycerz.wpisnik.core.site.DraftRule
 import pl.rycerz.wpisnik.core.site.Folder
@@ -15,6 +16,8 @@ import pl.rycerz.wpisnik.core.site.Presets
 import pl.rycerz.wpisnik.core.site.SiteLearn
 import pl.rycerz.wpisnik.core.site.SiteProfile
 import pl.rycerz.wpisnik.core.site.folder
+import pl.rycerz.wpisnik.data.ChildRepository
+import pl.rycerz.wpisnik.data.ConnectOutcome
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteStore
 import pl.rycerz.wpisnik.workedExample
@@ -28,6 +31,51 @@ class FoldersViewModelTest {
     private fun sample(f: Folder) = PostFile.NewPost("A rainy day at the old bridge", "A rainy day at the old bridge.", listOf("travel"), f.languages.firstOrNull(), false, time, "x\n")
     private var saved: Site? = null
     private fun vm() = FoldersViewModel(Site("git@git.example.org:ola/blog.git", "main", profile), counts, ::sample) { saved = it; true }
+
+    @Test fun independentPostAndPhotoSelectionsKeepTheSiteAddress() {
+        val model = vm()
+        val post = "writing/notes"
+        val image = "pictures/images"
+        fun checked(root: String, path: String): ConnectOutcome.Ready {
+            val remote = RemoteAddress.parse("https://git.example.org/$root.git")!!
+            val child = ChildRepository(root, remote.url, null, remote.url, null, "main",
+                "1".repeat(40), "2".repeat(40), "cache-$root", "login-$root", null)
+            val found = profile.folders.first().copy(path = path)
+            val options = profile.copy(folders = listOf(found), defaultFolder = path)
+            return ConnectOutcome.Ready(remote, "main", options, mapOf(path to 2), listOf(root, path), child.generation,
+                links = listOf("$root/nested"), child = child)
+        }
+        model.useRepositories(FolderRepositories(listOf("writing", "pictures"), enabled = true))
+        model.setSiteUrl("https://example.org/site/")
+        model.setMedia(image)
+        assertFalse(model.done())
+        model.connected(checked("pictures", image), media = true)
+        assertFalse(model.state.value.profile.folder(image).listed)
+        model.connected(checked("writing", post), media = false)
+        model.setDefault(post)
+        val state = model.state.value
+        assertTrue(state.previewPath.startsWith("$post/"))
+        assertEquals(2, state.counts[post])
+        assertEquals("https://example.org/site/blog/a-rainy-day-at-the-old-bridge/", state.links.first().address)
+        model.setMedia("pictures/nested/assets")
+        assertFalse(model.done())
+        model.setMedia(image)
+        assertTrue(model.done())
+        assertEquals(image, saved!!.profile.media.folder)
+        assertEquals(post, saved!!.profile.defaultFolder)
+        assertEquals(listOf("pictures", "writing"), saved!!.children.map { it.path })
+
+        model.setMedia(profile.media.folder)
+        assertTrue(model.done())
+        assertEquals(listOf("writing"), saved!!.children.map { it.path })
+        model.useRepositories(model.state.value.repositories.copy(stale = setOf("writing")))
+        assertFalse(model.done())
+        model.setDefault(profile.defaultFolder)
+        assertFalse(model.done())
+        model.setListed(post, false)
+        assertTrue(model.done())
+        assertTrue(saved!!.children.isEmpty())
+    }
 
     @Test fun siteLinksShowEachListedPatternAndRefuseUnsafeChanges() {
         val m = vm()

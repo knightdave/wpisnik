@@ -28,13 +28,17 @@ import pl.rycerz.wpisnik.ui.theme.PostType
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun TrustDialog(challenge: HostKeyStore.Challenge, onCopy: (String) -> Unit, onCancel: () -> Unit, onTrust: (HostKeyStore.Challenge) -> Unit) {
+fun TrustDialog(
+    challenge: HostKeyStore.Challenge, onCopy: (String) -> Unit, onCancel: () -> Unit,
+    onTrust: (HostKeyStore.Challenge) -> Unit, repository: String? = null,
+) {
     val colors = MaterialTheme.colorScheme
     val offer = challenge.offered
     val title = stringResource(R.string.setup_trust_title)
     WpisnikDialog(onCancel) {
         DialogPane(title) {
             Text(title, modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
+            if (repository != null) Text(repository, style = PostType.codeSmall)
             Text(
                 stringResource(R.string.setup_trust_description, offer.host),
                 color = colors.onSurfaceVariant,

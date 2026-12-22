@@ -51,6 +51,7 @@ import pl.rycerz.wpisnik.outbox.SendOutcome
 import pl.rycerz.wpisnik.data.failedLocally
 import pl.rycerz.wpisnik.data.isTlsHandshakeFailure
 import pl.rycerz.wpisnik.data.redirectHost
+import pl.rycerz.wpisnik.data.ChildChanged
 import pl.rycerz.wpisnik.data.syncSaved
 import pl.rycerz.wpisnik.outbox.Attention
 import pl.rycerz.wpisnik.outbox.Destination
@@ -73,6 +74,7 @@ sealed interface HomeProblem {
     data object SignInRefused : HomeProblem
     data object SecureConnectionFailed : HomeProblem
     data object NoFilter : HomeProblem
+    data object CheckFolder : HomeProblem
     data class Redirected(val host: String?) : HomeProblem
     data object Failed : HomeProblem
 }
@@ -799,7 +801,12 @@ class HomeViewModel(
                         // A Home cleared while it waited for the repository leaves the cache alone.
                         currentCoroutineContext().ensureActive()
                         val current = profile() ?: return@withContext state.value.problem
-                        cache.update(p, current)
+                        try {
+                            cache.update(p, current)
+                        } catch (_: ChildChanged) {
+                            // Keep the last complete projection. A refresh can restore the old mapping.
+                            mutableState.update { it.copy(problem = HomeProblem.CheckFolder) }
+                        }
                         awaitShown()
                         val result = p.syncSaved()
                         // The sync call may finish after this navigation entry has been discarded.
@@ -817,6 +824,8 @@ class HomeViewModel(
                         localFailure = destination?.address?.let(RemoteAddress::parse)?.failedLocally(error) == true
                     }
                     problemFor(error)
+                } catch (_: ChildChanged) {
+                    HomeProblem.CheckFolder
                 } catch (_: CredentialsUnreadable) {
                     val address = destination?.address?.let(RemoteAddress::parse)
                     if (address?.kind == RemoteAddress.Kind.HTTPS) HomeProblem.SignInRefused else HomeProblem.KeyUnreadable

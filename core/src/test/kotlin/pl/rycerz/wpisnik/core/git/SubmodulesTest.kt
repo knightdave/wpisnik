@@ -125,6 +125,14 @@ class SubmodulesTest {
         val secure = module.destination("git@other.example.org:blog.git")
         assertThrows(IllegalArgumentException::class.java) { module.bind(secure, check.copy(canPush = false)) }
         assertEquals(secure, module.bind(secure, check).remote)
+        fun address(url: String) = requireNotNull(RemoteAddress.parse(url))
+        assertTrue(secure.canShareAccessWith(address("ssh://git@other.example.org:22/site.git")))
+        for (different in listOf("ana@other.example.org:site.git", "git@elsewhere.example.org:site.git",
+            "ssh://git@other.example.org:2222/site.git", "https://other.example.org:22/site.git")) {
+            assertFalse(secure.canShareAccessWith(address(different)))
+        }
+        assertTrue(address(parent).canShareAccessWith(selected()!!.destination()))
+        assertFalse(address(parent).canShareAccessWith(address("https://git.example.org/team/posts.git")))
         assertThrows(IllegalArgumentException::class.java) { selected()!!.bind(secure, check) }
     }
 

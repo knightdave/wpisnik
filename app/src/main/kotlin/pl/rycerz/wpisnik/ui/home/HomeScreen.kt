@@ -675,9 +675,11 @@ private fun ProblemBanner(problem: HomeProblem, onRefresh: () -> Unit, onSetting
             ?: stringResource(R.string.home_redirected)
         HomeProblem.SecureConnectionFailed -> stringResource(R.string.setup_https_failed)
         HomeProblem.NoFilter -> stringResource(R.string.setup_no_filter)
+        HomeProblem.CheckFolder -> stringResource(R.string.child_reload)
         HomeProblem.Failed -> stringResource(R.string.home_refresh_failed)
     }
     val (action, callback) = when (problem) {
+        HomeProblem.CheckFolder -> R.string.child_refresh to onFix
         is HomeProblem.KeyChanged -> R.string.setup_settings to onSettings
         HomeProblem.ServerNotTrusted, HomeProblem.KeyUnreadable, HomeProblem.SignInRefused, HomeProblem.NoFilter -> R.string.home_fix to onFix
         is HomeProblem.Redirected, HomeProblem.SecureConnectionFailed, HomeProblem.Failed -> R.string.home_retry to onRefresh

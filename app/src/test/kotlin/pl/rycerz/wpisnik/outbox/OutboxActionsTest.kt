@@ -17,12 +17,17 @@ import pl.rycerz.wpisnik.RecordingScheduler
 import pl.rycerz.wpisnik.core.git.Identity
 import pl.rycerz.wpisnik.core.git.LfsProblem
 import pl.rycerz.wpisnik.core.git.LfsTarget
+import pl.rycerz.wpisnik.core.git.Publishers
+import pl.rycerz.wpisnik.core.git.TreeEntry
+import pl.rycerz.wpisnik.photos.ImportedPhoto
 import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.core.post.PostFile
 import pl.rycerz.wpisnik.data.PostCache
 import pl.rycerz.wpisnik.data.PostMeta
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteStore
+import pl.rycerz.wpisnik.data.repoDir
+import pl.rycerz.wpisnik.ui.setup.selectedFolder
 import pl.rycerz.wpisnik.outbox.OutboxState.NeedsAttention
 import pl.rycerz.wpisnik.outbox.OutboxState.Unfinished
 import pl.rycerz.wpisnik.outbox.OutboxState.Waiting
@@ -90,6 +95,51 @@ class OutboxActionsTest {
         val rows = paths.map { PostMeta(it, "1".repeat(40), "An older post", "An older post.", null, "en", emptyList(), 0, false) }
         cacheFile.writeText("""{"facts":{},"posts":${Json.encodeToString(rows)}}""")
         assertEquals(paths.toList(), cache.posts().map { it.path })
+    }
+
+    @Test fun folderChecksDistinguishARepositoryFromAnUnreadableCache() {
+        val site = selectedFolder(sites).copy(author = author)
+        assertTrue(sites.create(site))
+        val elsewhere = draft.copy(folder = "writing/notes")
+        val changed = site.profile.copy(media = site.profile.media.copy(folder = "writing/images"))
+        assertFalse(sites.update { it.copy(profile = changed) })
+        assertEquals(site, sites.load())
+        assertEquals(null, actions.saveDraft(null, elsewhere))
+        val id = checkNotNull(actions.saveDraft(null, draft))
+        assertEquals(SendOutcome.WriteFailed, actions.send(id, elsewhere))
+        assertEquals(Unfinished, state(id))
+
+        // An older edit uses the media rule from when it was opened, even after a settings change.
+        val destination = Destination(address, "main")
+        val source = PostFile.prepare(changed, draft, time).bytes
+        val entry = TreeEntry(p, Publishers.blobId(source), 0x81a4)
+        val key = checkNotNull(outbox.revisions.capture(destination, changed, entry, source, listOf(entry)))
+        val base = checkNotNull(outbox.revisions.open(key)).post.initial
+        val photo = checkNotNull(outbox.photos.save(ImportedPhoto(byteArrayOf(1, 2), "webp")))
+        val edit = base.copy(draft = base.draft.copy(photos = listOf(photo)))
+        val editing = checkNotNull(outbox.saveEdit(null, key, edit))
+        assertEquals(SendOutcome.WriteFailed, actions.sendEdit(editing))
+        assertEquals(Unfinished, state(editing))
+
+        // Recreate a conflict queued before the folder became a link.
+        assertTrue(outbox.queueEdit(editing, time, destination) is QueueResult.Queued)
+        now += 5 * second
+        val run = checkNotNull(outbox.beginRun())
+        assertEquals(editing, outbox.claim(run, 1, Long.MAX_VALUE).single().id)
+        val conflict = Attention.Stale(p, "2".repeat(40), existing = true, actualMode = 0x81a4)
+        assertTrue(outbox.attention(run, editing, conflict, clearMark = true))
+        outbox.endRun(run)
+        assertEquals(SendOutcome.WriteFailed, actions.keepAsNew(editing, conflict, { emptyMap() }) { _, _ -> null })
+        assertEquals(NeedsAttention(conflict), state(editing))
+        assertTrue(actions.dropMine(editing, conflict))
+
+        // Keep the text and allow settings edits if only the local copy needs repair.
+        val ref = repoDir(sites.generationDir(site)).resolve("refs/remotes/origin/main")
+        assertTrue(ref.delete())
+        val fresh = actions.saveDraft(null, draft.copy(text = "Offline"))
+        assertNotNull(fresh)
+        assertTrue(sites.update { it.copy(profile = it.profile.copy(siteUrl = "https://example.org/")) })
+        assertEquals(SendOutcome.WriteFailed, actions.send(id, draft))
     }
 
     @Test fun sendSchedulesThenQueues() {

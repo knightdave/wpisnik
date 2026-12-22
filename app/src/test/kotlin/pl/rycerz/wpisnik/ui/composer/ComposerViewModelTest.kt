@@ -49,8 +49,12 @@ import pl.rycerz.wpisnik.core.site.MediaRule
 import pl.rycerz.wpisnik.core.site.SiteProfile
 import pl.rycerz.wpisnik.data.PostCache
 import pl.rycerz.wpisnik.data.SettingsStorageQueue
+import pl.rycerz.wpisnik.data.ChildRepository
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteStore
+import pl.rycerz.wpisnik.data.repoDir
+import pl.rycerz.wpisnik.ui.setup.selectedFolder
+import pl.rycerz.wpisnik.photos.ImportedPhoto
 import pl.rycerz.wpisnik.outbox.Outbox
 import pl.rycerz.wpisnik.outbox.OutboxActions
 import pl.rycerz.wpisnik.outbox.OutboxState
@@ -152,6 +156,7 @@ class ComposerViewModelTest {
         clock: () -> java.time.Instant = java.time.Instant::now,
         restoredTime: OffsetDateTime? = null,
         startFormatted: Boolean = false,
+        readSite: () -> Site? = { site },
     ): ComposerViewModel {
         stores += store
         if (!::settings.isInitialized) {
@@ -165,7 +170,7 @@ class ComposerViewModelTest {
                     site = {
                         siteCalls++
                         onIo += "site" to TestIo.active
-                        site
+                        readSite()
                     },
                     saveAuthor = { author ->
                         onIo += "author" to TestIo.active
@@ -300,6 +305,7 @@ class ComposerViewModelTest {
         first.removePhoto(0)
         assertEquals(listOf(bay.copy(description = "The bay")), first.now.photos)
         first.undoRemoval()
+        runCurrent()
         first.close()
         runCurrent()
         val id = fake.drafts.keys.single()
@@ -370,6 +376,13 @@ class ComposerViewModelTest {
         checked()
         assertNull(m.now.photoIssue)
         assertTrue(m.now.canSend)
+
+        // Undo restores a saved attachment even when publishing it still needs a photo folder.
+        m.undoRemoval()
+        checked()
+        assertEquals(saved, fake.drafts.getValue("saved"))
+        assertEquals(PhotoIssue.Folder, m.now.photoIssue)
+        assertFalse(m.now.canSend)
     }
 
     @Test fun unreadableCameraResultOffersAnotherPickWithoutCallingItASelection() = composerTest {
@@ -531,6 +544,94 @@ class ComposerViewModelTest {
         val restored = vm(fake, fake.drafts.keys.single())
         assertEquals(m.now.photos, restored.now.photos)
         assertEquals(m.text.text, restored.text.text)
+    }
+
+    @Test fun aLinkedPhotoFolderDoesNotStopSavingTheWords() = composerTest {
+        val sites = SiteStore(File(tmp.root, "site"))
+        val linked = selectedFolder(sites)
+        val linkedPath = "writing/posts"
+        val profile = workedExample.copy(
+            media = MediaRule("writing/images", "/images", "slug-n"),
+            folders = workedExample.folders + workedExample.folders.first().copy(path = linkedPath),
+        )
+        val current = linked.copy(profile = profile, generation = sites.newGeneration().name, author = ola)
+        assertTrue(sites.create(current))
+        val dir = File(tmp.root, "outbox")
+        val box = Outbox(dir) { 0L }
+        val scheduler = RecordingScheduler()
+        val actions = OutboxActions(box, sites, { error("No publication") }, scheduler) { error("No send") }
+        val draft = PostDraft(rain, post, language = "en")
+        val id = checkNotNull(actions.saveDraft(null, draft))
+        val m = vm(actions.asComposerOutbox(), id, site = current)
+        m.preparePicker()
+        runCurrent()
+        assertEquals(id, m.now.picker?.draftId)
+        m.pickerLaunched()
+
+        // The site refreshes while the picker is in front. The saved photo folder is now a gitlink.
+        assertTrue(repoDir(sites.generationDir(linked)).renameTo(repoDir(sites.generationDir(current))))
+        val photo = checkNotNull(box.photos.save(ImportedPhoto(byteArrayOf(1, 2), "webp")))
+        m.importPhotos { PhotoBatch(listOf(photo)) }
+        checked()
+        assertEquals(PhotoIssue.Folder, m.now.photoIssue)
+        assertTrue(m.now.photos.isEmpty())
+        m.dismissPhotoIssue()
+        m.preparePicker(camera = true)
+        checked()
+        assertNull(m.now.picker)
+        assertEquals(PhotoIssue.Folder, m.now.photoIssue)
+        type(m.text, "Still writing")
+        m.onBackground()
+        runCurrent()
+        assertEquals("Still writing", box.items.value.single().draft.text)
+        assertNull(m.now.message)
+
+        m.chooseFolder(linkedPath)
+        runCurrent()
+        assertEquals(post, m.now.folder)
+        assertEquals(ComposerMessage.CannotSendHere, m.now.message)
+
+        // A saved photo can predate the change. Neither a folder switch nor Undo may stall later saves.
+        val other = checkNotNull(box.photos.save(ImportedPhoto(byteArrayOf(3, 4), "webp")))
+        val pair = listOf(photo, other)
+        val old = checkNotNull(box.saveDraft(null, draft.copy(photos = pair)))
+        val saved = vm(actions.asComposerOutbox(), old, site = current)
+        saved.chooseFolder(pleroma)
+        runCurrent()
+        assertEquals(post, saved.now.folder)
+        assertEquals(PhotoIssue.Folder, saved.now.photoIssue)
+        saved.removePhoto(0)
+        runCurrent()
+        saved.undoRemoval()
+        runCurrent()
+        assertEquals(pair, box.items.value.single { it.id == old }.draft.photos)
+
+        // Once the last photo is gone, restoring one would introduce a blocked destination.
+        saved.removePhoto(1)
+        runCurrent()
+        saved.removePhoto(0)
+        runCurrent()
+        saved.undoRemoval()
+        runCurrent()
+        assertTrue(saved.now.photos.isEmpty())
+        assertEquals(PhotoIssue.Folder, saved.now.photoIssue)
+        type(saved.text, "The tide turned")
+        saved.onBackground()
+        runCurrent()
+        assertEquals("The tide turned", box.items.value.single { it.id == old }.draft.text)
+        assertNull(saved.now.message)
+
+        // Existing edits retain the original photo rule even if the current settings point elsewhere.
+        val existing = Real(actions, dir, scheduler, current, box).existing()
+        val original = checkNotNull(existing.opened).initial
+        val edit = original.copy(draft = original.draft.copy(photos = listOf(photo)))
+        val editId = checkNotNull(existing.saveEdit(null, edit))
+        val editor = vm(existing, editId, site = current.copy(profile = workedExample))
+        editor.placePhoto(0, "Coast")
+        checked()
+        assertEquals(PhotoIssue.Folder, editor.now.photoIssue)
+        assertEquals(edit.draft.text, editor.text.text.toString())
+        assertNull(editor.now.photos.single().placement)
     }
 
     @Test fun thePickerWaitsForAnAcknowledgedDraftAndDoesNotLaunchAfterAFailedSave() = composerTest {
@@ -1251,6 +1352,7 @@ class ComposerViewModelTest {
         val fake = FakeOutbox { currentTime }
         val untouched = vm(fake)
         untouched.chooseFolder(pleroma)
+        runCurrent()
         untouched.close()
         runCurrent()
         assertTrue(untouched.now.closed)
@@ -1431,6 +1533,7 @@ class ComposerViewModelTest {
         m.chooseLanguage("en")
         assertTrue(m.now.draft)
         m.chooseFolder(pleroma)           // offers "en" but no Draft
+        runCurrent()
         assertEquals(Triple(pleroma, "en", false), Triple(m.now.folder, m.now.language, m.now.draft))
         assertFalse(m.now.draftAllowed)
         m.chooseDraft(true)
@@ -1438,6 +1541,39 @@ class ComposerViewModelTest {
         assertEquals(emptyList<FakeOutbox.Call>(), fake.calls)   // nothing authored yet
         type(m.text, rain)
         assertEquals(listOf(PostDraft(rain, pleroma, language = "en")), fake.saves.map { it.draft })
+    }
+
+    @Test fun changingFolderUsesTheVersionJustCheckedInSettings() = composerTest {
+        val fake = FakeOutbox { currentTime }
+        var current = site()
+        val m = vm(fake, readSite = { current })
+        val url = "https://git.example.org/notes.git"
+        val child = ChildRepository(pleroma, url, null, url, null, "main",
+            "1".repeat(40), "2".repeat(40), "notes", "key", null)
+        current = current.copy(children = listOf(child))
+        m.reloadFolders()
+        runCurrent()
+        m.chooseFolder(pleroma)
+        assertEquals(post, m.now.folder)
+        assertEquals(listOf(pleroma), m.now.folderWarning)
+        m.answerFolderWarning(false)
+        assertEquals(post, m.now.folder)
+        assertTrue(m.now.folderWarning.isEmpty())
+        m.chooseFolder(pleroma)
+        m.answerFolderWarning(true)
+        runCurrent()
+        assertEquals(pleroma, m.now.folder)
+        assertTrue(m.now.folderWarning.isEmpty())
+
+        m.chooseFolder(post)
+        runCurrent()
+        current = current.copy(children = listOf(child.copy(tip = child.pin)))
+        m.reloadFolders()
+        runCurrent()
+        m.chooseFolder(pleroma)
+        runCurrent()
+        assertEquals(pleroma, m.now.folder)
+        assertTrue(m.now.folderWarning.isEmpty())
     }
 
     @Test fun languageShownWithoutChoicesMarksTheChip() = composerTest {

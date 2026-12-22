@@ -75,6 +75,30 @@ class FoldersRouteTest {
         scenario.onActivity { (it as ComponentActivity).let { a -> ViewModelProvider(a)[NavHolder::class.java].nav!!.go(route) } }
     private fun done() = rule.onNode(hasText("Done") and hasClickAction()).performClick()
 
+    @Test fun checkingAFolderUsesASeparateKeyAndBackKeepsTheSiteKey() {
+        app.childFolders = true
+        val store = app.container.siteStore
+        val parent = selectedFolder(store)
+        val public = app.container.credentials.ensureSshKey().publicLine
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitFor(hasTestTag("route-AddSite"))
+            go(scenario, Route.Folders(ready.copy(generation = parent.generation, links = listOf("writing"))))
+            waitFor(hasText("New posts go to"))
+            rule.onNodeWithText("New posts go to").performClick()
+            rule.onNodeWithText("Connect repository").performScrollTo().performClick()
+            waitFor(hasText("Use a different key"))
+            rule.onNodeWithText("Use a different key").performScrollTo().performClick()
+            waitFor(hasText("Copy"))
+            val shown = rule.onAllNodes(hasText("ssh-ed25519 ", substring = true)).fetchSemanticsNodes()
+            assertTrue(shown.isNotEmpty())
+            rule.onNodeWithText(public).assertDoesNotExist()
+            scenario.onActivity { assertTrue(nav(it).back()) }
+            waitFor(hasTestTag("route-Folders"))
+            assertNull(store.load())
+            assertEquals(public, app.container.credentials.ensureSshKey().publicLine)
+        }
+    }
+
     @Test fun doneFromSetupAdoptsTheConnectedSiteAndGoesHome() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             waitFor(hasTestTag("route-AddSite")); go(scenario, Route.Folders(ready))

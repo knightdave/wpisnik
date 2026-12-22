@@ -34,7 +34,7 @@ internal fun Context.needsLocalAccess(): Boolean = Build.VERSION.SDK_INT >= 37 &
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun LocalAccessPrompt(access: LocalAccess) {
+internal fun LocalAccessPrompt(access: LocalAccess, repository: String? = null) {
     val step = access.step ?: return
     val context = LocalContext.current
     val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { access.returned() }
@@ -46,6 +46,7 @@ internal fun LocalAccessPrompt(access: LocalAccess) {
     WpisnikDialog(access::dismiss) {
         Column(Modifier.semantics { paneTitle = title }, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
+            if (repository != null) Text(repository, style = MaterialTheme.typography.bodyMedium)
             Text(stringResource(if (denied) R.string.local_access_settings else R.string.local_access_reason),
                 style = MaterialTheme.typography.bodyMedium)
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {

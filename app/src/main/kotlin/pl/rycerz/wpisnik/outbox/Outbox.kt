@@ -134,6 +134,8 @@ sealed interface Attention {                  // @SerialName values are the pers
 /** A run's token: only the active run may claim, change or release items. */
 internal class Run
 
+internal fun List<String>.blocksPath(path: String): Boolean = any { path == it || path.startsWith("$it/") }
+
 /** Written before a push: the tip it was built on ([base], 40 hex), and the item's path and first blob. */
 @Serializable
 internal data class Attempt(val base: String, val path: String, val blob: String,
@@ -275,7 +277,8 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
      */
     @Synchronized
     fun queue(id: String, draft: PostDraft, prepared: PostFile.Prepared, sentAt: OffsetDateTime,
-        destination: Destination, taken: Collection<String>, scheduled: Boolean = false): QueueResult {
+        destination: Destination, taken: Collection<String>, scheduled: Boolean = false,
+        unconnected: List<String> = emptyList()): QueueResult {
         if (!ensureListed()) return QueueResult.WriteFailed
         val current = records[id]?.takeIf { it.queued == null && it.editing == null && id !in claims }
             ?: return QueueResult.NotADraft
@@ -288,7 +291,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         val path = PostFile.freePath(prepared.layout, prepared.renderedPath, taken + reservedPaths(id))
             ?: return QueueResult.NoFreeName
         if (!photos.fits(draft.photos) || prepared.photos.size > PostPhotos.LIMIT) return QueueResult.WriteFailed
-        return enqueue(current, draft, prepared, sentAt, destination, path, scheduled = scheduled)
+        return enqueue(current, draft, prepared, sentAt, destination, path, scheduled = scheduled, unconnected = unconnected)
     }
 
     @Synchronized
@@ -330,17 +333,18 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
 
     @Synchronized
     internal fun queueEdit(id: String, sentAt: OffsetDateTime, destination: Destination, delete: Boolean = false,
-        used: Set<String> = emptySet()): QueueResult {
+        used: Set<String> = emptySet(), unconnected: List<String> = emptyList()): QueueResult {
         val current = records[id]?.takeIf { it.queued == null } ?: return QueueResult.NotADraft
         val editing = current.editing ?: return QueueResult.NotADraft
         val base = revisions.open(editing.revision) ?: return QueueResult.WriteFailed
-        return enqueueEdit(current, base, sentAt, destination, delete, used)
+        return enqueueEdit(current, base, sentAt, destination, delete, used, unconnected)
     }
 
     /** A site row has no draft yet. Write the confirmed deletion in one step, without
      * replacing an unfinished edit or leaving a new one behind if the write fails. */
     @Synchronized
-    internal fun queueDelete(revision: String, sentAt: OffsetDateTime, destination: Destination): QueueResult {
+    internal fun queueDelete(revision: String, sentAt: OffsetDateTime, destination: Destination,
+        unconnected: List<String> = emptyList()): QueueResult {
         if (!ensureListed()) return QueueResult.WriteFailed
         val base = revisions.open(revision) ?: return QueueResult.WriteFailed
         if (destination != base.destination) return QueueResult.WriteFailed
@@ -349,11 +353,11 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         val editing = Editing(revision, destination, base.post.entry, original.strip)
         val current = OutboxRecord(EDIT_VERSION, drawId() ?: return QueueResult.WriteFailed, nextSeq(null),
             original.draft, null, null, editing)
-        return enqueueEdit(current, base, sentAt, destination, delete = true, used = emptySet())
+        return enqueueEdit(current, base, sentAt, destination, delete = true, used = emptySet(), unconnected = unconnected)
     }
 
     private fun enqueueEdit(current: OutboxRecord, base: Revision, sentAt: OffsetDateTime, destination: Destination,
-        delete: Boolean, used: Set<String>): QueueResult {
+        delete: Boolean, used: Set<String>, unconnected: List<String>): QueueResult {
         val id = current.id
         val editing = current.editing ?: return QueueResult.NotADraft
         if (destination != editing.destination || !editing.matches(base)) return QueueResult.WriteFailed
@@ -381,12 +385,13 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         val message = PostFile.message(if (delete) "delete" else "edit", title, layout, path)
         val prepared = PostFile.Prepared(layout, path, update?.bytes ?: byteArrayOf(), message, title,
             if (draft.draft && !delete) folder.draft else null, update?.photos.orEmpty())
-        return enqueue(current, draft, prepared, sentAt, destination, path, change)
+        return enqueue(current, draft, prepared, sentAt, destination, path, change, unconnected = unconnected)
     }
 
     private fun enqueue(current: OutboxRecord, draft: PostDraft, prepared: PostFile.Prepared, sentAt: OffsetDateTime,
         destination: Destination, path: String, change: PostChange? = null,
-        bundle: Map<TreeEntry, ByteArray> = emptyMap(), scheduled: Boolean = false): QueueResult {
+        bundle: Map<TreeEntry, ByteArray> = emptyMap(), scheduled: Boolean = false,
+        unconnected: List<String>): QueueResult {
         val id = current.id
         val content = linkedMapOf<String, ByteArray>()
         val entries = mutableListOf<FileRecord>()
@@ -417,6 +422,8 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
             if (old != null && !old.contentEquals(bytes)) return QueueResult.WriteFailed
             entries += FileRecord(target, entry.blobId, PhotoRecord(digest, relative))
         }
+        if (unconnected.blocksPath(path) || entries.any { unconnected.blocksPath(it.path) })
+            return QueueResult.WriteFailed
         if (entries.drop(1).sumOf { content.getValue(it.blob).size.toLong() } > DraftPhotos.MAX_TOTAL)
             return QueueResult.WriteFailed
         val date = ISO_OFFSET_DATE_TIME.format(sentAt)
@@ -585,7 +592,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     /** Download only original bundle bytes, without locking the queue. A concurrent decision wins. */
     internal fun keepAsNew(id: String, expected: Attention.Stale, sentAt: OffsetDateTime,
         destination: Destination, taken: Set<String>, shared: () -> Map<String, TreeEntry>,
-        fetch: (TreeEntry) -> ByteArray?): QueueResult {
+        unconnected: List<String> = emptyList(), fetch: (TreeEntry) -> ByteArray?): QueueResult {
         val record = synchronized(this) { conflict(id, expected) } ?: return QueueResult.NotADraft
         val editing = record.editing ?: return QueueResult.NotADraft
         val change = record.queued?.change ?: return QueueResult.NotADraft
@@ -636,7 +643,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
                 return QueueResult.WriteFailed
             val copy = PostChange(editing.original, delete = false, if (copying) emptyList() else sources,
                 removals = emptyList(), required = emptyList(), asNew = true, copied = bundle.keys.toList())
-            return enqueue(record, record.draft, prepared, sentAt, destination, path, copy, bundle)
+            return enqueue(record, record.draft, prepared, sentAt, destination, path, copy, bundle, unconnected = unconnected)
         }
     }
 
