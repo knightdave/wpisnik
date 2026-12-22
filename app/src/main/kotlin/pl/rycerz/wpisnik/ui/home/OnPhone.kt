@@ -60,7 +60,7 @@ data class OnPhoneRow(
  */
 fun onPhoneRows(items: List<OutboxItem>, online: Boolean, problem: HomeProblem?,
     hasMismatch: (host: String, port: Int) -> Boolean, elapsedNow: Long,
-    wallNow: Long = System.currentTimeMillis()): List<OnPhoneRow> {
+    wallNow: Long = System.currentTimeMillis(), repaired: (FolderRepair) -> Boolean = { false }): List<OnPhoneRow> {
     val ordered = items.sortedWith(
         compareBy<OutboxItem> { it.state !is OutboxState.NeedsAttention }.thenByDescending { it.seq },
     )
@@ -71,7 +71,13 @@ fun onPhoneRows(items: List<OutboxItem>, online: Boolean, problem: HomeProblem?,
         if ((item.state as? OutboxState.Waiting)?.behindFolder == true && row.chip != ChipKind.Scheduled)
             return@map row.copy(chip = ChipKind.Waiting,
                 chipLabel = if (row.deleting) R.string.pair_waiting_delete else R.string.pair_waiting)
-        if (item.queued?.folders != null) return@map row
+        if (item.queued?.folders != null) {
+            val issue = row.repair
+            if (issue != null && item.queued.folders.problem?.generation != null &&
+                (row.action == RowAction.Fix || row.action == RowAction.CheckFolder || row.action == RowAction.Settings) &&
+                repaired(issue)) return@map row.copy(action = RowAction.Retry, sentence = says(R.string.pair_retry))
+            return@map row
+        }
         val reason = (item.state as? OutboxState.NeedsAttention)?.reason ?: return@map row
         val first = spoken.add(Cause(reason, row.sentence, row.server, row.action))
         when {
@@ -154,6 +160,7 @@ private fun OnPhoneRow.withFolders(item: OutboxItem, online: Boolean): OnPhoneRo
         sentence = explanation?.let(::says) ?: sentence,
         redirect = reason is Attention.Redirected,
         action = next,
+        repair = if (next == RowAction.Retry) null else row.repair,
     )
 }
 

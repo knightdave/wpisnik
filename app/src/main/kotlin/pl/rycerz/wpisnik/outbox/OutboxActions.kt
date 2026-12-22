@@ -161,8 +161,14 @@ class OutboxActions(
      */
     fun retry(id: String, expected: Attention): Boolean = alone(id) { scheduled { outbox.retry(id, expected) } }
 
-    internal fun retryAfterRepair(repair: FolderRepair, saved: Site): Boolean = alone(repair.id) {
-        if (saved.address != repair.destination.address ||
+    /** One read per Home projection, only if a paired post needs access. */
+    internal fun repairedAccess(): (FolderRepair) -> Boolean {
+        val saved by lazy(LazyThreadSafetyMode.NONE) { sites.load() }
+        return { repair -> saved?.let { outbox.repaired(repair, it) } == true }
+    }
+
+    internal fun retryAfterRepair(repair: FolderRepair, saved: Site? = sites.load()): Boolean = alone(repair.id) {
+        if (saved == null || saved.address != repair.destination.address ||
             (saved.branch ?: saved.resolvedBranch) != repair.destination.branch) return@alone false
         scheduled { sites.load() == saved && outbox.retry(repair, saved.children) }
     }

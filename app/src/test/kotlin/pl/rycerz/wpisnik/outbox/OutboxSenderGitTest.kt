@@ -435,6 +435,20 @@ class OutboxSenderGitTest {
         val app = App()
         val pin = app.selectFolder()
         val id = app.queueInFolder("Rain")
+        // A repair elsewhere should offer this post a retry, even after a restart.
+        val denied = App { _, _, _ -> throw GitError.AuthRefused(null) }
+        assertEquals(SendRun.Finished, denied.sender.run())
+        val cold = App()
+        val version = cold.outbox.items.value.single().queued!!.folders!!.revision!!
+        val login = FolderRepair(id, Destination(site.address, "main"), Attention.KeyNotOnServer, null, version)
+        assertEquals(NeedsAttention(login.reason), cold.state(id))
+        val renewed = site.copy(generation = "renewed")
+        assertFalse(cold.outbox.repaired(login, site))
+        assertFalse(cold.outbox.repaired(login, renewed.copy(resolvedBranch = "other")))
+        assertFalse(cold.outbox.repaired(login.copy(revision = Any()), renewed))
+        assertTrue(cold.outbox.repaired(login, renewed))
+        assertTrue(cold.outbox.retry(login, site.children))
+
         // The site may already trust a replacement key which this folder has never confirmed.
         val changedKey = offer.copy(fingerprint = "SHA256:" + "C".repeat(43))
         val rotated = App { dir, remote, trust ->
@@ -454,6 +468,8 @@ class OutboxSenderGitTest {
             progress.problem?.root, requireNotNull(progress.revision))
         val actions = OutboxActions(rotated.outbox, rotated.sites, rotated::cache, RecordingScheduler()) { sentAt }
         assertEquals("writing", repair.root)
+        assertFalse(rotated.outbox.repaired(repair, renewed))
+        assertTrue(rotated.outbox.repaired(repair, site.copy(children = site.children.map { it.copy(generation = "renewed") })))
         assertFalse(actions.retryAfterRepair(repair.copy(revision = Any()), savedSite))
         assertFalse(actions.retryAfterRepair(repair.copy(root = "elsewhere"), savedSite))
         assertFalse(actions.retryAfterRepair(repair, savedSite.copy(children = emptyList())))

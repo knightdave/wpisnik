@@ -716,8 +716,10 @@ class HomeRouteTest {
         val claim = box.repath(run, id, "src/content/post/post-12.md")!!
         val receipt = PairReceipt("Ola", "ola@example.org", listOf(claim.blob), listOf(RepositoryStep(pin, "2".repeat(40))))
         assertNotNull(box.markAttempt(run, id, claim.bindPair("3".repeat(40), receipt)))
-        assertTrue(box.attention(run, id, Attention.SignInRefused, clearMark = false, FolderProblem("src")))
+        assertTrue(box.attention(run, id, Attention.NoFilter, clearMark = false))
         box.endRun(run)
+        c.credentials.ensureSshKey().privateKey.fill(0)
+        app.setupFactory = { cc -> SiteSetup(cc.siteStore, cc.hostKeys) { _, _, _ -> throw GitError.AuthRefused(null) } }
 
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             fun tap(label: String) {
@@ -725,6 +727,23 @@ class HomeRouteTest {
                 rule.target(label).performScrollTo().performClick()
             }
             fun back() = scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+            // Leaving the sign-in form must keep the original attempt on hold.
+            tap("Fix")
+            waitFor(hasText("The server does not know this key yet. Add it there, then connect again."))
+            val download = scenario.nav().routes.last() as Route.PostAccess
+            assertTrue(download.reuse)
+            assertEquals(id, download.issue.id)
+            tap("Sign-in")
+            waitFor(hasText("Connect"))
+            assertEquals(download.copy(reuse = false), scenario.nav().routes.last())
+            back()
+            waitFor(hasTestTag("route-Home"))
+            assertEquals(OutboxState.NeedsAttention(Attention.NoFilter), state(id))
+            assertTrue(box.retry(id, Attention.NoFilter))
+            val check = box.beginRun()!!
+            assertEquals(id, box.claim(check, 20, Long.MAX_VALUE).single().id)
+            assertTrue(box.attention(check, id, Attention.SignInRefused, clearMark = false, FolderProblem("src")))
+            box.endRun(check)
             // The folder has disappeared. Only an explicit repair may wake this post.
             tap("Check folder")
             waitFor(hasText("Check the folder settings"))

@@ -583,7 +583,8 @@ class OutboxSender(
             } catch (failure: RemoteFailure) {
                 if (failure.error is CredentialsUnreadable) {
                     val https = RemoteAddress.parse(site.address)?.kind == RemoteAddress.Kind.HTTPS
-                    holdAll(claims, if (https) Attention.SignInRefused else Attention.KeyUnreadable)
+                    val reason = if (https) Attention.SignInRefused else Attention.KeyUnreadable
+                    for (claim in claims) hold(claim, reason, clearMark = false, site = site)
                     return Connected.Ended(finish())
                 }
                 if (failure.error is SiteStore.StaleGeneration) {
@@ -846,9 +847,19 @@ class OutboxSender(
         }
 
         /** Never turns a stop into an attention. */
-        private fun hold(claim: Claim, reason: Attention, clearMark: Boolean) {
+        private fun hold(claim: Claim, reason: Attention, clearMark: Boolean, site: Site? = opened) {
             stopCheck()
-            if (!outbox.attention(run, claim.id, reason, clearMark, folderProblem)) storeFailed()
+            val problem = if (site == null || claim.targets.isEmpty()) folderProblem else when (reason) {
+                Attention.SignInRefused, Attention.KeyNotOnServer, Attention.KeyUnreadable, Attention.NoFilter,
+                Attention.NotFound, Attention.ServerNotTrusted, Attention.ReadOnly, is Attention.KeyChanged -> {
+                    val failed = folderProblem ?: FolderProblem()
+                    val generation = if (failed.root == null) site.generation
+                        else site.children.find { it.path == failed.root }?.generation
+                    failed.copy(generation = generation)
+                }
+                else -> folderProblem
+            }
+            if (!outbox.attention(run, claim.id, reason, clearMark, problem)) storeFailed()
         }
 
         private fun <T : Any> stored(value: T?): T = value ?: storeFailed()
@@ -863,7 +874,7 @@ class OutboxSender(
             when (val outcome = outcomeOf(failure, site)) {
                 is Outcome.Hold -> {
                     // A replay keeps its mark whatever the answer: its earlier push may still land.
-                    for (claim in claims) hold(claim, outcome.reason, outcome.clearMark && claim.id !in replays)
+                    for (claim in claims) hold(claim, outcome.reason, outcome.clearMark && claim.id !in replays, site)
                     return finish()
                 }
                 Outcome.Release -> for (claim in claims) outbox.release(run, claim.id)

@@ -24,7 +24,12 @@ data class FolderRepair internal constructor(
 )
 
 @Serializable
-data class FolderProblem(val root: String? = null, val cause: Cause? = null) {
+data class FolderProblem(
+    val root: String? = null,
+    val cause: Cause? = null,
+    // The local download that failed. A replacement can offer Retry without another sign-in.
+    internal val generation: String? = null,
+) {
     enum class Cause { Version, Destination, Files, MissingBranch }
 }
 

@@ -534,7 +534,7 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
                     RowAction.Settings -> if (!model.isWorking(row.id) && nav.isTop(owner)) nav.go(Route.Settings)
                     RowAction.Author -> model.openAuthor(row.id)
                     RowAction.AllowPhotos, RowAction.PhotoLogin -> if (nav.isTop(owner)) model.askForPhotos(row)
-                    RowAction.Retry -> model.retry(row.id, row.reason)
+                    RowAction.Retry -> model.retry(row.id, row.reason, row.repair)
                     RowAction.SendAgain -> model.sendAgain(row.id)
                     RowAction.Edit -> edit(row.id)
                     RowAction.SavePhoto -> if (nav.isTop(owner)) savePhoto(row)

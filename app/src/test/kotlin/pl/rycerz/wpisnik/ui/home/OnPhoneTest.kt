@@ -61,6 +61,17 @@ class OnPhoneTest {
             assertEquals(cause.toString(), RowAction.Fix, rows(stopped(cause, null)).single().action)
         }
         assertEquals(RowAction.CheckFolder, rows(stopped(Attention.KeyChanged("git.example.org", 22), "pictures")).single().action)
+        for (root in listOf(null, "pictures")) {
+            val post = stopped(Attention.SignInRefused, root)
+            val queued = post.queued!!
+            val progress = queued.folders!!.copy(problem = FolderProblem(root, generation = "previous"), revision = Any())
+            val items = listOf(post.copy(queued = queued.copy(folders = progress)))
+            val repaired = onPhoneRows(items, true, null, noMismatch, now) { it.id == post.id && it.root == root }.single()
+            assertEquals(RowAction.Retry, repaired.action)
+            assertEquals(text(R.string.pair_retry), repaired.sentence)
+            assertTrue(repaired.repair!!.revision === progress.revision)
+            assertEquals(if (root == null) RowAction.Fix else RowAction.CheckFolder, rows(items.single()).single().action)
+        }
         val refusal = Attention.PushRefused("Branch protected")
         val list = rows(stopped(refusal, null), stopped(refusal, "pictures", true), stopped(refusal, "writing"))
         for (row in list) {

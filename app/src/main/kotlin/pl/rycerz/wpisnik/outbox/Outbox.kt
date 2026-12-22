@@ -20,6 +20,7 @@ import pl.rycerz.wpisnik.core.post.prepareCopy
 import pl.rycerz.wpisnik.core.site.DraftRule
 import pl.rycerz.wpisnik.core.site.PostFiles
 import pl.rycerz.wpisnik.data.ChildRepository
+import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.PhotoRequest
 import pl.rycerz.wpisnik.data.atomicWrite
 import pl.rycerz.wpisnik.photos.PhotoImport
@@ -597,15 +598,26 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     @Synchronized
     fun retry(id: String, expected: Attention): Boolean = retryCurrent(id, expected)
 
-    @Synchronized
-    internal fun retry(repair: FolderRepair, children: List<ChildRepository>): Boolean {
+    private fun matches(repair: FolderRepair, children: List<ChildRepository>): Boolean {
         val record = records[repair.id] ?: return false
         val queued = record.queued ?: return false
-        if (record.token !== repair.revision || repair.destination != queued.destination ||
-            repair.root != queued.folderProblem?.root || queued.targets.isEmpty() ||
-            targetsFor(children, queued.path, queued.files, queued.change) != queued.targets) return false
-        return retryCurrent(repair.id, repair.reason)
+        return record.token === repair.revision && repair.destination == queued.destination &&
+            repair.root == queued.folderProblem?.root && queued.targets.isNotEmpty() &&
+            targetsFor(children, queued.path, queued.files, queued.change) == queued.targets
     }
+
+    @Synchronized
+    internal fun repaired(repair: FolderRepair, site: Site): Boolean {
+        val failed = records[repair.id]?.queued?.folderProblem?.generation ?: return false
+        val current = if (repair.root == null) site.generation
+            else site.children.find { it.path == repair.root }?.generation ?: return false
+        return current != failed && site.address == repair.destination.address &&
+            (site.branch ?: site.resolvedBranch) == repair.destination.branch && matches(repair, site.children)
+    }
+
+    @Synchronized
+    internal fun retry(repair: FolderRepair, children: List<ChildRepository>): Boolean =
+        matches(repair, children) && retryCurrent(repair.id, repair.reason)
 
     private fun retryCurrent(id: String, expected: Attention): Boolean {
         val current = records[id] ?: return false
