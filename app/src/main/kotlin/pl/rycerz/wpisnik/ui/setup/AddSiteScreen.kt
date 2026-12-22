@@ -245,7 +245,7 @@ private fun DownloadDialog(active: Download, approve: () -> Unit, cancel: () -> 
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SignInFields(fields: SiteSignIn, enabled: Boolean, refused: Boolean) {
+internal fun SignInFields(fields: SiteSignIn, enabled: Boolean, refused: Boolean) {
     var visible by remember(fields, enabled) { mutableStateOf(false) }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { visible = false }
     LaunchedEffect(visible) {

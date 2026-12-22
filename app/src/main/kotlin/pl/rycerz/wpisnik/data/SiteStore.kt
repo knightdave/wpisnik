@@ -9,6 +9,9 @@ import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import pl.rycerz.wpisnik.core.git.Auth
 import pl.rycerz.wpisnik.core.git.Identity
+import pl.rycerz.wpisnik.core.git.LfsFailure
+import pl.rycerz.wpisnik.core.git.LfsProblem
+import pl.rycerz.wpisnik.core.git.LfsTarget
 import pl.rycerz.wpisnik.core.git.Publishers
 import pl.rycerz.wpisnik.core.git.RemoteAddress
 import pl.rycerz.wpisnik.core.git.localTip
@@ -41,6 +44,7 @@ data class Site(
     val resolvedBranch: String? = null, // The branch pinned when the site was connected.
     val generation: String = "0",
     @EncodeDefault(EncodeDefault.Mode.NEVER) val credentialId: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val photoAccess: PhotoAccess? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val rebuiltBytes: Long? = null,
 )
 
@@ -119,6 +123,10 @@ class SiteStore internal constructor(
     private fun write(
         site: Site, previous: Site?, rebuiltBytes: Long? = null,
         commit: (() -> Boolean) -> Boolean = { it() },
+        photos: PhotoAccess? = previous?.photoAccess?.takeIf {
+            site.generation == previous.generation && site.address == previous.address &&
+                site.branch == previous.branch && site.resolvedBranch == previous.resolvedBranch
+        },
     ): Boolean {
         if (!generationId.matches(site.generation) || RemoteAddress.parse(site.address) == null) return false
         if (site.generation != previous?.generation && clearedSinceAllocation(site.generation)) return false
@@ -135,7 +143,7 @@ class SiteStore internal constructor(
         val written = try {
             val next = if (previous != null && previous.generation != site.generation)
                 site.copy(rebuiltBytes = rebuiltBytes) else site
-            val bytes = siteJson.encodeToString(next).encodeToByteArray(throwOnInvalidSequence = true)
+            val bytes = siteJson.encodeToString(next.copy(photoAccess = photos)).encodeToByteArray(throwOnInvalidSequence = true)
             Files.createDirectories(dir.toPath())
             commit { atomicWrite(record, bytes) }
         } catch (_: IOException) {
@@ -146,6 +154,8 @@ class SiteStore internal constructor(
         if (written) {
             revision++
             presence.value = true
+            previous?.photoAccess?.credentialId?.takeUnless { it == photos?.credentialId || it == site.credentialId }
+                ?.let { credentials?.retire(it) }
         }
         if (written && previous != null && previous.generation != site.generation) {
             // A cleanup failure cannot undo the write. Startup sweeps any orphan.
@@ -154,6 +164,86 @@ class SiteStore internal constructor(
             retired(previous.generation)
         }
         return written
+    }
+
+    /** The publisher lease excludes approval changes for the duration of a send. */
+    @Synchronized
+    internal fun approvedPhotos(site: Site, batch: LfsTarget, actions: Set<String>?): Set<String> {
+        requireCurrent(site)
+        val current = load() ?: throw StaleGeneration()
+        val observed = current.observed(batch, actions)
+        if (observed != current.photoAccess && !write(current, current, photos = observed))
+            throw LfsFailure(LfsProblem.Invalid)
+        return observed?.allowed.orEmpty()
+    }
+
+    @Synchronized
+    internal fun photoLogin(site: Site, batch: LfsTarget): Auth.Password? {
+        requireCurrent(site)
+        val access = load()?.photoAccess ?: throw LfsFailure(LfsProblem.Consent, batch)
+        if (!access.matches(site, batch) || batch.origin !in access.allowed)
+            throw LfsFailure(LfsProblem.Consent, batch)
+        val id = access.credentialId ?: return null
+        return try {
+            (credentials ?: throw CredentialsUnreadable()).photoLogin(id, access.endpointId)
+        } catch (_: CredentialsUnreadable) {
+            throw LfsFailure(LfsProblem.Access, batch)
+        }
+    }
+
+    @Synchronized
+    internal fun photoRequest(site: Site, target: LfsTarget): PhotoRequest? {
+        val current = load() ?: return null
+        val access = current.photoAccess ?: return null
+        if (site.generation != current.generation || target.repository != current.address ||
+            access.endpointId != current.endpointId(target.endpoint, access.connection)) return null
+        return access.request(target.origin)
+    }
+
+    // An approval or revocation must exclude active sends but never wait for the network.
+    // These edits do not replace the cache, so local readers can continue.
+    private inline fun changePhotoAccess(change: () -> Boolean): Boolean {
+        check(!Thread.holdsLock(this))
+        if (!permit.tryAcquire()) return false
+        return try {
+            change()
+        } finally {
+            permit.release()
+        }
+    }
+
+    /** The caller rechecks the stopped post under the outbox lock just before committing. */
+    internal fun allowPhotos(
+        request: PhotoRequest, login: Auth.Password?, schedule: () -> Boolean = { true },
+        commit: ((() -> Boolean) -> Boolean),
+    ): Boolean = changePhotoAccess {
+        if (!schedule()) return@changePhotoAccess false
+        synchronized(this) {
+            val current = load() ?: return@synchronized false
+            val access = current.photoAccess ?: return@synchronized false
+            if (request != access.request(request.origin)) return@synchronized false
+            val next = if (login == null) {
+                access.copy(allowed = access.allowed + request.origin)
+            } else {
+                if (request.origin != access.service || access.service !in access.allowed) return@synchronized false
+                val id = try {
+                    credentials?.stagePhoto(access.endpointId, login) ?: return@synchronized false
+                } catch (_: CredentialsUnreadable) {
+                    return@synchronized false
+                }
+                access.copy(credentialId = id)
+            }
+            val saved = write(current, current, commit = commit, photos = next)
+            if (!saved && next.credentialId != access.credentialId) next.credentialId?.let { credentials?.retire(it) }
+            saved
+        }
+    }
+
+    internal fun forgetPhotos(expected: PhotoAccess): Boolean = changePhotoAccess {
+        synchronized(this) {
+            val current = load() ?: return@synchronized false
+            current.photoAccess == expected && write(current, current, photos = null)
+        }
     }
 
     fun update(change: (Site) -> Site?): Boolean {
@@ -193,7 +283,8 @@ class SiteStore internal constructor(
             if (!same) return@withPermit false
             synchronized(this) {
                 val fresh = original.copy(generation = ready.generation)
-                stillStaged(generationDir(fresh), original) && active() && write(fresh, original)
+                stillStaged(generationDir(fresh), original) && active() &&
+                    write(fresh, original, photos = original.photoAccess)
             }
         }
     }
@@ -213,7 +304,7 @@ class SiteStore internal constructor(
         synchronized(this) {
             if (revision != expected || !stillStaged(dir, original)) return@synchronized false
             val next = original.copy(generation = dir.name, rebuiltBytes = bytes)
-            write(next, original, bytes, commit).also { if (it) adopted(next) }
+            write(next, original, bytes, commit, photos = original.photoAccess).also { if (it) adopted(next) }
         }
     }
 
@@ -277,7 +368,8 @@ class SiteStore internal constructor(
         val current = load()
         presence.value = current != null
         if (current == null && !recordIsAbsent()) return
-        if (current == null || RemoteAddress.parse(current.address) != null) credentials?.sweepSlots(current?.credentialId)
+        if (current == null || RemoteAddress.parse(current.address) != null)
+            credentials?.sweepSlots(current?.credentialId, current?.photoAccess?.credentialId)
         if (!isGenerationRootDirectory()) return
         val children = try { generations.listFiles() } catch (_: SecurityException) { null } ?: return
         for (child in children) {

@@ -2,17 +2,28 @@ package pl.rycerz.wpisnik.core.git
 
 import org.eclipse.jgit.lib.Config
 import java.net.URI
+import java.nio.CharBuffer
 import java.util.Base64
 
 enum class LfsProblem { Missing, Access, Trust, Invalid, Retry, Consent, LocalNetwork }
 
 /** A storage approval belongs to one endpoint of one configured repository. Never retain signed URLs. */
-data class LfsTarget(val repository: String, val endpoint: String, val origin: String)
+data class LfsTarget(val repository: String, val endpoint: String, val origin: String) {
+    fun atGitOrigin() = repository.startsWith("https://") && URI(repository).lfsOrigin() == origin
+
+    override fun toString() = "LfsTarget($origin)"
+}
 
 class LfsAccess(
-    val approvals: Set<LfsTarget>,
+    approvals: Set<LfsTarget> = emptySet(),
+    // Returns a fresh password. The caller clears the secret even if encoding fails.
     val credentials: (LfsTarget) -> Auth.Password? = { null },
     val deniedLocally: (host: String, port: Int, failure: Exception) -> Boolean = { _, _, _ -> false },
+    // Check once at discovery (null), then with all proposed action origins before sending any bytes.
+    val approvedOrigins: (batch: LfsTarget, actions: Set<String>?) -> Set<String> = { batch, _ ->
+        approvals.filter { it.repository == batch.repository && it.endpoint == batch.endpoint }
+            .mapTo(mutableSetOf()) { it.origin }
+    },
     val network: (host: String) -> Boolean,
 )
 
@@ -69,20 +80,37 @@ internal class LfsSite(private val remote: RemoteSpec, private val access: LfsAc
 
     private fun target(uri: URI) = LfsTarget(remote.url, endpoint.toASCIIString(), uri.lfsOrigin())
 
-    fun approve(uri: URI) {
-        val requested = target(uri)
-        if ((requested.origin != gitOrigin || batch.origin != gitOrigin) && requested !in access.approvals)
-            throw LfsFailure(LfsProblem.Consent, requested)
+    val separateLogin: LfsTarget? get() = batch.takeIf { it.origin != gitOrigin }
+
+    fun approve(actions: List<URI>? = null) {
+        val origins = actions?.mapTo(linkedSetOf()) { it.lfsOrigin() }
+        val allowed = access.approvedOrigins(batch, origins)
+        for (origin in origins ?: setOf(batch.origin)) {
+            if ((origin != gitOrigin || batch.origin != gitOrigin) && origin !in allowed)
+                throw LfsFailure(LfsProblem.Consent, batch.copy(origin = origin))
+        }
     }
 
     fun authorization(): String? {
         val login = if (batch.origin == gitOrigin) remote.auth as Auth.Password else access.credentials(batch) ?: return null
-        validLfs(':' !in login.user)
-        val plain = (login.user + ":" + String(login.secret)).encodeToByteArray()
-        return try {
-            "Basic " + Base64.getEncoder().encodeToString(plain)
+        try {
+            validLfs(':' !in login.user)
+            val chars = CharArray(login.user.length + 1 + login.secret.size)
+            try {
+                login.user.toCharArray(chars, 0)
+                chars[login.user.length] = ':'
+                login.secret.copyInto(chars, login.user.length + 1)
+                val bytes = Charsets.UTF_8.newEncoder().encode(CharBuffer.wrap(chars))
+                try {
+                    return "Basic " + Charsets.US_ASCII.decode(Base64.getEncoder().encode(bytes)).toString()
+                } finally {
+                    bytes.array().fill(0)
+                }
+            } finally {
+                chars.fill('\u0000')
+            }
         } finally {
-            plain.fill(0)
+            if (login !== remote.auth) login.secret.fill('\u0000')
         }
     }
 }

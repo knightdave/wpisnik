@@ -15,6 +15,8 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import pl.rycerz.wpisnik.RecordingScheduler
 import pl.rycerz.wpisnik.core.git.Identity
+import pl.rycerz.wpisnik.core.git.LfsProblem
+import pl.rycerz.wpisnik.core.git.LfsTarget
 import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.core.post.PostFile
 import pl.rycerz.wpisnik.data.PostCache
@@ -224,6 +226,37 @@ class OutboxActionsTest {
         assertEquals(Unfinished, state(id))
         assertEquals(before, tree())
         assertEquals(listOf("$id.json"), names())
+    }
+
+    @Test fun onlyAConfirmedRetryOfTheDisplayedPhotoRequestGrantsAccess() {
+        val original = site()
+        assertTrue(sites.create(original))
+        val id = actions.saveDraft(null, draft)!!
+        assertTrue(actions.send(id, draft) is SendOutcome.Queued)
+        val host = "https://photos.example.org"
+        val target = LfsTarget(address, "$host/album", host)
+        assertTrue(sites.approvedPhotos(original, target, null).isEmpty())
+        val reason = Attention.PhotoUpload(LfsProblem.Consent, sites.photoRequest(original, target)!!)
+        now += 5 * second
+        val run = outbox.beginRun()!!
+        try {
+            assertEquals(id, outbox.claim(run, 1, Long.MAX_VALUE).single().id)
+            assertTrue(outbox.attention(run, id, reason, clearMark = false))
+        } finally {
+            outbox.endRun(run)
+        }
+        assertFalse(record(id).readText().contains("/album"))
+        assertEquals(NeedsAttention(reason), Outbox(dir) { now }.items.value.single().state)
+        scheduler.confirms = false
+        assertFalse(actions.allowPhotos(id, reason, null))
+        scheduler.confirms = true
+        assertFalse(actions.allowPhotos(id, reason.copy(request = reason.request!!.copy(origin = "$host:8443")), null))
+        assertTrue(sites.approvedPhotos(original, target, null).isEmpty())
+        assertEquals(NeedsAttention(reason), state(id))
+        assertTrue(actions.allowPhotos(id, reason, null))
+        assertEquals(Waiting(null), state(id))
+        assertEquals(setOf(host), sites.approvedPhotos(original, target, null))
+        assertFalse(actions.allowPhotos(id, reason, null))
     }
 
     @Test fun retryAndSendAgainScheduleFirst() {

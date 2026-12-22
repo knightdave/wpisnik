@@ -57,6 +57,8 @@ import pl.rycerz.wpisnik.core.git.GitTransfer
 import pl.rycerz.wpisnik.core.git.HostKeyOffer
 import pl.rycerz.wpisnik.core.git.HostKeyTrust
 import pl.rycerz.wpisnik.core.git.Identity
+import pl.rycerz.wpisnik.core.git.LfsProblem
+import pl.rycerz.wpisnik.core.git.LfsTarget
 import pl.rycerz.wpisnik.core.git.PublishResult
 import pl.rycerz.wpisnik.core.git.Publisher
 import pl.rycerz.wpisnik.core.git.Publishers
@@ -1527,6 +1529,46 @@ class HomeRouteTest {
             rule.onNode(action).performScrollTo().performClick()
             waitFor(hasTestTag("route-Settings"))
             assertEquals(listOf(Route.Home, Route.Settings), scenario.nav().routes)
+        }
+    }
+
+    @Test @Config(qualifiers = PHONE) fun photoSignInKeepsTheQuestionThroughRotationAndBackClearsTheFields() {
+        val site = Site(address, null, workedExample, resolvedBranch = "main")
+        assertTrue(c.siteStore.create(site))
+        val host = "https://photos.example.org"
+        val target = LfsTarget(address, "$host/album", host)
+        c.siteStore.approvedPhotos(site, target, null)
+        val request = c.siteStore.photoRequest(site, target)!!
+        assertTrue(c.siteStore.allowPhotos(request, null) { it() })
+        val reason = Attention.PhotoUpload(LfsProblem.Access, request)
+        val id = stopped("Fog on the pass.", reason)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitFor(row("Fog on the pass."))
+            val home = scenario.homeModel()
+            rule.target("Sign in").performScrollTo().performClick()
+            rule.assertNamedDialog("Sign in for photos")
+            rule.onNodeWithTag("sign-in-user").performTextInput("writer")
+            rule.onNodeWithTag("sign-in-secret").performTextInput("photo")
+            val fields = home.photoPrompt.value!!.fields!!
+            scenario.recreate()
+            waitFor(hasTestTag("sign-in-secret"))
+            assertTrue(fields.complete)
+            pressBack()
+            rule.waitUntil(10_000) { home.photoPrompt.value == null }
+            assertTrue(fields.user.text.isEmpty() && fields.password.text.isEmpty())
+            assertEquals(OutboxState.NeedsAttention(reason), state(id))
+            assertNull(c.siteStore.photoLogin(site, target))
+            rule.target("Sign in").performScrollTo().performClick()
+            rule.onNodeWithTag("sign-in-user").performTextInput("writer")
+            rule.onNodeWithTag("sign-in-secret").performTextInput("photo")
+            rule.target("Save and retry").performScrollTo().performClick()
+            rule.waitUntil(10_000) { state(id) is OutboxState.Waiting }
+            settle(home)
+            assertNull(home.photoPrompt.value)
+            val login = c.siteStore.photoLogin(site, target)!!
+            assertEquals("writer", login.user)
+            assertTrue(login.secret.contentEquals("photo".toCharArray()))
+            login.secret.fill('\u0000')
         }
     }
 
