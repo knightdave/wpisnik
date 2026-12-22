@@ -123,8 +123,9 @@ private fun mapping(bytes: ByteArray, path: String): Pair<String, String?> {
     } catch (_: CharacterCodingException) {
         throw IllegalArgumentException("Invalid submodule text")
     }
-    // Config ends a line only at LF. Check headers on those exact boundaries.
-    require('\u0000' !in text && '\r' !in text)
+    // Config trims whitespace that Git can retain in a branch or URL. Accept
+    // only shared separators and use LF for both header checks and parsing.
+    require(text.none { it !in " \t\n" && (it.isISOControl() || it.isWhitespace()) })
     // An in-memory Config has no filesystem or inherited settings. Never interpret update commands.
     val config = try {
         Config().apply { fromText(text) }

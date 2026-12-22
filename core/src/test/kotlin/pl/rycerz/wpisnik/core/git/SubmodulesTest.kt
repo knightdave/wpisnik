@@ -105,6 +105,7 @@ class SubmodulesTest {
                 assertEquals(root + result, selected(source.replace("../posts.git", address), "$base/")!!.url)
             }
         }
+        assertThrows(IllegalArgumentException::class.java) { selected(source.replace("../posts.git", "\u2003../posts.git")) }
         for (address in listOf("../../../x", "../a/../b", "//host/path", "other.git", "../.git",
             "http://git.example.org/public", "file:///tmp/site", "ext::command", "https://name@git.example.org/x",
             "ssh://a:b@git.example.org/x", "git://a@git.example.org/x", "https://git.example.org/x?token",
@@ -138,6 +139,10 @@ class SubmodulesTest {
         assertEquals("main", bind(null, "main", check.copy(headBranch = "pages")))
         assertThrows(IllegalArgumentException::class.java) { bind(".", "main") }
         assertThrows(IllegalArgumentException::class.java) { bind(null, "old") }
+        assertEquals("pages", bind("\tpages"))
+        for (space in listOf('\u2003', '\u2028', '\u000b', '\u000c')) {
+            assertThrows(IllegalArgumentException::class.java) { bind("${space}pages") }
+        }
         assertThrows(IllegalArgumentException::class.java) { bind("") }
         assertThrows(IllegalArgumentException::class.java) { bind("\"\"") }
         for (name in listOf("HEAD", "-topic", "a..b", "a.lock", "refs/heads/main", "missing", "a b", "a~1")) {
