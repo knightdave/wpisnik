@@ -92,6 +92,7 @@ import pl.rycerz.wpisnik.core.post.DraftPhoto
 import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.data.LocalPhotoRef
 import pl.rycerz.wpisnik.ui.composer.TestPhoto
+import pl.rycerz.wpisnik.core.git.LfsProblem
 import pl.rycerz.wpisnik.outbox.Attention
 import pl.rycerz.wpisnik.outbox.Destination
 import pl.rycerz.wpisnik.outbox.OutboxItem
@@ -944,6 +945,25 @@ class HomeScreenTest {
 
     @Test fun goldenOutboxDynamic() = rule.shot("home-outbox-dynamic", atMillis = ringAt) {
         MaterialTheme(colorScheme = wpisnikColors(false, cardWallpaper)) { CardScreen(home.copy(outbox = fourStates())) }
+    }
+
+    private fun uploadProblem(problem: LfsProblem) = failed(1, Attention.PhotoUpload(problem), ferryText, title = ferry)
+        .let { it.copy(draft = it.draft.copy(photos = listOf(DraftPhoto("1".repeat(64), "webp")))) }
+
+    @Test fun goldenLfsMissing() {
+        rule.shot("home-lfs-missing") {
+            CardScreen(home.copy(outbox = cardRows(uploadProblem(LfsProblem.Missing), online = true)))
+        }
+        assertHomeTextsWhole()
+    }
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun goldenLfsAccess() {
+        RuntimeEnvironment.setFontScale(2f)
+        rule.shot("home-lfs-access-pl", dark = true) {
+            CardScreen(home.copy(outbox = cardRows(uploadProblem(LfsProblem.LocalNetwork), online = true)))
+        }
+        rule.assertTextsWhole()
     }
 
     @Test fun goldenRefused() = rule.shot("home-refused") { CardScreen(home.copy(outbox = refused())) }

@@ -2,6 +2,7 @@ package pl.rycerz.wpisnik.ui.home
 
 import androidx.annotation.StringRes
 import pl.rycerz.wpisnik.R
+import pl.rycerz.wpisnik.core.git.LfsProblem
 import pl.rycerz.wpisnik.core.git.RemoteAddress
 import pl.rycerz.wpisnik.core.post.DraftPhoto
 import pl.rycerz.wpisnik.core.post.PostPhotos
@@ -144,6 +145,7 @@ private fun rowOf(item: OutboxItem, online: Boolean, hasMismatch: (String, Int) 
             val locked = attempted || state.reason is Attention.Uncertain ||
                 (state.reason as? Attention.Stale)?.missingFromPost == true
             val advice = when {
+                attempted && state.reason is Attention.PhotoUpload -> attemptHelp
                 state.reason !is Attention.Uncertain -> reason.sentence
                 deleting -> says(R.string.home_att_uncertain_delete)
                 editing -> says(R.string.home_att_uncertain_update)
@@ -151,7 +153,10 @@ private fun rowOf(item: OutboxItem, online: Boolean, hasMismatch: (String, Int) 
                 else -> reason.sentence
             }
             val row = base.copy(chip = ChipKind.Failed, chipLabel = reason.label, sentence = advice,
-                server = reason.server, action = reason.action, phoneOnlyDiscard = base.phoneOnlyDiscard || locked, reason = state.reason)
+                server = reason.server,
+                action = if (attempted && state.reason == Attention.PhotoUpload(LfsProblem.Missing))
+                    RowAction.Retry else reason.action,
+                phoneOnlyDiscard = base.phoneOnlyDiscard || locked, reason = state.reason)
             when {
                 // After a possible push, check the operation's outcome on the original site before acting.
                 attempted && reason.action == RowAction.Edit ->
@@ -193,6 +198,15 @@ private fun reasonOf(attention: Attention, address: String?, hasMismatch: (Strin
     Attention.NotFound -> Reason(R.string.home_att_not_found, says(R.string.setup_not_found), RowAction.Retry)
     Attention.NoFilter -> Reason(R.string.home_att_no_filter, says(R.string.setup_no_filter), RowAction.Fix)
     Attention.Failed -> Reason(R.string.home_att_failed, null, RowAction.Retry)
+    is Attention.PhotoUpload -> when (attention.problem) {
+        LfsProblem.Missing -> Reason(R.string.home_lfs_missing, says(R.string.home_lfs_missing_help), null)
+        LfsProblem.Access -> Reason(R.string.home_lfs_access, says(R.string.home_lfs_access_help), RowAction.Retry)
+        LfsProblem.Trust -> Reason(R.string.home_lfs_trust, says(R.string.home_lfs_trust_help), RowAction.Retry)
+        LfsProblem.Invalid -> Reason(R.string.home_lfs_invalid, says(R.string.home_lfs_invalid_help), RowAction.Retry)
+        LfsProblem.Consent -> Reason(R.string.home_lfs_consent, says(R.string.home_lfs_consent_help), null)
+        LfsProblem.LocalNetwork -> Reason(R.string.home_lfs_local, says(R.string.home_lfs_local_help), RowAction.Retry)
+        LfsProblem.Retry -> Reason(R.string.home_att_failed, null, RowAction.Retry)
+    }
     is Attention.Stale -> if (attention.missingFromPost) Reason(
         R.string.home_att_photo_missing, says(R.string.home_att_photo_missing_help), RowAction.SavePhoto, server = attention.path,
     ) else Reason(R.string.home_att_name_taken, if (attention.photo) says(R.string.home_att_photo_taken_help) else null,

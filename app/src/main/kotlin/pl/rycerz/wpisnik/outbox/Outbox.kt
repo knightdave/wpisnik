@@ -9,6 +9,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import pl.rycerz.wpisnik.core.git.GitError
+import pl.rycerz.wpisnik.core.git.LfsProblem
 import pl.rycerz.wpisnik.core.git.Publishers
 import pl.rycerz.wpisnik.core.git.TreeEntry
 import pl.rycerz.wpisnik.core.post.PostDraft
@@ -122,6 +123,7 @@ sealed interface Attention {                  // @SerialName values are the pers
     @Serializable @SerialName("no-author") data object NoAuthor : Attention
     @Serializable @SerialName("damaged") data object Damaged : Attention
     @Serializable @SerialName("failed") data object Failed : Attention
+    @Serializable @SerialName("photo-upload") data class PhotoUpload(val problem: LfsProblem) : Attention
 }
 
 /** A run's token: only the active run may claim, change or release items. */
@@ -133,7 +135,9 @@ internal data class Attempt(val base: String, val path: String, val blob: String
     @OptIn(ExperimentalSerializationApi::class)
     @EncodeDefault(EncodeDefault.Mode.NEVER) val manifest: String? = null,
     @OptIn(ExperimentalSerializationApi::class)
-    @EncodeDefault(EncodeDefault.Mode.NEVER) val removals: List<Int> = emptyList())
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val removals: List<Int> = emptyList(),
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val prepared: PreparedAttempt? = null)
 
 internal class Payload(val path: String, val bytes: ByteArray, val blobId: String)
 
@@ -414,7 +418,12 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         val queued = QueuedRecord(prepared.title, prepared.layout, prepared.renderedPath, path, date,
             prepared.message, destination, prepared.draftRule, entries, attempt = null, failures = 0, change = change,
             dueAt = if (scheduled) date else null)
-        val record = current.copy(version = if (scheduled) SCHEDULED_VERSION else current.version,
+        val version = when {
+            entries.any { it.photo != null } -> guardedVersion(queued)
+            scheduled -> SCHEDULED_VERSION
+            else -> current.version
+        }
+        val record = current.copy(version = version,
             seq = nextSeq(except = id), draft = draft, queued = queued, attention = null)
         val bytes = encode(record, NEW_RECORD_LIMIT) ?: return QueueResult.WriteFailed
         if (change != null) {
@@ -474,7 +483,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     fun undo(id: String): PostDraft? {
         val current = records[id] ?: return null
         val deadline = deadlines[id]
-        if (!isWaiting(current) || deadline == null || deadline.until - clock() <= 0) return null
+        if (!isWaiting(current) || current.queued?.attempt != null || deadline == null || deadline.until - clock() <= 0) return null
         if (deadline.directDelete) return current.draft.takeIf { discard(id) }
         return if (backToUnfinished(current)) current.draft else null
     }
@@ -718,8 +727,32 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         publish()
     }
 
+    // A prepared push comes before fresh work. A post that became ready later can have a lower
+    // sequence number than its parent, so reconstruct each chain from the recorded Git identities.
+    private fun sendOrder(): List<OutboxRecord> {
+        val queue = ordered()
+        val (prepared, fresh) = queue.partition { it.queued?.attempt?.prepared != null }
+        if (prepared.isEmpty()) return queue
+        fun OutboxRecord.receipt() = checkNotNull(queued?.attempt?.prepared)
+        val byParent = prepared.groupBy { it.receipt().parent }
+        val seen = hashSetOf<String>()
+        return buildList(queue.size) {
+            for (record in prepared) {
+                if (record.receipt().parent != record.queued?.attempt?.base) continue
+                var current = record
+                while (seen.add(current.id)) {
+                    add(current)
+                    current = byParent[current.receipt().commit]?.singleOrNull() ?: break
+                }
+            }
+            // An incomplete chain still needs reconciliation, even when its first post is gone.
+            prepared.filterTo(this) { it.id !in seen }
+            addAll(fresh)
+        }
+    }
+
     /**
-     * Claims due Waiting items outside their grace period in ascending seq, at most [maxItems] and within [maxBytes] of
+     * Claims due Waiting items outside their grace period in [sendOrder], at most [maxItems] and within [maxBytes] of
      * payload, but always at least one. An item without a mark whose payload file is missing gets attention Damaged
      * instead; a marked one is claimed without its bytes (size 0), so the run can reconcile it. Throws IOException,
      * having claimed nothing, when Damaged cannot be written or the outbox cannot be listed.
@@ -733,7 +766,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         val taken = mutableListOf<Claim>()
         var total = 0L
         try {
-            for (record in ordered()) {
+            for (record in sendOrder()) {
                 if (taken.size >= maxItems) break
                 if (!ready(record) || inGrace(record.id, now)) continue
                 val size = if (!validRevision(record)) null else
@@ -876,10 +909,17 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         val queued = current.queued!!
         require(attempt.fits(queued)) { "The mark must name the item's path, its blob and a commit" }
         if (queued.change != null) {
-            require(queued.attempt == null || queued.attempt == attempt) { "A pending edit keeps its original outcome" }
+            // A legacy replay may add a receipt, but must keep every original expectation.
+            val previous = queued.attempt
+            require(previous == null || previous == attempt ||
+                previous.prepared == null && attempt.prepared?.blobs == queued.files.map { it.blob } &&
+                previous == attempt.copy(prepared = null, manifest = attempt.manifest?.removePrefix("v4:"))) {
+                "A pending edit keeps its original outcome"
+            }
             if (!validRevision(current)) return null
         }
-        val record = current.copy(queued = queued.copy(attempt = attempt))
+        val version = if (attempt.prepared != null) guardedVersion(queued) else current.version
+        val record = current.copy(version = version, queued = queued.copy(attempt = attempt))
         if (!writeRecord(record)) return null
         records[id] = record
         val durable = files.sync(dir)
@@ -891,6 +931,45 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     internal fun clearAttempt(run: Run, id: String): Claim? {
         val (current, held) = held(run, id)
         return update(current.copy(queued = current.queued!!.copy(attempt = null)), held)
+    }
+
+    // A transport or access problem remains on the row until repaired. A conflict or a
+    // decision about a possibly delivered post keeps the original evidence for the writer.
+    private fun canRetire(reason: Attention?): Boolean = when (reason) {
+        null, Attention.Failed, is Attention.PhotoUpload, Attention.KeyNotOnServer, Attention.SignInRefused,
+        Attention.ReadOnly, is Attention.KeyChanged, Attention.ServerNotTrusted, is Attention.Redirected,
+        is Attention.PushRefused, Attention.NoFilter, Attention.NotFound, Attention.KeyUnreadable,
+        Attention.NoAuthor -> true
+        is Attention.Uncertain, is Attention.Stale, Attention.Damaged, Attention.OtherDestination,
+        Attention.DraftRuleChanged, Attention.NoFreeName -> false
+    }
+
+    /**
+     * A confirmed guarded push prevents another push from the same base. Retire only receipts
+     * verified absent on that tree, including a photo still waiting for the writer to restore access.
+     * Check the tree outside the lock and compare the record again before changing it.
+     */
+    internal fun retireAttempts(run: Run, base: String, sent: List<Claim>, absent: (Claim) -> Boolean): Boolean {
+        val destination = sent.first().destination
+        val published = sent.mapTo(hashSetOf()) { it.id }
+        val candidates = synchronized(this) {
+            checkActive(run)
+            records.values.filter { record ->
+                val queued = record.queued
+                queued?.destination == destination && record.id !in published &&
+                    queued.attempt?.base == base && queued.attempt.prepared != null &&
+                    canRetire(record.attention)
+            }
+        }
+        for (record in candidates) {
+            if (!absent(claimOf(record, 0))) continue
+            synchronized(this) {
+                checkActive(run)
+                if (records[record.id] === record &&
+                    !rewrite(record.copy(queued = record.queued!!.copy(attempt = null)))) return false
+            }
+        }
+        return true
     }
 
     /**
@@ -1299,6 +1378,11 @@ private const val VERSION = 1
 private const val EDIT_VERSION = 2
 // Earlier readers ignore unknown fields. Only a new version stops them sending a scheduled post immediately.
 private const val SCHEDULED_VERSION = 3
+// A reader that ignores new fields must never substitute raw media or lose a chosen time.
+private const val GUARDED_VERSION = 4
+private const val GUARDED_SCHEDULED_VERSION = 5
+private fun guardedVersion(queue: QueuedRecord) =
+    if (queue.dueAt == null) GUARDED_VERSION else GUARDED_SCHEDULED_VERSION
 private const val RECORD = ".json"
 private const val STAGE = ".tmp"
 /** The sent history: not a record, though it ends in [RECORD]. */
@@ -1352,13 +1436,15 @@ private fun encode(record: OutboxRecord, limit: Long): ByteArray? {
 private fun OutboxRecord.isReadable(): Boolean {
     if (!idPattern.matches(id) || seq < 1) return false
     val scheduled = queued?.dueAt != null
+    val guarded = queued != null && version == guardedVersion(queued)
+    if (!guarded && queued?.attempt?.prepared != null) return false
     if (scheduled) {
-        if (version != SCHEDULED_VERSION || editing != null || draft.draft || draft.awaitingSetup ||
+        if ((!guarded && version != SCHEDULED_VERSION) || editing != null || draft.draft || draft.awaitingSetup ||
             queued.draftRule != null || queued.dueAt != queued.sentAt) return false
     } else if (editing == null) {
-        if (version != VERSION) return false
+        if (!guarded && version != VERSION) return false
     } else {
-        if (version != EDIT_VERSION || !editing.valid() || draft.awaitingSetup ||
+        if ((!guarded && version != EDIT_VERSION) || !editing.valid() || draft.awaitingSetup ||
             editing.strip.size + draft.photos.size > PostPhotos.LIMIT) return false
     }
     if (draft.photos.size > PostPhotos.LIMIT || draft.photos.any { !DraftPhotos.valid(it) }) return false
@@ -1400,7 +1486,7 @@ private fun OutboxRecord.isReadable(): Boolean {
     }
 }
 
-private fun relocated(image: TreeEntry, original: TreeEntry): String? {
+internal fun relocated(image: TreeEntry, original: TreeEntry): String? {
     val directory = PostFiles.prefix(original.path.substringBeforeLast('/', ""))
     if (!image.path.startsWith(directory)) return null
     return image.path.removePrefix(directory).takeIf { isSafePath(it) }
@@ -1463,7 +1549,8 @@ private fun Attempt.fits(queued: QueuedRecord): Boolean {
     }
     return blobPattern.matches(base) && path == queued.path &&
         blob == (queued.files.firstOrNull()?.blob ?: change?.original?.blobId) &&
-        manifest == manifest(queued.files, change, removals, queued.dueAt)
+        manifest == manifest(queued.files, change, removals, queued.dueAt).let { if (prepared == null) it else "v4:" + it.orEmpty() } &&
+        (prepared == null || prepared.matches(this, queued.destination, queued.sentAt, queued.message, queued.files, change))
 }
 
 /** At most [MAX_PATH_UNITS] units, relative, without empty, "." or ".." segments, backslashes or control characters. */

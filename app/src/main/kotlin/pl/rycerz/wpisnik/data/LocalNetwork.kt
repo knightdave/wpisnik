@@ -34,7 +34,13 @@ internal fun RemoteAddress.failedLocally(
     error: GitError, resolve: (String) -> Array<InetAddress> = InetAddress::getAllByName,
 ): Boolean {
     if (error !is GitError.NoConnection) return false
-    val cause = generateSequence(error.cause) { it.cause }.take(16).firstOrNull {
+    return failedLocally(host, port, error, resolve)
+}
+
+internal fun failedLocally(
+    host: String, port: Int, error: Exception, resolve: (String) -> Array<InetAddress> = InetAddress::getAllByName,
+): Boolean {
+    val cause = generateSequence<Throwable>(error) { it.cause }.take(16).firstOrNull {
         it is ConnectException || it is SocketTimeoutException || it is NoRouteToHostException || it is UnknownHostException
     } ?: return false
     if (cause is UnknownHostException) return false

@@ -16,9 +16,14 @@ import pl.rycerz.wpisnik.core.git.Auth
 import pl.rycerz.wpisnik.core.git.Change
 import pl.rycerz.wpisnik.core.git.GitProcess
 import pl.rycerz.wpisnik.core.git.GitTestServer
+import pl.rycerz.wpisnik.core.git.GitTransfer
+import pl.rycerz.wpisnik.core.git.LfsAccess
+import pl.rycerz.wpisnik.core.git.LfsFailure
+import pl.rycerz.wpisnik.core.git.LfsProblem
 import pl.rycerz.wpisnik.core.git.HostKeyOffer
 import pl.rycerz.wpisnik.core.git.HostKeyTrust
 import pl.rycerz.wpisnik.core.git.Identity
+import pl.rycerz.wpisnik.core.git.Preparation
 import pl.rycerz.wpisnik.core.git.PublishResult
 import pl.rycerz.wpisnik.core.git.Publisher
 import pl.rycerz.wpisnik.core.git.Publishers
@@ -125,21 +130,20 @@ class OutboxSenderGitTest {
     }
 
     /** Publishes for real, then ends the process before the sender learns that the push landed. */
-    private val dying: (File, RemoteSpec, HostKeyTrust) -> Publisher = { dir, remote, trust ->
-        val inner = Publishers.open(dir, remote, trust)
-        object : Publisher by inner {
-            override fun publish(changes: List<Change>, author: Identity): PublishResult {
-                inner.publish(changes, author)
-                throw Death()
-            }
-        }
-    }
+    private val dying = interrupted(afterPush = true)
+    private val dyingBeforeThePush = interrupted(afterPush = false)
 
-    /** Ends the process inside publish before anything is pushed. */
-    private val dyingBeforeThePush: (File, RemoteSpec, HostKeyTrust) -> Publisher = { dir, remote, trust ->
+    private fun interrupted(afterPush: Boolean): (File, RemoteSpec, HostKeyTrust) -> Publisher = { dir, remote, trust ->
         val inner = Publishers.open(dir, remote, trust)
         object : Publisher by inner {
-            override fun publish(changes: List<Change>, author: Identity): PublishResult = throw Death()
+            override fun prepare(changes: List<Change>, author: Identity): Preparation =
+                when (val plan = inner.prepare(changes, author)) {
+                    is Preparation.Stopped -> plan
+                    is Preparation.Ready -> Preparation.Ready(plan.commits) {
+                        if (afterPush) plan.push()
+                        throw Death()
+                    }
+                }
         }
     }
 
@@ -154,6 +158,91 @@ class OutboxSenderGitTest {
         assertEquals(QueueResult.Queued(prepared.renderedPath), outbox.queue(id, draft, prepared,
             sentAt, Destination(site.address, "main"), emptyList()))
         return id to prepared
+    }
+
+    /** Keep real SSH and Git storage. Only the LFS service is supplied by the test. */
+    private fun photoService(
+        open: (File, RemoteSpec, HostKeyTrust) -> Publisher = Publishers::open,
+        receive: (Collection<ByteArray>, Long) -> Unit,
+    ) = App { dir, remote, trust ->
+        val inner = open(dir, remote, trust)
+        object : Publisher by inner {
+            override fun uploadPhotos(expectedTip: String, photos: Collection<ByteArray>, access: LfsAccess,
+                transfer: GitTransfer, remainingMillis: Long) {
+                assertEquals(inner.syncedTip(), expectedTip)
+                receive(photos, remainingMillis)
+            }
+        }
+    }
+
+    private fun pointerFor(photo: ImportedPhoto) = ("version https://git-lfs.github.com/spec/v1\n" +
+        "oid sha256:${photo.sha256}\nsize ${photo.bytes.size}\n").encodeToByteArray()
+
+    @Test fun delayedPhotoServiceLeavesTimeForTextAndTheSharedPhotoCanLandOnlyOnce() {
+        val before = server.commitDirect("site", ".gitattributes", "*.webp filter=lfs\n".encodeToByteArray())
+        var waited = 0L
+        val offline = photoService { _, timeout ->
+            waited += timeout
+            now += timeout * 1_000_000L
+            throw LfsFailure(LfsProblem.Retry)
+        }
+        val (_, first) = offline.queuePicture("First pier")
+        val (_, secondPost) = offline.queuePicture("Second pier")
+        offline.queue("Fog", fog)
+        now += 5 * second
+        assertEquals(SendRun.Retry, offline.sender.run())
+        // The small shared object gets one network allowance, including all internal retries.
+        assertEquals(30_000L, waited)
+        assertEquals(before, server.git("site", "rev-parse", "main~1"))
+        assertArrayEquals(post("Fog"), serverBytes(fog))
+        assertEquals(2, offline.outbox.items.value.size)
+
+        val saved = mutableListOf<ByteArray>()
+        val retry = photoService(dying) { objects, _ -> saved.addAll(objects) }
+        assertThrows(Death::class.java) { retry.sender.run() }
+        assertArrayEquals(picture.bytes, saved.single())
+        assertEquals(before, server.git("site", "rev-parse", "main~3"))
+        assertArrayEquals(pointerFor(picture), serverBytes(first.photos.single().path))
+        for (post in listOf(first, secondPost)) assertArrayEquals(post.bytes, serverBytes(post.renderedPath))
+        // A temporary replacement is not evidence that the earlier push failed. A deliberate Send again
+        // after the exact pointer returned should find the existing posts without relying on today's rules.
+        val path = first.photos.single().path
+        server.commitDirect("site", ".gitattributes", "*.webp -filter\n".encodeToByteArray())
+        server.commitDirect("site", path, picture.bytes)
+        val restarted = photoService { _, _ -> error("The exact push already landed") }
+        assertEquals(SendRun.Finished, restarted.sender.run())
+        assertEquals(2, restarted.outbox.items.value.size)
+        val next = server.commitDirect("site", path, pointerFor(picture))
+        for (item in restarted.outbox.items.value) {
+            assertTrue((item.state as NeedsAttention).reason is Attention.Uncertain)
+            assertTrue(restarted.outbox.sendAgain(item.id))
+        }
+        assertEquals(SendRun.Finished, restarted.sender.run())
+        assertTrue(restarted.outbox.items.value.isEmpty())
+        assertEquals(next, main())
+        assertArrayEquals(pointerFor(picture), serverBytes(first.photos.single().path))
+    }
+
+    @Test fun uploadRefusalOnlyStopsThePostThatNeedsIt() {
+        val before = server.commitDirect("site", ".gitattributes", "*.webp filter=lfs\n".encodeToByteArray())
+        val interrupted = photoService(dyingBeforeThePush) { _, _ -> }
+        val (id, prepared) = interrupted.queuePicture("Pier")
+        now += 5 * second
+        assertThrows(Death::class.java) { interrupted.sender.run() }
+        val app = photoService { _, _ -> throw LfsFailure(LfsProblem.Missing) }
+        app.queue("Rain", rain)
+        now += 5 * second
+        assertEquals(SendRun.Finished, app.sender.run())
+        val reason = Attention.PhotoUpload(LfsProblem.Missing)
+        assertEquals(NeedsAttention(reason), app.state(id))
+        assertEquals(before, server.git("site", "rev-parse", "main~1"))
+        assertArrayEquals(post("Rain"), serverBytes(rain))
+        val repaired = photoService { _, _ -> }
+        assertTrue(repaired.outbox.retry(id, reason))
+        assertEquals(SendRun.Finished, repaired.sender.run())
+        assertTrue(repaired.outbox.items.value.isEmpty())
+        assertArrayEquals(pointerFor(picture), serverBytes(prepared.photos.single().path))
+        assertEquals(before, server.git("site", "rev-parse", "main~2"))
     }
 
     @Test fun scheduledPhotosKeepTheirDatesAndQueueOrderThroughAnInterruptedPush() {
@@ -270,7 +359,8 @@ class OutboxSenderGitTest {
     }
 
     @Test fun photosFollowTheRenamedBundleInOneRealCommit() {
-        val app = App()
+        val stored = mutableListOf<ByteArray>()
+        val app = photoService { photos, _ -> stored.addAll(photos) }
         val profile = site.profile.copy(media = MediaRule("", "", "beside-post"),
             folders = site.profile.folders.map {
                 if (it.path == layout.folder) it.copy(bundle = true, fileName = "{slug}/index.md") else it
@@ -284,15 +374,21 @@ class OutboxSenderGitTest {
         val prepared = PostFile.prepare(profile, draft, sentAt)
         assertTrue(app.outbox.queue(id, draft, prepared, sentAt, Destination(site.address, "main"),
             emptyList()) is QueueResult.Queued)
+        // Only one destination in the renamed folder uses LFS. No policy from the original path can be reused.
+        val renamed = "${layout.folder}/ferry-2/index.md"
+        val tracked = prepared.photos.first().atPost(renamed)
+        server.commitDirect("site", ".gitattributes", "/$tracked filter=lfs\n".encodeToByteArray())
         val other = server.moveMainDuringNextPush("site", prepared.renderedPath, byteArrayOf(2))
         now += 5 * second
         assertEquals(SendRun.Finished, app.sender.run())
         assertEquals(other, server.git("site", "rev-parse", "main~1"))
-        val renamed = "${layout.folder}/ferry-2/index.md"
+        assertArrayEquals(inputs.first().bytes, stored.single())
         assertArrayEquals(prepared.bytes, serverBytes(renamed))
         assertArrayEquals(byteArrayOf(2), serverBytes(prepared.renderedPath))
         prepared.photos.forEachIndexed { index, photo ->
-            assertArrayEquals(inputs[index].bytes, serverBytes(photo.atPost(renamed)))
+            val input = inputs[index]
+            val expected = if (index == 0) pointerFor(input) else input.bytes
+            assertArrayEquals(expected, serverBytes(photo.atPost(renamed)))
         }
         assertEquals(11, server.git("site", "diff", "--name-only", other, "main").lines().size)
     }
@@ -499,6 +595,7 @@ class OutboxSenderGitTest {
         remove: Boolean = false,
         source: ByteArray = originalBytes,
         media: MediaRule = sharded,
+        extra: String = "",
     ): String {
         server.commitDirect("site", "docs/at-limit.md", "Index\n".encodeToByteArray())
         server.commitDirect("site", media.originalImage, picture.bytes)
@@ -511,11 +608,50 @@ class OutboxSenderGitTest {
             outbox.revisions.capture(target, profile, tree.single { it.path == rain }, source, tree)!!
         }
         val original = outbox.revisions.open(key)!!.post.initial
-        val draft = original.draft.copy(text = original.draft.text.replace("square", "pier"))
+        val draft = original.draft.copy(text = original.draft.text.replace("square", "pier") + extra)
         val edit = original.copy(draft = draft, strip = if (remove) emptyList() else original.strip)
         val id = outbox.saveEdit(null, key, edit)!!
         assertEquals(QueueResult.Queued(rain), outbox.queueEdit(id, sentAt, target, delete))
         return id
+    }
+
+    @Test fun anEditWaitsForItsQueuedPhotoBeforeAndAfterAnInterruptedPush() {
+        server.commitDirect("site", ".gitattributes", "*.webp filter=lfs\n".encodeToByteArray())
+        val first = App()
+        val earlier = first.queue("Wind", "src/content/post/wind.md")
+        now += 5 * second
+        first.park(earlier)
+        val (provider, prepared) = first.queuePicture("A silver mast")
+        val path = prepared.photos.single().path
+        val link = "![Mast](${path.removePrefix("public")})"
+        val dependent = first.existingPost(delete = false, extra = "\n$link\n")
+        val other = first.queue("Fog", fog)
+        val before = main()
+        now += 5 * second
+        val offline = photoService { _, _ -> throw LfsFailure(LfsProblem.Retry) }
+        assertEquals(SendRun.Retry, offline.sender.run())
+        assertTrue(offline.state(provider) is OutboxState.Waiting)
+        assertTrue(offline.state(dependent) is OutboxState.Waiting)
+        assertTrue(offline.outbox.items.value.none { it.id == other })
+        assertEquals(before, server.git("site", "rev-parse", "main~1"))
+        val cold = photoService(dyingBeforeThePush) { _, _ -> }
+        assertTrue(cold.outbox.retry(earlier, Attention.KeyNotOnServer))
+        assertThrows(Death::class.java) { cold.sender.run() }
+        val paused = photoService { _, _ -> throw LfsFailure(LfsProblem.Retry) }
+        val frost = "src/content/post/frost.md"
+        paused.queue("Frost", frost)
+        now += 5 * second
+        assertEquals(SendRun.Retry, paused.sender.run())
+        assertTrue(paused.state(dependent) is OutboxState.Waiting)
+        assertTrue(paused.state(earlier) is OutboxState.Waiting)
+        assertArrayEquals(post("Frost"), serverBytes(frost))
+        assertEquals(before, server.git("site", "rev-parse", "main~2"))
+        val last = photoService { _, _ -> }
+        assertEquals(SendRun.Finished, last.sender.run())
+        assertTrue(last.outbox.items.value.isEmpty())
+        assertTrue(link in serverBytes(rain).decodeToString())
+        assertArrayEquals(pointerFor(picture), serverBytes(path))
+        assertEquals(before, server.git("site", "rev-parse", "main~5"))
     }
 
     @Test fun existingUpdateCanRecoverItsWordsWhenTheSiteReplacedAPhoto() {
@@ -757,7 +893,10 @@ class OutboxSenderGitTest {
         val app = App()
         val path = layout.folder + "/bridge/index.md"
         val image = layout.folder + "/bridge/photo.jpg"
-        val bytes = post("Bridge") + "\n![Dock](./photo.jpg)\n".encodeToByteArray()
+        val otherImage = layout.folder + "/bridge/light.webp"
+        val bytes = post("Bridge") + "\n![Dock](./photo.jpg)\n![Light](./light.webp)\n".encodeToByteArray()
+        server.commitDirect("site", ".gitattributes", "*.webp filter=lfs\n".encodeToByteArray())
+        server.commitDirect("site", otherImage, pointerFor(picture))
         val original = ByteArray(140000) { (it % 239).toByte() }
         server.commitDirect("site", image, original)
         server.commitDirect("site", path, bytes)
@@ -771,7 +910,7 @@ class OutboxSenderGitTest {
             app.outbox.revisions.capture(target, profile, tree.single { it.path == path }, bytes, tree)!!
         }
         val opened = app.outbox.revisions.open(key)!!.post.initial
-        val edit = opened.copy(strip = listOf(opened.strip.single().copy(description = "New description")))
+        val edit = opened.copy(strip = listOf(opened.strip.first().copy(description = "New description"), opened.strip.last()))
         val id = app.outbox.saveEdit(null, key, edit)!!
         assertEquals(QueueResult.Queued(path), app.outbox.queueEdit(id, sentAt, target))
         val replacement = post("Another post")
@@ -779,7 +918,7 @@ class OutboxSenderGitTest {
         now += 5 * second
         assertEquals(SendRun.Finished, app.sender.run())
         val warned = (app.state(id) as NeedsAttention).reason as Attention.Stale
-        val taken = setOf(path, image)
+        val taken = setOf(path, image, otherImage)
         for (bad in listOf(null, byteArrayOf(1, 2))) {
             assertEquals(QueueResult.WriteFailed, app.outbox.keepAsNew(id, warned, sentAt, target, taken, { error("bundle") }) { bad })
             assertEquals(NeedsAttention(warned), app.state(id))
@@ -789,7 +928,7 @@ class OutboxSenderGitTest {
         val copy = app.sites.open(site, auth(), keys()).use { publisher ->
             app.outbox.keepAsNew(id, warned, sentAt, target, taken, { error("bundle") }) { entry ->
                 assertTrue(!Thread.holdsLock(app.outbox))
-                assertEquals(image, entry.path)
+                assertTrue(entry.path == image || entry.path == otherImage)
                 publisher.fetchBlob(entry, 1 shl 20)
             }
         } as QueueResult.Queued
@@ -803,7 +942,12 @@ class OutboxSenderGitTest {
         assertArrayEquals(original, serverBytes(image))
         assertArrayEquals(replacement, serverBytes(path))
         assertTrue("![New description](./photo.jpg)" in serverBytes(copy.path).decodeToString())
-        assertEquals(setOf(copy.path, targetImage), server.git("site", "diff", "--name-only", tip, "main").lines().toSet())
+        val copiedPointer = copy.path.substringBeforeLast('/') + "/light.webp"
+        assertArrayEquals(pointerFor(picture), serverBytes(copiedPointer))
+        assertArrayEquals(pointerFor(picture), serverBytes(otherImage))
+        assertTrue("![Light](./light.webp)" in serverBytes(copy.path).decodeToString())
+        assertEquals(setOf(copy.path, targetImage, copiedPointer),
+            server.git("site", "diff", "--name-only", tip, "main").lines().toSet())
     }
 
     @Test fun existingInterruptedDeleteNeedsEveryMarkedAbsence() {
