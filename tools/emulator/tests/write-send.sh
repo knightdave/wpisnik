@@ -385,9 +385,16 @@ publishing_history() (
         printf '%s\n' 'OK (1 test)' 'INSTRUMENTATION_CODE: -1' >"$file.instrument.txt"
     done
     _gate_publishing_history "$prefix" "$write_send_run" || return 1
-    sed -i '/Photo TLS/d' "$prefix-missing.txt"
+    record "Photo TLS pid=4242 nonce=$write_send_run-scenario-paused" WpisnikFixture >>"$prefix-paused.txt"
     if _gate_publishing_history "$prefix" "$write_send_run"; then return 1; fi
-    return 0
+    sed -i '/Photo TLS/d' "$prefix-paused.txt" || return 1
+    sed -i '/Photo TLS/d' "$prefix-missing.txt" || return 1
+    if _gate_publishing_history "$prefix" "$write_send_run"; then return 1; fi
+    record "Photo TLS pid=4242 nonce=$write_send_run-scenario-missing" WpisnikFixture >>"$prefix-missing.txt"
+    cp "$prefix-paused-server.txt" "$prefix-finished-server.txt" || return 1
+    local message status=0
+    message=$(_gate_publishing_history "$prefix" "$write_send_run") || status=$?
+    [[ $status == 1 && $message == 'CHECK_FAILED publishing-parent-change' ]]
 )
 publishing_history || fail_case 'publishing fixture controls'
 
