@@ -108,7 +108,7 @@ class OutboxSender(
         return answer
     }
 
-    /** One run: its publisher, the ids it marked or held, the names it chose and how often it renamed each item. */
+    /** One run: its publisher, the ids needing a fresh run, the chosen names and the rename counts. */
     private inner class Pass(private val run: Run) {
         private val started = outbox.elapsed()
         private var publisher: Publisher? = null
@@ -278,7 +278,7 @@ class OutboxSender(
 
         private fun countOrDefer(claim: Claim) {
             val failures = stored(outbox.countFailure(run, claim.id, MAX_FAILURES, folderProblem))
-            if (failures < MAX_FAILURES) defer(claim) else needsFreshRun += claim.id
+            if (failures < MAX_FAILURES) defer(claim) else rememberHold(claim, Attention.Failed)
         }
 
         /** A failed photo must never keep another post from being sent. A retry stays claimed until endRun. */
@@ -862,7 +862,15 @@ class OutboxSender(
                 else -> folderProblem
             }
             if (!outbox.attention(run, claim.id, reason, clearMark, problem)) storeFailed()
-            needsFreshRun += claim.id
+            rememberHold(claim, reason)
+        }
+
+        private fun rememberHold(claim: Claim, reason: Attention) {
+            // A retry must not reuse a failed upload. An older push with an uncertain result
+            // can still become a new post in this run when the writer chooses Send again.
+            if (reason is Attention.PhotoUpload || reason == Attention.Failed) needsFreshRun += claim.id
+            // The queue reserves the name until discard. Keep it beyond that only for a possible push.
+            if (claim.change == null && claim.attempt == null) chosen.remove(claim.path)
         }
 
         private fun <T : Any> stored(value: T?): T = value ?: storeFailed()

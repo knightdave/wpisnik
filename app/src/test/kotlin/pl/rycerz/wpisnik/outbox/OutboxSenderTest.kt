@@ -1139,17 +1139,21 @@ class OutboxSenderTest {
         assertEquals(Waiting(null), f.state(waiting))
 
         // No push mark yet. Access is granted while the sender waits out the next post's Undo interval.
+        fun Env.queuePier(): String {
+            publisher.put(".gitattributes", "*.webp filter=lfs\n".encodeToByteArray())
+            publisher.upload = { throw LfsFailure(LfsProblem.LocalNetwork) }
+            val photo = outbox.photos.save(ImportedPhoto(byteArrayOf(3, 5, 7), "webp"))!!
+            val draft = PostDraft("Pier", layout.folder, title = "Pier", language = "en", photos = listOf(photo))
+            val post = outbox.saveDraft(null, draft)!!
+            val prepared = PostFile.prepare(workedExample, draft, sentAt)
+            assertEquals(QueueResult.Queued(prepared.renderedPath), outbox.queue(post, draft, prepared, sentAt,
+                Destination(address, "main"), emptyList()))
+            now += 5 * second
+            return post
+        }
         val g = Env("retried-photo")
-        g.publisher.put(".gitattributes", "*.webp filter=lfs\n".encodeToByteArray())
-        g.publisher.upload = { throw LfsFailure(LfsProblem.LocalNetwork) }
-        val photo = g.outbox.photos.save(ImportedPhoto(byteArrayOf(3, 5, 7), "webp"))!!
-        val draft = PostDraft("Pier", layout.folder, title = "Pier", language = "en", photos = listOf(photo))
-        val post = g.outbox.saveDraft(null, draft)!!
-        val prepared = PostFile.prepare(workedExample, draft, sentAt)
-        val original = prepared.renderedPath
-        assertEquals(QueueResult.Queued(original), g.outbox.queue(post, draft, prepared, sentAt,
-            Destination(g.address, "main"), emptyList()))
-        g.now += 5 * second
+        val post = g.queuePier()
+        val original = g.pathOf(post)
         val next = g.queue(2)
         g.onSleep = {
             g.publisher.upload = {}
@@ -1162,6 +1166,19 @@ class OutboxSenderTest {
         assertEquals(SendRun.Finished, g.run())
         assertEquals(2, g.publisher.calls.count { it == "upload" })
         assertEquals(listOf(original, path(2)), g.publisher.published.flatten().map { it.writes.keys.first() })
+
+        // Discarding the unmarked post also frees its name for a different post in this run.
+        val h = Env("discarded-photo")
+        val discarded = h.queuePier()
+        h.queue(2)
+        h.onSleep = {
+            assertEquals(NeedsAttention(Attention.PhotoUpload(LfsProblem.LocalNetwork)), h.state(discarded))
+            assertTrue(h.outbox.discard(discarded))
+            h.queue(3, rendered = original)
+            h.now += 5 * second
+        }
+        assertEquals(SendRun.Finished, h.run())
+        assertEquals(listOf(path(2), original), h.publisher.published.flatten().map { it.path() })
     }
 
     @Test fun aFailedPublishEndsTheRun() {
