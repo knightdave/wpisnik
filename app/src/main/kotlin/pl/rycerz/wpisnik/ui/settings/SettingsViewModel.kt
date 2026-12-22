@@ -49,6 +49,8 @@ data class SettingsState(
     val trustFailed: Boolean = false,
     val photos: PhotoAccess? = null,
     val forgetFailed: Boolean = false,
+    val folderPhotos: Map<String, PhotoAccess> = emptyMap(),
+    val failedFolder: String? = null,
     val preferenceFailures: Set<SettingsPreference> = emptySet(),
     val authorEdit: AuthorEdit? = null,
     val pendingSwitches: Map<SettingsPreference, PendingSwitch> = emptyMap(),
@@ -90,12 +92,13 @@ internal class SettingsViewModel(
         storage.submit { refreshState(requireSite = true) }
     }
 
-    fun forgetPhotos(shown: PhotoAccess) {
+    fun forgetPhotos(shown: PhotoAccess, folder: String? = null) {
         storage.submit {
-            val saved = sites.forgetPhotos(shown)
+            val saved = sites.forgetPhotos(shown, folder)
             refreshState(requireSite = true)
             if (!saved) _state.update { current ->
-                current?.copy(forgetFailed = current.photos != null)
+                if (folder == null) current?.copy(forgetFailed = current.photos != null)
+                else current?.copy(failedFolder = folder.takeIf { it in current.folderPhotos })
             }
         }
     }
@@ -242,7 +245,9 @@ internal class SettingsViewModel(
                 dynamicColor = prefs.dynamicColor.value,
                 photoSize = prefs.photoSize.value,
                 keyChallenge = challenge,
-                photos = site.photoAccess?.takeIf { it.allowed.isNotEmpty() },
+                photos = site.photoAccess?.takeIf { it.origins().isNotEmpty() },
+                folderPhotos = site.folderPhotos.filterValues { it.origins().isNotEmpty() }.toSortedMap(),
+                failedFolder = current?.failedFolder?.takeIf { site.folderPhotos[it] == current.folderPhotos[it] },
                 forgetFailed = current?.forgetFailed == true && current.photos == site.photoAccess,
                 trustFailed = mismatch != null && (mismatch.offered == failedTrust ||
                     (current?.trustFailed == true && current.keyChanged == mismatch)),

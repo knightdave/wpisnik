@@ -3,6 +3,7 @@ package pl.rycerz.wpisnik.outbox
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -630,9 +631,21 @@ class OutboxSenderGitTest {
         // Where posts go starts from the saved site, including the folder's photo access.
         val current = approved.sites.load()!!
         assertEquals(folder.generation, current.folderPhotos["writing"]?.connection)
-        val profile = current.profile.copy(folders = current.profile.folders.filterNot { it.path.startsWith("writing/") })
-        val detached = current.copy(profile = profile, children = emptyList())
-        assertTrue(approved.sites.adoptFolders(current, detached) { true })
+        val permission = current.folderPhotos.getValue("writing")
+        // A site-level action must never act on a folder, even with its current permission.
+        assertFalse(approved.sites.forgetPhotos(permission))
+        assertFalse(approved.sites.forgetPhotos(permission, "different"))
+        assertTrue(approved.sites.forgetPhotos(permission, "writing"))
+        assertEquals(current.copy(folderPhotos = emptyMap()), approved.sites.load())
+        val published = current.children.single()
+        assertTrue(approved.sites.approvedPhotos(current, target, null, published).isEmpty())
+        val request = approved.sites.photoRequest(current, target, published)!!
+        assertTrue(approved.sites.allowPhotos(request, null) { it() })
+        assertFalse(approved.sites.forgetPhotos(permission, "writing"))
+        val renewed = approved.sites.load()!!
+        val profile = renewed.profile.copy(folders = renewed.profile.folders.filterNot { it.path.startsWith("writing/") })
+        val detached = renewed.copy(profile = profile, children = emptyList())
+        assertTrue(approved.sites.adoptFolders(renewed, detached) { true })
         assertEquals(detached.copy(folderPhotos = emptyMap()), approved.sites.load())
     }
 

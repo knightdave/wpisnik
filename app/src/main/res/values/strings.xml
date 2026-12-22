@@ -501,4 +501,9 @@
     <string name="pair_retry">Retry to check the repositories and finish updating the site.</string>
     <string name="pair_delete_stopped">Deletion stopped</string>
     <string name="pair_consent">This repository needs permission to use a different photo server.</string>
+    <string name="settings_forget_folder">Forget photo access for this folder</string>
+    <string name="settings_forget_folder_ask">Forget photo access for this folder?</string>
+    <string name="settings_forget_folder_help">Wpisnik will ask again before contacting this photo server for the folder. Other folders and the site keep their access.</string>
+    <string name="copies_title">Saved copies</string>
+    <string name="copies_detail">Posts from stopped updates. Removing the app will erase these copies.</string>
 </resources>

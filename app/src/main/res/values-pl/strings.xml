@@ -517,4 +517,9 @@
     <string name="pair_retry">Ponów próbę, aby sprawdzić repozytoria i dokończyć aktualizację strony.</string>
     <string name="pair_delete_stopped">Usuwanie wstrzymane</string>
     <string name="pair_consent">To repozytorium wymaga zgody na użycie innego serwera zdjęć.</string>
+    <string name="settings_forget_folder">Usuń dostęp do zdjęć dla tego folderu</string>
+    <string name="settings_forget_folder_ask">Usunąć dostęp do zdjęć dla tego folderu?</string>
+    <string name="settings_forget_folder_help">Wpisnik znów zapyta o zgodę na połączenie z tym serwerem zdjęć dla tego folderu. Dostęp strony i innych folderów się nie zmieni.</string>
+    <string name="copies_title">Zapisane kopie</string>
+    <string name="copies_detail">Wpisy z zatrzymanych aktualizacji. Odinstalowanie aplikacji usunie te kopie.</string>
 </resources>
