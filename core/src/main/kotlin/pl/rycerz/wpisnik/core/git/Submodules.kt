@@ -119,11 +119,12 @@ private fun submoduleHeader(line: String): Boolean {
 
 private fun mapping(bytes: ByteArray, path: String): Pair<String, String?> {
     val text = try {
-        bytes.decodeToString(throwOnInvalidSequence = true)
+        bytes.decodeToString(throwOnInvalidSequence = true).replace("\r\n", "\n")
     } catch (_: CharacterCodingException) {
         throw IllegalArgumentException("Invalid submodule text")
     }
-    require('\u0000' !in text)
+    // Config ends a line only at LF. Check headers on those exact boundaries.
+    require('\u0000' !in text && '\r' !in text)
     // An in-memory Config has no filesystem or inherited settings. Never interpret update commands.
     val config = try {
         Config().apply { fromText(text) }
@@ -158,7 +159,14 @@ private fun repositoryKey(url: String): Pair<String, String> {
     // A remote repository may live in a home directory or end in /.git.
     // These are transport paths, never filenames in the parent tree.
     require(validPath(path, repository = true) && !path.startsWith("-"))
-    val key = path.removeSuffix("/.git").removeSuffix(".git")
+    // An scp path is already relative to the login's home. Keep the actual URL unchanged.
+    val relative = when {
+        uri.scheme != null || uri.path.startsWith('/') -> path
+        path.startsWith("~/") -> path.removePrefix("~/")
+        uri.user != null -> path.removePrefix("~${uri.user}/")
+        else -> path
+    }
+    val key = relative.removeSuffix("/.git").removeSuffix(".git")
     require(key.isNotEmpty())
     return uri.host.lowercase().removeSuffix(".") to key
 }
@@ -180,7 +188,7 @@ private fun resolveChild(parent: String, value: String): String {
             }
             suffix = suffix.substringAfter('/')
         }
-        require(validPath(suffix))
+        require(validPath(suffix.removeSuffix("/.git")))
         base.substring(0, root) + (parts + suffix).joinToString("/")
     } else value
     require(repositoryKey(child) != origin)

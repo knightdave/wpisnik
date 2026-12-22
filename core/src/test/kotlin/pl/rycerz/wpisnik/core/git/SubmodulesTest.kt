@@ -62,6 +62,10 @@ class SubmodulesTest {
                 selected(source.replace(header, "$header $extra"))
             }
         }
+        assertThrows(IllegalArgumentException::class.java) {
+            selected(source.replace(header, "$header\rbranch = pages"))
+        }
+        assertEquals("pages", selected((source + " branch = pages\n").replace("\n", "\r\n"))!!.branch)
         for (comment in listOf("# documents", "; another ]")) {
             assertEquals("pages", selected(source.replace(header, "$header $comment") + " branch = pages\n")!!.branch)
         }
@@ -86,6 +90,12 @@ class SubmodulesTest {
         assertThrows(IllegalArgumentException::class.java) {
             selected(source.replace("../posts.git", "git@host:/srv/site.git"), "git@host:/srv/site/.git")
         }
+        for (alias in listOf("~/site.git", "~git/site.git")) {
+            assertThrows(IllegalArgumentException::class.java) {
+                selected(source.replace("../posts.git", "git@host:$alias"), "git@host:site.git")
+            }
+        }
+        assertEquals("git@host:posts/.git", selected(source.replace("../posts.git", "../posts/.git"), "git@host:site.git")!!.url)
         for (root in listOf("https://git.example.org:8443/", "ssh://writer@git.example.org:2222/",
             "git@git.example.org:", "git@git.example.org:/")) {
             val base = root + "team/site.git"
