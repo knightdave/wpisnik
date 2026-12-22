@@ -45,7 +45,9 @@ internal fun SiteStore.siteTree(site: Site): SiteTree {
     val expected = site.branch ?: site.resolvedBranch
     if (expected != null && parent.branch != expected) throw PostChanged()
     if (site.children.isEmpty()) return SiteTree(parent.branch, parent.commit, parent.entries)
-    val entries = parent.entries.toMutableList()
+    // Connected links are directories in the writer's view. Keeping them as files blocks every child path.
+    val roots = site.children.mapTo(hashSetOf()) { it.path }
+    val entries = parent.entries.filterNotTo(mutableListOf()) { it.path in roots }
     for (child in site.children) {
         revalidate(site, child, parent.commit)
         val local = Publishers.localTree(childDir(site, child), child.address, child.requestedBranch, child.pin)

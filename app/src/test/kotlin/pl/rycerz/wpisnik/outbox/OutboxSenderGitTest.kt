@@ -116,8 +116,13 @@ class OutboxSenderGitTest {
         return next
     }
 
-    private fun App.selectFolder(path: String = "writing"): String {
+    private fun App.selectFolder(path: String = "writing", lfs: Boolean = false, existing: Boolean = false): String {
         SiteRepoBuilder.build(server.root, path)
+        if (existing) {
+            server.commitDirect(path, savedImage, picture.bytes)
+            server.commitDirect(path, rain, originalBytes)
+        }
+        if (lfs) server.commitDirect(path, ".gitattributes", "*.webp filter=lfs\n".encodeToByteArray())
         val pin = server.git(path, "rev-parse", "main")
         val config = site.children.joinToString("") { "[submodule \"${it.path}\"]\n path = ${it.path}\n url = ${it.declaredUrl}\n" } +
             "[submodule \"$path\"]\n path = $path\n url = ../$path.git\n"
@@ -128,7 +133,7 @@ class OutboxSenderGitTest {
         val request = ChildRequest(site, module, module.destination(), false)
         val ready = SiteSetup(sites, keys()).connectChild(request, auth(), SetupDownload({ _, _ -> error("download") }, {}))
             as ConnectOutcome.Ready
-        val folder = ready.profile.folders.first { it.path.startsWith("$path/") }
+        val folder = site.profile.folders.single { it.path == layout.folder }.copy(path = "$path/${layout.folder}")
         val next = site.copy(children = site.children + checkNotNull(ready.child),
             profile = site.profile.copy(folders = site.profile.folders + folder.copy(listed = true)))
         assertTrue(sites.adoptFolders(site, next) { true })
@@ -181,6 +186,157 @@ class OutboxSenderGitTest {
     }
 
     /** Publishes for real, then ends the process before the sender learns that the push landed. */
+    private fun App.queueInFolder(title: String): String {
+        val folder = "writing/${layout.folder}"
+        val draft = PostDraft(title, folder)
+        val id = outbox.saveDraft(null, draft)!!
+        val path = "$folder/post.md"
+        val prepared = PostFile.Prepared(Layout(folder, "{slug}.md", false), path, post(title), "post: $title", title, null)
+        assertEquals(QueueResult.Queued(path), outbox.queue(id, draft, prepared, sentAt,
+            Destination(site.address, "main"), emptyList(), children = site.children))
+        now += 5 * second
+        return id
+    }
+
+    @Test fun recoveringEachPushKeepsOneFolderCommitAndOneSiteUpdate() {
+        val before = App(dyingBeforeThePush)
+        val pin = before.selectFolder()
+        val parent = main()
+        val id = before.queueInFolder("Rain")
+        fun child() = server.git("writing", "rev-parse", "main")
+        assertThrows(Death::class.java) { before.sender.run() }
+        assertEquals(pin, child())
+        assertEquals(parent, main())
+        val afterFolder = App(dying)
+        assertTrue(!afterFolder.outbox.discard(id))
+        assertThrows(Death::class.java) { afterFolder.sender.run() }
+        val published = child()
+        assertEquals(pin, server.git("writing", "rev-parse", "main^"))
+        assertEquals(parent, main())
+        assertArrayEquals(post("Rain"), GitProcess.run(server.root.resolve("writing.git"), "cat-file", "blob",
+            "main:${layout.folder}/post.md"))
+
+        val beforeSite = App(dyingBeforeThePush)
+        assertThrows(Death::class.java) { beforeSite.sender.run() }
+        assertEquals(parent, main())
+        val moved = server.commitDirect("site", "note", byteArrayOf(9))
+        val afterSite = App(dying)
+        assertThrows(Death::class.java) { afterSite.sender.run() }
+        val done = main()
+        assertEquals(moved, server.git("site", "rev-parse", "main^"))
+        assertEquals(published, server.git("site", "rev-parse", "main:writing"))
+        assertEquals("writing", server.git("site", "diff", "--name-only", moved, done))
+        val later = server.commitDirect("writing", "elsewhere", byteArrayOf(2))
+        val cold = App()
+        assertEquals(SendRun.Finished, cold.sender.run())
+        assertTrue(cold.outbox.items.value.isEmpty())
+        assertEquals(done, main())
+        assertEquals(later, child())
+        assertEquals(published, cold.sites.load()!!.children.single().pin)
+        assertArrayEquals(byteArrayOf(9), serverBytes("note"))
+    }
+
+    @Test fun lostSiteReplyRechecksBothFoldersAndRecognisesTheSingleSiteCommit() {
+        val sent = mutableListOf<String>()
+        val app = App { dir, remote, trust ->
+            val inner = Publishers.open(dir, remote, trust)
+            object : Publisher by inner {
+                override fun prepare(changes: List<Change>, author: Identity): Preparation =
+                    when (val plan = inner.prepare(changes, author)) {
+                        is Preparation.Stopped -> plan
+                        is Preparation.Ready -> Preparation.Ready(plan.commits) {
+                            val result = plan.push()
+                            sent += remote.url
+                            if (remote.url == site.address) throw java.io.IOException("Reply lost")
+                            result
+                        }
+                    }
+            }
+        }
+        val postBase = app.selectFolder()
+        val mediaBase = app.selectFolder("pictures")
+        val parent = main()
+        val draft = PostDraft("Rain", "writing/${layout.folder}", title = "Rain", language = "en",
+            photos = listOf(app.outbox.photos.save(picture)!!))
+        val id = app.outbox.saveDraft(null, draft)!!
+        val prepared = PostFile.prepare(site.profile.copy(media = sharded.copy(folder = "pictures/public/media")), draft, sentAt)
+        assertEquals(QueueResult.Queued(prepared.renderedPath), app.outbox.queue(id, draft, prepared,
+            sentAt, Destination(site.address, "main"), emptyList(), children = site.children))
+        now += 5 * second
+        assertEquals(SendRun.Finished, app.sender.run())
+        assertEquals(listOf(server.sshUrl("pictures"), server.sshUrl("writing"), site.address), sent)
+        assertTrue(app.outbox.items.value.isEmpty())
+        assertEquals(parent, server.git("site", "rev-parse", "main^"))
+        assertEquals("pictures\nwriting", server.git("site", "diff", "--name-only", parent, main()))
+        for ((path, base) in listOf("writing" to postBase, "pictures" to mediaBase)) {
+            assertEquals(base, server.git(path, "rev-parse", "main^"))
+            assertEquals(server.git(path, "rev-parse", "main"), server.git("site", "rev-parse", "main:$path"))
+        }
+        assertArrayEquals(picture.bytes, GitProcess.run(server.root.resolve("pictures.git"), "cat-file", "blob",
+            "main:" + prepared.photos.single().path.removePrefix("pictures/")))
+        assertArrayEquals(prepared.bytes, GitProcess.run(server.root.resolve("writing.git"), "cat-file", "blob",
+            "main:" + prepared.renderedPath.removePrefix("writing/")))
+    }
+
+    @Test fun folderDeletionRetainsTheOriginalPhotoAcrossAStoppedSiteUpdate() {
+        val app = App()
+        app.selectFolder(existing = true)
+        val path = "writing/$rain"
+        val target = Destination(site.address, "main")
+        val key = app.sites.open(site, auth(), keys()).use { git ->
+            git.sync()
+            val files = git.list()
+            val profile = site.profile.copy(media = sharded.copy(folder = "writing/${sharded.folder}"))
+            app.outbox.revisions.capture(target, profile, files.single { it.path == path }, originalBytes, files)!!
+        }
+        assertEquals(QueueResult.Queued(path), app.outbox.queueDelete(key, sentAt, target, children = site.children))
+        val parent = main()
+        now += 5 * second
+        val stopped = App(dying)
+        assertThrows(Death::class.java) { stopped.sender.run() }
+        assertEquals(parent, main())
+        val removed = server.git("writing", "rev-parse", "main")
+        assertEquals(rain, server.git("writing", "diff", "--name-only", "main^", "main"))
+        val cold = App()
+        assertEquals(SendRun.Finished, cold.sender.run())
+        assertTrue(cold.outbox.items.value.isEmpty())
+        assertEquals(removed, server.git("site", "rev-parse", "main:writing"))
+        assertArrayEquals(picture.bytes, GitProcess.run(server.root.resolve("writing.git"), "cat-file", "blob", "main:$savedImage"))
+    }
+
+    @Test fun aFolderChangeCannotPromoteSomeoneElsesCommitOrFollowANewAddress() {
+        val app = App()
+        val pin = app.selectFolder()
+        val id = app.queueInFolder("Rain")
+        val other = server.commitDirect("writing", "other", byteArrayOf(3))
+        val parent = main()
+        fun held(tip: String, locked: Boolean) {
+            val cold = App()
+            assertEquals(SendRun.Finished, cold.sender.run())
+            assertEquals(tip, main())
+            val reason = (cold.state(id) as NeedsAttention).reason
+            assertEquals(locked, cold.outbox.items.value.single().queued!!.attempted)
+            if (locked) assertTrue(!cold.outbox.discard(id))
+            assertTrue(cold.outbox.retry(id, reason))
+        }
+        held(parent, false)
+        assertEquals(other, server.git("writing", "rev-parse", "main"))
+        server.git("writing", "update-ref", "refs/heads/main", pin, other)
+        assertThrows(Death::class.java) { App(dying).sender.run() }
+        val pushed = server.git("writing", "rev-parse", "main")
+        val moved = server.commitDirect("writing", "later", byteArrayOf(4))
+        held(parent, true)
+        assertEquals(moved, server.git("writing", "rev-parse", "main"))
+        server.git("writing", "update-ref", "refs/heads/main", pushed, moved)
+        val unrelated = pin("writing", other)
+        held(unrelated, true)
+        pin("writing", pin)
+        val changed = server.commitDirect("site", ".gitmodules",
+            "[submodule \"writing\"]\n path = writing\n url = ../different.git\n".encodeToByteArray())
+        held(changed, true)
+        assertEquals(pushed, server.git("writing", "rev-parse", "main"))
+    }
+
     private val dying = interrupted(afterPush = true)
     private val dyingBeforeThePush = interrupted(afterPush = false)
 
@@ -272,6 +428,48 @@ class OutboxSenderGitTest {
         assertTrue(restarted.outbox.items.value.isEmpty())
         assertEquals(next, main())
         assertArrayEquals(pointerFor(picture), serverBytes(first.photos.single().path))
+    }
+
+    @Test fun folderPhotoUsesItsOwnAttributesAndApprovalBeforeSitePost() {
+        val app = App()
+        val pin = app.selectFolder(lfs = true)
+        val before = main()
+        val folder = site.children.single()
+        val host = "https://photos.example.org"
+        val target = LfsTarget(folder.address, "$host/album", host)
+        val draft = PostDraft("Rain", layout.folder, title = "Rain", language = "en",
+            photos = listOf(app.outbox.photos.save(picture)!!))
+        val id = app.outbox.saveDraft(null, draft)!!
+        val prepared = PostFile.prepare(site.profile.copy(media = sharded.copy(folder = "writing/public/media")), draft, sentAt)
+        assertEquals(QueueResult.Queued(prepared.renderedPath), app.outbox.queue(id, draft, prepared,
+            sentAt, Destination(site.address, "main"), emptyList(), children = site.children))
+        now += 5 * second
+        var uploads = 0
+        fun restart() = photoService { photos, _ ->
+            if (host !in approvedOrigins(target, null)) throw LfsFailure(LfsProblem.Consent, target)
+            assertEquals(before, main())
+            assertEquals(pin, server.git("writing", "rev-parse", "main"))
+            assertArrayEquals(picture.bytes, photos.single())
+            uploads++
+        }
+        val ask = restart()
+        assertEquals(SendRun.Finished, ask.sender.run())
+        val reason = (ask.state(id) as NeedsAttention).reason as Attention.PhotoUpload
+        assertEquals(host, reason.request?.origin)
+        assertNull(ask.sites.load()!!.photoAccess)
+        assertTrue(OutboxActions(ask.outbox, ask.sites, ask::cache, RecordingScheduler()) { sentAt }
+            .allowPhotos(id, reason, null))
+        val approved = restart()
+        assertEquals(SendRun.Finished, approved.sender.run())
+        assertEquals(1, uploads)
+        assertTrue(approved.outbox.items.value.isEmpty())
+        assertNull(approved.sites.load()!!.photoAccess)
+        assertEquals(server.git("writing", "rev-parse", "main"), server.git("site", "rev-parse", "main:writing"))
+        assertEquals(pin, server.git("writing", "rev-parse", "main^"))
+        assertEquals(before, server.git("site", "rev-parse", "main^"))
+        val photo = prepared.photos.single().path.removePrefix("writing/")
+        assertArrayEquals(pointerFor(picture), GitProcess.run(server.root.resolve("writing.git"), "cat-file", "blob", "main:$photo"))
+        assertArrayEquals(prepared.bytes, serverBytes(prepared.renderedPath))
     }
 
     @Test fun photoUploadUsesTheApprovedServerAndItsSeparateSignInAfterRestart() {
