@@ -118,6 +118,9 @@
     <string name="home_lfs_storage">The photo server for %1$s wants to send files to another address.</string>
     <string name="home_lfs_to">Send photos to</string>
     <string name="home_lfs_hint">Allow only an address you recognise. Wpisnik never sends your Git sign-in to another server.</string>
+    <string name="home_lfs_folder_service">The folder “%1$s” uses Git LFS for photos. Allow Wpisnik to connect to this server?</string>
+    <string name="home_lfs_folder_storage">The photo server for the folder “%1$s” wants to send files to another address.</string>
+    <string name="home_lfs_folder_login_help">Use a separate sign-in for this server. Wpisnik saves it on this phone only for the folder “%1$s”.</string>
     <string name="home_lfs_login">Sign in for photos</string>
     <string name="home_lfs_login_help">Use a separate sign-in for this server. Wpisnik saves it on this phone for %1$s.</string>
     <string name="home_lfs_allow">Allow and retry</string>

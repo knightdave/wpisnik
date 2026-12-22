@@ -33,6 +33,7 @@ internal data class PhotoPrompt(
     val fields: SiteSignIn? = if (reason.problem == LfsProblem.Access) SiteSignIn() else null,
     val saving: Boolean = false,
     val failed: Boolean = false,
+    val folder: String? = null,
 )
 
 @Composable
@@ -46,12 +47,13 @@ internal fun PhotoAccessDialog(
     WpisnikDialog(onClose, dismissOnClickOutside = !ask.saving) {
         Column(Modifier.semantics { paneTitle = title }, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
+            val folder = ask.folder
             val help = when {
-                ask.fields != null -> R.string.home_lfs_login_help
-                storage -> R.string.home_lfs_storage
-                else -> R.string.home_lfs_service
+                ask.fields != null -> if (folder == null) R.string.home_lfs_login_help else R.string.home_lfs_folder_login_help
+                storage -> if (folder == null) R.string.home_lfs_storage else R.string.home_lfs_folder_storage
+                else -> if (folder == null) R.string.home_lfs_service else R.string.home_lfs_folder_service
             }
-            Text(stringResource(help, siteName), style = MaterialTheme.typography.bodyMedium)
+            Text(stringResource(help, folder ?: siteName), style = MaterialTheme.typography.bodyMedium)
             if (storage) {
                 Text(request.service, style = PostType.codeSmall)
                 Text(stringResource(R.string.home_lfs_to), style = MaterialTheme.typography.labelLarge)
