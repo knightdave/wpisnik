@@ -27,6 +27,11 @@ write_send_log() {
         conflict) phase_names=(conflict-held conflict-choices) ;;
         overwrite) phase_names=(confirm-overwrite site-updated) ;;
         delete) phase_names=(confirm-delete site-deleted) ;;
+        untrusted) phase_names=(tracked-photo reject-ca) ;;
+        missing) phase_names=(service-missing) ;;
+        uploaded) phase_names=(restore-photo send-pointer) ;;
+        paused) phase_names=(connect-writing site-refusal) ;;
+        finished) phase_names=(resume-site) ;;
     esac
     record 'process starting' AndroidRuntime 4300
     start "scenario-$phase" 4242 "$phase_nonce"

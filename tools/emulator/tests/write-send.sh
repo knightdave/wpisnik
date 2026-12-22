@@ -370,7 +370,44 @@ done
 
 # Exercise branch movement, exact post bytes, duplicate commits and photo retention.
 python3 -IB "$here/tests/edit-fixture.py" || fail_case 'edit fixture controls'
-python3 -IB "$here/tests/publishing.py" || fail_case 'publishing fixture controls'
+# Replay the instrumented phases and require the test certificate only for the two recovery steps.
+publishing_history() (
+    local prefix=$t/linked phase file
+    HERE=$here
+    python3 -IB "$here/tests/publishing.py" "$prefix" || return 1
+    for phase in untrusted missing uploaded paused finished; do
+        file=$prefix-$phase
+        write_send_log "$phase" "$write_send_run-scenario-$phase" >"$file.txt"
+        case $phase in
+            missing|uploaded)
+                record "Photo TLS pid=4242 nonce=$write_send_run-scenario-$phase" WpisnikFixture >>"$file.txt" ;;
+        esac
+        printf '%s\n' 'OK (1 test)' 'INSTRUMENTATION_CODE: -1' >"$file.instrument.txt"
+    done
+    _gate_publishing_history "$prefix" "$write_send_run" || return 1
+    sed -i '/Photo TLS/d' "$prefix-missing.txt"
+    if _gate_publishing_history "$prefix" "$write_send_run"; then return 1; fi
+    return 0
+)
+publishing_history || fail_case 'publishing fixture controls'
+
+# A small binary in place of the pointer is an app failure, even before decoding its bytes.
+publishing_binary() (
+    HERE=$here OUT=$t IMAGE=min SRV=$t/linked-site
+    bash "$here/mkrepo.sh" "$SRV" || return 99
+    local site=$SRV/site.git blob post tip
+    local -a g=(env -i "PATH=$PATH" "HOME=$t" "GIT_INDEX_FILE=$SRV/index" GIT_CONFIG_NOSYSTEM=1
+                GIT_CONFIG_GLOBAL=/dev/null git -C "$site" -c user.name=Fixture -c user.email=test@example.invalid)
+    "${g[@]}" read-tree main || return 99
+    blob=$(printf '\377\330' | "${g[@]}" hash-object -w --stdin) || return 99
+    "${g[@]}" update-index --add --cacheinfo 100644 "$blob" public/images/quiet-bay-1.webp || return 99
+    post=$("${g[@]}" rev-parse main:src/content/post/post-12.md) || return 99
+    "${g[@]}" update-index --add --cacheinfo 100644 "$post" src/content/post/quiet-bay.md || return 99
+    tip=$("${g[@]}" commit-tree "$("${g[@]}" write-tree)" -p main -m raw) || return 99
+    "${g[@]}" update-ref refs/heads/main "$tip" || return 99
+    _publishing_server uploaded
+)
+expect_result binary-photo 1 'CHECK_FAILED publishing-encoding' publishing_binary
 python3 -IB "$here/tests/delivery-fixture.py" "$t/delivery-history" || fail_case 'delivery fixture controls'
 
 # Run the shipping scheduler driver with a deterministic clock. The real server

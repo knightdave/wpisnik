@@ -130,8 +130,12 @@ class Repo:
         if match[1] == "160000 commit":
             return match[2]
         require(int(self.git("cat-file", "-s", match[2])) < 4096, "oversize-file")
-        return subprocess.check_output(["git", "--git-dir", str(self.path), "cat-file", "blob", match[2]],
-                                       env=self.env, timeout=10).decode("utf-8")
+        data = subprocess.check_output(["git", "--git-dir", str(self.path), "cat-file", "blob", match[2]],
+                                       env=self.env, timeout=10)
+        try:
+            return data.decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise Mismatch("encoding") from error
 
     def change(self, tip, allowed):
         line = self.git("rev-list", "--parents", "-1", tip).split()

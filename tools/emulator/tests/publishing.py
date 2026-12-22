@@ -1,8 +1,10 @@
 """Small offline faults against the same evidence checker used by the installed journey."""
 
 import copy
+import json
 from pathlib import Path
 import runpy
+import sys
 
 fixture = runpy.run_path(str(Path(__file__).resolve().parents[1] / "publishing.py"))
 check = fixture["check"]
@@ -38,6 +40,11 @@ for step, site, tip, link, changes in (
                          events=list(events), change=changes)
 
 check(history)
+if len(sys.argv) == 2:
+    for phase, row in history.items():
+        with fixture["evidence"](sys.argv[1], phase).open("x") as f:
+            print(json.dumps(row), file=f)
+
 for phase, field, value in (
     ("missing", "site", photo),
     ("uploaded", "events", events[:2] + [events[3], events[2]]),
