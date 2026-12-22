@@ -870,7 +870,7 @@ setup_read_phase() {
         address="https://127.0.0.1:$HTTP_PORT"
     elif [[ $class == SharePhotosScenario && ( $phase == missing || $phase == uploaded ) ]]; then
         anchor=$(_gate_b64_file "$CA_PEM") &&
-            dadb shell 'am instrument -e nonce %s -e anchor %s pl.rycerz.wpisnik.devicetest/.FixtureTrust' \
+            dadb shell 'am instrument -e nonce %s -e anchor %s pl.rycerz.wpisnik.gateprobe/.FixtureTrust' \
                 "$nonce" "$anchor" >/dev/null || { _gate_harness fixture-trust; return; }
     fi
     dadb --timeout 600 shell 'am instrument -w -r -e class pl.rycerz.wpisnik.devicetest.%s#%s -e nonce %s -e address %s -e hostFp %s -e posts %s pl.rycerz.wpisnik.devicetest.test/androidx.test.runner.AndroidJUnitRunner' \
@@ -921,6 +921,7 @@ _setup_read_install() {
         { _gate_harness boot-windows; return; }
     if [[ $windows =~ $anr_window ]]; then _gate_harness boot-anr; return; fi
     # An incremental install can report success for speed compilation while running from the APK.
+    if [[ ${publishing_fixture:-no} == yes ]]; then install_measured probe || return; fi
     install_measured app --no-incremental && install_measured devicetest && install_measured instr
 }
 
@@ -1569,6 +1570,7 @@ _publishing_phase() {
     result=$(setup_read_phase "$phase" SharePhotosScenario) || { local rc=$?; printf '%s\n' "$result"; return "$rc"; }
     if [[ $phase == finished ]]; then _scenario_unreverse || return; fi
     _publishing_server "$phase" || return
+    if [[ $phase == finished ]]; then compile_speed scenario 2 pl.rycerz.wpisnik || return; fi
     printf '%s\n' "$result"
 }
 

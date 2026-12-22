@@ -537,6 +537,24 @@ for variant in bad-edit broken-site; do
     [[ $(tail -n1 "$t/edit-case-$variant.trace") == 'cmd connectivity airplane-mode disable' ]] || fail_case "$variant cleanup"
 done
 
+# The final read must follow the disconnect. A failed UI check keeps its verdict.
+publishing_finish() (
+    local outcome=$1 trace=$t/publishing-$1
+    setup_read_phase() {
+        if [[ $outcome == failed ]]; then printf 'CHECK_FAILED resume-site\n'; return 1; fi
+        printf 'PASS\n'
+    }
+    _scenario_unreverse() { echo disconnected >>"$trace"; }
+    _publishing_server() { echo "$1" >>"$trace"; }
+    compile_speed() { echo "$*" >>"$trace"; }
+    _publishing_phase finished
+)
+expect_result published-link 0 PASS publishing_finish ok
+[[ $(<"$t/publishing-ok") == $'disconnected\nfinished\nscenario 2 pl.rycerz.wpisnik' ]] ||
+    fail_case 'final site read and compilation check'
+expect_result failed-link 1 'CHECK_FAILED resume-site' publishing_finish failed
+[[ ! -e $t/publishing-failed ]] || fail_case 'replaced a failed site update'
+
 # The scanner checks each scenario phase and refuses unexpected key records.
 for phase in send queued delivered photos restart published edit reopen conflict overwrite delete; do
     write_send_log "$phase" "$nonce" >"$t/write-send.log"

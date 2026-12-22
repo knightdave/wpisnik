@@ -222,7 +222,7 @@ class SharePhotosScenario {
         check(1, "service-missing") {
             ui.launch()
             held("Check photo server")
-            ui.tapReady("Retry")
+            ui.tapOutbox("Retry")
             held("No Git LFS service")
             "photo held after the batch endpoint returned 404"
         }
@@ -277,7 +277,7 @@ class SharePhotosScenario {
         check(1, "resume-site") {
             ui.launch()
             ui.waitText("Check write access and branch rules for the site’s own repository before retrying.")
-            ui.tapReady("Retry")
+            ui.tapOutbox("Retry")
             sent("Rain on the pier")
             "resumed the site update after restart"
         }

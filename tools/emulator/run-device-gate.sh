@@ -63,7 +63,12 @@ _gate_select_scenario() {
         edit-posts) scenario_setup_read; STEPS=edit_post_steps ;;
         site-access) scenario_setup_read; STEPS=site_access_steps ;;
         scheduled-writing) scenario_setup_read; STEPS=delivery_steps ;;
-        linked-publishing) scenario_setup_read; STEPS=publishing_steps ;;
+        linked-publishing)
+            scenario_setup_read
+            STEPS=publishing_steps
+            GRADLE_TASKS+=' :gateprobe:assembleDebug'
+            ARTIFACTS+=(probe=probe-scenario.apk)
+            INSTALLS+=(probe=pl.rycerz.wpisnik.gateprobe) ;;
         *) return 2 ;;
     esac
 }
@@ -96,12 +101,11 @@ setup_read_prepare() (
         _gate_harness sign
         return
     fi
-    if [[ $STEPS == publishing_steps ]]; then
+    if [[ ${STEPS:-} == publishing_steps ]]; then
         # The isolated instrumentation may only enter a target sharing its signer.
-        for file in devicetest-debug.apk devicetest-debug-androidTest.apk; do
-            "$signer" sign --ks "$sign/scenario.jks" --ks-pass "file:$sign/scenario.pass" \
-                "$APKS/$file" >/dev/null 2>&1 || { _gate_harness sign; return; }
-        done
+        "$signer" sign --ks "$sign/scenario.jks" --ks-pass "file:$sign/scenario.pass" \
+            --out "$APKS/probe-scenario.apk" gateprobe/build/outputs/apk/debug/gateprobe-debug.apk \
+            >/dev/null 2>&1 || { _gate_harness sign; return; }
     fi
 )
 

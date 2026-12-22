@@ -354,6 +354,23 @@ _gate_access_history() {
         ' "$prefix-send-server.txt"
 }
 
+_gate_publishing_history() {
+    local prefix=$1 run=$2 phase nonce file
+    for phase in untrusted missing uploaded paused finished; do
+        nonce=$run-scenario-$phase
+        file=$prefix-$phase
+        scan_log "$file.txt" "scenario-$phase" "$nonce" >/dev/null &&
+            grep -Fxq 'OK (1 test)' "$file.instrument.txt" &&
+            grep -Fxq 'INSTRUMENTATION_CODE: -1' "$file.instrument.txt" || return 1
+        case $phase in
+            missing|uploaded)
+                grep -Eq "WpisnikFixture: Photo TLS pid=[0-9]+ nonce=$nonce$" "$file.txt" || return 1 ;;
+            *) if grep -Fq 'WpisnikFixture: Photo TLS' "$file.txt"; then return 1; fi ;;
+        esac
+    done
+    python3 -IB "$HERE/publishing.py" verify "$prefix"
+}
+
 bundle_ok() (
     local LC_ALL=C IFS=$' \t\n' dir=$1 img=$2 sha=$3 run detail line key value expected_image sdk tree
     local entry label step file n build phase_count provenance=''
@@ -462,7 +479,7 @@ bundle_ok() (
             scenario-finished)
                 phase_count=1
                 required+=("$img-scenario-"{base,untrusted,missing,uploaded,paused,finished}-server.txt)
-                if ! python3 -IB "$HERE/publishing.py" verify "$dir/$img-scenario" >/dev/null; then
+                if ! _gate_publishing_history "$dir/$img-scenario" "$run" >/dev/null; then
                     _gate_bundle_bad 5 'incomplete upload or broken repository history'
                     return
                 fi ;;
