@@ -47,7 +47,6 @@ class TestWpisnikApp : WpisnikApp() {
     }
 
     var beforeContainerCreation: (() -> Unit)? = null
-    var childFolders = false
     var setupFactory: ((AppContainer) -> SiteSetup)? = null
     var publisherFactory: ((AppContainer) -> Publisher?) = { OfflinePublisher }
     // Only the timer integration tests opt in to WorkManager.
@@ -67,7 +66,7 @@ class TestWpisnikApp : WpisnikApp() {
         beforeContainerCreation?.invoke()
         val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
         val now = OffsetDateTime.parse("2026-12-02T14:05:12+01:00")
-        return object : AppContainer(this, { key }, { now }, childFolders = childFolders) {
+        return object : AppContainer(this, { key }, { now }) {
             override fun siteSetup(): SiteSetup = setupFactory?.invoke(this)
                 ?: SiteSetup(siteStore, hostKeys) { _, _, _ -> OfflinePublisher }
 

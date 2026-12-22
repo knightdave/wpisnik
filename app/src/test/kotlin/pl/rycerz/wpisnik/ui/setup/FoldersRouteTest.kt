@@ -76,7 +76,6 @@ class FoldersRouteTest {
     private fun done() = rule.onNode(hasText("Done") and hasClickAction()).performClick()
 
     @Test fun checkingAFolderUsesASeparateKeyAndBackKeepsTheSiteKey() {
-        app.childFolders = true
         val store = app.container.siteStore
         val parent = selectedFolder(store)
         val public = app.container.credentials.ensureSshKey().publicLine

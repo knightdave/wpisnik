@@ -595,7 +595,19 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
      * the stored attention still equals [expected], the cause the caller looked at: a cause that changed meanwhile stays.
      */
     @Synchronized
-    fun retry(id: String, expected: Attention): Boolean {
+    fun retry(id: String, expected: Attention): Boolean = retryCurrent(id, expected)
+
+    @Synchronized
+    internal fun retry(repair: FolderRepair, children: List<ChildRepository>): Boolean {
+        val record = records[repair.id] ?: return false
+        val queued = record.queued ?: return false
+        if (record.token !== repair.revision || repair.destination != queued.destination ||
+            repair.root != queued.folderProblem?.root || queued.targets.isEmpty() ||
+            targetsFor(children, queued.path, queued.files, queued.change) != queued.targets) return false
+        return retryCurrent(repair.id, repair.reason)
+    }
+
+    private fun retryCurrent(id: String, expected: Attention): Boolean {
         val current = records[id] ?: return false
         val queued = current.queued ?: return false
         val attention = current.attention
@@ -1269,7 +1281,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
                     dueAt = it.dueAt?.let(::parseSentAt),
                     folders = if (it.targets.isEmpty()) null else FolderProgress(it.targets.map { target -> target.root },
                         it.attempt?.pair?.let { receipt -> receipt.folders.take(receipt.confirmed).any { step -> step.changed } }
-                            ?: false, it.folderProblem))
+                            ?: false, it.folderProblem, record.token))
             }, state, editing = record.editing != null)
         }
     }

@@ -76,6 +76,7 @@ import pl.rycerz.wpisnik.data.repoDir
 import pl.rycerz.wpisnik.data.trustForTest
 import pl.rycerz.wpisnik.data.SiteSetup
 import pl.rycerz.wpisnik.data.ChildRepository
+import pl.rycerz.wpisnik.outbox.FolderProblem
 import pl.rycerz.wpisnik.outbox.PairReceipt
 import pl.rycerz.wpisnik.outbox.RepositoryStep
 import pl.rycerz.wpisnik.outbox.bindPair
@@ -715,7 +716,7 @@ class HomeRouteTest {
         val claim = box.repath(run, id, "src/content/post/post-12.md")!!
         val receipt = PairReceipt("Ola", "ola@example.org", listOf(claim.blob), listOf(RepositoryStep(pin, "2".repeat(40))))
         assertNotNull(box.markAttempt(run, id, claim.bindPair("3".repeat(40), receipt)))
-        assertTrue(box.attention(run, id, Attention.Failed, clearMark = false))
+        assertTrue(box.attention(run, id, Attention.SignInRefused, clearMark = false, FolderProblem("src")))
         box.endRun(run)
 
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
@@ -724,10 +725,17 @@ class HomeRouteTest {
                 rule.target(label).performScrollTo().performClick()
             }
             fun back() = scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+            // The folder has disappeared. Only an explicit repair may wake this post.
+            tap("Check folder")
+            waitFor(hasText("Check the folder settings"))
+            rule.onNodeWithText("src").assertIsDisplayed()
+            tap("OK")
+            back()
             tap("Read post")
+            assertEquals(OutboxState.NeedsAttention(Attention.SignInRefused), state(id))
             waitFor(hasText(draft.text))
             tap("Keep a copy")
-            assertTrue(box.retry(id, Attention.Failed))
+            assertTrue(box.retry(id, Attention.SignInRefused))
             val resumed = box.beginRun()!!
             assertEquals(id, box.claim(resumed, 20, Long.MAX_VALUE).single().id)
             waitFor(hasText(app.getString(R.string.copy_busy)))

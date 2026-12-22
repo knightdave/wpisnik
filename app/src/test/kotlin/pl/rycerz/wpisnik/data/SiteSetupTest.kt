@@ -142,6 +142,19 @@ class SiteSetupTest {
         assertEquals(next, original)
         val cache = PostCache(tmp.root.resolve("posts.json"))
         val path = "writing/posts/fog.md"
+        // A larger parent download must retain the posts at their saved folder pins.
+        val parentAuth = access().auth(original)
+        val rebuilt = try {
+            SiteSetup(cold, keys).rebuild(original, parentAuth, transfer()) {}
+        } finally {
+            parentAuth.erase()
+        }
+        assertTrue(rebuilt is ConnectOutcome.Ready)
+        val stage = rebuilt as ConnectOutcome.Ready
+        val projection = PostCache(File(cold.generationDir(original.copy(generation = stage.generation)), "post-cache.json"))
+        assertEquals(path, projection.search("Seawall").single().path)
+        cold.discardStaged(stage)
+        assertEquals(original, cold.load())
         cold.open(original, access().auth(original), keys).use { cache.update(it, profile) }
         assertEquals(path, cache.search("Seawall").single().path)
         val box = Outbox(tmp.newFolder("outbox")) { 0L }

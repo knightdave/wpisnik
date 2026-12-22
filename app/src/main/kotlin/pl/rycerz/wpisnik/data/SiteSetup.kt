@@ -136,7 +136,6 @@ open class SiteSetup(
     internal fun rebuild(
         original: Site, auth: Auth, download: SetupDownload, stage: (SetupStage) -> Unit,
     ): ConnectOutcome {
-        if (original.children.isNotEmpty()) return ConnectOutcome.Failed
         val address = RemoteAddress.parse(original.address) ?: return ConnectOutcome.Failed
         return attempt(address, auth, original.branch, download, stage, saveAccess = false, original)
     }
@@ -180,7 +179,11 @@ open class SiteSetup(
                         val previews = PostCache(File(sites.generationDir(rebuild), "post-cache.json"))
                             .posts().mapNotNull { post -> post.thumbnail?.let { (post.path to post.blobId) to it } }.toMap()
                         val file = File(dir, "post-cache.json")
-                        PostCache(file).update(publisher, rebuild.profile, previews)
+                        // The parent is staged. Reuse only the saved folder pins, after
+                        // rechecking each mapping against that exact parent generation.
+                        val view = if (rebuild.children.isEmpty()) publisher
+                            else PinnedSite(sites, rebuild.copy(generation = dir.name), publisher)
+                        PostCache(file).update(view, rebuild.profile, previews)
                         check(file.isFile)
                         return ConnectOutcome.Ready(address, effective, rebuild.profile, emptyMap(), emptyList(),
                             dir.name, rebuild.credentialId, previousTip)

@@ -448,7 +448,17 @@ class OutboxSenderGitTest {
         val reason = Attention.KeyChanged(offer.host, offer.port)
         assertEquals(NeedsAttention(reason), rotated.state(id))
         keys().trustForTest(offer)
-        assertTrue(rotated.outbox.retry(id, reason))
+        val progress = rotated.outbox.items.value.single().queued!!.folders!!
+        val savedSite = rotated.sites.load()!!
+        val repair = FolderRepair(id, Destination(site.address, "main"), reason,
+            progress.problem?.root, requireNotNull(progress.revision))
+        val actions = OutboxActions(rotated.outbox, rotated.sites, rotated::cache, RecordingScheduler()) { sentAt }
+        assertEquals("writing", repair.root)
+        assertFalse(actions.retryAfterRepair(repair.copy(revision = Any()), savedSite))
+        assertFalse(actions.retryAfterRepair(repair.copy(root = "elsewhere"), savedSite))
+        assertFalse(actions.retryAfterRepair(repair, savedSite.copy(children = emptyList())))
+        assertEquals(NeedsAttention(reason), rotated.state(id))
+        assertTrue(actions.retryAfterRepair(repair, savedSite))
         val other = server.commitDirect("writing", "other", byteArrayOf(3))
         fun held(tip: String, locked: Boolean, cause: FolderProblem.Cause? = null) {
             val cold = App()

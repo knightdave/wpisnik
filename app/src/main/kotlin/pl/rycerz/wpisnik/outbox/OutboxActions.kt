@@ -161,6 +161,12 @@ class OutboxActions(
      */
     fun retry(id: String, expected: Attention): Boolean = alone(id) { scheduled { outbox.retry(id, expected) } }
 
+    internal fun retryAfterRepair(repair: FolderRepair, saved: Site): Boolean = alone(repair.id) {
+        if (saved.address != repair.destination.address ||
+            (saved.branch ?: saved.resolvedBranch) != repair.destination.branch) return@alone false
+        scheduled { sites.load() == saved && outbox.retry(repair, saved.children) }
+    }
+
     /** A stopped post can authorize only the destination it displayed. Lock order is site, then queue. */
     internal fun allowPhotos(id: String, expected: Attention.PhotoUpload, login: Auth.Password?): Boolean {
         val request = expected.request ?: return false

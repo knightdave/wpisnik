@@ -8,6 +8,7 @@ import pl.rycerz.wpisnik.core.post.DraftPhoto
 import pl.rycerz.wpisnik.core.post.PostPhotos
 import pl.rycerz.wpisnik.outbox.Attention
 import pl.rycerz.wpisnik.outbox.FolderProblem
+import pl.rycerz.wpisnik.outbox.FolderRepair
 import pl.rycerz.wpisnik.outbox.OutboxItem
 import pl.rycerz.wpisnik.outbox.OutboxState
 import pl.rycerz.wpisnik.ui.parts.ChipKind
@@ -46,6 +47,7 @@ data class OnPhoneRow(
     @StringRes val warning: Int? = null,
     val repositories: List<UiText> = emptyList(),
     val redirect: Boolean = false,
+    val repair: FolderRepair? = null,
 )
 
 /**
@@ -102,6 +104,8 @@ private fun OnPhoneRow.withFolders(item: OutboxItem, online: Boolean): OnPhoneRo
     val row = copy(
         warning = if (!locked) null else if (deleting) R.string.pair_delete_warning else R.string.pair_warning,
         repositories = paths,
+        repair = if (reason != null && folders.revision != null)
+            FolderRepair(id, queued.destination, reason, root, folders.revision) else null,
         tap = if (locked) RowTap.None else tap,
         menu = if (locked) RowMenu.None else menu,
     )
@@ -133,7 +137,10 @@ private fun OnPhoneRow.withFolders(item: OutboxItem, online: Boolean): OnPhoneRo
     }
     val next = when {
         explanation == R.string.pair_changed || explanation == R.string.pair_missing_branch -> RowAction.CheckFolder
-        reason == Attention.NoFilter && !child -> RowAction.Fix
+        reason == Attention.NoFilter || reason == Attention.SignInRefused || reason == Attention.KeyNotOnServer ||
+            reason == Attention.KeyUnreadable || reason == Attention.NotFound || reason == Attention.ServerNotTrusted ||
+            reason == Attention.ReadOnly -> if (child) RowAction.CheckFolder else RowAction.Fix
+        reason is Attention.KeyChanged -> if (child) RowAction.CheckFolder else action
         reason == Attention.NoAuthor -> RowAction.Author
         action == RowAction.AllowPhotos || action == RowAction.PhotoLogin -> action
         else -> RowAction.Retry

@@ -55,6 +55,12 @@ class OnPhoneTest {
             return current.copy(queued = current.queued!!.copy(deleting = deleting,
                 folders = FolderProgress(listOf("writing", "pictures"), true, FolderProblem(child))))
         }
+        for (cause in listOf(Attention.SignInRefused, Attention.NoFilter, Attention.KeyNotOnServer,
+            Attention.KeyUnreadable, Attention.NotFound, Attention.ServerNotTrusted)) {
+            assertEquals(cause.toString(), RowAction.CheckFolder, rows(stopped(cause, "writing")).single().action)
+            assertEquals(cause.toString(), RowAction.Fix, rows(stopped(cause, null)).single().action)
+        }
+        assertEquals(RowAction.CheckFolder, rows(stopped(Attention.KeyChanged("git.example.org", 22), "pictures")).single().action)
         val refusal = Attention.PushRefused("Branch protected")
         val list = rows(stopped(refusal, null), stopped(refusal, "pictures", true), stopped(refusal, "writing"))
         for (row in list) {

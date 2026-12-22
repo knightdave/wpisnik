@@ -79,6 +79,7 @@ import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteStore
 import pl.rycerz.wpisnik.outbox.Attention
 import pl.rycerz.wpisnik.outbox.Destination
+import pl.rycerz.wpisnik.outbox.FolderRepair
 import pl.rycerz.wpisnik.outbox.retryAccess
 import pl.rycerz.wpisnik.outbox.retryCured
 import pl.rycerz.wpisnik.outbox.retryDownload
@@ -130,10 +131,11 @@ import java.util.concurrent.atomic.AtomicBoolean
 sealed interface Route {
     data object AddSite : Route
     data object Repair : Route
+    data class PostAccess(val generation: String, val issue: FolderRepair, val reuse: Boolean) : Route
     class Child internal constructor(val request: ChildRequest, val connected: (ConnectOutcome.Ready) -> Unit) : Route
     data class Download(val generation: String, val destination: Destination, val row: String? = null) : Route
     data object Home : Route
-    data class Folders(val ready: ConnectOutcome.Ready? = null, val recheck: String? = null) : Route
+    data class Folders(val ready: ConnectOutcome.Ready? = null, val recheck: FolderRepair? = null) : Route
     data class Composer(
         val id: String? = null, val photoConflict: String? = null, val revision: String? = null,
         val timeRemoved: Boolean = false,
@@ -233,7 +235,7 @@ private fun AppContainer.saveAuthor(author: Identity): Deferred<Boolean> =
 fun guard(top: Route, hasSite: Boolean): Route = when (top) {
     Route.AddSite, is Route.Child, Route.SavedCopies, is Route.ReadPost -> top
     is Route.Folders -> if (top.ready != null || hasSite) top else Route.AddSite
-    Route.Repair, is Route.Download, Route.Home, is Route.Composer, Route.Settings -> if (hasSite) top else Route.AddSite
+    Route.Repair, is Route.PostAccess, is Route.Download, Route.Home, is Route.Composer, Route.Settings -> if (hasSite) top else Route.AddSite
 }
 
 @OptIn(ExperimentalComposeUiApi::class)
@@ -292,6 +294,7 @@ fun AppNav(container: AppContainer) {
                     Box(entryModifier.then(routeTag)) {
                         when (route) {
                             is Route.Child -> SetupRoute(container, nav, owner, repair = false, child = route)
+                            is Route.PostAccess -> SetupRoute(container, nav, owner, repair = true, access = route)
                             is Route.Download -> SetupRoute(container, nav, owner, repair = true, download = route)
                             Route.AddSite, Route.Repair -> SetupRoute(container, nav, owner, repair = route == Route.Repair)
                             Route.Home -> homeState.SaveableStateProvider("home") { HomeRoute(container, nav, owner) }
@@ -424,6 +427,16 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
             if (nav.isTop(owner) && container.outbox.posts.value[post.id] == post) nav.go(Route.ReadPost(post.id))
         }
     }
+    fun current(repair: FolderRepair): Boolean {
+        if (repair.destination != destination) {
+            model.message(R.string.pair_destination)
+            return false
+        }
+        return container.outbox.items.value.any {
+            it.id == repair.id && it.queued?.folders?.revision === repair.revision
+        }
+    }
+
     val version = nav.revision
     // A rotation keeps the same Home entry. Leaving it retires the request and its Retry action.
     DisposableEffect(opener, version) {
@@ -509,11 +522,14 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
                         nav.go(Route.ReadPost(row.id))
                     }
                     RowAction.Fix -> if (!model.isWorking(row.id) && nav.isTop(owner)) {
-                        if (row.reason != Attention.NoFilter) nav.go(Route.Repair)
+                        val issue = row.repair
+                        if (issue != null) {
+                            if (current(issue)) nav.go(Route.PostAccess(generation(), issue, issue.reason == Attention.NoFilter))
+                        } else if (row.reason != Attention.NoFilter) nav.go(Route.Repair)
                         else if (model.needsDownload(row.id)) download(row.id)
                     }
                     RowAction.CheckFolder -> if (!model.isWorking(row.id) && nav.isTop(owner)) {
-                        nav.go(Route.Folders(recheck = row.id))
+                        row.repair?.takeIf(::current)?.let { nav.go(Route.Folders(recheck = it)) }
                     }
                     RowAction.Settings -> if (!model.isWorking(row.id) && nav.isTop(owner)) nav.go(Route.Settings)
                     RowAction.Author -> model.openAuthor(row.id)
@@ -598,13 +614,19 @@ private fun savedCopiesAction(
 @Composable
 private fun SetupRoute(
     container: AppContainer, nav: NavState, owner: ViewModelStoreOwner, repair: Boolean, download: Route.Download? = null,
-    child: Route.Child? = null,
+    child: Route.Child? = null, access: Route.PostAccess? = null,
 ) {
+    val reuseSite = download != null || access?.reuse == true
     val repairSite = if (repair) {
         val stored by produceState<Site?>(null, container, owner) {
             val site = withContext(Dispatchers.IO) { container.siteStore.load() }
             when {
                 site == null && nav.isTop(owner) -> nav.replaceAll(Route.AddSite)
+                access != null && (site?.generation != access.generation ||
+                    site.address != access.issue.destination.address ||
+                    (site.branch ?: site.resolvedBranch) != access.issue.destination.branch) -> {
+                    if (nav.isTop(owner)) nav.replaceAll(Route.Home)
+                }
                 download != null && (site?.generation != download.generation ||
                     site.address != download.destination.address ||
                     (site.branch ?: site.resolvedBranch) != download.destination.branch) -> {
@@ -637,10 +659,10 @@ private fun SetupRoute(
             },
             child = child?.request,
             repairSite = repairSite,
-            reuseAccess = download != null || child?.request?.reuse == true,
+            reuseAccess = reuseSite || child?.request?.reuse == true,
             repaired = { ready, base ->
                 val adopted = nav.isTop(owner) && withContext(Dispatchers.IO) {
-                    val stored = if (download != null) {
+                    val stored = if (reuseSite) {
                         container.siteStore.adoptDownload(checkNotNull(repairSite), ready) { isActive }
                     } else container.siteStore.update {
                         // The store lock can outlive a Back press. Recheck at the adoption boundary.
@@ -654,7 +676,10 @@ private fun SetupRoute(
                     // so a Back that clears this entry before the return cannot lose it.
                     if (stored) process.launch {
                         val destination = Destination(ready.address.url, ready.branch)
-                        if (download != null) container.outboxActions.retryDownload(destination, download.row)
+                        if (access != null) {
+                            val saved = container.siteStore.load()
+                            if (saved?.generation == ready.generation) container.outboxActions.retryAfterRepair(access.issue, saved)
+                        } else if (download != null) container.outboxActions.retryDownload(destination, download.row)
                         else container.outboxActions.retryAccess(destination)
                     }
                     stored
@@ -697,7 +722,8 @@ private fun SetupRoute(
         onSignIn = {
             // Back from sign-in returns to Home without retrying the failed download.
             if (nav.isTop(owner) && model.state.value.canRepairAccess && nav.back()) {
-                if (child == null) nav.go(Route.Repair)
+                if (access != null) nav.go(access.copy(reuse = false))
+                else if (child == null) nav.go(Route.Repair)
                 else {
                     val request = child.request
                     nav.go(Route.Child(ChildRequest(request.parent, request.module, request.remote, false), child.connected))
@@ -723,6 +749,25 @@ private class FoldersEntry(
 ) : ViewModel() {
     private val store = container.siteStore
     private val staged = mutableListOf<ConnectOutcome.Ready>()
+    private var inspected = false
+
+    fun inspectOnce(issue: FolderRepair, site: Site) {
+        if (inspected || issue.root == null || site.address != issue.destination.address ||
+            (site.branch ?: site.resolvedBranch) != issue.destination.branch) return
+        inspected = true
+        inspect(issue.root, media = false, nested = false)
+    }
+
+    fun recheck(issue: FolderRepair, original: Site) {
+        val root = issue.root
+        val confirmed = staged.mapNotNull { it.child }.lastOrNull { it.path == root }
+        if (confirmed == null && issue.reason != Attention.OtherDestination) return
+        process.launch(Dispatchers.IO) {
+            val saved = store.load() ?: return@launch
+            if (saved.generation != original.generation || confirmed != null && confirmed !in saved.children) return@launch
+            container.outboxActions.retryAfterRepair(issue, saved)
+        }
+    }
     val check = MutableStateFlow<FolderCheck?>(null)
     val resumeMedia = MutableStateFlow<Boolean?>(null)
     private val loaded = MutableStateFlow(ready?.let { fromSetup(it) })
@@ -823,7 +868,7 @@ private class FoldersEntry(
 
 @Composable
 private fun FoldersRoute(container: AppContainer, nav: NavState, owner: ViewModelStoreOwner,
-    ready: ConnectOutcome.Ready?, recheck: String?) {
+    ready: ConnectOutcome.Ready?, recheck: FolderRepair?) {
     val process = (LocalContext.current.applicationContext as WpisnikApp).processScope
     val entry = viewModel { FoldersEntry(container, ready, process) }
     val back: () -> Unit = { if (nav.isTop(owner) && nav.canGoBack) entry.back { nav.back() } }
@@ -859,6 +904,7 @@ private fun FoldersRoute(container: AppContainer, nav: NavState, owner: ViewMode
     val state by model.state.collectAsState()
     val saving by model.saving.collectAsState()
     val resume by entry.resumeMedia.collectAsState()
+    LaunchedEffect(entry, recheck) { if (recheck != null) entry.inspectOnce(recheck, start.site) }
     val prompt by entry.check.collectAsState()
     prompt?.let { shown ->
         ChildAccess(start.site, shown, { entry.check.compareAndSet(shown, null) }) { request ->
@@ -886,9 +932,7 @@ private fun FoldersRoute(container: AppContainer, nav: NavState, owner: ViewMode
             model.finish {
                 if (nav.isTop(owner)) {
                     // Setup ends on Home, which reads the local repository first. Settings reloads when it returns.
-                    if (recheck != null) process.launch(Dispatchers.IO) {
-                        container.outboxActions.retry(recheck, Attention.OtherDestination)
-                    }
+                    if (recheck != null) entry.recheck(recheck, start.site)
                     if (ready != null) nav.replaceAll(Route.Home) else nav.back()
                 }
             }
@@ -1114,6 +1158,7 @@ private fun routeName(route: Route): String = when (route) {
     is Route.Child -> "Child"
     Route.Repair -> "Repair"
     is Route.Download -> "Download"
+    is Route.PostAccess -> "Repair"
     Route.Home -> "Home"
     is Route.Folders -> "Folders"
     is Route.Composer -> "Composer"

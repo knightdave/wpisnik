@@ -11,6 +11,16 @@ data class FolderProgress(
     val roots: List<String>,
     val updated: Boolean,
     val problem: FolderProblem? = null,
+    internal val revision: Any? = null,
+)
+
+/** Only the exact row which led to the successful repair can be retried. */
+data class FolderRepair internal constructor(
+    val id: String,
+    val destination: Destination,
+    val reason: Attention,
+    val root: String?,
+    internal val revision: Any,
 )
 
 @Serializable
