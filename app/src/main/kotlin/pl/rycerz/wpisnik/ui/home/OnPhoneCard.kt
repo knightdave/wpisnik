@@ -1,7 +1,6 @@
 package pl.rycerz.wpisnik.ui.home
 
 import androidx.annotation.StringRes
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,7 +25,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -57,10 +55,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.offset
 import pl.rycerz.wpisnik.R
-import pl.rycerz.wpisnik.ui.composer.PhotoPreview
-import pl.rycerz.wpisnik.ui.parts.ActionLine
 import pl.rycerz.wpisnik.ui.around
+import pl.rycerz.wpisnik.ui.composer.PhotoPreview
 import pl.rycerz.wpisnik.ui.onPhone
+import pl.rycerz.wpisnik.ui.parts.ActionLine
 import pl.rycerz.wpisnik.ui.parts.ChipKind
 import pl.rycerz.wpisnik.ui.parts.DialogButton
 import pl.rycerz.wpisnik.ui.parts.StateChip
@@ -69,65 +67,40 @@ import pl.rycerz.wpisnik.ui.parts.WpisnikIcons
 import pl.rycerz.wpisnik.ui.parts.WpisnikMenu
 import pl.rycerz.wpisnik.ui.theme.PostType
 
-/**
- * The card "On this phone" (D.4): its label, one row per item in the order of [rows], and the line about saved posts that
- * could not be read when [unreadable] is above zero. A row draws what its [OnPhoneRow] says and decides nothing: a tap,
- * a menu entry and an action go out through the callbacks. [onDiscard] asks; the question is Home's [DiscardDialog].
- * A row in [working] has a call running: nothing on it takes a press until the call answers.
- * Under the problem banner ([underBanner]) the card's 4 dp above it fall into the banner's 12 dp below, as drawn.
- */
+/** Failed sends come first. The same row id keeps its actions and questions across a refresh. */
 @Composable
 internal fun OnPhoneCard(
     rows: List<OnPhoneRow>,
     preview: PhotoPreview,
     unreadable: Int,
     working: Set<String>,
-    underBanner: Boolean,
     onTap: (OnPhoneRow) -> Unit,
     onAction: (OnPhoneRow) -> Unit,
     onEdit: (String) -> Unit,
     onDiscard: (String) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    Surface(
-        modifier = Modifier.fillMaxWidth()
-            .padding(start = 12.dp, end = 12.dp, top = if (underBanner) 0.dp else 4.dp, bottom = 10.dp)
-            .testTag(OUTBOX_CARD_TAG),
-        shape = MaterialTheme.shapes.medium,
-        color = colors.surfaceContainer,
-        contentColor = colors.onSurface,
-        border = BorderStroke(1.dp, colors.outlineVariant),
-    ) {
-        // Inside the border, as drawn; 4 dp under the last row.
-        Column(Modifier.padding(1.dp).padding(bottom = 4.dp)) {
+    Column(Modifier.fillMaxWidth().testTag(OUTBOX_CARD_TAG)) {
+        rows.forEachIndexed { index, row ->
+            if (index > 0) CardRule()
+            key(row.id, row.dueAt) { CardRow(row, row.id in working, onTap, onAction, onEdit, onDiscard, preview) }
+        }
+        if (unreadable > 0) {
+            if (rows.isNotEmpty()) CardRule()
             Text(
-                stringResource(R.string.home_on_phone),
-                modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp).semantics { heading() },
+                pluralStringResource(R.plurals.home_unreadable, unreadable, unreadable),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
                 color = colors.onSurfaceVariant,
-                style = MaterialTheme.typography.titleSmall,
+                style = MaterialTheme.typography.bodySmall,
             )
-            rows.forEachIndexed { index, row ->
-                if (index > 0) CardRule()
-                key(row.id, row.dueAt) { CardRow(row, row.id in working, onTap, onAction, onEdit, onDiscard, preview) }
-            }
-            if (unreadable > 0) {
-                if (rows.isNotEmpty()) CardRule()
-                Text(
-                    pluralStringResource(R.plurals.home_unreadable, unreadable, unreadable),
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-                    color = colors.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
         }
     }
 }
 
-/** The inset hairline between two rows of the card, as between two site rows (D.2). */
 @Composable
 private fun CardRule() {
     HorizontalDivider(
-        Modifier.padding(horizontal = 16.dp).testTag(OUTBOX_RULE_TAG),
+        Modifier.testTag(OUTBOX_RULE_TAG),
         thickness = 1.dp,
         color = MaterialTheme.colorScheme.outlineVariant,
     )

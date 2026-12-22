@@ -77,10 +77,10 @@ class ThemeTest {
 
     @Test fun typeScaleMatchesTheTable() {
         val t = WpisnikTypography
-        val serif = FontFamily.Serif; val sans = FontFamily.Default; val mono = FontFamily.Monospace
+        val sans = FontFamily.Default; val mono = FontFamily.Monospace
         val table: List<Pair<String, Pair<TextStyle, Spec>>> = listOf(
-            "headlineSmall" to (t.headlineSmall to Spec(serif, 24, 32, 400, 0f)),
-            "titleLarge" to (t.titleLarge to Spec(serif, 20, 28, 700, 0f)),
+            "headlineSmall" to (t.headlineSmall to Spec(FontFamily.SansSerif, 24, 32, 400, 0f)),
+            "titleLarge" to (t.titleLarge to Spec(FontFamily.SansSerif, 20, 28, 700, 0f)),
             "titleMedium" to (t.titleMedium to Spec(sans, 16, 24, 500, 0.1f)),
             "titleSmall" to (t.titleSmall to Spec(sans, 14, 20, 500, 0.1f)),
             "bodyLarge" to (t.bodyLarge to Spec(sans, 16, 24, 400, 0f)),
@@ -89,10 +89,10 @@ class ThemeTest {
             "labelLarge" to (t.labelLarge to Spec(sans, 14, 20, 500, 0.1f)),
             "labelMedium" to (t.labelMedium to Spec(sans, 12, 16, 500, 0.2f)),
             "labelSmall" to (t.labelSmall to Spec(sans, 11, 16, 500, 0.2f)),
-            "PostType.title" to (PostType.title to Spec(serif, 17, 24, 700, 0f)),
-            "PostType.text" to (PostType.text to Spec(serif, 17, 28, 400, 0f)),
-            "PostType.note" to (PostType.note to Spec(serif, 17, 24, 400, 0f)),
-            "PostType.excerpt" to (PostType.excerpt to Spec(serif, 14, 20, 400, 0f)),
+            "PostType.title" to (PostType.title to Spec(FontFamily.SansSerif, 16, 22, 500, 0f)),
+            "PostType.text" to (PostType.text to Spec(FontFamily.SansSerif, 16, 24, 400, 0f)),
+            "PostType.note" to (PostType.note to Spec(FontFamily.SansSerif, 16, 24, 400, 0f)),
+            "PostType.excerpt" to (PostType.excerpt to Spec(FontFamily.SansSerif, 14, 20, 400, 0f)),
             "PostType.code" to (PostType.code to Spec(mono, 13, 20, 400, 0f)),
             "PostType.codeSmall" to (PostType.codeSmall to Spec(mono, 12, 18, 400, 0f)),
         )

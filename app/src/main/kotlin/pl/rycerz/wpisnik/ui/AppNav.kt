@@ -8,10 +8,13 @@ import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -100,6 +103,7 @@ import pl.rycerz.wpisnik.ui.composer.rememberPhotoPicker
 import pl.rycerz.wpisnik.ui.home.CopyQuestion
 import pl.rycerz.wpisnik.ui.home.HomeProblem
 import pl.rycerz.wpisnik.ui.home.HomeScreen
+import pl.rycerz.wpisnik.ui.home.homeColors
 import pl.rycerz.wpisnik.ui.home.HomeState
 import pl.rycerz.wpisnik.ui.home.HomeViewModel
 import pl.rycerz.wpisnik.ui.home.PhotoAccessDialog
@@ -279,10 +283,22 @@ fun AppNav(container: AppContainer) {
 
     Scaffold(
         modifier = Modifier.fillMaxSize().semantics { testTagsAsResourceId = true },
-        contentWindowInsets = WindowInsets.safeDrawing,
+        // Home paints the status bar with the feed. Its bottom bar handles the gesture inset itself.
+        containerColor = if (route == Route.Home) homeColors().background else MaterialTheme.colorScheme.background,
+        contentWindowInsets = if (route == Route.Home) {
+            WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+        } else WindowInsets.safeDrawing,
         snackbarHost = {
-            if (failure != null) ShareFailure(failure, failure.problem) { inbox.consume(failure) }
-            else if (copying > 0) ShareProgress()
+            if (failure != null || copying > 0) {
+                // Shares are hosted outside Home, so they need its bottom inset too.
+                val bottom = if (route == Route.Home) {
+                    Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
+                } else Modifier
+                Box(bottom) {
+                    if (failure != null) ShareFailure(failure, failure.problem) { inbox.consume(failure) }
+                    else ShareProgress()
+                }
+            }
         },
     ) { padding ->
         if (allowed == route) {
@@ -463,11 +479,22 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
             if (nav.revision == asked && nav.isTop(owner)) nav.go(Route.Composer(opened, timeRemoved = offer.scheduled))
         }
     }
+    var phone by rememberSaveable { mutableStateOf(false) }
+    val folders = remember(site.profile) { site.profile.folders.filter { it.listed }.map { it.path } }
     Box(Modifier.fillMaxSize().testTag("route-Home")) {
         HomeScreen(
             state = state,
             onRefresh = model::userRefresh,
-            onSearch = model::openSearch,
+            listedFolders = folders,
+            phone = phone,
+            onPhone = {
+                opener.clear()
+                phone = it
+            },
+            onSearch = {
+                opener.clear()
+                model.openSearch()
+            },
             onCloseSearch = model::closeSearch,
             onQuery = model::onQuery,
             onSettings = { if (nav.isTop(owner)) nav.go(Route.Settings) },

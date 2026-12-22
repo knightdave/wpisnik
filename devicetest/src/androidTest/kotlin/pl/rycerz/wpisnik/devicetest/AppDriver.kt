@@ -71,6 +71,19 @@ internal class AppDriver(private val device: UiDevice) {
     fun hasRes(tag: String) = nodes().any { it.viewIdResourceName == tag }
 
     fun hasDesc(description: String) = nodes().any { it.contentDescription?.toString() == description }
+    fun openPhone() {
+        tapResource("nav-phone")
+        waitText("On this phone")
+    }
+
+    fun openTimeline() {
+        tapResource("nav-home")
+        waitResText("post-row", 20_000)
+    }
+
+    // Only the queue destination shows local rows. Its badge remains available on Home.
+    fun queueEmpty() = nodes().any { it.viewIdResourceName == "nav-phone" && it.stateDescription.isNullOrEmpty() }
+
     fun isFocused(tag: String) = nodes().any { it.viewIdResourceName == tag && it.isFocused }
 
     /**

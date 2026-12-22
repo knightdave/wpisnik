@@ -2,11 +2,13 @@
 
 Wpisnik is an Android app for reading, searching and publishing posts on a static site. It connects to the site's Git repository over SSH or HTTPS.
 
+Browse **Home** by date or tap the site name to filter by folder. **Search** looks across all listed folders. Tap a post to edit it, or use its menu for other actions. **On phone** shows unfinished posts and queued changes, with failed sends first.
+
 Write a new post in Markdown and choose where it goes. Wpisnik saves unfinished posts on your phone. After you tap **Send**, you have five seconds to undo. If you're offline, the post waits on your phone until it can be sent.
 
 Use **Aa** to format Markdown. The marks stay visible so you can edit them directly.
 
-For a new public post, tap the clock to pick a time, then tap **Send later**. Delivery can be late if the phone is offline or Android delays background work. On Home, you can keep a post scheduled or remove its time to edit it.
+For a new public post, tap the clock to pick a time, then tap **Send later**. Delivery can be late if the phone is offline or Android delays background work. In **On phone**, you can keep a post scheduled or remove its time to edit it.
 
 ## Requirements
 
@@ -62,9 +64,9 @@ If the Git configuration and `.lfsconfig` don't specify an LFS address, Wpisnik 
 - For HTTPS, Wpisnik uses the standard LFS address, such as `https://example.org/team/site.git/info/lfs`.
 - For SSH, Wpisnik asks the server for the address using `git-lfs-authenticate`.
 
-If **Photo server approval** appears on Home, tap **Review**. Check the address with your site owner before allowing it. Storage on another server may need a second approval. If a different photo server asks you to sign in, use credentials for that server. Wpisnik saves them separately. **Forget photo access** in **Settings** removes the saved photo sign-in and approval. For a linked folder, use **Forget photo access for this folder**. Your Git sign-in stays on the phone.
+If **Photo server approval** appears on Home, tap it and choose **Review**. Check the address with your site owner before allowing it. Storage on another server may need a second approval. If a different photo server asks you to sign in, use credentials for that server. Wpisnik saves them separately. **Forget photo access** in **Settings** removes the saved photo sign-in and approval. For a linked folder, use **Forget photo access for this folder**. Your Git sign-in stays on the phone.
 
-If Home shows **No Git LFS service**, ask your host to enable Git LFS or correct the service address. Tap **Retry** if offered. Otherwise, reopen the post on your phone and send it again. Wpisnik won't put the full photo in Git in place of a pointer.
+If **On phone** shows **No Git LFS service**, ask your host to enable Git LFS or correct the service address. Tap **Retry** if offered. Otherwise, reopen the post on your phone and send it again. Wpisnik won't put the full photo in Git in place of a pointer.
 
 ### When a folder has its own Git repository
 
@@ -76,7 +78,7 @@ Wpisnik supports one level of Git submodules. Leave unrelated folders such as th
 
 If the branch and the site point to different versions, you can read the site's version. Ask the site owner to align the versions before publishing. Once you connect a folder, Wpisnik leaves unused photo files on the server, including those in the main repository.
 
-Wpisnik publishes the folder change first, then updates the site to use that version. The folder change may already be public while the site update is pending. Follow the message on Home to check access, then tap **Retry**. Wpisnik checks what reached the server before continuing.
+Wpisnik publishes the folder change first, then updates the site to use that version. The folder change may already be public while the site update is pending. Open **On phone** to check access, then tap **Retry**. Wpisnik checks what reached the server before continuing.
 
 If you permanently lose access, tap **Read post**, then **Keep a copy**. **Stop and keep a copy** is final. It leaves published changes in place and keeps the file names reserved on this phone. You won't be able to edit or delete the site post at that path from this phone.
 

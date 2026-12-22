@@ -43,7 +43,7 @@ class EditPostsScenario {
             ui.tap("Post 12")
             fields("Post 12")
             ui.tapDesc("Close")
-            await { "Post 12" in ui.rowTitles() && !ui.hasText("On this phone") }
+            await { "Post 12" in ui.rowTitles() && ui.queueEmpty() }
             ui.tap("Post 12")
             fields("Post 12")
             "opened both photos offline and closed without leaving a draft"
@@ -52,7 +52,9 @@ class EditPostsScenario {
             ui.typeInto("composer-title", TITLE)
             await { ui.hasText(TITLE) }
             ui.tapDesc("Close")
-            await { "Unfinished" in ui.cardRowWords(TITLE) && "Post 12" in ui.rowTitles() }
+            await { "Post 12" in ui.rowTitles() }
+            ui.openPhone()
+            await { "Unfinished" in ui.cardRowWords(TITLE) }
             "unfinished change and original post both visible"
         }
     }
@@ -60,6 +62,7 @@ class EditPostsScenario {
     @Test fun reopen() = phase("reopen") {
         check(1, "restored-edit") {
             ui.launch()
+            ui.openPhone()
             ui.tap(TITLE)
             fields(TITLE)
             "saved edit reopened with its original description and body"
@@ -74,6 +77,7 @@ class EditPostsScenario {
     @Test fun conflict() = phase("conflict") {
         check(1, "conflict-held") {
             ui.launch()
+            ui.openPhone()
             await(120_000) { "Changed on site" in ui.cardRowWords(TITLE) && ui.hasText("Resolve") }
             "the update stopped at the changed version"
         }
@@ -90,14 +94,16 @@ class EditPostsScenario {
     @Test fun overwrite() = phase("overwrite") {
         check(1, "confirm-overwrite") {
             ui.launch()
+            ui.openPhone()
             ui.tap("Resolve")
             ui.waitText("Choose what to do with your version of “$TITLE”.")
             ui.tapReady("Overwrite the site version")
+            ui.openTimeline()
             "confirmed replacement of the conflicting version"
         }
         check(2, "site-updated") {
             await(120_000) {
-                ui.siteRowContains(TITLE, "Sent") && !ui.hasText("On this phone") && "Post 12" !in ui.rowTitles()
+                ui.siteRowContains(TITLE, "Sent") && ui.queueEmpty() && "Post 12" !in ui.rowTitles()
             }
             "site row has its new title and Sent mark"
         }
@@ -111,12 +117,14 @@ class EditPostsScenario {
             ui.waitText("Delete this post?")
             ui.waitText("This will remove “$TITLE” from the site and may remove photos no other post uses.")
             ui.tapReady("Delete")
+            ui.openPhone()
             await { "Deleting" in ui.cardRowWords(TITLE) && ui.hasText("Undo") }
+            ui.openTimeline()
             "named deletion queued with Undo"
         }
         check(2, "site-deleted") {
             await(120_000) {
-                !ui.hasText("On this phone") && !ui.hasText(TITLE) && "Post 11" in ui.rowTitles() &&
+                ui.queueEmpty() && !ui.hasText(TITLE) && "Post 11" in ui.rowTitles() &&
                     "Ferry at dawn. The harbour was quiet." in ui.rowTitles()
             }
             "the edited post disappeared and the adjacent site posts remain"

@@ -286,7 +286,6 @@ class HomeRouteTest {
             waitFor(hasText("Harbour notes"))
             val home = scenario.nav().topOwner
             val shadow = org.robolectric.Shadows.shadowOf(app)
-            rule.onNodeWithTag("post-menu").performClick()
             rule.target("Open on site").assertIsDisplayed()
             assertNull(shadow.peekNextStartedActivity())
             rule.target("Open on site").performClick()
@@ -417,6 +416,7 @@ class HomeRouteTest {
     @Test @Config(qualifiers = PHONE) fun siteActionDroppingChangesSurvivesRotationAndBackKeepsTheEdit() {
         val (id, changed) = stoppedEdit()
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            openPhone()
             waitFor(hasText("Resolve"))
             rule.target("Resolve").performClick()
             rule.target("Drop my changes").performClick()
@@ -436,6 +436,7 @@ class HomeRouteTest {
     @Test @Config(qualifiers = PHONE) fun siteActionPhotoConflictReopensTheSavedWords() {
         val (id, changed) = stoppedEdit(photo = "sail.webp")
         ActivityScenario.launch(MainActivity::class.java).use {
+            openPhone()
             waitFor(hasText(changed.path))
             rule.onNodeWithText("Resolve").assertDoesNotExist()
             rule.target("Edit").performScrollTo().performClick()
@@ -451,6 +452,7 @@ class HomeRouteTest {
         val (id, changed) = stoppedEdit()
         assertTrue(c.siteStore.update { it.copy(author = null) })
         ActivityScenario.launch(MainActivity::class.java).use {
+            openPhone()
             waitFor(hasText("Resolve"))
             rule.target("Resolve").performClick()
             rule.target("Keep as a new post").performClick()
@@ -465,6 +467,7 @@ class HomeRouteTest {
         val (id, changed) = stoppedEdit()
         app.scheduler.confirms = false
         ActivityScenario.launch(MainActivity::class.java).use {
+            openPhone()
             waitFor(hasText("Resolve"))
             rule.target("Resolve").performClick()
             rule.target("Keep as a new post").performClick()
@@ -480,6 +483,7 @@ class HomeRouteTest {
         val (id, changed) = stoppedEdit(photo = "sail.webp", postAlsoMissing = true)
         app.online.value = false
         ActivityScenario.launch(MainActivity::class.java).use {
+            openPhone()
             waitFor(hasText("Resolve"))
             rule.target("Resolve").performClick()
             rule.target("Keep as a new post").performClick()
@@ -494,6 +498,7 @@ class HomeRouteTest {
     @Test @Config(qualifiers = PHONE) fun siteActionFailedCopyCanRecoverTextEvenIfTheOriginalIsGone() {
         val (id, changed) = stoppedEdit(photo = "sail.webp", postAlsoMissing = true)
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            openPhone()
             fun tryCopy() {
                 waitFor(hasText("Resolve"))
                 rule.target("Resolve").performClick()
@@ -518,8 +523,10 @@ class HomeRouteTest {
     @Test @Config(qualifiers = PHONE) fun siteActionOverwriteKeepsTheVersionShownBeforeRotation() {
         val (id, changed) = stoppedEdit()
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            openPhone()
             waitFor(hasText("Resolve"))
             rule.target("Resolve").performClick()
+            waitFor(hasText("Overwrite the site version"))
             pressBack()
             assertEquals(OutboxState.NeedsAttention(changed), state(id))
             rule.target("Resolve").performClick()
@@ -538,6 +545,7 @@ class HomeRouteTest {
     @Test @Config(qualifiers = PHONE) fun siteActionKeepingACopyGetsAFreshPathAndUndo() {
         val (id, changed) = stoppedEdit()
         ActivityScenario.launch(MainActivity::class.java).use {
+            openPhone()
             waitFor(hasText("Resolve"))
             rule.target("Resolve").performClick()
             rule.target("Keep as a new post").performClick()
@@ -552,12 +560,14 @@ class HomeRouteTest {
     @Test @Config(qualifiers = PHONE) fun siteActionCancellingAStaleDeletionLeavesTheSiteRow() {
         val (id, _) = stoppedEdit(delete = true)
         ActivityScenario.launch(MainActivity::class.java).use {
+            openPhone()
             waitFor(hasText("Resolve"))
             rule.target("Resolve").performClick()
             rule.onNodeWithText("Overwrite the site version").assertDoesNotExist()
             rule.onNodeWithText("Keep as a new post").assertDoesNotExist()
             rule.target("Cancel deletion").performClick()
             rule.waitUntil(10_000) { state(id) == null }
+            rule.onNodeWithTag("nav-home").performClick()
             waitFor(hasText("Harbour notes") and hasTestTag("post-row"))
             assertTrue(items().isEmpty())
         }
@@ -722,6 +732,7 @@ class HomeRouteTest {
         app.setupFactory = { cc -> SiteSetup(cc.siteStore, cc.hostKeys) { _, _, _ -> throw GitError.AuthRefused(null) } }
 
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            openPhone()
             fun tap(label: String) {
                 waitFor(hasText(label) and hasClickAction())
                 rule.target(label).performScrollTo().performClick()
@@ -763,6 +774,7 @@ class HomeRouteTest {
             assertEquals(id, box.claim(check, 20, Long.MAX_VALUE).single().id)
             assertTrue(box.attention(check, id, Attention.SignInRefused, clearMark = false, FolderProblem("src")))
             box.endRun(check)
+            openPhone()
             // The folder has disappeared. Only an explicit repair may wake this post.
             tap("Check folder")
             waitFor(hasText("Check the folder settings"))
@@ -786,6 +798,8 @@ class HomeRouteTest {
             waitFor(hasText("Saved copy"))
             assertTrue(items().isEmpty())
             back()
+            waitFor(hasTestTag("nav-home"))
+            rule.onNodeWithTag("nav-home").performClick()
             waitFor(hasText("Post 12"))
             rule.onNodeWithText("Post 12").performClick()
             waitFor(hasText("Post reserved on this phone"))
@@ -895,8 +909,10 @@ class HomeRouteTest {
         val c = app.container
         val path = "src/content/post/a.md"
         val source = "---\ntitle: Harbour notes\n---\n\nRain.\n"
-        val other = "src/content/post/b.md" to "---\ntitle: Ferry day\n---\n\nBoat.\n"
-        app.publisherFactory = { FakeSite(mapOf(path to source, other), { true }, offer) }
+        val other = "src/content/post/0.md" to "---\ntitle: Ferry day\n---\n\nBoat.\n"
+        val listing = mapOf(path to source, other) +
+            (1..9).associate { "src/content/post/z$it.md" to "---\ntitle: Stop $it\n---\n\nBy the lake." }
+        app.publisherFactory = { FakeSite(listing, { true }, offer) }
         assertTrue(c.siteStore.save(Site(address, "main", workedExample)))
         val bytes = source.encodeToByteArray()
         val entry = TreeEntry(path, Publishers.blobId(bytes), 0x81a4)
@@ -907,7 +923,10 @@ class HomeRouteTest {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             waitFor(hasText("Ferry day"))
             val home = scenario.nav().topOwner
+            rule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Stop 9"))
+            rule.onNodeWithText("Stop 9").assertIsDisplayed()
             rule.target("Search").performClick()
+            waitFor(hasText("Ferry day"))
             rule.onNodeWithTag("home-query").performTextInput("harbour")
             rule.waitUntil(10_000) { rule.onAllNodes(hasText("Ferry day")).fetchSemanticsNodes().isEmpty() }
             rule.onNodeWithTag("site-row", useUnmergedTree = true).performClick()
@@ -921,6 +940,9 @@ class HomeRouteTest {
             assertEquals("Fresh words.", box.loadEdit(id)!!.draft.text)
             assertEquals(listOf(id), box.items.value.map { it.id })
             rule.onNodeWithText("Ferry day").assertDoesNotExist()
+            scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+            rule.onNodeWithTag("home-query").assertDoesNotExist()
+            rule.onNodeWithText("Stop 9").assertIsDisplayed()
         }
     }
 
@@ -1121,6 +1143,12 @@ class HomeRouteTest {
         return id
     }
 
+    private fun openPhone() {
+        waitFor(hasTestTag("nav-phone"))
+        rule.onNodeWithTag("nav-phone").performClick()
+        waitFor(hasText("On this phone"))
+    }
+
     private fun launchHome(): ActivityScenario<MainActivity> {
         assertTrue(c.siteStore.save(Site(address, null, workedExample)))
         return ActivityScenario.launch(MainActivity::class.java)
@@ -1198,6 +1226,7 @@ class HomeRouteTest {
     @Test @Config(qualifiers = PHONE) fun editOpensTheSameId() {
         val id = stopped("Fog on the pass this morning.", Attention.OtherDestination)
         launchHome().use { scenario ->
+            openPhone()
             waitFor(row("Fog on the pass this morning."))
             // The action Edit of a post that was queued for another site.
             rule.target("Edit").performScrollTo().performClick()
@@ -1212,6 +1241,7 @@ class HomeRouteTest {
     @Test @Config(qualifiers = PHONE) fun tapOnAnUnfinishedRowOpensIt() {
         val id = c.outbox.saveDraft(null, post("Notes from the ferry."))!!
         launchHome().use { scenario ->
+            openPhone()
             waitFor(row("Notes from the ferry."))
             rule.onNode(row("Notes from the ferry.")).performScrollTo().performClick()
             awaitComposer()
@@ -1225,6 +1255,7 @@ class HomeRouteTest {
         val claimed = queued("Fog on the pass this morning.")
         val attempted = queued("Rain over the old bridge.")
         launchHome().use { scenario ->
+            openPhone()
             waitFor(row("Fog on the pass this morning."))
             waitFor(row("Rain over the old bridge."))
             val home = scenario.homeModel()
@@ -1277,6 +1308,7 @@ class HomeRouteTest {
         val first = queued("Fog on the pass this morning.")
         val second = queued("Rain over the old bridge.")
         launchHome().use { scenario ->
+            openPhone()
             waitFor(row("Fog on the pass this morning."))
             waitFor(row("Rain over the old bridge."))
             val home = scenario.homeModel()
@@ -1308,6 +1340,7 @@ class HomeRouteTest {
     @Test @Config(qualifiers = PHONE) fun aRotatedRequestOpensOneComposer() {
         val id = queued("Fog on the pass this morning.")
         launchHome().use { scenario ->
+            openPhone()
             waitFor(row("Fog on the pass this morning."))
             val home = scenario.homeModel()
             val held = Held()
@@ -1331,6 +1364,7 @@ class HomeRouteTest {
     @Test @Config(qualifiers = PHONE) fun menuEditOpensTheItem() {
         val id = queued("Fog on the pass this morning.")
         launchHome().use { scenario ->
+            openPhone()
             waitFor(row("Fog on the pass this morning."))
             rule.onNode(inRow("Fog on the pass this morning.", hasContentDescription("More options"))).performScrollTo().performClick()
             rule.target("Edit").performClick()
@@ -1345,6 +1379,7 @@ class HomeRouteTest {
     @Test @Config(qualifiers = PHONE) fun aLateAnswerInSettingsOpensNothing() {
         val id = queued("Fog on the pass this morning.")
         launchHome().use { scenario ->
+            openPhone()
             waitFor(row("Fog on the pass this morning."))
             val home = scenario.homeModel()
             val held = Held()
@@ -1366,6 +1401,7 @@ class HomeRouteTest {
     @Test @Config(qualifiers = PHONE) fun aLateAnswerAfterReturningToHomeOpensNothing() {
         val id = queued("Fog on the pass this morning.")
         launchHome().use { scenario ->
+            openPhone()
             waitFor(row("Fog on the pass this morning."))
             val home = scenario.homeModel()
             val held = Held()
@@ -1390,6 +1426,7 @@ class HomeRouteTest {
     @Test @Config(qualifiers = PHONE) fun aLateAnswerAfterAComposerWasClosedOpensNothing() {
         val id = queued("Fog on the pass this morning.")
         launchHome().use { scenario ->
+            openPhone()
             waitFor(row("Fog on the pass this morning."))
             val home = scenario.homeModel()
             val held = Held()
@@ -1419,6 +1456,7 @@ class HomeRouteTest {
         stopped("Fog on the pass.", Attention.KeyNotOnServer)
         stopped("Rain over the old bridge.", Attention.KeyChanged(offer.host, offer.port))
         launchHome().use { scenario ->
+            openPhone()
             waitFor(row("Fog on the pass."))
             waitFor(row("Rain over the old bridge."))
             val home = scenario.homeModel()
@@ -1447,6 +1485,7 @@ class HomeRouteTest {
     @Test @Config(qualifiers = PHONE) fun authorWritesKeepTheUsersOrder() {
         stopped("Fog on the pass.", Attention.NoAuthor)
         launchHome().use { scenario ->
+            openPhone()
             waitFor(row("Fog on the pass."))
             val home = scenario.homeModel()
             val slow = CountDownLatch(1)
@@ -1479,6 +1518,7 @@ class HomeRouteTest {
         }
         val other = stopped("Snow at the harbour.", Attention.PushRefused("branch is protected"))
         launchHome().use { scenario ->
+            openPhone()
             waitFor(row("Snow at the harbour."))
             waitFor(row("Fog on the pass."))
             val home = scenario.homeModel()
@@ -1498,6 +1538,7 @@ class HomeRouteTest {
         val unsure = stopped("Fog on the pass.", Attention.Uncertain("src/content/post/fog.md"))
         val other = stopped("Rain over the old bridge.", Attention.Uncertain("src/content/post/rain.md"))
         launchHome().use { scenario ->
+            openPhone()
             waitFor(hasText("Fog on the pass."))
             waitFor(hasText("Rain over the old bridge."))
             val home = scenario.homeModel()
@@ -1513,6 +1554,7 @@ class HomeRouteTest {
         val kept = queued("Rain over the old bridge.")
         val gone = c.outbox.saveDraft(null, post("Notes from the ferry."))!!
         launchHome().use { scenario ->
+            openPhone()
             waitFor(row("Rain over the old bridge."))
             waitFor(row("Notes from the ferry."))
             val home = scenario.homeModel()
@@ -1544,6 +1586,7 @@ class HomeRouteTest {
     @Test @Config(qualifiers = PHONE) fun uncertainDiscardSaysPhoneCopy() {
         val unsure = stopped("Fog on the pass.", Attention.Uncertain("src/content/post/fog.md"))
         launchHome().use { scenario ->
+            openPhone()
             waitFor(hasText("Fog on the pass."))
             val home = scenario.homeModel()
             rule.target("More options").performScrollTo().performClick()
@@ -1564,6 +1607,7 @@ class HomeRouteTest {
         savedSite()
         val original = checkNotNull(c.siteStore.load())
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            openPhone()
             waitFor(row("Fog on the pass."))
             rule.target("Fix").performScrollTo().performClick()
             waitFor(hasTestTag("route-Repair"))
@@ -1637,6 +1681,7 @@ class HomeRouteTest {
         assertFalse(c.hostKeys.accept(offer.copy(fingerprint = "SHA256:" + "B".repeat(43))))
         stopped("Fog on the pass.", Attention.KeyChanged(offer.host, offer.port))
         launchHome().use { scenario ->
+            openPhone()
             waitFor(row("Fog on the pass."))
             val action = hasText("Settings") and hasClickAction() and !hasContentDescription("Settings")
             waitFor(action)
@@ -1657,6 +1702,7 @@ class HomeRouteTest {
         val reason = Attention.PhotoUpload(LfsProblem.Access, request)
         val id = stopped("Fog on the pass.", reason)
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            openPhone()
             waitFor(row("Fog on the pass."))
             val home = scenario.homeModel()
             rule.target("Sign in").performScrollTo().performClick()
@@ -1692,6 +1738,7 @@ class HomeRouteTest {
         val failedToo = stopped("Wind on the pier.", Attention.Failed)
         val unsure = stopped("Snow at the harbour.", Attention.Uncertain("src/content/post/snow.md"))
         launchHome().use { scenario ->
+            openPhone()
             waitFor(row("Fog on the pass."))
             val home = scenario.homeModel()
             // Author's action says Fix; only the newest row of the cause carries it.
@@ -1775,6 +1822,7 @@ class HomeRouteTest {
             // Let the draft finish saving before the activity and its main looper go away.
             rule.target("Close").performClick()
             waitFor(hasTestTag("route-Home"))
+            openPhone()
             waitFor(row("At the pier."))
             assertEquals(OutboxState.Unfinished, items().single().state)
         }
@@ -1884,6 +1932,7 @@ class HomeRouteTest {
             assertTrue(c.outbox.queue(id, draft, PostFile.prepare(workedExample, draft, due), due,
                 Destination(address, "main"), emptyList(), scheduled = true) is QueueResult.Queued)
             launchHome().use { scenario ->
+                openPhone()
                 waitFor(hasText("around", substring = true))
                 val home = scenario.homeModel()
                 fun change(zone: String, action: String) {
@@ -1913,6 +1962,7 @@ class HomeRouteTest {
             }
         }
         ActivityScenario.launch(MainActivity::class.java).use {
+            openPhone()
             waitFor(hasText("Resolve"))
             rule.target("Resolve").performClick()
             rule.target("Keep as a new post").performClick()
@@ -1936,6 +1986,7 @@ class HomeRouteTest {
             Destination(address, "main"), emptyList(), scheduled = true) is QueueResult.Queued)
         if (!undoNow) ShadowSystemClock.advanceBy(Outbox.UNDO_WINDOW)
         launchHome().use {
+            openPhone()
             waitFor(hasText("around", substring = true))
             if (undoNow) {
                 rule.onNodeWithText("Scheduled for later").assertIsDisplayed()
@@ -1965,6 +2016,7 @@ class HomeRouteTest {
     @Test @Config(qualifiers = PHONE) fun undoReopensTheSameIdOnce() {
         val id = justSent("Fog on the pass this morning.")
         launchHome().use { scenario ->
+            openPhone()
             waitFor(undo)
             val home = scenario.homeModel()
             assertEquals(id, settled(home).undo?.id)
@@ -2015,6 +2067,7 @@ class HomeRouteTest {
             assertEquals(listOf(Route.Home, Route.Settings), scenario.nav().routes)
             assertEquals(OutboxState.Unfinished, state(first))
             pressBack()
+            openPhone()
             waitFor(row("Fog on the pass this morning."))
             rule.onAllNodes(undo).assertCountEquals(0)
 
@@ -2113,6 +2166,7 @@ class HomeRouteTest {
             rule.waitUntil(10_000) { settled(home).undo == null }
             rule.onAllNodes(undo).assertCountEquals(0)
             // The row has its tap now: Edit.
+            openPhone()
             waitFor(row("Fog on the pass this morning."))
         }
     }
