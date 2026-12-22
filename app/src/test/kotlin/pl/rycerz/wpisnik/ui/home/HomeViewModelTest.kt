@@ -73,6 +73,7 @@ import pl.rycerz.wpisnik.RecordingScheduler
 import pl.rycerz.wpisnik.outbox.Attention
 import pl.rycerz.wpisnik.outbox.Destination
 import pl.rycerz.wpisnik.outbox.DiskFiles
+import pl.rycerz.wpisnik.outbox.FolderProblem
 import pl.rycerz.wpisnik.outbox.Outbox
 import pl.rycerz.wpisnik.outbox.OutboxActions
 import pl.rycerz.wpisnik.outbox.OutboxFiles
@@ -708,14 +709,17 @@ class HomeViewModelTest {
         return id
     }
 
+    private fun writingFolder() = ChildRepository("src", "../writing.git", null, "https://git.example.org/ola/writing.git",
+        null, "main", "1".repeat(40), "1".repeat(40), "saved", "slot", null)
+
     /** Queued, then stopped by a run with [reason]; the clock jumps past its Undo period. Make these before waiting ones. */
     private fun failed(text: String, reason: Attention, to: Destination = destination,
-        folders: List<ChildRepository> = emptyList()): String {
+        folders: List<ChildRepository> = emptyList(), problem: FolderProblem? = null): String {
         val id = waiting(text, to, folders)
         jump += Outbox.UNDO_WINDOW.toNanos()
         val run = outbox.beginRun()!!
         assertEquals(listOf(id), outbox.claim(run, 20, Long.MAX_VALUE).map { it.id })
-        assertTrue(outbox.attention(run, id, reason, clearMark = false))
+        assertTrue(outbox.attention(run, id, reason, clearMark = false, folder = problem))
         outbox.endRun(run)
         return id
     }
@@ -731,12 +735,20 @@ class HomeViewModelTest {
         val first = failed("First", reason)
         val second = failed("Second", reason)
         val other = failed("Other", Attention.PhotoUpload(LfsProblem.Consent))
+        val folder = writingFolder()
+        val linked = reason.copy(request = reason.request!!.copy(revision = "b".repeat(36)))
+        val child = failed("From the folder", linked, folders = listOf(folder), problem = FolderProblem(folder.path))
         vm(Fake(files), actions = OutboxActions(outbox, sites, { cache }, scheduler) { sentAt })
         advanceUntilIdle()
         assertEquals(RowAction.Retry, row(other).action)
+        m.askForPhotos(row(child))
+        val folderPrompt = m.photoPrompt.value!!
+        assertEquals(folder.path, folderPrompt.folder)
+        m.closePhotos(folderPrompt)
         assertEquals(RowAction.AllowPhotos, row(second).action)
         m.askForPhotos(row(second))
         val cancelled = m.photoPrompt.value!!
+        assertNull(cancelled.folder)
         m.closePhotos(cancelled)
         m.confirmPhotos(cancelled)
         assertTrue(sites.approvedPhotos(site, target, null).isEmpty())
@@ -766,6 +778,7 @@ class HomeViewModelTest {
         assertTrue(state(first) is OutboxState.Waiting)
         assertTrue(state(second) is OutboxState.Waiting)
         assertTrue(state(other) is OutboxState.NeedsAttention)
+        assertEquals(OutboxState.NeedsAttention(linked), state(child))
     }
 
     @Test fun localPhotoRetryKeepsTheItemUntilPermissionIsGranted() = outboxTest {
@@ -1205,8 +1218,7 @@ class HomeViewModelTest {
 
     /** Retry acts on the cause: every item whose reason equals the one shown (the same kind and the same words). */
     @Test fun retryRetriesEveryItemWithAnEqualReason() = outboxTest {
-        val folder = ChildRepository("src", "../writing.git", null, "https://git.example.org/ola/writing.git",
-            null, "main", "1".repeat(40), "1".repeat(40), "saved", "slot", null)
+        val folder = writingFolder()
         val isolated = failed("High water.", hook, folders = listOf(folder))
         val same = List(3) { failed("Fog over the harbour $it.", hook) }
         val otherWords = failed("Rain over the old bridge.", Attention.PushRefused("branch is protected"))

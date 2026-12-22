@@ -122,6 +122,9 @@
     <string name="home_lfs_storage">Serwer zdjęć dla strony %1$s wskazał inny adres do wysyłania plików.</string>
     <string name="home_lfs_to">Wyślij zdjęcia na</string>
     <string name="home_lfs_hint">Zezwól tylko wtedy, gdy rozpoznajesz ten adres. Wpisnik nie wysyła danych logowania do repozytorium na inny serwer.</string>
+    <string name="home_lfs_folder_service">Folder „%1$s” przechowuje zdjęcia w Git LFS. Zezwolić na połączenie z tym serwerem?</string>
+    <string name="home_lfs_folder_storage">Serwer zdjęć dla folderu „%1$s” wskazał inny adres do wysyłania plików.</string>
+    <string name="home_lfs_folder_login_help">Podaj osobne dane logowania dla tego serwera. Wpisnik zapisze je na tym telefonie tylko dla folderu „%1$s”.</string>
     <string name="home_lfs_login">Zaloguj się na serwer zdjęć</string>
     <string name="home_lfs_login_help">Podaj osobne dane logowania dla tego serwera. Wpisnik zapisze je na tym telefonie dla strony %1$s.</string>
     <string name="home_lfs_allow">Zezwól i ponów</string>
