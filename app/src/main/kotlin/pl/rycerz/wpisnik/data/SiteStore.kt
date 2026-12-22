@@ -196,14 +196,28 @@ class SiteStore internal constructor(
         val current = load() ?: return null
         val access = current.photoAccess ?: return null
         if (site.generation != current.generation || target.repository != current.address ||
-            access.endpointId != current.endpointId(target.endpoint)) return null
+            access.endpointId != current.endpointId(target.endpoint, access.connection)) return null
         return access.request(target.origin)
+    }
+
+    // An approval or revocation must exclude active sends but never wait for the network.
+    // These edits do not replace the cache, so local readers can continue.
+    private inline fun changePhotoAccess(change: () -> Boolean): Boolean {
+        check(!Thread.holdsLock(this))
+        if (!permit.tryAcquire()) return false
+        return try {
+            change()
+        } finally {
+            permit.release()
+        }
     }
 
     /** The caller rechecks the stopped post under the outbox lock just before committing. */
     internal fun allowPhotos(
-        request: PhotoRequest, login: Auth.Password?, commit: ((() -> Boolean) -> Boolean),
-    ): Boolean = withPermit {
+        request: PhotoRequest, login: Auth.Password?, schedule: () -> Boolean = { true },
+        commit: ((() -> Boolean) -> Boolean),
+    ): Boolean = changePhotoAccess {
+        if (!schedule()) return@changePhotoAccess false
         synchronized(this) {
             val current = load() ?: return@synchronized false
             val access = current.photoAccess ?: return@synchronized false
@@ -225,7 +239,7 @@ class SiteStore internal constructor(
         }
     }
 
-    internal fun forgetPhotos(expected: PhotoAccess): Boolean = withPermit {
+    internal fun forgetPhotos(expected: PhotoAccess): Boolean = changePhotoAccess {
         synchronized(this) {
             val current = load() ?: return@synchronized false
             current.photoAccess == expected && write(current, current, photos = null)
@@ -269,7 +283,8 @@ class SiteStore internal constructor(
             if (!same) return@withPermit false
             synchronized(this) {
                 val fresh = original.copy(generation = ready.generation)
-                stillStaged(generationDir(fresh), original) && active() && write(fresh, original)
+                stillStaged(generationDir(fresh), original) && active() &&
+                    write(fresh, original, photos = original.photoAccess)
             }
         }
     }
@@ -288,8 +303,8 @@ class SiteStore internal constructor(
         if (Publishers.localTip(repoDir(dir), original.address, original.branch, branch) != tip) return@withPermit false
         synchronized(this) {
             if (revision != expected || !stillStaged(dir, original)) return@synchronized false
-            val next = original.copy(generation = dir.name, rebuiltBytes = bytes, photoAccess = null)
-            write(next, original, bytes, commit).also { if (it) adopted(next) }
+            val next = original.copy(generation = dir.name, rebuiltBytes = bytes)
+            write(next, original, bytes, commit, photos = original.photoAccess).also { if (it) adopted(next) }
         }
     }
 

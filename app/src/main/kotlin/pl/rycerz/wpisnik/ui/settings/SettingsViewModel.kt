@@ -95,7 +95,7 @@ internal class SettingsViewModel(
             val saved = sites.forgetPhotos(shown)
             refreshState(requireSite = true)
             if (!saved) _state.update { current ->
-                current?.copy(forgetFailed = current.photos == shown)
+                current?.copy(forgetFailed = current.photos != null)
             }
         }
     }
@@ -243,6 +243,7 @@ internal class SettingsViewModel(
                 photoSize = prefs.photoSize.value,
                 keyChallenge = challenge,
                 photos = site.photoAccess?.takeIf { it.allowed.isNotEmpty() },
+                forgetFailed = current?.forgetFailed == true && current.photos == site.photoAccess,
                 trustFailed = mismatch != null && (mismatch.offered == failedTrust ||
                     (current?.trustFailed == true && current.keyChanged == mismatch)),
                 preferenceFailures = current?.preferenceFailures.orEmpty(),

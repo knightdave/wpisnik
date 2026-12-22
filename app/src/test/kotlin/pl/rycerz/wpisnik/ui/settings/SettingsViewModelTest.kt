@@ -261,8 +261,15 @@ class SettingsViewModelTest {
         sites.approvedPhotos(site, target, null)
         assertTrue(sites.allowPhotos(sites.photoRequest(site, target)!!, null) { it() })
         val m = vm()
+        val shown = m.loaded.photos!!
+        sites.approvedPhotos(site, target, setOf("https://storage.example.org"))
+        m.forgetPhotos(shown)
+        runCurrent()
+        assertTrue(m.loaded.forgetFailed)
+        assertEquals(setOf(host), m.loaded.photos!!.allowed)
         m.forgetPhotos(m.loaded.photos!!)
         runCurrent()
+        assertFalse(m.loaded.forgetFailed)
         assertNull(m.loaded.photos)
         assertEquals(site, sites.load())
     }

@@ -23,6 +23,7 @@ import pl.rycerz.wpisnik.core.git.GitTestServer
 import pl.rycerz.wpisnik.core.git.GitTransfer
 import pl.rycerz.wpisnik.core.git.HostKeyOffer
 import pl.rycerz.wpisnik.core.git.Identity
+import pl.rycerz.wpisnik.core.git.LfsTarget
 import pl.rycerz.wpisnik.core.git.PublishResult
 import pl.rycerz.wpisnik.core.git.Publisher
 import pl.rycerz.wpisnik.core.git.Publishers
@@ -353,9 +354,20 @@ class SiteSetupTest {
 
     @Test fun savedSiteReadsItsPostsOfflineAfterRestart() {
         pinServer()
-        val r = setup().connect(ssh(), auth) as ConnectOutcome.Ready
-        val initial = site(r)
-        assertTrue(sites.create(initial))
+        val aes = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        val dir = File(tmp.root, "site")
+        fun records() = SiteStore(dir, {}, credentials = CredentialStore(dir) { aes })
+        val sites = records()
+        val saved = site(SiteSetup(sites, keys).connect(ssh(), auth) as ConnectOutcome.Ready)
+        assertTrue(sites.create(saved))
+        val host = "https://photos.example.org"
+        val target = LfsTarget(saved.address, "$host/album", host)
+        sites.approvedPhotos(saved, target, null)
+        val request = sites.photoRequest(saved, target)!!
+        assertTrue(sites.allowPhotos(request, null) { it() })
+        val login = Auth.Password("ola", charArrayOf('x'))
+        assertTrue(sites.allowPhotos(request, login) { it() })
+        val initial = sites.load()!!
         val old = sites.generationDir(initial)
         File(old, "repo/objects/obsolete").writeText("unused")
         val cache = PostCache(File(old, "post-cache.json"))
@@ -363,8 +375,8 @@ class SiteSetupTest {
         val work = sites.open(initial, auth, keys).use { p ->
             cache.update(p, initial.profile)
             val result = SyncResult(checkNotNull(p.syncedTip()), true)
-            assertNull(rebuild().prepare(initial, result.copy(filtered = false), cache) {})
-            checkNotNull(rebuild().prepare(initial, result, cache) { installed = it })
+            assertNull(rebuild(sites).prepare(initial, result.copy(filtered = false), cache) {})
+            checkNotNull(rebuild(sites).prepare(initial, result, cache) { installed = it })
         }
         val rows = cache.posts()
         val before = cache.changes.value
@@ -379,9 +391,12 @@ class SiteSetupTest {
         assertEquals(rows, PostCache(File(fresh, "post-cache.json")).posts())
         server.close()
 
-        val again = SiteStore(File(tmp.root, "site"))
+        val again = records()
+        again.sweep()
         val s = again.load()!!
         assertEquals(next, s)
+        assertEquals(setOf(host), again.approvedPhotos(s, target, null))
+        assertTrue(login.secret.contentEquals(again.photoLogin(s, target)!!.secret))
         assertNull(s.branch)
         assertEquals("main", s.resolvedBranch)
         again.open(s, auth, HostKeyStore(File(tmp.root, "host-keys.json"))).use { p ->

@@ -23,11 +23,13 @@ private fun validOrigin(text: String): Boolean {
 }
 
 // A new service, even at another path on the same host, invalidates the old sign-in.
-// The store also retires these permissions on a change of site generation or branch.
+// Reconnecting or switching branch retires permissions. A cache rebuild keeps the same connection.
 @Serializable
 data class PhotoAccess(
     val endpointId: String,
     val service: String,
+    // Creation generation of this connection, unchanged by a verified cache replacement.
+    val connection: String,
     val storage: Set<String> = emptySet(),
     val allowed: Set<String> = emptySet(),
     val credentialId: String? = null,
@@ -37,11 +39,11 @@ data class PhotoAccess(
         PhotoRequest(revision, service, origin).takeIf { it.valid() && (origin == service || origin in storage) }
 
     internal fun matches(site: Site, batch: LfsTarget) =
-        site.address == batch.repository && service == batch.origin && endpointId == site.endpointId(batch.endpoint)
+        site.address == batch.repository && service == batch.origin && endpointId == site.endpointId(batch.endpoint, connection)
 }
 
-internal fun Site.endpointId(endpoint: String): String {
-    val scope = listOf(generation, address, branch ?: resolvedBranch.orEmpty(), endpoint).joinToString("\u0000")
+internal fun Site.endpointId(endpoint: String, connection: String): String {
+    val scope = listOf(connection, address, branch ?: resolvedBranch.orEmpty(), endpoint).joinToString("\u0000")
     return MessageDigest.getInstance("SHA-256").digest(scope.encodeToByteArray()).toHexString()
 }
 
@@ -51,9 +53,12 @@ internal fun Site.observed(batch: LfsTarget, actions: Set<String>?): PhotoAccess
         throw LfsFailure(LfsProblem.Invalid)
     val existing = photoAccess?.takeIf { it.matches(this, batch) }
     val separate = !batch.atGitOrigin()
-    val storage = actions?.minus(batch.origin) ?: existing?.storage.orEmpty()
+    // Already stored objects have no actions. They give no evidence of a change of destination.
+    val storage = if (actions.isNullOrEmpty()) existing?.storage.orEmpty() else actions - batch.origin
     if (!separate && storage.isEmpty()) return null
-    if (existing == null) return PhotoAccess(endpointId(batch.endpoint), batch.origin, storage, revision = UUID.randomUUID().toString())
+    if (existing == null) return PhotoAccess(
+        endpointId(batch.endpoint, generation), batch.origin, generation, storage, revision = UUID.randomUUID().toString(),
+    )
     if (storage == existing.storage) return existing
     return existing.copy(storage = storage, allowed = existing.allowed.intersect(storage + batch.origin),
         revision = UUID.randomUUID().toString())

@@ -129,6 +129,9 @@ class CredentialStoreTest {
         assertFalse(cold.allowPhotos(objectAsk, login) { it() })
         assertTrue(cold.allowPhotos(objectAsk, null) { it() })
         assertEquals(setOf(host, storage), cold.approvedPhotos(initial, endpoint, setOf(storage)))
+        // A batch with nothing to upload says nothing about the next storage destination.
+        assertEquals(setOf(host, storage), cold.approvedPhotos(initial, endpoint, emptySet()))
+        assertEquals(setOf(host, storage), cold.approvedPhotos(initial, endpoint, setOf(storage)))
         cold.approvedPhotos(initial, endpoint, setOf(host))
         assertEquals(setOf(host), cold.approvedPhotos(initial, endpoint, setOf(storage)))
         assertFalse(cold.allowPhotos(objectAsk, null) { it() })
@@ -146,6 +149,31 @@ class CredentialStoreTest {
         assertFalse(File(tmp.root, "${active.credentialId}.enc").exists())
         assertEquals(initial, cold.load())
         assertEquals("ola", (store().auth(initial) as Auth.Password).user)
+    }
+
+    @Test fun photoDecisionsDoNotWaitForAnotherSend() {
+        val site = Site("https://git.example.org/a.git", "main", workedExample)
+        val sites = SiteStore(tmp.root)
+        assertTrue(sites.create(site))
+        val batch = LfsTarget(site.address, "https://git.example.org/a.git/info/lfs", "https://git.example.org")
+        val host = "https://store.example.org"
+        sites.approvedPhotos(site, batch, setOf(host))
+        val request = sites.photoRequest(site, batch.copy(origin = host))!!
+        assertTrue(sites.allowPhotos(request, null) { it() })
+        val shown = sites.load()!!.photoAccess!!
+        val lease = sites.lease(site)
+        val worker = Executors.newSingleThreadExecutor()
+        try {
+            worker.submit<Unit> {
+                assertFalse(sites.forgetPhotos(shown))
+                assertFalse(sites.allowPhotos(request, null) { it() })
+            }.get(2, TimeUnit.SECONDS)
+        } finally {
+            worker.shutdownNow()
+            lease.release()
+        }
+        assertEquals(setOf(host), sites.approvedPhotos(site, batch, emptySet()))
+        assertTrue(sites.forgetPhotos(shown))
     }
 
     @Test fun replacingASiteRetiresOnlyItsOldSecretAfterCommit() {

@@ -145,18 +145,18 @@ class OutboxActions(
         val request = expected.request ?: return false
         if (expected.problem != (if (login == null) LfsProblem.Consent else LfsProblem.Access)) return false
         return alone(id) {
-            scheduled {
-                var ready = false
-                val saved = sites.allowPhotos(request, login) confirm@{ commit ->
-                    val site = sites.load() ?: return@confirm false
-                    val branch = site.branch ?: site.resolvedBranch ?: return@confirm false
-                    synchronized(outbox) {
-                        outbox.approvePhoto(id, expected, Destination(site.address, branch), commit)
-                            .also { if (it) ready = outbox.retry(id, expected) }
-                    }
+            var ready = false
+            // Reserve the site before asking for a run so that run cannot take the permit first.
+            val saved = sites.allowPhotos(request, login, schedule = { scheduler.afterSend(Duration.ZERO) }) confirm@{ commit ->
+                val site = sites.load() ?: return@confirm false
+                val branch = site.branch ?: site.resolvedBranch ?: return@confirm false
+                synchronized(outbox) {
+                    outbox.approvePhoto(id, expected, Destination(site.address, branch), commit)
+                        .also { if (it) ready = outbox.retry(id, expected) }
                 }
-                saved && ready
             }
+            if (saved && ready) runAfterTheWrite()
+            saved && ready
         }
     }
 
