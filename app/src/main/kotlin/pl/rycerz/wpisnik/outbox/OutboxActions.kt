@@ -1,6 +1,8 @@
 package pl.rycerz.wpisnik.outbox
 
 import kotlinx.coroutines.flow.StateFlow
+import pl.rycerz.wpisnik.core.git.Auth
+import pl.rycerz.wpisnik.core.git.LfsProblem
 import pl.rycerz.wpisnik.core.git.TreeEntry
 import pl.rycerz.wpisnik.core.post.DraftPhoto
 import pl.rycerz.wpisnik.core.post.PostDraft
@@ -137,6 +139,26 @@ class OutboxActions(
      * whoever asked for it. Call off the main thread.
      */
     fun retry(id: String, expected: Attention): Boolean = alone(id) { scheduled { outbox.retry(id, expected) } }
+
+    /** A stopped post can authorize only the destination it displayed. Lock order is site, then queue. */
+    internal fun allowPhotos(id: String, expected: Attention.PhotoUpload, login: Auth.Password?): Boolean {
+        val request = expected.request ?: return false
+        if (expected.problem != (if (login == null) LfsProblem.Consent else LfsProblem.Access)) return false
+        return alone(id) {
+            scheduled {
+                var ready = false
+                val saved = sites.allowPhotos(request, login) confirm@{ commit ->
+                    val site = sites.load() ?: return@confirm false
+                    val branch = site.branch ?: site.resolvedBranch ?: return@confirm false
+                    synchronized(outbox) {
+                        outbox.approvePhoto(id, expected, Destination(site.address, branch), commit)
+                            .also { if (it) ready = outbox.retry(id, expected) }
+                    }
+                }
+                saved && ready
+            }
+        }
+    }
 
     /** Like [retry], for Uncertain only: the item is sent as new. Call off the main thread. */
     fun sendAgain(id: String): Boolean = alone(id) { scheduled { outbox.sendAgain(id) } }

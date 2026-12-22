@@ -187,7 +187,7 @@ class OutboxSender(
             Long.MAX_VALUE
         }
         private val uploaded = HashSet<String>()
-        private val failures = HashMap<Set<String>, LfsProblem>()
+        private val failures = HashMap<Set<String>, Attention.PhotoUpload>()
         private var uploadedAt: String? = null
         private var uploadNanos = 0L
 
@@ -225,15 +225,21 @@ class OutboxSender(
             if (wanted.isEmpty()) return true
             val available = remaining()
             // The identical group shares one failure too. Never retain a server reply or a temporary URL.
-            failures[wanted.keys]?.let { throw LfsFailure(it) }
+            failures[wanted.keys]?.let { return stopPhoto(item.claim, it) }
             // Allow 30 seconds for negotiation and 25 seconds per MiB. Keep a third of the run for Git.
             val transferMillis = 30_000L + wanted.values.sumOf { it.size.toLong() } * 25_000L / (1 shl 20)
             val share = minOf(available - available / 3, budgetNanos / 3 * 2 - uploadNanos)
             val allowance = minOf(transferMillis, share / NANOS_PER_MILLI)
-            if (allowance <= 0) return false
-            val access = LfsAccess(emptySet(), deniedLocally = { host, port, failure ->
-                needsLocalAccess() && failedLocally(host, port, failure)
-            }, network = ::allowed)
+            if (allowance <= 0) {
+                defer(item.claim)
+                return false
+            }
+            val access = LfsAccess(
+                credentials = { sites.photoLogin(site, it) },
+                approvedOrigins = { batch, actions -> sites.approvedPhotos(site, batch, actions) },
+                deniedLocally = { host, port, failure -> needsLocalAccess() && failedLocally(host, port, failure) },
+                network = ::allowed,
+            )
             val before = outbox.elapsed()
             try {
                 checkSite(site)
@@ -242,8 +248,9 @@ class OutboxSender(
                 uploaded.addAll(wanted.keys)
                 return true
             } catch (e: LfsFailure) {
-                failures[wanted.keys.toSet()] = e.problem
-                throw e
+                val reason = Attention.PhotoUpload(e.problem, e.target?.let { sites.photoRequest(site, it) })
+                failures[wanted.keys.toSet()] = reason
+                return stopPhoto(item.claim, reason)
             } finally {
                 uploadNanos += outbox.elapsed() - before
             }
@@ -258,6 +265,12 @@ class OutboxSender(
         private fun dependsOnDeferred(claim: Claim, snapshot: Snapshot): Boolean =
             claim.attempt?.prepared?.parent in waitingCommits ||
                 claim.change?.required.orEmpty().any { it in waitingPhotos && snapshot[it] == null }
+
+        private fun stopPhoto(claim: Claim, reason: Attention.PhotoUpload): Boolean {
+            if (reason.problem == LfsProblem.Retry) retryPhoto(claim)
+            else hold(claim, reason, clearMark = false)
+            return false
+        }
 
         private fun retryPhoto(claim: Claim) {
             if (stored(outbox.countFailure(run, claim.id, MAX_FAILURES)) < MAX_FAILURES) defer(claim)
@@ -279,14 +292,10 @@ class OutboxSender(
                             null
                         }
                         upload(planned, site, publisher, snapshot) -> planned
-                        else -> {
-                            defer(item.claim)
-                            null
-                        }
+                        else -> null
                     }
                 } catch (e: LfsFailure) {
-                    if (e.problem == LfsProblem.Retry) retryPhoto(item.claim)
-                    else hold(item.claim, Attention.PhotoUpload(e.problem), clearMark = false)
+                    stopPhoto(item.claim, Attention.PhotoUpload(e.problem))
                     null
                 } catch (e: GitError) {
                     val denied = needsLocalAccess() && RemoteAddress.parse(site.address)?.failedLocally(e) == true
