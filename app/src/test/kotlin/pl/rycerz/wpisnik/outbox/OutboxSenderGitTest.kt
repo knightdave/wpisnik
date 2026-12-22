@@ -20,6 +20,7 @@ import pl.rycerz.wpisnik.core.git.GitTransfer
 import pl.rycerz.wpisnik.core.git.LfsAccess
 import pl.rycerz.wpisnik.core.git.LfsFailure
 import pl.rycerz.wpisnik.core.git.LfsProblem
+import pl.rycerz.wpisnik.core.git.LfsTarget
 import pl.rycerz.wpisnik.core.git.HostKeyOffer
 import pl.rycerz.wpisnik.core.git.HostKeyTrust
 import pl.rycerz.wpisnik.core.git.Identity
@@ -37,6 +38,7 @@ import pl.rycerz.wpisnik.core.post.PostFile
 import pl.rycerz.wpisnik.core.post.PostFile.Layout
 import pl.rycerz.wpisnik.core.site.MediaRule
 import pl.rycerz.wpisnik.data.ConnectOutcome
+import pl.rycerz.wpisnik.data.CredentialStore
 import pl.rycerz.wpisnik.data.HostKeyStore
 import pl.rycerz.wpisnik.data.PostCache
 import pl.rycerz.wpisnik.data.SetupDownload
@@ -49,6 +51,7 @@ import pl.rycerz.wpisnik.outbox.OutboxState.NeedsAttention
 import pl.rycerz.wpisnik.photos.ImportedPhoto
 import java.io.File
 import java.time.OffsetDateTime
+import javax.crypto.KeyGenerator
 
 /** The sender against a real repository over SSH, set up and adopted as the app does it. */
 class OutboxSenderGitTest {
@@ -65,6 +68,7 @@ class OutboxSenderGitTest {
     private val key = SshKeys.generateEd25519("ola@example.org")
     private val second = 1_000_000_000L
     private var now = 7L * 24 * 3600 * second
+    private val photoKey by lazy { KeyGenerator.getInstance("AES").apply { init(256) }.generateKey() }
     private val siteDir by lazy { File(tmp.root, "files/sites/main") }
     private val author = Identity("Ola Nowak", "ola@example.org")
     private val layout = Layout("src/content/post", "{slug}.md", false)
@@ -101,7 +105,7 @@ class OutboxSenderGitTest {
     /** The stores one process holds. A test that simulates a new process makes a new one on the same folders. */
     private inner class App(open: (File, RemoteSpec, HostKeyTrust) -> Publisher = Publishers::open) {
         val outbox = Outbox(File(siteDir, "outbox"), { now }, now = wallClock)
-        val sites = SiteStore(siteDir)
+        val sites = SiteStore(siteDir, {}, credentials = CredentialStore(siteDir) { photoKey })
         private val caches = HashMap<String, PostCache>()
         fun cache(site: Site): PostCache =
             caches.getOrPut(site.generation) { PostCache(File(sites.generationDir(site), "post-cache.json")) }
@@ -163,14 +167,14 @@ class OutboxSenderGitTest {
     /** Keep real SSH and Git storage. Only the LFS service is supplied by the test. */
     private fun photoService(
         open: (File, RemoteSpec, HostKeyTrust) -> Publisher = Publishers::open,
-        receive: (Collection<ByteArray>, Long) -> Unit,
+        receive: LfsAccess.(Collection<ByteArray>, Long) -> Unit,
     ) = App { dir, remote, trust ->
         val inner = open(dir, remote, trust)
         object : Publisher by inner {
             override fun uploadPhotos(expectedTip: String, photos: Collection<ByteArray>, access: LfsAccess,
                 transfer: GitTransfer, remainingMillis: Long) {
                 assertEquals(inner.syncedTip(), expectedTip)
-                receive(photos, remainingMillis)
+                access.receive(photos, remainingMillis)
             }
         }
     }
@@ -221,6 +225,52 @@ class OutboxSenderGitTest {
         assertTrue(restarted.outbox.items.value.isEmpty())
         assertEquals(next, main())
         assertArrayEquals(pointerFor(picture), serverBytes(first.photos.single().path))
+    }
+
+    @Test fun photoUploadUsesTheApprovedServerAndItsSeparateSignInAfterRestart() {
+        val before = server.commitDirect("site", ".gitattributes", "*.webp filter=lfs\n".encodeToByteArray())
+        val host = "https://photos.example.org"
+        val target = LfsTarget(site.address, "$host/album", host)
+        val secret = java.util.UUID.randomUUID().toString().toCharArray()
+        var received = 0
+        fun restart() = photoService { photos, _ ->
+            if (host !in approvedOrigins(target, null)) throw LfsFailure(LfsProblem.Consent, target)
+            val login = credentials(target) ?: throw LfsFailure(LfsProblem.Access, target)
+            try {
+                assertEquals("photo-user", login.user)
+                assertTrue(secret.contentEquals(login.secret))
+            } finally {
+                login.secret.fill('\u0000')
+            }
+            assertArrayEquals(picture.bytes, photos.single())
+            received++
+        }
+
+        val first = restart()
+        val (id, prepared) = first.queuePicture("Lighthouse")
+        now += 5 * second
+        for (problem in listOf(LfsProblem.Consent, LfsProblem.Access)) {
+            val app = restart()
+            assertEquals(SendRun.Finished, app.sender.run())
+            assertEquals(before, main())
+            assertEquals(0, received)
+            val cold = restart()
+            val reason = (cold.state(id) as NeedsAttention).reason as Attention.PhotoUpload
+            assertEquals(problem, reason.problem)
+            assertEquals(host, reason.request?.origin)
+            val actions = OutboxActions(cold.outbox, cold.sites, cold::cache, RecordingScheduler()) { sentAt }
+            val login = if (problem == LfsProblem.Access) Auth.Password("photo-user", secret.copyOf()) else null
+            assertTrue(actions.allowPhotos(id, reason, login))
+            login?.secret?.fill('\u0000')
+        }
+
+        val ready = restart()
+        assertEquals(SendRun.Finished, ready.sender.run())
+        assertEquals(1, received)
+        assertTrue(ready.outbox.items.value.isEmpty())
+        assertEquals(before, server.git("site", "rev-parse", "main~1"))
+        assertArrayEquals(pointerFor(picture), serverBytes(prepared.photos.single().path))
+        assertArrayEquals(prepared.bytes, serverBytes(prepared.renderedPath))
     }
 
     @Test fun uploadRefusalOnlyStopsThePostThatNeedsIt() {
