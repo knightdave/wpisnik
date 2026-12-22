@@ -82,9 +82,11 @@ fun SettingsScreen(
     onToggleDynamicColor: () -> Unit,
     onPhotoSize: (Int) -> Unit,
     keyDialogOpen: Boolean = false,
-    onForgetPhotos: (PhotoAccess) -> Unit = {},
+    onForgetPhotos: (PhotoAccess, String?) -> Unit = { _, _ -> },
+    onSavedCopies: (() -> Unit)? = null,
 ) {
     var forgetting by rememberSaveable { mutableStateOf<String?>(null) }
+    var folder by rememberSaveable { mutableStateOf<String?>(null) }
     var siteMenuOpen by rememberSaveable { mutableStateOf(false) }
     var dialog by rememberSaveable { mutableStateOf<SettingsDialog?>(null) }
     val isSsh = state.connection == RemoteAddress.Kind.SSH
@@ -145,9 +147,23 @@ fun SettingsScreen(
             state.photos?.let { access ->
                 SettingsRow(
                     title = stringResource(R.string.home_lfs_forget),
-                    detail = access.allowed.sorted().joinToString("\n"),
-                    modifier = Modifier.clickable(role = Role.Button) { forgetting = access.revision },
+                    detail = access.origins().joinToString("\n"),
+                    modifier = Modifier.clickable(role = Role.Button) {
+                        folder = null
+                        forgetting = access.revision
+                    },
                     failure = if (state.forgetFailed) stringResource(R.string.home_lfs_forget_failed) else null,
+                )
+            }
+            for ((path, access) in state.folderPhotos) {
+                SettingsRow(
+                    title = stringResource(R.string.settings_forget_folder),
+                    detail = (listOf(path) + access.origins()).joinToString("\n"),
+                    modifier = Modifier.clickable(role = Role.Button) {
+                        folder = path
+                        forgetting = access.revision
+                    },
+                    failure = if (state.failedFolder == path) stringResource(R.string.home_lfs_forget_failed) else null,
                 )
             }
             if (state.keyChanged != null) {
@@ -160,6 +176,16 @@ fun SettingsScreen(
                 )
             }
 
+            if (onSavedCopies != null) {
+                GroupRule()
+                GroupLabel(R.string.home_on_phone)
+                SettingsRow(
+                    title = stringResource(R.string.copies_title),
+                    detail = stringResource(R.string.copies_detail),
+                    modifier = Modifier.clickable(role = Role.Button, onClick = onSavedCopies),
+                    trailing = { Icon(ChevronIcon, contentDescription = null, tint = colors.onSurfaceVariant) },
+                )
+            }
             GroupRule()
             GroupLabel(R.string.settings_writing)
             SwitchRow(
@@ -210,18 +236,21 @@ fun SettingsScreen(
         }
     }
 
-    state.photos?.takeIf { it.revision == forgetting }?.let { access ->
-        val title = stringResource(R.string.home_lfs_forget_ask, state.siteName)
+    val path = folder
+    val current = if (path == null) state.photos else state.folderPhotos[path]
+    current?.takeIf { it.revision == forgetting }?.let { access ->
+        val title = if (path == null) stringResource(R.string.home_lfs_forget_ask, state.siteName)
+            else stringResource(R.string.settings_forget_folder_ask)
         WpisnikDialog({ forgetting = null }) {
             SettingsDialogPane(title) {
                 Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
-                Text(access.allowed.sorted().joinToString("\n"), style = PostType.codeSmall)
-                Text(stringResource(R.string.home_lfs_forget_help))
+                Text((listOfNotNull(path) + access.origins()).joinToString("\n"), style = PostType.codeSmall)
+                Text(stringResource(if (path == null) R.string.home_lfs_forget_help else R.string.settings_forget_folder_help))
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     SettingsDialogButton(R.string.setup_cancel, { forgetting = null })
                     SettingsDialogButton(R.string.home_lfs_forget, {
                         forgetting = null
-                        onForgetPhotos(access)
+                        onForgetPhotos(access, path)
                     })
                 }
             }
@@ -392,7 +421,7 @@ private fun <T> ChoiceDialog(
     }
 }
 
-private val BackIcon = settingsIcon("Back", "M19,12 H5 M11,6 L5,12 L11,18")
+internal val BackIcon = settingsIcon("Back", "M19,12 H5 M11,6 L5,12 L11,18")
 private val ChevronIcon = settingsIcon("Chevron", "M9,6 L15,12 L9,18")
 
 private fun settingsIcon(name: String, path: String): ImageVector =

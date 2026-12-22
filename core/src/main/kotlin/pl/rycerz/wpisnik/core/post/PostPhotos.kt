@@ -127,6 +127,13 @@ object PostPhotos {
         return Content(suffix, files.values.toList())
     }
 
+    /** Local references in an unfinished edit, including a deletion whose draft was never rendered. */
+    fun localImages(post: String, media: MediaRule, draft: PostDraft): Set<String> {
+        val placed = draft.photos.mapNotNullTo(hashSetOf()) { it.placement?.url() }
+        val source = SourceImages(post, media)
+        return images(draft.text).filterNot { it in placed }.mapNotNullTo(linkedSetOf(), source::localPath)
+    }
+
     internal fun images(body: String): List<String> = buildList {
         parser.parse(body).accept(object : AbstractVisitor() {
             override fun visit(image: Image) { add(image.destination) }

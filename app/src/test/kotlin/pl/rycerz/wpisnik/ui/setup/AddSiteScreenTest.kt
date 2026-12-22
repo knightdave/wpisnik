@@ -64,7 +64,11 @@ import org.robolectric.annotation.GraphicsMode
 import pl.rycerz.wpisnik.core.git.HostKeyOffer
 import pl.rycerz.wpisnik.core.git.RemoteAddress
 import pl.rycerz.wpisnik.data.ConnectOutcome
+import pl.rycerz.wpisnik.data.ChildRepository
+import pl.rycerz.wpisnik.data.ChildRequest
 import pl.rycerz.wpisnik.data.HostKeyStore
+import pl.rycerz.wpisnik.data.SiteStore
+import pl.rycerz.wpisnik.data.mapping
 import pl.rycerz.wpisnik.data.SetupDownload
 import pl.rycerz.wpisnik.data.SetupStage
 import pl.rycerz.wpisnik.ui.LocalAccess
@@ -100,11 +104,13 @@ class AddSiteScreenTest {
     private fun Screen(
         state: AddSiteState,
         calls: MutableList<String> = mutableListOf(),
+        onSavedCopies: (() -> Unit)? = null,
         onCancelTrust: () -> Unit = { calls += "cancel" },
         onAddress: (String) -> Unit = {},
     ) {
         AddSiteScreen(
             state = state,
+            onSavedCopies = onSavedCopies,
             onBack = if (state.repair) ({ calls += "back" }) else null,
             onAddress = onAddress,
             onConnect = { calls += "connect" },
@@ -379,7 +385,8 @@ class AddSiteScreenTest {
     @Test fun connectIsDisabledWithoutAccessAndWhileBusy() {
         var state by mutableStateOf(AddSiteState())
         val calls = mutableListOf<String>()
-        rule.setContent { WpisnikTheme { Screen(state, calls) } }
+        rule.setContent { WpisnikTheme { Screen(state, calls, onSavedCopies = { calls += "copies" }) } }
+        rule.target("Saved copies").assertIsEnabled().assertTarget48()
         rule.target("Connect").assertIsNotEnabled()
         rule.onNodeWithContentDescription("Back").assertDoesNotExist()
         rule.runOnIdle { state = AddSiteState("invalid") }
@@ -405,6 +412,7 @@ class AddSiteScreenTest {
         val keyTop = rule.onNodeWithTag("public-key").fetchSemanticsNode().boundsInRoot.top
         rule.runOnIdle { state = base.copy(busy = SetupStage.CONNECTING, download = Download(SetupDownload({ _, _ -> }, {}))) }
         rule.target("Connecting to git.example.org...").assertIsNotEnabled()
+        rule.target("Saved copies").assertIsNotEnabled()
         rule.target("Cancel").assertTarget48().assertIsDisplayed().performClick()
         assertEquals(listOf("cancel"), calls)
         assertEquals(keyTop, rule.onNodeWithTag("public-key").fetchSemanticsNode().boundsInRoot.top, 1f)
@@ -497,6 +505,25 @@ class AddSiteScreenTest {
         rule.target("Make a new key").assertDoesNotExist()
         rule.target("Try again").assertTarget48().performClick()
         assertEquals(listOf("retrykey"), calls)
+    }
+
+    @Test fun reconnectShowsTheFoldersOwnKeyEvenWhenTheSiteTrustsItsReplacement() {
+        val store = SiteStore(RuntimeEnvironment.getApplication().cacheDir.resolve("site"), {}, childFolders = true)
+        val site = selectedFolder(store)
+        val module = store.mapping(site, "writing")
+        val remote = module.destination()
+        val saved = ChildRepository(module.path, module.url, module.branch, remote.url, "main", "main",
+            module.pin, module.pin, "saved", "access", old.fingerprint)
+        val request = ChildRequest(site.copy(children = listOf(saved)), module, remote, false, useSavedAccess = true)
+        val key = ConnectOutcome.FolderKey(request, HostKeyStore.Challenge(offer, HostKeyStore.Verdict.Trusted, 3))
+        val current = base.copy(address = remote.url, parsed = remote, folder = module.path, reuseAccess = true, outcome = key)
+        val calls = mutableListOf<String>()
+        rule.setContent { WpisnikTheme { Screen(current, calls) } }
+        rule.assertNamedDialog("Folder server key")
+        rule.onNodeWithText(old.fingerprint).performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText(offer.fingerprint).performScrollTo().assertIsDisplayed()
+        rule.target("Reconnect").performScrollTo().assertTarget48().performClick()
+        assertEquals(listOf("trust:${offer.fingerprint}#3"), calls)
     }
 
     @Test fun firstSetupTrustsExactlyTheChangedKeyItDisplays() {

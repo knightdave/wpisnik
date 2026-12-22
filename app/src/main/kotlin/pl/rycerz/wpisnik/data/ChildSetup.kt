@@ -28,7 +28,8 @@ internal fun SiteStore.checkRequest(request: ChildRequest) {
 
 /** The site sign-in, even on the same host, can only be used through this explicit choice. */
 internal fun SiteSetup.connectChild(
-    request: ChildRequest, separate: Auth?, download: SetupDownload, stage: (SetupStage) -> Unit = {},
+    request: ChildRequest, separate: Auth?, download: SetupDownload,
+    confirmed: ConnectOutcome.FolderKey? = null, stage: (SetupStage) -> Unit = {},
 ): ConnectOutcome {
     if (!sites.childFolders || request.reuse != (separate == null)) return ConnectOutcome.Failed
     val access = try {
@@ -41,7 +42,7 @@ internal fun SiteSetup.connectChild(
         return ConnectOutcome.SignInUnreadable
     }
     return try {
-        attempt(request.remote, access, request.branch, download, stage, saveAccess = false, child = request)
+        attempt(request.remote, access, request.branch, download, stage, saveAccess = false, child = request, confirmed = confirmed)
     } finally {
         if (separate == null) access.erase()
     }

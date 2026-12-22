@@ -8,6 +8,7 @@ import pl.rycerz.wpisnik.core.post.DraftPhoto
 import pl.rycerz.wpisnik.core.post.PostPhotos
 import pl.rycerz.wpisnik.outbox.Attention
 import pl.rycerz.wpisnik.outbox.FolderProblem
+import pl.rycerz.wpisnik.outbox.FolderRepair
 import pl.rycerz.wpisnik.outbox.OutboxItem
 import pl.rycerz.wpisnik.outbox.OutboxState
 import pl.rycerz.wpisnik.ui.parts.ChipKind
@@ -25,7 +26,7 @@ enum class RowTap { OpenDraft, Edit, None }
 enum class RowMenu { EditDiscard, DiscardOnly, None }
 
 /** The one action on the state line of a failed item (E.3). */
-enum class RowAction { CheckFolder, Fix, Settings, Author, Retry, SendAgain, Edit, SavePhoto, Resolve, AllowPhotos, PhotoLogin }
+enum class RowAction { Read, CheckFolder, Fix, Settings, Author, Retry, SendAgain, Edit, SavePhoto, Resolve, AllowPhotos, PhotoLogin }
 
 /** One row of the card "On this phone" (D.4), ready to draw: every text is still a resource. */
 data class OnPhoneRow(
@@ -46,6 +47,7 @@ data class OnPhoneRow(
     @StringRes val warning: Int? = null,
     val repositories: List<UiText> = emptyList(),
     val redirect: Boolean = false,
+    val repair: FolderRepair? = null,
 )
 
 /**
@@ -58,7 +60,7 @@ data class OnPhoneRow(
  */
 fun onPhoneRows(items: List<OutboxItem>, online: Boolean, problem: HomeProblem?,
     hasMismatch: (host: String, port: Int) -> Boolean, elapsedNow: Long,
-    wallNow: Long = System.currentTimeMillis()): List<OnPhoneRow> {
+    wallNow: Long = System.currentTimeMillis(), repaired: (FolderRepair) -> Boolean = { false }): List<OnPhoneRow> {
     val ordered = items.sortedWith(
         compareBy<OutboxItem> { it.state !is OutboxState.NeedsAttention }.thenByDescending { it.seq },
     )
@@ -69,7 +71,13 @@ fun onPhoneRows(items: List<OutboxItem>, online: Boolean, problem: HomeProblem?,
         if ((item.state as? OutboxState.Waiting)?.behindFolder == true && row.chip != ChipKind.Scheduled)
             return@map row.copy(chip = ChipKind.Waiting,
                 chipLabel = if (row.deleting) R.string.pair_waiting_delete else R.string.pair_waiting)
-        if (item.queued?.folders != null) return@map row
+        if (item.queued?.folders != null) {
+            val issue = row.repair
+            if (issue != null && item.queued.folders.problem?.generation != null &&
+                (row.action == RowAction.Fix || row.action == RowAction.CheckFolder || row.action == RowAction.Settings) &&
+                repaired(issue)) return@map row.copy(action = RowAction.Retry, sentence = says(R.string.pair_retry))
+            return@map row
+        }
         val reason = (item.state as? OutboxState.NeedsAttention)?.reason ?: return@map row
         val first = spoken.add(Cause(reason, row.sentence, row.server, row.action))
         when {
@@ -102,6 +110,8 @@ private fun OnPhoneRow.withFolders(item: OutboxItem, online: Boolean): OnPhoneRo
     val row = copy(
         warning = if (!locked) null else if (deleting) R.string.pair_delete_warning else R.string.pair_warning,
         repositories = paths,
+        repair = if (reason != null && folders.revision != null)
+            FolderRepair(id, queued.destination, reason, root, folders.revision) else null,
         tap = if (locked) RowTap.None else tap,
         menu = if (locked) RowMenu.None else menu,
     )
@@ -115,6 +125,7 @@ private fun OnPhoneRow.withFolders(item: OutboxItem, online: Boolean): OnPhoneRo
     val explanation = when (reason) {
         Attention.OtherDestination, Attention.DraftRuleChanged -> when {
             reason == Attention.DraftRuleChanged -> R.string.pair_destination
+            cause == FolderProblem.Cause.MissingBranch -> R.string.pair_missing_branch
             cause == FolderProblem.Cause.Files -> R.string.pair_files
             cause == FolderProblem.Cause.Version -> if (locked) R.string.pair_version else R.string.pair_differ
             locked -> R.string.pair_destination
@@ -131,8 +142,11 @@ private fun OnPhoneRow.withFolders(item: OutboxItem, online: Boolean): OnPhoneRo
         else -> null
     }
     val next = when {
-        explanation == R.string.pair_changed -> RowAction.CheckFolder
-        reason == Attention.NoFilter && !child -> RowAction.Fix
+        explanation == R.string.pair_changed || explanation == R.string.pair_missing_branch -> RowAction.CheckFolder
+        reason == Attention.NoFilter || reason == Attention.SignInRefused || reason == Attention.KeyNotOnServer ||
+            reason == Attention.KeyUnreadable || reason == Attention.NotFound || reason == Attention.ServerNotTrusted ||
+            reason == Attention.ReadOnly -> if (child) RowAction.CheckFolder else RowAction.Fix
+        reason is Attention.KeyChanged -> if (child) RowAction.CheckFolder else action
         reason == Attention.NoAuthor -> RowAction.Author
         action == RowAction.AllowPhotos || action == RowAction.PhotoLogin -> action
         else -> RowAction.Retry
@@ -146,6 +160,7 @@ private fun OnPhoneRow.withFolders(item: OutboxItem, online: Boolean): OnPhoneRo
         sentence = explanation?.let(::says) ?: sentence,
         redirect = reason is Attention.Redirected,
         action = next,
+        repair = if (next == RowAction.Retry) null else row.repair,
     )
 }
 

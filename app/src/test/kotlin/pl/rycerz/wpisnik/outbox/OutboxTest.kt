@@ -667,6 +667,7 @@ class OutboxTest {
         val run = outbox.beginRun()!!
         val claim = outbox.claim(run, 20, all).single()
         assertEquals(listOf("src"), claim.targets.map { it.root })
+        assertNull(outbox.repath(run, id, p3))
         // The user can confirm a new host key separately without changing repository identity.
         assertEquals(claim.targets, targetsFor(listOf(child.copy(fingerprint = "confirmed")),
             claim.path, claim.files, claim.change))
@@ -711,6 +712,48 @@ class OutboxTest {
         assertFalse(saved.contains("secret"))
         record(id).writeText(saved.replace(tip, "4".repeat(40)))
         assertEquals(1, open().unreadable.value)
+        assertTrue(payloadDir(id).isDirectory)
+
+        record(id).writeText(saved)
+        val box = open(files = files)
+        val reading = box.posts.value.getValue(id)
+        assertTrue(reading.canKeep)
+        val published = TreeEntry(p, goldenBlob, 0x81a4)
+        val base = box.revisions.capture(destination, pl.rycerz.wpisnik.workedExample, published,
+            golden.encodeToByteArray(), listOf(published))!!
+        assertEquals(QueueResult.NotADraft, box.queueDelete(base, sentAt, destination))
+        assertNull(box.saveEdit(null, base, box.revisions.open(base)!!.post.initial))
+        val active = box.beginRun()!!
+        assertEquals(earlier, box.claim(active, 20, all).single().id)
+        assertEquals(id, box.claim(active, 20, all).single().id)
+        assertFalse(box.posts.value.getValue(id).canKeep)
+        assertFalse(box.keepCopy(reading, emptyList()))
+        box.release(active, id)
+        // The post is waiting again, but the original confirmation has expired.
+        assertFalse(box.keepCopy(reading, emptyList()))
+        val waiting = box.posts.value.getValue(id)
+        files.fail = { it == rec(id) }
+        assertFalse(box.keepCopy(waiting, emptyList()))
+        assertEquals(saved, record(id).readText())
+        files.fail = { it == "sync" }
+        assertTrue(box.keepCopy(waiting, emptyList()))
+        files.fail = { false }
+        assertFalse(box.keepCopy(waiting, emptyList()))
+        assertEquals(sibling, box.claim(active, 20, all).single().id)
+        box.endRun(active)
+        val archived = open()
+        val copy = archived.posts.value.getValue(id)
+        assertNotNull(copy.savedAt)
+        assertFalse(copy.canKeep)
+        assertEquals(draft, copy.draft)
+        assertTrue(archived.items.value.none { it.id == id })
+        assertEquals(id, archived.reservedCopy(destination, p))
+        assertNull(archived.reservedCopy(destination.copy(branch = "renamed"), p))
+        assertTrue(p in archived.reservedPaths(""))
+        assertFalse(archived.discard(id))
+        assertNull(archived.saveDraft(id, draft))
+        assertFalse(archived.retry(id, Attention.Failed))
+        assertTrue(record(id).readText().contains("\"version\":8"))
         assertTrue(payloadDir(id).isDirectory)
     }
 

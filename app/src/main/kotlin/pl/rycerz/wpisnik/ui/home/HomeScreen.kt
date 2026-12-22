@@ -136,6 +136,7 @@ fun HomeScreen(
     address: (PostMeta) -> String? = { null },
     onVisit: (String) -> Unit = {},
     onDelete: (PostMeta) -> Unit = {},
+    onReserved: (PostMeta) -> Boolean = { false },
     onResolve: (OnPhoneRow, Resolution) -> Unit = { _, _ -> },
     postNotice: @Composable () -> Unit = {},
 ) {
@@ -305,7 +306,9 @@ fun HomeScreen(
                                 .clickable(enabled = !working) { onPost(post) })
                             PostRow(post, shown, post.path in state.sentPaths, refreshSemantics, preview, onPost, visit, working)
                             Box(Modifier.align(Alignment.TopEnd)) {
-                                PostMenu(post, working, { onPost(post) }, visit) { deleting = post.question() }
+                                PostMenu(post, working, { onPost(post) }, visit) {
+                                    if (!onReserved(post)) deleting = post.question()
+                                }
                             }
                         }
                     }

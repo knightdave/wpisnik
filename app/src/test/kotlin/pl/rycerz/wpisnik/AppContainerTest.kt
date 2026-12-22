@@ -47,6 +47,7 @@ class AppContainerTest {
     @Test fun storesLiveUnderOneSiteDirectory() {
         val c = container()
         assertEquals(File(app.filesDir, "sites/main"), c.siteDir)
+        assertTrue(c.siteStore.childFolders)
         assertNull(c.openPublisher())
         c.credentials.ensureSshKey()
         assertTrue(File(c.siteDir, "credentials/ssh-key.enc").isFile)

@@ -228,6 +228,12 @@ private fun CardRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+        if (row.warning != null) {
+            TextButton(
+                onClick = { onAction(row.copy(action = RowAction.Read)) },
+                modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
+            ) { Text(stringResource(R.string.copy_read)) }
+        }
     }
 }
 
@@ -399,6 +405,7 @@ private fun ChipKind.icon(): ImageVector? = when (this) {
 @StringRes
 private fun RowAction.label(): Int = when (this) {
     RowAction.Fix, RowAction.Author -> R.string.home_fix
+    RowAction.Read -> R.string.copy_read
     RowAction.CheckFolder -> R.string.child_refresh
     RowAction.Settings -> R.string.setup_settings
     RowAction.Retry -> R.string.home_retry
