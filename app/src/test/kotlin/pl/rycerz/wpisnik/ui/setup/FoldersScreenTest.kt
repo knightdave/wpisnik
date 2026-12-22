@@ -52,6 +52,13 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import pl.rycerz.wpisnik.core.git.GitProcess
+import pl.rycerz.wpisnik.core.git.RemoteAddress
+import pl.rycerz.wpisnik.data.ChildRequest
+import pl.rycerz.wpisnik.data.ConnectOutcome
+import pl.rycerz.wpisnik.data.SiteStore
+import pl.rycerz.wpisnik.data.mapping
+import pl.rycerz.wpisnik.data.repoDir
 import pl.rycerz.wpisnik.core.post.PostFile
 import pl.rycerz.wpisnik.core.site.DraftRule
 import pl.rycerz.wpisnik.core.site.Folder
@@ -69,12 +76,32 @@ import pl.rycerz.wpisnik.ui.theme.WpisnikTheme
 import pl.rycerz.wpisnik.workedExample
 import java.time.OffsetDateTime
 
+/** A small local parent, with no network server or child checkout. */
+internal fun selectedFolder(store: SiteStore, url: String = "../writing.git"): Site {
+    val generation = store.newGeneration()
+    val address = "git@git.example.org:ola/blog.git"
+    val git = repoDir(generation).apply { mkdirs() }
+    fun run(vararg args: String) = GitProcess.text(git, *args)
+    run("init", "--bare", "--template=", "--object-format=sha1")
+    run("config", "remote.origin.url", address)
+    run("config", "wpisnik.requestedBranch", "")
+    run("config", "wpisnik.branch", "main")
+    val declaration = "[submodule \"Writing\"]\n path = writing\n url = $url\n branch = main\n"
+    val blob = GitProcess.exec(git, listOf("git", "hash-object", "-w", "--stdin"), declaration.toByteArray()).decodeToString().trim()
+    run("update-index", "--add", "--cacheinfo", "100644,$blob,.gitmodules",
+        "--cacheinfo", "160000," + "1".repeat(40) + ",writing")
+    run("update-ref", "refs/remotes/origin/main", run("commit-tree", run("write-tree"), "-m", "Select posts"))
+    return Site(address, null, workedExample, resolvedBranch = "main", generation = generation.name)
+}
+
 @RunWith(RobolectricTestRunner::class) @GraphicsMode(GraphicsMode.Mode.NATIVE) @Config(sdk = [37], qualifiers = "w360dp-h760dp-xhdpi")
 class FoldersScreenTest {
     @get:Rule val rule = createComposeRule()
     private val time = OffsetDateTime.parse("2026-12-02T14:05:12+01:00")
-    private fun state(p: SiteProfile, counts: Map<String, Int>) = FoldersViewModel(Site("git@git.example.org:ola/blog.git", "main", p), counts,
-        { f -> PostFile.NewPost("A rainy day at the old bridge", "A rainy day at the old bridge.", listOf("travel"), f.languages.firstOrNull(), false, time, "x\n") }) { true }.state.value
+    private fun state(p: SiteProfile, counts: Map<String, Int>, repositories: FolderRepositories? = null) = FoldersViewModel(Site("git@git.example.org:ola/blog.git", "main", p), counts,
+        { f -> PostFile.NewPost("A rainy day at the old bridge", "A rainy day at the old bridge.", listOf("travel"), f.languages.firstOrNull(), false, time, "x\n") }) { true }.apply {
+            if (repositories != null) useRepositories(repositories)
+        }.state.value
     private val full = state(workedExample, mapOf("src/content/post" to 6, "src/content/pleroma" to 4, "src/content/tag" to 2))
     private val emptyPlain = SiteProfile("plain", listOf(Folder("posts", true, "yaml", Presets.all.last().template, "{slug}.md", false, null, null, null, emptyList(), false)),
         "posts", MediaRule("", "", "slug-n"), null, null)
@@ -121,6 +148,65 @@ class FoldersScreenTest {
         rule.captureWindows(name)
     }
 
+    private fun childDialog(name: String, dark: Boolean = false, content: @Composable () -> Unit) {
+        rule.setContent {
+            WpisnikTheme(dark = dark, dynamicColor = false) {
+                screen(full)()
+                content()
+            }
+        }
+        rule.captureWindows("folders-child$name")
+    }
+
+    private fun consent(name: String, address: String = "../writing.git") {
+        val store = SiteStore(RuntimeEnvironment.getApplication().cacheDir.resolve("site"), {}, childFolders = true)
+        val site = selectedFolder(store, address)
+        val module = store.mapping(site, "writing")
+        var accepted: ChildRequest? = null
+        childDialog(name) { ChildAccess(site, FolderCheck("writing", false, module), {}) { accepted = it } }
+        if (address.startsWith("git://")) {
+            rule.onNodeWithTag("child-address").performTextReplacement("https://elsewhere.example.org/ola/writing.git")
+            rule.onNodeWithText("Continue").assertIsNotEnabled()
+            rule.onNodeWithTag("child-address").performTextReplacement("https://git.example.org/ola/writing.git")
+            rule.onNodeWithText("Continue").performScrollTo().performClick()
+            rule.onNodeWithText("Use site sign-in").assertDoesNotExist()
+            rule.onNodeWithText("Use a different sign-in").performScrollTo().performClick()
+            assertFalse(checkNotNull(accepted).reuse)
+        } else {
+            val label = if (name.isEmpty()) "Use site key" else "Użyj klucza strony"
+            rule.onNodeWithText(label).performScrollTo().performClick()
+            assertTrue(checkNotNull(accepted).useSiteAccess)
+        }
+    }
+
+    @Test fun goldenChildConsent() = consent("")
+
+    @Test @Config(qualifiers = "pl-w320dp-h640dp-xhdpi") fun goldenChildLarge() {
+        RuntimeEnvironment.setFontScale(2f)
+        consent("-pl-large")
+    }
+
+    @Test fun goldenChildAddress() = consent("-address", "git://git.example.org/ola/writing.git")
+
+    @Test fun goldenChildAhead() = childDialog("-ahead", dark = true) { AheadQuestion(listOf("writing", "pictures"), {}, {}) }
+
+    @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi") fun goldenChildNested() = childDialog("-error-pl") {
+        ChildAccess(Site("git@git.example.org:ola/blog.git", "main", workedExample),
+            FolderCheck("writing/archive", true, nested = true), {}) {}
+    }
+
+    @Test fun goldenChildKey() {
+        val address = "git@git.example.org:ola/writing.git"
+        val state = AddSiteState(address, RemoteAddress.parse(address), reuseAccess = true,
+            folder = "writing", branch = "main", outcome = ConnectOutcome.KeyNotOnServer)
+        var picked = false
+        rule.shot("folders-child-key") {
+            AddSiteScreen(state, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, { picked = true }, {})
+        }
+        rule.onNodeWithText("Use a different key").performScrollTo().performClick()
+        assertTrue(picked)
+    }
+
     @Test fun goldenAddress() = linkShot("folders-address")
     @Test fun goldenAddressErrorDark() = linkShot("folders-address-invalid-dark", bad = true, dark = true)
     @Test @Config(qualifiers = "pl-w320dp-h640dp-xhdpi") fun goldenAddressPolishLarge() {
@@ -159,6 +245,11 @@ class FoldersScreenTest {
         var done = 0; var s by mutableStateOf(full)
         rule.setContent { WpisnikTheme { screen(s, done = { done++ })() } }
         rule.target("Done").assertTarget48().performClick(); assertEquals(1, done)
+        val path = "writing/posts"
+        val linked = emptyPlain.copy(defaultFolder = path, folders = listOf(emptyPlain.folders.single().copy(path = path)), media = workedExample.media)
+        s = state(linked, mapOf(path to 0), FolderRepositories(roots = listOf("writing")))
+        rule.onNodeWithText("$path\nThis folder belongs to a separate repository. This version of Wpisnik cannot use it.").assertExists()
+        rule.target("Done").assertIsNotEnabled()
         s = state(emptyPlain, mapOf("posts" to 0)); rule.target("Done").assertIsNotEnabled().performClick(); assertEquals(1, done)
         rule.onNodeWithText("Address on the site").assertDoesNotExist()                      // no address row while the folder is not known
         s = state(workedExample.copy(media = MediaRule("public/media", "//cdn.example.org/m", "sha256-sharded")), mapOf("src/content/post" to 6))

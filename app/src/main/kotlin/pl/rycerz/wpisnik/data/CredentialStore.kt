@@ -99,14 +99,25 @@ class CredentialStore(private val dir: File, private val key: () -> SecretKey = 
 
     /** A slot belongs to one exact repository. Its file name and address are authenticated too. */
     @Synchronized
-    internal fun stage(address: RemoteAddress, auth: Auth): String {
+    internal fun stage(address: RemoteAddress, auth: Auth): String =
+        stage(address, auth) { binding(it, address) }
+
+    @Synchronized
+    internal fun stageChild(parent: Site, child: ChildRepository, auth: Auth): ChildRepository {
+        val address = requireNotNull(RemoteAddress.parse(child.address))
+        val id = stage(address, auth) { child.copy(credentialId = it).binding(parent) }
+        return child.copy(credentialId = id)
+    }
+
+    private fun stage(address: RemoteAddress, auth: Auth, context: (String) -> ByteArray): String {
         require((auth is Auth.Password) == (address.kind == RemoteAddress.Kind.HTTPS))
         val id = ByteArray(16).also { SecureRandom().nextBytes(it) }.toHexString()
+        val bound = context(id)
         val file = File(dir, "$id.enc")
         val saved = storageOperation {
             Files.notExists(file.toPath(), NOFOLLOW_LINKS) && when (auth) {
-                is Auth.Password -> writePassword(file, auth.user, auth.secret, binding(id, address))
-                is Auth.SshKey -> save(file, auth.privateKey, binding = binding(id, address))
+                is Auth.Password -> writePassword(file, auth.user, auth.secret, bound)
+                is Auth.SshKey -> save(file, auth.privateKey, binding = bound)
             }
         }
         if (saved != true) throw IOException("Could not save credentials")
@@ -125,6 +136,21 @@ class CredentialStore(private val dir: File, private val key: () -> SecretKey = 
         if (id == null || !credentialIdPattern.matches(id)) throw CredentialsUnreadable()
         return storageOperation { readPassword(File(dir, "$id.enc"), binding(id, address)) }
             ?: throw CredentialsUnreadable()
+    }
+
+    @Synchronized
+    internal fun childAuth(site: Site, child: ChildRepository): Auth {
+        if (!credentialIdPattern.matches(child.credentialId)) throw CredentialsUnreadable()
+        val remote = RemoteAddress.parse(child.address) ?: throw CredentialsUnreadable()
+        val file = File(dir, "${child.credentialId}.enc")
+        val bound = child.binding(site)
+        return when (remote.kind) {
+            RemoteAddress.Kind.SSH -> {
+                val key = readKey(file, bound) as? KeyRead.Present ?: throw CredentialsUnreadable()
+                Auth.SshKey(key.key.privateKey)
+            }
+            RemoteAddress.Kind.HTTPS -> storageOperation { readPassword(file, bound) } ?: throw CredentialsUnreadable()
+        }
     }
 
     // Use a distinct binding so a photo password can never replace a Git password, or vice versa.
@@ -160,14 +186,14 @@ class CredentialStore(private val dir: File, private val key: () -> SecretKey = 
 
     /** Only at startup before any staging, or during an explicit clear. */
     @Synchronized
-    internal fun sweepSlots(keep: String?, photos: String? = null): Boolean = storageOperation {
+    internal fun sweepSlots(keep: String?, photos: String? = null, children: Set<String> = emptySet()): Boolean = storageOperation {
         if (Files.notExists(dir.toPath(), NOFOLLOW_LINKS)) return true
         if (!Files.isDirectory(dir.toPath(), NOFOLLOW_LINKS)) return false
         var cleared = true
         for (file in dir.listFiles() ?: return false) {
             val name = file.name.removeSuffix(".tmp")
             if (!name.endsWith(".enc") || !credentialIdPattern.matches(name.removeSuffix(".enc"))) continue
-            if (keep != null && file.name == "$keep.enc" || photos != null && file.name == "$photos.enc") continue
+            if (file.name == "$keep.enc" || file.name == "$photos.enc" || file.name.removeSuffix(".enc") in children) continue
             if (storageOperation { Files.deleteIfExists(file.toPath()) } == null) cleared = false
         }
         cleared

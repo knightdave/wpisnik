@@ -20,6 +20,7 @@ import pl.rycerz.wpisnik.core.site.Presets
 import pl.rycerz.wpisnik.core.site.SiteProfile
 import pl.rycerz.wpisnik.core.site.mediaUrlPrefix
 import pl.rycerz.wpisnik.core.site.valid
+import pl.rycerz.wpisnik.data.ConnectOutcome
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.previewFacts
 
@@ -45,6 +46,8 @@ data class FoldersState(
     val previewDraft: String? = null,
     val links: List<FolderLink> = emptyList(),
     val siteUrlValid: Boolean = true,
+    val repositories: FolderRepositories = FolderRepositories(),
+    val failed: Boolean = false,
 )
 
 /**
@@ -62,12 +65,26 @@ class FoldersViewModel(
         this(start, counts, sample, ::englishPreviewNote, save)
 
     private val site = start
-    private val counts = counts.toMap()
+    private var counts = counts.toMap()
+    private var repositories = FolderRepositories(connected = start.children)
     private val mutableState = MutableStateFlow(stateOf(start.profile))
     val state: StateFlow<FoldersState> = mutableState.asStateFlow()
 
     private val mutableSaving = MutableStateFlow(false)
     val saving = mutableSaving.asStateFlow()
+
+    internal fun useRepositories(initial: FolderRepositories) {
+        repositories = initial
+        mutableState.value = stateOf(state.value.profile)
+    }
+
+    internal fun connected(ready: ConnectOutcome.Ready, media: Boolean) {
+        val child = checkNotNull(ready.child)
+        val profile = state.value.profile.withFolders(ready, media)
+        counts = counts.filterKeys { !child.contains(it) } + ready.counts
+        repositories = repositories.include(ready)
+        mutableState.value = stateOf(profile)
+    }
 
     fun bindPreview(sample: (Folder) -> PostFile.NewPost, note: (String) -> String) {
         if (this.sample === sample && this.note === note) return
@@ -83,6 +100,7 @@ class FoldersViewModel(
         viewModelScope.launch {
             try {
                 if (withContext(Dispatchers.IO) { done() }) saved()
+                else mutableState.value = state.value.copy(failed = true)
             } finally {
                 mutableSaving.value = false
             }
@@ -91,8 +109,14 @@ class FoldersViewModel(
 
     /** Also marks the folder listed. */
     fun setDefault(path: String) = edit { profile ->
-        if (profile.folders.none { it.path == path }) null
-        else profile.copy(defaultFolder = path, folders = profile.folders.map { if (it.path == path) it.copy(listed = true) else it })
+        if (repositories.blocked(path) != null) return@edit null
+        val folders = if (profile.folders.any { it.path == path }) profile.folders else {
+            if (path !in repositories.directories) return@edit null
+            val owner = repositories.connected.singleOrNull { it.contains(path) } ?: return@edit null
+            val root = profile.folders.firstOrNull { it.path == owner.path } ?: return@edit null
+            profile.folders + root.copy(path = path, detected = false, permalink = null)
+        }
+        profile.copy(defaultFolder = path, folders = folders.map { if (it.path == path) it.copy(listed = true) else it })
     }
 
     /** A folder in the repository; its public address follows it. Kept even when invalid: [FoldersState.canFinish] says. */
@@ -146,7 +170,7 @@ class FoldersViewModel(
             if (pattern.isNullOrEmpty() || PostLinks.validPattern(pattern)) folder
             else folder.copy(permalink = site.profile.folders.firstOrNull { it.path == folder.path }?.permalink)
         }
-        return save(site.copy(profile = profile.copy(folders = folders)))
+        return save(site.copy(profile = profile.copy(folders = folders), children = current.repositories.selected(profile)))
     }
 
     // Edits come from the main thread; done() may read the state from a worker.
@@ -188,7 +212,8 @@ class FoldersViewModel(
             previewLines = rendered?.let { frontMatterLines(it.text).joinToString("\n") }.orEmpty(),
             previewNote = if (counts[profile.defaultFolder] == 0) note(profile.generator) else null,
             noneFound = profile.folders.none { it.detected },
-            canFinish = profile.media.valid() && valid && links.all { it.valid },
+            canFinish = profile.media.valid() && valid && links.all { it.valid } && repositories.required(profile) == null,
+            repositories = repositories,
             siteUrlValid = valid,
             links = links,
             switchable = switchable(profile),
@@ -239,16 +264,20 @@ private fun englishPreviewNote(generator: String): String =
     "No posts in this folder yet. The preview uses the ${generatorName(generator) ?: "Plain Markdown"} defaults."
 
 /** What "Where posts go" needs from the local repository: post counts per folder and the photo folder choices. */
-data class FolderScan(val counts: Map<String, Int>, val mediaDirs: List<String>)
+data class FolderScan(val counts: Map<String, Int>, val mediaDirs: List<String>, val links: List<String> = emptyList())
 
 /**
  * Reads the synced tree of [publisher], the local repository only. Overlapping folders each count their own files.
  * Blocking: call on a worker thread.
  */
-fun scanFolders(publisher: Publisher, profile: SiteProfile): FolderScan = FolderScan(
-    counts = profile.folders.associate { it.path to PostFiles.of(publisher.list(PostFiles.prefix(it.path)), it.path).size },
-    mediaDirs = mediaDirs(publisher.list("")),
-)
+fun scanFolders(publisher: Publisher, profile: SiteProfile): FolderScan {
+    val entries = publisher.list("")
+    return FolderScan(
+        counts = profile.folders.associate { it.path to PostFiles.of(entries, it.path).size },
+        mediaDirs = mediaDirs(entries),
+        links = entries.filter { it.mode == 0xe000 }.map { it.path },
+    )
+}
 
 /** Every directory directly under public/ or static/ that appears in the tree. */
 internal fun mediaDirs(entries: List<TreeEntry>): List<String> = entries.asSequence().mapNotNull { entry ->

@@ -17,6 +17,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import pl.rycerz.wpisnik.core.git.Auth
 import pl.rycerz.wpisnik.core.git.RemoteAddress
+import pl.rycerz.wpisnik.data.ChildRequest
+import pl.rycerz.wpisnik.data.connectChild
 import pl.rycerz.wpisnik.data.ConnectOutcome
 import pl.rycerz.wpisnik.data.CredentialStore
 import pl.rycerz.wpisnik.data.CredentialsUnreadable
@@ -63,6 +65,8 @@ data class AddSiteState(
     val parsed: RemoteAddress? = null,
     val repair: Boolean = false,
     val reuseAccess: Boolean = false,
+    val folder: String? = null,
+    val branch: String? = null,
     val publicKey: String? = null,
     val keyUnreadable: Boolean = false,
     val usesImportedKey: Boolean = false,
@@ -81,6 +85,7 @@ data class AddSiteState(
     val canRepairAccess: Boolean get() = reuseAccess && busy == null && when (outcome) {
         ConnectOutcome.SignInRefused, ConnectOutcome.SignInUnreadable, ConnectOutcome.KeyNotOnServer,
         ConnectOutcome.ReadOnly -> true
+        ConnectOutcome.NotFound, ConnectOutcome.Failed -> folder != null
         else -> false
     }
 
@@ -102,14 +107,17 @@ class AddSiteViewModel(
     private val repairSite: Site? = null,
     private val repaired: suspend (ready: ConnectOutcome.Ready, base: String) -> Boolean = { _, _ -> false },
     private val io: CoroutineDispatcher = Dispatchers.IO,
-    private val reuseAccess: Boolean = false,
+    private val child: ChildRequest? = null,
+    private val reuseAccess: Boolean = child?.reuse == true,
     private val needsLocalAccess: () -> Boolean = { false },
 ) : ViewModel() {
     internal val localAccess = LocalAccess(needsLocalAccess)
     private val _state = MutableStateFlow(
         AddSiteState(
-            address = repairSite?.address.orEmpty(),
-            parsed = repairSite?.let { RemoteAddress.parse(it.address) },
+            address = child?.remote?.url ?: repairSite?.address.orEmpty(),
+            parsed = child?.remote ?: repairSite?.let { RemoteAddress.parse(it.address) },
+            folder = child?.module?.path,
+            branch = child?.branch,
             repair = repairSite != null,
             reuseAccess = reuseAccess,
             usesImportedKey = repairSite?.credentialId != null &&
@@ -135,13 +143,14 @@ class AddSiteViewModel(
     }
 
     init {
+        require(child == null || repairSite == null && reuseAccess == child.reuse)
         if (reuseAccess) startAttempt()
         else if (_state.value.parsed?.kind == RemoteAddress.Kind.SSH) loadKey()
     }
 
     fun onAddress(text: String) {
         val current = _state.value
-        if (current.repair || text == current.address) return
+        if (child != null || current.repair || text == current.address) return
         val parsed = RemoteAddress.parse(text)
         val ssh = parsed?.kind == RemoteAddress.Kind.SSH
         request++
@@ -183,6 +192,15 @@ class AddSiteViewModel(
     private fun loadKey(replace: Boolean = false) {
         if (keyOperation?.isActive == true) return
         keyOperation = viewModelScope.launch {
+            if (child != null) {
+                try {
+                    keyImport.generate()
+                } catch (_: Exception) {
+                    ensureActive()
+                    _state.value = _state.value.copy(outcome = ConnectOutcome.Failed)
+                }
+                return@launch
+            }
             val result = withContext(io) {
                 try {
                     val key = when {
@@ -329,6 +347,10 @@ class AddSiteViewModel(
                 }
             }
             when {
+                child != null -> {
+                    val separate = password ?: imported?.let { Auth.SshKey(it) }
+                    Attempt.Answer(setup().connectChild(child, separate, transfer, report))
+                }
                 reuseAccess -> {
                     val site = checkNotNull(repairSite)
                     val auth = try {
@@ -358,7 +380,7 @@ class AddSiteViewModel(
             is Attempt.Answer -> {
                 val answer = result.outcome
                 if (answer is ConnectOutcome.Ready) {
-                    if (answer.address != address || ((password != null || imported != null) && answer.credentialId == null)) {
+                    if (answer.address != address || (child != null) != (answer.child != null) || ((password != null || imported != null) && answer.credentialId == null)) {
                         _state.value = latest.copy(outcome = ConnectOutcome.Failed)
                         return@coroutineScope
                     }

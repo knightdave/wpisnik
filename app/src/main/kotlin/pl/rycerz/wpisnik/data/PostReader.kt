@@ -9,7 +9,6 @@ import pl.rycerz.wpisnik.core.git.Publishers
 import pl.rycerz.wpisnik.core.git.RemoteSpec
 import pl.rycerz.wpisnik.core.git.TreeEntry
 import pl.rycerz.wpisnik.core.git.localBlob
-import pl.rycerz.wpisnik.core.git.localTree
 import pl.rycerz.wpisnik.outbox.Destination
 import pl.rycerz.wpisnik.outbox.Outbox
 import pl.rycerz.wpisnik.outbox.Revision
@@ -25,12 +24,7 @@ internal class PostReader(
     private val cache: File,
     private val auth: (Site) -> Auth,
 ) {
-    private fun tree(site: Site) = sites.readGeneration(site) {
-        Publishers.localTree(repoDir(it), site.address, site.branch).also { tree ->
-            val branch = site.branch ?: site.resolvedBranch
-            if (branch != null && branch != tree.branch) throw PostChanged()
-        }
-    }
+    private fun tree(site: Site) = sites.readGeneration(site) { sites.siteTree(site) }
 
     /** A repair can replace the cache and sign-in while a read is in flight. Never follow a move. */
     private inline fun <T> withRepair(site: Site, read: (Site) -> T): T = try {
@@ -38,7 +32,8 @@ internal class PostReader(
     } catch (stale: SiteStore.StaleGeneration) {
         val current = sites.load() ?: throw stale
         if (current.address != site.address || current.branch != site.branch ||
-            current.resolvedBranch != site.resolvedBranch || current.generation == site.generation) throw stale
+            current.resolvedBranch != site.resolvedBranch || current.generation == site.generation ||
+            current.children != site.children) throw stale
         read(current)
     }
 
@@ -64,22 +59,30 @@ internal class PostReader(
         if (entry.mode == 0x81a4) withRepair(site) { read(it, entry, PhotoImport.MAX_PHOTO) } else null
 
     private fun read(site: Site, entry: TreeEntry, limit: Int): ByteArray? {
+        val child = site.childFor(entry.path)
         val bytes = sites.readGeneration(site) {
-            Publishers.localBlob(repoDir(it), site.address, site.branch, entry, limit)
+            if (child == null) Publishers.localBlob(repoDir(it), site.address, site.branch, entry, limit)
+            else sites.childBlob(site, child, entry, limit)
         }
         if (bytes != null) return bytes
         // The temporary bare repository has no references to advertise and cannot change the
         // sender's cache. Recheck the generation after waiting for the server.
         val temp = Files.createTempDirectory(cache.toPath(), "object-").toFile()
         return try {
-            val access = auth(site)
+            val access = if (child == null) auth(site) else sites.readGeneration(site) {
+                sites.revalidate(site, child)
+                sites.childAuth(site, child)
+            }
             val result = try {
-                val remote = RemoteSpec(site.address, site.branch, access)
-                Publishers.open(temp, remote, trust).use { it.fetchBlob(entry, limit) }
+                val remote = RemoteSpec(child?.address ?: site.address, child?.branch ?: site.branch, access)
+                Publishers.open(temp, remote, child?.trust(trust) ?: trust).use { it.fetchBlob(entry, limit) }
             } finally {
                 access.erase()
             }
-            sites.readGeneration(site) { result }
+            sites.readGeneration(site) {
+                if (child != null) sites.revalidate(site, child)
+                result
+            }
         } finally {
             temp.deleteRecursively()
         }

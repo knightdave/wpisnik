@@ -125,6 +125,7 @@ data class ComposerState(
     val dueAt: OffsetDateTime? = null,
     val formatted: Boolean = false,
     val formattingAvailable: Boolean = true,
+    val folderWarning: List<String> = emptyList(),
 )
 
 /**
@@ -193,6 +194,7 @@ class ComposerViewModel(
     private val session = DraftSession(outbox, writer, io, ::read, ::revised, ::automaticSaveFailed, ::saveRecovered) { originals }
 
     private enum class Failed { Save, Send, Close }
+    private enum class Blocked { Post, Photos }
 
     /** What the user chose, or the stored draft holds; with the three fields it makes the editor's draft. */
     private data class Choice(val folder: String, val language: String?, val draft: Boolean)
@@ -214,7 +216,9 @@ class ComposerViewModel(
 
     // Main thread only.
     private var loaded = false
-    private var profile: SiteProfile? = null
+    private var folderSite: Site? = null
+    private val profile get() = folderSite?.profile
+    private var pendingFolder: String? = null
     private var choice = Choice("", null, false)
     private var check: Check? = null
     private var checking: Job? = null
@@ -275,6 +279,13 @@ class ComposerViewModel(
         return (PostPhotos.LIMIT - photos.size - (checked?.originalCount ?: opened.photos.size)).coerceAtLeast(0)
     }
 
+    private suspend fun photoSite(): Site? {
+        val folder = choice.folder
+        return withContext(plain) {
+            site()?.takeIf { PostPhotos.usable(it.profile.media) && outbox.canDraftIn(it, folder, withPhotos = true) }
+        }
+    }
+
     fun preparePicker(camera: Boolean = false) {
         if (!canChangePhotos() || missingPhoto != null) return
         when {
@@ -283,10 +294,16 @@ class ComposerViewModel(
             else -> {
                 photoIssue = null
                 busy = Busy.Saving
-                session.beforePicker { saved ->
-                    busy = null
-                    if (saved) picker = PickerRequest(session.id, camera, room(), dueAt) else saveFailed(Failed.Save)
-                    publish()
+                viewModelScope.launch {
+                    if (photoSite() == null) {
+                        busy = null
+                        photoIssue = PhotoIssue.Folder
+                        publish()
+                    } else session.beforePicker { saved ->
+                        busy = null
+                        if (saved) picker = PickerRequest(session.id, camera, room(), dueAt) else saveFailed(Failed.Save)
+                        publish()
+                    }
                 }
             }
         }
@@ -315,11 +332,14 @@ class ComposerViewModel(
         publish()
         viewModelScope.launch {
             val added = read(photos)
+            // A refresh or process restart can change the destination while the camera is open.
+            val blocked = !added?.photos.isNullOrEmpty() && photoSite() == null
             importing = false
             if (closed || busy == Busy.Closing) return@launch
             when {
                 added == null || (selected <= 1 && added.skipped[1] == PhotoFailure.Read) -> photoIssue = PhotoIssue.Read
                 added.photos.size > room() -> photoIssue = PhotoIssue.Limit
+                blocked -> photoIssue = PhotoIssue.Folder
                 else -> {
                     if (added.photos.isNotEmpty()) updatePhotos(photos + added.photos)
                     if (added.skipped.isNotEmpty()) photoIssue = PhotoIssue.Skipped(added.skipped, selected)
@@ -338,7 +358,8 @@ class ComposerViewModel(
         if (!loaded || closed) return
         viewModelScope.launch {
             val current = withContext(plain) { site() } ?: return@launch
-            profile = current.profile
+            folderSite = current
+            pendingFolder = null
             if (PostPhotos.usable(current.profile.media)) photoIssue = null
             check = null
             scheduleCheck(0)
@@ -441,8 +462,26 @@ class ComposerViewModel(
         }
         val (index, photo) = removed ?: return
         if (!canChangePhotos()) return
-        removed = null
-        updatePhotos(photos.toMutableList().apply { add(index, photo) })
+        // Only the first photo in a new post introduces a destination at draft save.
+        // Restoring an attachment does not require a usable public URL until Send.
+        val checkFolder = opened == null && photos.isEmpty()
+        val folder = choice.folder
+        busy = Busy.Saving
+        publish()
+        viewModelScope.launch {
+            val blocked = checkFolder && withContext(plain) {
+                val current = site()
+                current != null && !outbox.canDraftIn(current, folder, withPhotos = true)
+            }
+            busy = null
+            if (blocked) {
+                photoIssue = PhotoIssue.Folder
+                publish()
+            } else {
+                removed = null
+                updatePhotos(photos.toMutableList().apply { add(index, photo) })
+            }
+        }
     }
 
     fun forgetRemoval(id: Long) {
@@ -461,8 +500,8 @@ class ComposerViewModel(
         publish()
         session.run {
             val target = session.id
-            val current = withContext(plain) { site() }
-            val placed = if (current == null || !PostPhotos.usable(current.profile.media)) {
+            val current = photoSite()
+            val placed = if (current == null) {
                 photoIssue = PhotoIssue.Folder
                 null
             } else try {
@@ -496,13 +535,48 @@ class ComposerViewModel(
     }
 
     fun chooseFolder(path: String) {
-        if (!editable() || opened != null) return
+        if (!editable() || opened != null || choice.folder == path || folderOf(path) == null) return
+        val current = folderSite ?: return
+        val known = current.aheadFolders(choice.folder)
+        if (current.aheadFolders(path).any { it !in known }) {
+            pendingFolder = path
+            publish()
+        } else changeFolder(path)
+    }
+
+    fun answerFolderWarning(use: Boolean) {
+        val path = pendingFolder ?: return
+        pendingFolder = null
+        if (use && editable() && opened == null) changeFolder(path) else publish()
+    }
+
+    private fun changeFolder(path: String) {
         val target = folderOf(path) ?: return
-        if (choice.folder == path) return
-        val language = choice.language?.takeIf { target.languageKey != null && it in target.languages }
-            ?: languageFor(target)
-        // A folder without a draft rule sets the visibility back to Public (D.14).
-        choose(Choice(path, language, choice.draft && target.draft != null))
+        val withPhotos = photos.isNotEmpty()
+        busy = Busy.Saving
+        publish()
+        viewModelScope.launch {
+            val refusal = withContext(plain) {
+                val current = site()
+                when {
+                    current == null -> Blocked.Post
+                    outbox.canDraftIn(current, path, withPhotos) -> null
+                    withPhotos && outbox.canDraftIn(current, path, withPhotos = false) -> Blocked.Photos
+                    else -> Blocked.Post
+                }
+            }
+            busy = null
+            if (refusal != null) {
+                if (refusal == Blocked.Photos) photoIssue = PhotoIssue.Folder
+                else message = ComposerMessage.CannotSendHere
+                publish()
+                return@launch
+            }
+            val language = choice.language?.takeIf { target.languageKey != null && it in target.languages }
+                ?: languageFor(target)
+            // A folder without a draft rule sets the visibility back to Public (D.14).
+            choose(Choice(path, language, choice.draft && target.draft != null))
+        }
     }
 
     fun chooseLanguage(code: String) {
@@ -731,7 +805,7 @@ class ComposerViewModel(
             publish()
             return
         }
-        profile = current?.profile
+        folderSite = current
         // An empty title or description is automatic, as an empty field is.
         val base = when {
             stored == null -> newDraft()
@@ -951,6 +1025,7 @@ class ComposerViewModel(
             hasTitle = opened == null || opened.initial.draft.title != null,
             folders = if (opened == null) listed.map { it.path } else listOf(choice.folder),
             folder = choice.folder,
+            folderWarning = pendingFolder?.let { folderSite?.aheadFolders(it) }.orEmpty(),
             folderKnown = folder != null,
             languageShown = folder?.languageKey != null && (opened == null || opened.initial.draft.language != null),
             languages = folder?.languages.orEmpty(),
