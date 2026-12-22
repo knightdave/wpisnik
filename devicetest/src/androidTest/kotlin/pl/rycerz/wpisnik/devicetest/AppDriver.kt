@@ -121,6 +121,12 @@ internal class AppDriver(private val device: UiDevice) {
         node.text?.toString() == text && generateSequence(node) { it.parent }.firstOrNull { it.isClickable }?.isEnabled == true
     })
 
+    /** A refresh banner can offer a second Retry above the outbox. */
+    fun tapOutbox(text: String) = click(find(10_000, "outbox $text") { node ->
+        node.text?.toString() == text &&
+            generateSequence(node) { it.parent }.any { it.viewIdResourceName == "outbox-card" }
+    })
+
     fun rowTitles(): List<String> = nodes().filter { it.viewIdResourceName == "post-row" }
         .sortedBy { Rect().also(it::getBoundsInScreen).top }
         .map { it.text?.toString().orEmpty() }

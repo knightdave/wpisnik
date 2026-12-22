@@ -52,7 +52,7 @@ scenario_write_send() {
     EVIDENCE+=('*-scenario-frame-*.png')
 }
 
-_gate_scenario_valid() { [[ $1 == gate || $1 == setup-read || $1 == write-send || $1 == share-photos || $1 == edit-posts || $1 == site-access || $1 == scheduled-writing ]]; }
+_gate_scenario_valid() { [[ $1 == gate || $1 == setup-read || $1 == write-send || $1 == share-photos || $1 == edit-posts || $1 == site-access || $1 == scheduled-writing || $1 == linked-publishing ]]; }
 
 _gate_select_scenario() {
     case $1 in
@@ -63,6 +63,12 @@ _gate_select_scenario() {
         edit-posts) scenario_setup_read; STEPS=edit_post_steps ;;
         site-access) scenario_setup_read; STEPS=site_access_steps ;;
         scheduled-writing) scenario_setup_read; STEPS=delivery_steps ;;
+        linked-publishing)
+            scenario_setup_read
+            STEPS=publishing_steps
+            GRADLE_TASKS+=' :gateprobe:assembleDebug'
+            ARTIFACTS+=(probe=probe-scenario.apk)
+            INSTALLS+=(probe=pl.rycerz.wpisnik.gateprobe) ;;
         *) return 2 ;;
     esac
 }
@@ -93,6 +99,13 @@ setup_read_prepare() (
         ! "$signer" sign --ks "$sign/scenario.jks" --ks-pass "file:$sign/scenario.pass" \
             --out "$APKS/app-scenario.apk" "$APKS/app-release-unsigned.apk" >/dev/null 2>&1; then
         _gate_harness sign
+        return
+    fi
+    if [[ ${STEPS:-} == publishing_steps ]]; then
+        # The isolated instrumentation may only enter a target sharing its signer.
+        "$signer" sign --ks "$sign/scenario.jks" --ks-pass "file:$sign/scenario.pass" \
+            --out "$APKS/probe-scenario.apk" gateprobe/build/outputs/apk/debug/gateprobe-debug.apk \
+            >/dev/null 2>&1 || { _gate_harness sign; return; }
     fi
 )
 
@@ -1035,7 +1048,7 @@ main() {
                 IMAGE=$2 ;;
             --scenario)
                 if [[ -n $SCENARIO ]] || ! _gate_scenario_valid "${2-}"; then
-                    printf '%s\n' 'refused: --scenario needs gate, setup-read, write-send, share-photos, edit-posts, site-access or scheduled-writing and may appear once'; return 2
+                    printf '%s\n' 'refused: --scenario needs gate, setup-read, write-send, share-photos, edit-posts, site-access, scheduled-writing or linked-publishing and may appear once'; return 2
                 fi
                 SCENARIO=$2 ;;
             --commit)
@@ -1043,7 +1056,7 @@ main() {
                     printf '%s\n' 'refused: --commit needs a full commit id'; return 2
                 fi
                 commit=$2 ;;
-            *) printf '%s\n' 'refused: expected --image min|newest [--scenario gate|setup-read|write-send|share-photos|edit-posts|site-access|scheduled-writing] [--commit <sha>]'; return 2 ;;
+            *) printf '%s\n' 'refused: expected --image min|newest [--scenario gate|setup-read|write-send|share-photos|edit-posts|site-access|scheduled-writing|linked-publishing] [--commit <sha>]'; return 2 ;;
         esac
         shift 2
     done

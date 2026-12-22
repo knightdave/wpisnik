@@ -349,6 +349,46 @@ bundle_ok "$evidence" newest "$sha" \
 
 Repeat with `min`.
 
+## Publishing tracked photos and updating a linked folder
+
+The `linked-publishing` scenario uses the same minified app and disposable
+SSH site as the writing tests. It adds a Git LFS rule, a writing folder on
+a separate branch and a second repository link for an unrelated theme.
+
+The writer approves the loopback photo server. The first request must
+fail because the app does not trust the temporary certificate. For the
+missing-service and upload phases only, a separate test component runs in
+the app process with the fixture's single trust anchor. The runner signs
+the probe and the app with one temporary key for this scenario. Hostname checks
+stay active. The app APK and the system trust store receive no test CA.
+The runner stops the app between phases.
+
+The server returns 404 for the first batch. The writer reopens the saved
+post with its photo after the service returns. Before accepting a commit,
+a Git hook measures the uploaded object. Its digest must match the rotated
+tile from the photo test and the exact pointer in Git. The post must
+reference that photo.
+
+The writer then connects the writing folder and sends a text post. The
+folder accepts the post and the site refuses the link update. After a
+restart, Retry must finish the site update without sending the folder
+commit again. The server checks both branches, each changed file, the
+previous and new link and the untouched theme. The bundle records the
+upload and receive order, including the refused write.
+
+```bash
+tools/emulator/run-device-gate.sh --image newest --scenario linked-publishing --commit "$sha"
+WPISNIK_GATE_LIB=1 source tools/emulator/run-device-gate.sh
+bundle_ok "$evidence" newest "$sha" \
+    "scenario-install scenario-compile scenario-key scenario-read scenario-send scenario-untrusted scenario-missing scenario-uploaded scenario-paused scenario-finished" \
+    "app devicetest instr probe"
+```
+
+Repeat with `min`. The service URL comes from the test site's
+`.lfsconfig`. SSH discovery, per-server credentials and nested folder
+refusals have separate JVM coverage. These steps use loopback and do
+not exercise a public forge or the local-network prompt.
+
 ## Scheduled posts and the software keyboard
 
 The `scheduled-writing` scenario uses the disposable site and an English
