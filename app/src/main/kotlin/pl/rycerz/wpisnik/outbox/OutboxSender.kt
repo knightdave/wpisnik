@@ -23,12 +23,13 @@ import pl.rycerz.wpisnik.core.post.PostFile
 import pl.rycerz.wpisnik.data.CredentialsUnreadable
 import pl.rycerz.wpisnik.data.HostKeyStore
 import pl.rycerz.wpisnik.data.LocalPhotoRef
+import pl.rycerz.wpisnik.data.PinnedSite
 import pl.rycerz.wpisnik.data.PostCache
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteStore
 import pl.rycerz.wpisnik.data.failedLocally
 import pl.rycerz.wpisnik.data.localHost
-import pl.rycerz.wpisnik.data.open
+import pl.rycerz.wpisnik.data.openParent
 import pl.rycerz.wpisnik.data.redirectHost
 import pl.rycerz.wpisnik.data.syncSaved
 import java.io.File
@@ -337,7 +338,8 @@ class OutboxSender(
             // The open publisher must still belong to the record, also when no claim is left in this batch.
             val current = opened
             if (current != null && (site.generation != current.generation || site.address != current.address ||
-                    site.credentialId != current.credentialId || site.branch != current.branch)) {
+                    site.credentialId != current.credentialId || site.branch != current.branch ||
+                    site.children != current.children)) {
                 close(null)
                 return SendRun.Retry
             }
@@ -360,7 +362,11 @@ class OutboxSender(
             val author = checkNotNull(site.author)
 
             val here = live.filter { claim ->
-                val same = claim.destination.branch == branch
+                val same = claim.destination.branch == branch && site.children.none { child ->
+                    child.contains(claim.path) || claim.files.any { child.contains(it.path) } ||
+                        claim.change?.retained.orEmpty().any { child.contains(it.path) } ||
+                        claim.change?.required.orEmpty().any(child::contains)
+                }
                 if (!same) hold(claim, Attention.OtherDestination, clearMark = false)
                 same
             }
@@ -476,7 +482,7 @@ class OutboxSender(
         private fun connect(site: Site, claims: List<Claim>, firstTry: Boolean): Connected {
             val opened = try {
                 // HostKeyStore.accept never pins: the background trusts only keys the user pinned.
-                remote { sites.open(site, auth(site), hostKeys, open) }
+                remote { sites.openParent(site, auth(site), hostKeys, open) }
             } catch (failure: RemoteFailure) {
                 if (failure.error is CredentialsUnreadable) {
                     val https = RemoteAddress.parse(site.address)?.kind == RemoteAddress.Kind.HTTPS
@@ -568,7 +574,7 @@ class OutboxSender(
                     }
                 }
                 if (items.isEmpty()) return null
-                val removals = if (items.any { !it.claim.change?.removals.isNullOrEmpty() } &&
+                val removals = if (site.children.isEmpty() && items.any { !it.claim.change?.removals.isNullOrEmpty() } &&
                     outbox.coversPendingWrites(items.first().claim.destination, items.mapTo(hashSetOf()) { it.claim.id })
                 ) snapshot.removals(items, publisher, site) else emptyMap()
                 val marks = items.map { item ->
@@ -729,7 +735,8 @@ class OutboxSender(
                     val photo = image.photo ?: return@mapNotNull null
                     (claim.path to claim.blob) to LocalPhotoRef(image.path, image.blob, photo.sha256)
                 }.toMap()
-                postCache(site).update(publisher, site.profile, previews)
+                val view = if (site.children.isEmpty()) publisher else PinnedSite(sites, site, publisher)
+                postCache(site).update(view, site.profile, previews)
             } catch (e: Exception) {
                 if (e.isCancellation()) throw e
             }

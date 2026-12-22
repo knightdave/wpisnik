@@ -315,12 +315,28 @@ fun SiteStore.open(
     auth: Auth,
     trust: HostKeyTrust,
     open: (File, RemoteSpec, HostKeyTrust) -> Publisher = Publishers::open,
+): Publisher = leased(site, auth, trust, open, includeFolders = true)
+
+/** Publishing checks the owners of the affected paths. An unrelated folder may need a new pin. */
+internal fun SiteStore.openParent(
+    site: Site,
+    auth: Auth,
+    trust: HostKeyTrust,
+    open: (File, RemoteSpec, HostKeyTrust) -> Publisher,
+): Publisher = leased(site, auth, trust, open, includeFolders = false)
+
+private fun SiteStore.leased(
+    site: Site,
+    auth: Auth,
+    trust: HostKeyTrust,
+    open: (File, RemoteSpec, HostKeyTrust) -> Publisher,
+    includeFolders: Boolean,
 ): Publisher {
     var held: SiteStore.Lease? = null
     try {
         held = lease(site)
         val publisher = open(repoDir(generationDir(site)), RemoteSpec(site.address, site.branch, auth), trust)
-        val view = if (site.children.isEmpty()) publisher else PinnedSite(this, site, publisher)
+        val view = if (!includeFolders || site.children.isEmpty()) publisher else PinnedSite(this, site, publisher)
         return LeasedPublisher(view, held, auth, site.branch ?: site.resolvedBranch)
     } catch (error: Throwable) {
         auth.erase()

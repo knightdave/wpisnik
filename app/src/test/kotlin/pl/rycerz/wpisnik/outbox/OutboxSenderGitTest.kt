@@ -37,6 +37,7 @@ import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.core.post.PostFile
 import pl.rycerz.wpisnik.core.post.PostFile.Layout
 import pl.rycerz.wpisnik.core.site.MediaRule
+import pl.rycerz.wpisnik.data.ChildRequest
 import pl.rycerz.wpisnik.data.ConnectOutcome
 import pl.rycerz.wpisnik.data.CredentialStore
 import pl.rycerz.wpisnik.data.HostKeyStore
@@ -45,6 +46,8 @@ import pl.rycerz.wpisnik.data.SetupDownload
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteSetup
 import pl.rycerz.wpisnik.data.SiteStore
+import pl.rycerz.wpisnik.data.connectChild
+import pl.rycerz.wpisnik.data.mapping
 import pl.rycerz.wpisnik.data.open
 import pl.rycerz.wpisnik.data.trustForTest
 import pl.rycerz.wpisnik.outbox.OutboxState.NeedsAttention
@@ -102,10 +105,54 @@ class OutboxSenderGitTest {
         if (::server.isInitialized) server.close()
     }
 
+    private fun pin(path: String, commit: String): String {
+        val env = mapOf("GIT_INDEX_FILE" to tmp.root.resolve("pin-index").absolutePath)
+        fun index(vararg args: String) = GitProcess.text(repo.dir, *args, env = env)
+        val tip = main()
+        index("read-tree", tip)
+        index("update-index", "--add", "--cacheinfo", "160000,$commit,$path")
+        val next = index("commit-tree", index("write-tree"), "-p", tip, "-m", "Select folder")
+        index("update-ref", "refs/heads/main", next, tip)
+        return next
+    }
+
+    private fun App.selectFolder(path: String = "writing"): String {
+        SiteRepoBuilder.build(server.root, path)
+        val pin = server.git(path, "rev-parse", "main")
+        val config = site.children.joinToString("") { "[submodule \"${it.path}\"]\n path = ${it.path}\n url = ${it.declaredUrl}\n" } +
+            "[submodule \"$path\"]\n path = $path\n url = ../$path.git\n"
+        server.commitDirect("site", ".gitmodules", config.encodeToByteArray())
+        pin(path, pin)
+        sites.open(site, auth(), keys()).use { it.sync() }
+        val module = sites.mapping(site, path)
+        val request = ChildRequest(site, module, module.destination(), false)
+        val ready = SiteSetup(sites, keys()).connectChild(request, auth(), SetupDownload({ _, _ -> error("download") }, {}))
+            as ConnectOutcome.Ready
+        val folder = ready.profile.folders.first { it.path.startsWith("$path/") }
+        val next = site.copy(children = site.children + checkNotNull(ready.child),
+            profile = site.profile.copy(folders = site.profile.folders + folder.copy(listed = true)))
+        assertTrue(sites.adoptFolders(site, next) { true })
+        site = next
+        return pin
+    }
+
+    @Test fun sitePostCanPassAChangedUnrelatedFolderWithoutChangingItsPin() {
+        val app = App()
+        app.selectFolder()
+        val newer = server.commitDirect("writing", "note", byteArrayOf(1))
+        val parent = pin("writing", newer)
+        app.queue("Rain", rain)
+        now += 5 * second
+        assertEquals(SendRun.Finished, app.sender.run())
+        assertEquals(parent, server.git("site", "rev-parse", "main^"))
+        assertEquals(newer, server.git("site", "rev-parse", "main:writing"))
+        assertArrayEquals(post("Rain"), serverBytes(rain))
+    }
+
     /** The stores one process holds. A test that simulates a new process makes a new one on the same folders. */
     private inner class App(open: (File, RemoteSpec, HostKeyTrust) -> Publisher = Publishers::open) {
         val outbox = Outbox(File(siteDir, "outbox"), { now }, now = wallClock)
-        val sites = SiteStore(siteDir, {}, credentials = CredentialStore(siteDir) { photoKey })
+        val sites = SiteStore(siteDir, {}, credentials = CredentialStore(siteDir) { photoKey }, childFolders = true)
         private val caches = HashMap<String, PostCache>()
         fun cache(site: Site): PostCache =
             caches.getOrPut(site.generation) { PostCache(File(sites.generationDir(site), "post-cache.json")) }
