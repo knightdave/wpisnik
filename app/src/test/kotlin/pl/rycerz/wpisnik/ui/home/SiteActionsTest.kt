@@ -11,7 +11,11 @@ import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.isPopup
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
@@ -76,12 +80,13 @@ class SiteActionsTest {
         return home.copy(outbox = rows, online = false, undo = if (waiting) UndoOffer(item.id, 10_000, delete) else null)
     }
 
-    @Composable private fun Page(state: HomeState, notice: OpenNotice? = null) {
+    @Composable private fun Page(state: HomeState, notice: OpenNotice? = null, phone: Boolean = state.outbox.isNotEmpty()) {
         if (!visible) return
         HomeScreen(
             state, {}, {}, {}, {}, {}, {}, {}, whenWritten.toLocalDate(),
             onOutboxTap = {}, onOutboxAction = {}, onOutboxEdit = {}, onOutboxDiscard = {},
             onAuthorSave = { _, _, _ -> }, onAuthorDismiss = {}, onUndo = { calls += "Undo" },
+            phone = phone,
             onPost = { calls += "Edit" }, address = { address }, onVisit = { calls += it },
             onDelete = { calls += "Delete" }, onResolve = { _, result -> calls += result.name },
             postNotice = {
@@ -95,6 +100,7 @@ class SiteActionsTest {
         rule.setContent { WpisnikTheme(dark = dark, dynamicColor = false) { Page(state) } }
     }
 
+    private fun option(text: String) = rule.onNode(hasText(text) and hasClickAction() and hasAnyAncestor(isPopup()))
     private fun menu() = rule.onNodeWithTag("post-menu").assertTarget48().performSemanticsAction(SemanticsActions.OnClick)
     private fun tap(text: String) = rule.target(text).assertTarget48().performSemanticsAction(SemanticsActions.OnClick)
     private fun capture(name: String) {
@@ -193,7 +199,7 @@ class SiteActionsTest {
 
     @Test fun pressingThePaddingShowsFeedbackAcrossTheSiteRow() {
         show(home)
-        val row = rule.onNodeWithTag("site-row", useUnmergedTree = true)
+        val row = rule.onNodeWithTag("post-row", useUnmergedTree = true)
         val before = row.captureToImage().toPixelMap()
         row.performTouchInput { down(Offset(10f, height - 12f)) }
         rule.mainClock.advanceTimeBy(300)
@@ -207,7 +213,7 @@ class SiteActionsTest {
     @Test fun draggingFromThePaddingDoesNotFlashAPressOrOpenThePost() {
         val posts = List(12) { post.copy(path = "posts/$it.md") }
         show(home.copy(posts = posts))
-        val row = rule.onAllNodesWithTag("site-row", useUnmergedTree = true)[0]
+        val row = rule.onAllNodesWithTag("post-row", useUnmergedTree = true)[0]
         val before = row.captureToImage().toPixelMap()
         rule.mainClock.autoAdvance = false
         try {
@@ -229,15 +235,15 @@ class SiteActionsTest {
     @Test fun siteMenuAndLinkAreExplicit() {
         show(home)
         menu()
-        rule.target("Edit").assertIsDisplayed().assertTarget48()
-        rule.target("Delete").assertIsDisplayed().assertTarget48()
-        rule.target("Open on site").assertIsDisplayed().assertTarget48()
+        option("Edit").assertIsDisplayed().assertTarget48()
+        option("Delete").assertIsDisplayed().assertTarget48()
+        option("Open on site").assertIsDisplayed().assertTarget48()
         assertTrue(calls.isEmpty())
         rule.captureWindows("home-site-menu")
-        tap("Open on site")
+        option("Open on site").performClick()
         assertEquals(listOf(address), calls)
         menu()
-        tap("Edit")
+        option("Edit").performClick()
         assertEquals(listOf(address, "Edit"), calls)
     }
 
@@ -246,8 +252,8 @@ class SiteActionsTest {
         rule.onNodeWithText("Open on site").assertDoesNotExist()
         menu()
         rule.onNodeWithText("Open on site").assertDoesNotExist()
-        rule.target("Edit").assertIsDisplayed()
-        rule.target("Delete").assertIsDisplayed()
+        option("Edit").assertIsDisplayed()
+        option("Delete").assertIsDisplayed()
         capture("home-site-draft-menu-dark")
     }
 
@@ -391,7 +397,7 @@ class SiteActionsTest {
         show(home)
         menu()
         for (text in listOf("Edytuj", "Otwórz na stronie", "Usuń ze strony")) {
-            rule.target(text).assertIsDisplayed().assertTarget48()
+            option(text).assertIsDisplayed().assertTarget48()
         }
         rule.captureWindows("home-site-menu-pl-large")
         tap("Usuń ze strony")
@@ -435,8 +441,11 @@ class SiteActionsTest {
     }
 
     @Test fun busyActionsIgnoreAnotherTap() {
-        show(conflict().copy(working = setOf("local", post.deleteKey())))
+        var phone by mutableStateOf(false)
+        val busy = conflict().copy(working = setOf("local", post.deleteKey()))
+        rule.setContent { WpisnikTheme { Page(busy, phone = phone) } }
         rule.onNodeWithTag("post-menu").assertContentDescriptionEquals("Options for $title").assertIsNotEnabled().performClick()
+        phone = true
         rule.target("Resolve").assertIsNotEnabled().performClick()
         rule.onNode(isDialog()).assertDoesNotExist()
         assertTrue(calls.isEmpty())

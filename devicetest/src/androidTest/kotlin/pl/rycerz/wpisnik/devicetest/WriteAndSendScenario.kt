@@ -85,13 +85,15 @@ class WriteAndSendScenario {
             ui.tapReady(SAVE)
             val busy = busySendUntilClosed()
             // The bar's time is 5 seconds from Send.
+            ui.openPhone()
             require(ui.await(5_000) { SENDING in ui.cardRowWords(FERRY) && ui.hasText(UNDO) }) {
                 "card row ${ui.cardRowWords(FERRY)} and the Undo bar not seen together; ${onScreen()}"
             }
             "card row says Sending, the bar offers Undo; $busy"
         }
         check(4, "sent-row") {
-            require(ui.await(120_000) { ui.siteRowContains(FERRY, SENT) && !ui.hasText(ON_PHONE) }) {
+            ui.openTimeline()
+            require(ui.await(120_000) { ui.siteRowContains(FERRY, SENT) && ui.queueEmpty() }) {
                 "no site row marked Sent for the post, or the card is still there; ${onScreen()}"
             }
             "site row marked Sent, the card gone"
@@ -118,6 +120,7 @@ class WriteAndSendScenario {
         }
         check(3, "waiting-chip") {
             require(ui.waitGone(15_000) { ui.hasText(UNDO) }) { "the Undo bar stayed; ${onScreen()}" }
+            ui.openPhone()
             require(WAITING in ui.cardRowWords(RAIN) && !ui.hasText(UNDO)) {
                 "card row ${ui.cardRowWords(RAIN)}; ${onScreen()}"
             }
@@ -145,7 +148,7 @@ class WriteAndSendScenario {
         check(1, "sent-after-reconnect") {
             freshLaunch()
             val started = SystemClock.elapsedRealtime()
-            val shown = ui.await(180_000) { !ui.hasText(ON_PHONE) && ui.siteRowContains(RAIN, SENT) }
+            val shown = ui.await(180_000) { ui.queueEmpty() && ui.siteRowContains(RAIN, SENT) }
             require(shown) { "at the delivery deadline the card remains or the site row lacks Sent; ${onScreen()}" }
             "card gone, site row marked Sent after ${(SystemClock.elapsedRealtime() - started) / 1000} s"
         }
@@ -170,6 +173,5 @@ class WriteAndSendScenario {
         const val SENT = "Sent"
         const val WILL_SEND = "Will send when you are online"
         const val WAITING = "Waiting for connection"
-        const val ON_PHONE = "On this phone"
     }
 }

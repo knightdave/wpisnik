@@ -35,7 +35,7 @@ class DeliveryScenario {
     }
 
     private fun open(text: String) {
-        ui.waitResText("post-row", 20_000)
+        ui.openTimeline()
         ui.tapDesc("New post")
         ui.waitText("Write your post")
         ui.typeInto("composer-text", text)
@@ -66,6 +66,7 @@ class DeliveryScenario {
         val pattern = if (time.year == ZonedDateTime.now().year) "d MMM" else "d MMM yyyy"
         val rowDay = time.format(DateTimeFormatter.ofPattern(pattern, Locale.US))
         val rowLabel = "$rowDay around " + time.format(DateTimeFormatter.ofPattern("HH:mm", Locale.US))
+        ui.openPhone()
         expect { ui.hasText("Undo") && ui.cardRowWords(text).any { rowLabel in it } }
     }
 
@@ -170,7 +171,7 @@ class DeliveryScenario {
             keys.tap('\b')
             ui.waitText("Write your post")
             ui.tapDesc("Close")
-            expect { ui.hasRes("post-row") && !ui.hasText("On this phone") }
+            expect { ui.hasRes("post-row") && ui.queueEmpty() }
             size
         }
     }
@@ -215,9 +216,9 @@ class DeliveryScenario {
                 ui.typeInto("composer-text", "")
                 ui.waitText("Write your post")
                 ui.tapDesc("Close")
-                expect { ui.hasRes("post-row") && ui.cardRowWords(text).isEmpty() }
+                expect { ui.hasText("On this phone") && ui.cardRowWords(text).isEmpty() }
             }
-            expect { !ui.hasText("On this phone") }
+            expect { ui.queueEmpty() }
             "retained=$observed"
         }
     }
@@ -241,12 +242,14 @@ class DeliveryScenario {
     @Test fun resume() = phase("resume") {
         check(1, "timed-restart") {
             ui.launch()
+            ui.openPhone()
             expect { listOf(LIGHTS, WATER).all { text -> ui.cardRowWords(text).any { "around" in it } } }
             "both times survived a force-stop and offline restart"
         }
         check(2, "send-now") {
             open(BREAD)
             ui.tapEnabled("composer-send")
+            ui.openPhone()
             expect { ui.cardRowWords(BREAD).isNotEmpty() && !ui.hasRes("composer-text") }
             "immediate post queued after both scheduled posts"
         }
@@ -259,6 +262,7 @@ class DeliveryScenario {
             "immediate post delivered before either time"
         }
         check(2, "times-still-queued") {
+            ui.openPhone()
             expect { listOf(LIGHTS, WATER).all { text -> ui.cardRowWords(text).any { "around" in it } } }
             "both scheduled posts still on the phone"
         }
@@ -267,7 +271,7 @@ class DeliveryScenario {
     @Test fun together() = phase("together") {
         check(1, "both-sent") {
             ui.launch()
-            expect(120_000) { !ui.hasText("On this phone") && ui.siteRowContains(LIGHTS, "Sent") &&
+            expect(120_000) { ui.queueEmpty() && ui.siteRowContains(LIGHTS, "Sent") &&
                 ui.siteRowContains(WATER, "Sent") }
             "both posts delivered after reconnecting"
         }
@@ -311,7 +315,7 @@ class DeliveryScenario {
     @Test fun arrived() = phase("arrived") {
         check(1, "wake-sent") {
             ui.launch()
-            expect(30_000) { ui.siteRowContains(LIGHT, "Sent") && !ui.hasText("On this phone") }
+            expect(30_000) { ui.siteRowContains(LIGHT, "Sent") && ui.queueEmpty() }
             "the scheduled post is marked Sent"
         }
         check(2, "wake-single") {

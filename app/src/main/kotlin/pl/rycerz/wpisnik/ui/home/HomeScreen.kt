@@ -1,13 +1,10 @@
 package pl.rycerz.wpisnik.ui.home
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,7 +17,6 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -30,7 +26,6 @@ import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -48,8 +43,8 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.listSaver
@@ -60,7 +55,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -68,46 +62,36 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.customActions
-import androidx.compose.ui.semantics.hideFromAccessibility
-import androidx.compose.ui.semantics.text
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import pl.rycerz.wpisnik.R
 import pl.rycerz.wpisnik.core.post.DraftPhoto
-import pl.rycerz.wpisnik.ui.composer.PhotoPreview
+import pl.rycerz.wpisnik.core.site.PostFiles
 import pl.rycerz.wpisnik.data.PostMeta
-import pl.rycerz.wpisnik.data.excerpt
-import pl.rycerz.wpisnik.data.isNote
-import pl.rycerz.wpisnik.data.rowText
+import pl.rycerz.wpisnik.ui.composer.PhotoPreview
 import pl.rycerz.wpisnik.ui.parts.ActionLine
 import pl.rycerz.wpisnik.ui.parts.AuthorDialog
-import pl.rycerz.wpisnik.ui.parts.BarTitle
-import pl.rycerz.wpisnik.ui.parts.ChipKind
 import pl.rycerz.wpisnik.ui.parts.EmptyState
-import pl.rycerz.wpisnik.ui.parts.StateChip
 import pl.rycerz.wpisnik.ui.parts.WpisnikIcons
 import pl.rycerz.wpisnik.ui.theme.AppBarHeight
 import pl.rycerz.wpisnik.ui.theme.PostType
@@ -138,15 +122,25 @@ fun HomeScreen(
     onDelete: (PostMeta) -> Unit = {},
     onReserved: (PostMeta) -> Boolean = { false },
     onResolve: (OnPhoneRow, Resolution) -> Unit = { _, _ -> },
+    listedFolders: List<String> = emptyList(),
+    phone: Boolean = false,
+    onPhone: (Boolean) -> Unit = {},
     postNotice: @Composable () -> Unit = {},
-) {
+) = HomeTheme {
     val colors = MaterialTheme.colorScheme
     val keyboard = LocalSoftwareKeyboardController.current
     val closeSearch = {
         keyboard?.hide()
         onCloseSearch()
     }
+    BackHandler(enabled = phone && !state.searching) { onPhone(false) }
     BackHandler(enabled = state.searching, onBack = closeSearch)
+    var selected by rememberSaveable { mutableStateOf<String?>(null) }
+    val folder = selected?.takeIf { listedFolders.size > 1 && it in listedFolders }
+    val posts = remember(state.posts, folder, listedFolders, state.searching) {
+        if (state.searching || folder == null) state.posts
+        else state.posts.filter { PostFiles.owner(it.path, listedFolders) == folder }
+    }
 
     val locale = LocalConfiguration.current.locales[0]
     val shortDate = remember(locale) { DateTimeFormatter.ofPattern("d MMM", locale) }
@@ -158,8 +152,9 @@ fun HomeScreen(
             true
         })
     }
-    // What is still on the phone: the card under the banner, present while there is a row or an unreadable record.
-    val card = state.outbox.isNotEmpty() || state.unreadable > 0
+    val count = state.outbox.size + state.unreadable
+    val failures = remember(state.outbox) { state.outbox.filter { it.reason != null } }
+    val warning = !phone && !state.searching && (failures.isNotEmpty() || state.unreadable > 0)
     // Discard asks first. The question names its row by id, so it survives a rotation. It holds only while the row under
     // that id still offers Discard, and goes for good when it does not (a waiting post that started sending) or leaves.
     var discarding by rememberSaveable { mutableStateOf<String?>(null) }
@@ -173,20 +168,34 @@ fun HomeScreen(
     LaunchedEffect(conflict == null, resolving) { if (conflict == null) resolving = null }
     val homeList = rememberLazyListState()
     val searchList = rememberLazyListState()
-    // A keyed list keeps the first visible row in place. Reveal new content above
-    // the cached rows while at the top. Leave readers further down and drags alone.
+    val phoneList = rememberLazyListState()
+    val shown = when {
+        state.searching -> searchList
+        phone -> phoneList
+        else -> homeList
+    }
+    val docked = !state.searching && (LocalDensity.current.fontScale > 1.3f || state.undo != null)
+    val showWrite by remember(shown) {
+        derivedStateOf { !shown.canScrollBackward || !shown.lastScrolledForward }
+    }
+    fun showPhone(value: Boolean) {
+        if (state.searching) closeSearch()
+        if (value) phoneList.requestScrollToItem(0)
+        onPhone(value)
+    }
+
+    // Follow insertions at the very top without moving readers further down.
     val banner = state.problem != null
-    val firstPost = state.posts.firstOrNull()?.path
-    val seen = remember { ListStart(banner, card, firstPost) }
+    val firstPost = posts.firstOrNull()?.path
+    val seen = remember(shown) { ListStart(banner, warning, firstPost) }
     SideEffect {
-        if ((banner && !seen.banner) || (card && !seen.card) || firstPost != seen.firstPost) {
-            val shown = if (state.searching) searchList else homeList
+        if ((banner && !seen.banner) || (warning && !seen.warning) || firstPost != seen.firstPost) {
             if (shown.firstVisibleItemIndex == 0 && shown.firstVisibleItemScrollOffset == 0 && !shown.isScrollInProgress) {
                 shown.requestScrollToItem(0)
             }
         }
         seen.banner = banner
-        seen.card = card
+        seen.warning = warning
         seen.firstPost = firstPost
     }
     if (state.searching) {
@@ -198,15 +207,25 @@ fun HomeScreen(
     }
     // Only Undo has a deadline. Give it the whole slot so a second notice cannot cover
     // the toolbar. When Undo ends, show the current notice, if it still applies.
-    var snackbarHeight by remember { mutableIntStateOf(0) }
-    val snackbarRoom = with(LocalDensity.current) { snackbarHeight.toDp() }
-
     Scaffold(
         modifier = Modifier.fillMaxSize().imePadding(),
         containerColor = colors.background,
-        topBar = { HomeBar(state, onSearch, closeSearch, onQuery, onSettings) },
-        snackbarHost = {
-            Box(Modifier.onSizeChanged { snackbarHeight = it.height }) {
+        topBar = {
+            Column {
+                HomeBar(state, phone, listedFolders, folder, {
+                    selected = it
+                    homeList.requestScrollToItem(0)
+                }, closeSearch, onQuery, onSettings)
+                if (folder != null && !state.searching && !phone) {
+                    Text(folder.ifEmpty { "/" }, Modifier.padding(start = 52.dp, end = 16.dp, bottom = 8.dp),
+                        style = MaterialTheme.typography.bodyMedium, color = colors.primary,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                HorizontalDivider(color = colors.outlineVariant)
+            }
+        },
+        bottomBar = {
+            Column {
                 val offer = state.undo
                 if (offer == null) {
                     postNotice()
@@ -219,19 +238,17 @@ fun HomeScreen(
                         modifier = Modifier.testTag("home-snackbar"),
                     )
                 }
+                HomeNavigation(
+                    state.searching, phone, count, failures.size + state.unreadable, docked,
+                    home = { showPhone(false) },
+                    search = { if (!state.searching) onSearch() },
+                    queue = { showPhone(true) },
+                    write = onNewPost,
+                )
             }
         },
         floatingActionButton = {
-            if (!state.searching) {
-                FloatingActionButton(
-                    onClick = onNewPost,
-                    shape = CircleShape,
-                    containerColor = colors.tertiaryContainer,
-                    contentColor = colors.onTertiaryContainer,
-                ) {
-                    Icon(WpisnikIcons.Pen, contentDescription = stringResource(R.string.new_post))
-                }
-            }
+            if (!state.searching && !docked && (showWrite || posts.isEmpty() || phone)) WriteButton(onNewPost)
         },
     ) { padding ->
         PullToRefreshBox(
@@ -242,15 +259,14 @@ fun HomeScreen(
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 val page = maxHeight
                 LazyColumn(
-                    state = if (state.searching) searchList else homeList,
+                    state = shown,
                     modifier = Modifier.fillMaxSize(),
-                    // The last row, or an empty state under a banner or the card, clears the new-post button and the
-                    // snackbar.
+                    // Let the last action scroll clear of the floating pencil.
                     contentPadding = PaddingValues(
-                        bottom = if (!state.searching && (state.posts.isNotEmpty() || state.problem != null || card)) {
-                            88.dp + snackbarRoom
+                        bottom = if (!state.searching && !docked && (posts.isNotEmpty() || banner || count > 0)) {
+                            88.dp
                         } else {
-                            snackbarRoom
+                            0.dp
                         },
                     ),
                 ) {
@@ -259,14 +275,23 @@ fun HomeScreen(
                             ProblemBanner(problem, onRefresh, onSettings, onFix)
                         }
                     }
-                    if (card) {
-                        item(key = "home-outbox-card") {
+                    if (warning) {
+                        item(key = "attention") {
+                            AttentionBanner(failures, state.unreadable) { showPhone(true) }
+                        }
+                    }
+                    if (phone && !state.searching) {
+                        if (count == 0) {
+                            item {
+                                EmptyState(stringResource(R.string.home_phone_empty), stringResource(R.string.home_phone_help),
+                                    false, Modifier.heightIn(min = page).padding(top = 24.dp, bottom = 96.dp), refreshSemantics)
+                            }
+                        } else item(key = "home-outbox-card") {
                             OnPhoneCard(
                                 rows = state.outbox,
                                 preview = preview,
                                 unreadable = state.unreadable,
                                 working = state.working,
-                                underBanner = state.problem != null,
                                 onTap = onOutboxTap,
                                 onAction = { row ->
                                     if (row.action == RowAction.Resolve) resolving = row.question() else onOutboxAction(row)
@@ -275,39 +300,41 @@ fun HomeScreen(
                                 onDiscard = { discarding = it },
                             )
                         }
-                    }
-                    if (state.posts.isEmpty() && (!state.refreshing || state.searching)) {
-                        item(key = "home-empty-text") {
-                            // Alone on the page the empty state sits a little above the middle, as drawn. It is at least
-                            // the page high, never fixed to it, so a block taller than the page scrolls instead of being cut.
-                            val modifier = when {
-                                state.problem != null || card -> Modifier.heightIn(min = 128.dp).padding(vertical = 24.dp)
-                                state.searching -> Modifier.heightIn(min = page).padding(vertical = 24.dp)
-                                else -> Modifier.heightIn(min = page).padding(top = 24.dp, bottom = 96.dp)
+                    } else {
+                        if (posts.isEmpty() && (!state.refreshing || state.searching)) {
+                            item(key = "home-empty-text") {
+                                // Alone on the page the empty state sits a little above the middle, as drawn. It is at least
+                                // the page high, never fixed to it, so a block taller than the page scrolls instead of being cut.
+                                val modifier = when {
+                                    banner || warning -> Modifier.heightIn(min = 128.dp).padding(vertical = 24.dp)
+                                    state.searching -> Modifier.heightIn(min = page).padding(vertical = 24.dp)
+                                    else -> Modifier.heightIn(min = page).padding(top = 24.dp, bottom = 96.dp)
+                                }
+                                if (folder != null && !state.searching) {
+                                    EmptyState(stringResource(R.string.home_folder_empty), stringResource(R.string.home_folder_help),
+                                        false, modifier, refreshSemantics)
+                                } else EmptyHome(state, modifier, refreshSemantics)
                             }
-                            EmptyHome(state, modifier, refreshSemantics)
                         }
-                    }
-                    itemsIndexed(state.posts, key = { _, post -> "post:${post.path}" }) { index, post ->
-                        // Rules stand only between site rows and stop 16 dp short of both edges.
-                        if (index > 0) {
-                            HorizontalDivider(Modifier.padding(horizontal = 16.dp).testTag("site-rule"), color = colors.outlineVariant)
-                        }
-                        val date = post.date?.let { Instant.ofEpochMilli(it).atOffset(ZoneOffset.UTC).toLocalDate() }
-                        val shown = date?.format(if (date.year == today.year) shortDate else longDate)
-                        val working = post.deleteKey() in state.working
-                        val visit = if (post.draft || !post.downloaded || working) null
-                            else address(post)?.let { url -> { onVisit(url) } }
-                        Box(Modifier.fillMaxWidth()) {
-                            // Fill the gaps around the title, link and menu without adding a focus stop.
-                            // The list can delay a normal press until it knows the gesture is not a scroll.
-                            Box(Modifier.matchParentSize().clearAndSetSemantics {}
-                                .focusProperties { canFocus = false }
-                                .clickable(enabled = !working) { onPost(post) })
-                            PostRow(post, shown, post.path in state.sentPaths, refreshSemantics, preview, onPost, visit, working)
-                            Box(Modifier.align(Alignment.TopEnd)) {
-                                PostMenu(post, working, { onPost(post) }, visit) {
-                                    if (!onReserved(post)) deleting = post.question()
+                        itemsIndexed(posts, key = { _, post -> "post:${post.path}" }) { index, post ->
+                            if (index > 0) {
+                                HorizontalDivider(Modifier.testTag("site-rule"), color = colors.outlineVariant)
+                            }
+                            val date = post.date?.let { Instant.ofEpochMilli(it).atOffset(ZoneOffset.UTC).toLocalDate() }
+                            val dateLabel = date?.format(if (date.year == today.year) shortDate else longDate)
+                            val working = post.deleteKey() in state.working
+                            val visit = if (post.draft || !post.downloaded || working) null
+                                else address(post)?.let { url -> { onVisit(url) } }
+                            Box(Modifier.fillMaxWidth()) {
+                                val owner = PostFiles.owner(post.path, listedFolders)
+                                PostRow(
+                                    post, dateLabel, post.path in state.sentPaths, refreshSemantics, preview, onPost, visit, working,
+                                    owner, listedFolders.size > 1, state.searching,
+                                )
+                                Box(Modifier.align(Alignment.TopEnd)) {
+                                    PostMenu(post, working, { onPost(post) }, visit) {
+                                        if (!onReserved(post)) deleting = post.question()
+                                    }
                                 }
                             }
                         }
@@ -361,7 +388,7 @@ fun HomeScreen(
     }
 }
 
-private class ListStart(var banner: Boolean, var card: Boolean, var firstPost: String?)
+private class ListStart(var banner: Boolean, var warning: Boolean, var firstPost: String?)
 
 /**
  * The Undo bar (E.4, D.6), a function of the state, drawn as the stock snackbar draws in the scaffold's slot: while the
@@ -412,7 +439,10 @@ private fun UndoBar(offer: UndoOffer, online: Boolean, working: Boolean, onUndo:
 @Composable
 private fun HomeBar(
     state: HomeState,
-    onSearch: () -> Unit,
+    phone: Boolean,
+    folders: List<String>,
+    selected: String?,
+    choose: (String?) -> Unit,
     onCloseSearch: () -> Unit,
     onQuery: (String) -> Unit,
     onSettings: () -> Unit,
@@ -422,7 +452,7 @@ private fun HomeBar(
             if (state.searching) {
                 HomeQueryField(state.query, state.searchSessionId, onQuery)
             } else {
-                BarTitle(state.siteName)
+                SiteTitle(state.siteName, phone, folders, selected, choose)
             }
         },
         navigationIcon = {
@@ -444,9 +474,6 @@ private fun HomeBar(
                     Icon(HomeCloseIcon, contentDescription = stringResource(R.string.home_clear))
                 }
             } else {
-                IconButton(onClick = onSearch, modifier = Modifier.size(48.dp)) {
-                    Icon(SearchIcon, contentDescription = stringResource(R.string.home_search))
-                }
                 IconButton(onClick = onSettings, modifier = Modifier.size(48.dp).testTag("nav-settings")) {
                     Icon(SettingsIcon, contentDescription = stringResource(R.string.setup_settings))
                 }
@@ -530,95 +557,6 @@ private fun EmptyHome(state: HomeState, modifier: Modifier, refreshSemantics: Mo
     )
 }
 
-/**
- * A post on the site (D.2): a note shows its text, a titled post its title and one line of its text, a post that was
- * not downloaded its file name. A post this phone [sent] to the site in the last day carries the Sent mark after the
- * chip (E.4). For a screen reader the row is the one node of its row text, which speaks the row text, the chip, the
- * mark and the meta items and carries the refresh action; the excerpt, the chip, the mark and the meta items are
- * hidden from it.
- */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun PostRow(
-    post: PostMeta, date: String?, sent: Boolean, refreshSemantics: Modifier, preview: PhotoPreview, onPost: (PostMeta) -> Unit,
-    visit: (() -> Unit)?, working: Boolean,
-) {
-    val colors = MaterialTheme.colorScheme
-    val note = post.downloaded && post.isNote()
-    val count = if (post.photos > 0) pluralStringResource(R.plurals.home_photos, post.photos, post.photos) else null
-    val line = if (post.downloaded) post.rowText() else post.path.substringAfterLast('/')
-    val text = line.ifBlank { count.orEmpty() }
-    // Large text has no room for the excerpt; its line goes to the title, so an ordinary title stays whole.
-    val large = LocalDensity.current.fontScale > 1.3f
-    val excerpt = post.excerpt().takeIf { post.downloaded && !note && post.text.isNotBlank() && !large }
-    val chip = when {
-        !post.downloaded -> WpisnikIcons.CloudOff to stringResource(R.string.home_not_downloaded)
-        post.draft -> WpisnikIcons.Draft to stringResource(R.string.home_draft)
-        else -> null
-    }
-    val meta = if (!post.downloaded) emptyList() else listOfNotNull(
-        date,
-        post.language?.uppercase(),
-        count?.takeIf { line.isNotBlank() },
-    )
-    val sentLabel = if (sent) stringResource(R.string.home_sent) else null
-    val spoken = (listOf(text) + listOfNotNull(chip?.second, sentLabel) + meta).joinToString(", ")
-    val edit = stringResource(R.string.home_edit)
-    WithThumbnail(
-        Modifier.fillMaxWidth().heightIn(min = 72.dp).testTag("site-row")
-            .padding(start = 16.dp, end = 52.dp, top = 14.dp, bottom = 12.dp),
-        post.thumbnail?.photo(), preview,
-    ) {
-        Text(
-            text,
-            modifier = refreshSemantics.testTag("post-row")
-                .clickable(enabled = !working, onClickLabel = edit) { onPost(post) }
-                .semantics { contentDescription = spoken },
-            style = when {
-                !post.downloaded -> PostType.code
-                note -> PostType.note
-                else -> PostType.title
-            },
-            color = colors.onSurface,
-            maxLines = if (note || (post.downloaded && large)) 3 else 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-        if (excerpt != null) {
-            Text(
-                excerpt,
-                modifier = Modifier.padding(top = 2.dp).testTag("post-excerpt").semantics { hideFromAccessibility() },
-                style = PostType.excerpt,
-                color = colors.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        if (chip != null || sentLabel != null || meta.isNotEmpty()) {
-            FlowRow(
-                Modifier.padding(top = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-                itemVerticalAlignment = Alignment.CenterVertically,
-            ) {
-                chip?.let { (icon, label) ->
-                    StateChip(
-                        ChipKind.Outline,
-                        label,
-                        icon,
-                        Modifier.clearAndSetSemantics {
-                            this.text = AnnotatedString(label)
-                            hideFromAccessibility()
-                        },
-                    )
-                }
-                sentLabel?.let { SentMark(it) }
-                meta.forEach { RowMeta(it) }
-                if (sent && visit != null) SentLink(visit)
-            }
-        }
-    }
-}
-
 internal fun homeThumbnail(large: Boolean): Modifier =
     Modifier.size(if (large) 60.dp else 48.dp).clip(RoundedCornerShape(8.dp)).testTag("home-thumbnail")
 
@@ -640,30 +578,6 @@ internal fun WithThumbnail(modifier: Modifier, photo: DraftPhoto?, preview: Phot
             preview(photo, thumb)
         }
     }
-}
-
-/** The Sent mark (E.4): the check in primary, 14 sp as dp, then the word, as a meta item. */
-@Composable
-private fun SentMark(label: String) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        Icon(
-            WpisnikIcons.Check,
-            contentDescription = null,
-            modifier = Modifier.testTag("sent-check").size(with(LocalDensity.current) { 14.sp.toDp() }),
-            tint = MaterialTheme.colorScheme.primary,
-        )
-        RowMeta(label)
-    }
-}
-
-@Composable
-private fun RowMeta(text: String) {
-    Text(
-        text,
-        modifier = Modifier.semantics { hideFromAccessibility() },
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        style = MaterialTheme.typography.bodySmall,
-    )
 }
 
 @Composable
@@ -733,7 +647,7 @@ internal fun homeIcon(name: String, path: String, autoMirror: Boolean = false): 
         strokeLineJoin = StrokeJoin.Round,
     ).build()
 
-private val SearchIcon = homeIcon("Search", "M16 10.5a5.5 5.5 0 1 0-11 0 5.5 5.5 0 1 0 11 0M15 15l5 5")
+internal val SearchIcon = homeIcon("Search", "M16 10.5a5.5 5.5 0 1 0-11 0 5.5 5.5 0 1 0 11 0M15 15l5 5")
 private val SearchBackIcon = homeIcon("Back", "M20 12H4M11 5l-7 7 7 7", autoMirror = true)
 internal val HomeCloseIcon = homeIcon("Close", "M6 6l12 12M18 6L6 18")
 private val SettingsIcon = homeIcon(

@@ -636,6 +636,8 @@ class AppNavTest {
         outbox.endRun(run)
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             awaitRoute("Home")
+            rule.waitUntil(10_000) { rule.onAllNodes(hasTestTag("home-attention")).fetchSemanticsNodes().isNotEmpty() }
+            rule.onNodeWithTag("home-attention").performClick()
             rule.waitUntil(10_000) { rule.onAllNodesWithText("Edit").fetchSemanticsNodes().isNotEmpty() }
             rule.target("Edit").performClick()
             awaitRoute("Composer")
@@ -678,6 +680,8 @@ class AppNavTest {
         outbox.endRun(run)
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             awaitRoute("Home")
+            rule.waitUntil(10_000) { rule.onAllNodes(hasTestTag("home-attention")).fetchSemanticsNodes().isNotEmpty() }
+            rule.onNodeWithTag("home-attention").performClick()
             rule.waitUntil(10_000) { rule.onAllNodesWithText("Save photo").fetchSemanticsNodes().isNotEmpty() }
             rule.target("Save photo").performClick()
             var code = -1

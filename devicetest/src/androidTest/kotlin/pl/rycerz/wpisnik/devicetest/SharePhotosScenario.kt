@@ -116,6 +116,7 @@ class SharePhotosScenario {
     }
 
     private fun expectQueue() {
+        ui.openPhone()
         require(ui.await(30_000) {
             val waiting = ui.cardRowWords(POST)
             val draft = ui.cardRowWords(DRAFT)
@@ -171,11 +172,13 @@ class SharePhotosScenario {
             require(ui.await(180_000) {
                 val row = ui.rowTitles().firstOrNull()
                 row != null && row.startsWith("Quiet bay") && ui.siteRowContains(row, "Sent") &&
-                    ui.siteRowContains(row, "4 photos") && ui.cardRowWords(POST).isEmpty()
+                    ui.siteRowContains(row, "4 photos")
             }) { ui.screen() }
             "site row marked Sent with four photos"
         }
         check(2, "other-draft") {
+            ui.openPhone()
+            require(ui.cardRowWords(POST).isEmpty()) { ui.screen() }
             require("Unfinished" in ui.cardRowWords(DRAFT)) { ui.screen() }
             ui.tap(DRAFT)
             editor(DRAFT)
@@ -185,15 +188,20 @@ class SharePhotosScenario {
     }
 
     private fun held(label: String) {
-        require(ui.await(35_000) { label in ui.cardRowWords(POST) && !ui.siteRowContains(POST, "Sent") }) {
+        ui.openPhone()
+        require(ui.await(35_000) { label in ui.cardRowWords(POST) }) {
             ui.screen()
         }
+        ui.openTimeline()
+        require(!ui.siteRowContains(POST, "Sent")) { ui.screen() }
+        ui.openPhone()
     }
 
     private fun sent(title: String) {
+        ui.openTimeline()
         require(ui.await(40_000) {
             ui.rowTitles().any { it.startsWith(title) && ui.siteRowContains(it, "Sent") } &&
-                !ui.hasText("On this phone")
+                ui.queueEmpty()
         }) { ui.screen() }
     }
 
@@ -266,6 +274,7 @@ class SharePhotosScenario {
             ui.waitText("Write your post")
             ui.typeInto("composer-text", "Rain on the pier. Nobody fished.")
             ui.tapEnabled("composer-send")
+            ui.openPhone()
             ui.waitText("Check write access and branch rules for the site’s own repository before retrying.", 45_000)
             ui.waitText("Retry")
             "the folder was published and the site update was held"
@@ -275,6 +284,7 @@ class SharePhotosScenario {
     @Test fun finished() = phase("finished") {
         check(1, "resume-site") {
             ui.launch()
+            ui.openPhone()
             ui.waitText("Check write access and branch rules for the site’s own repository before retrying.")
             ui.tapOutbox("Retry")
             sent("Rain on the pier")

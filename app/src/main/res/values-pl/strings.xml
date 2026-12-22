@@ -8,6 +8,16 @@
     <string name="new_post">Nowy wpis</string>
     <string name="new_post_close">Zamknij</string>
 
+    <string name="home_timeline">Główna</string>
+    <string name="home_phone_tab">W telefonie</string>
+    <string name="home_all_folders">Wszystkie foldery</string>
+    <string name="home_phone_empty">Brak wpisów w telefonie</string>
+    <string name="home_phone_help">Tutaj pojawią się niedokończone wpisy i wpisy w kolejce.</string>
+    <string name="home_folder_empty">Brak wpisów w tym folderze</string>
+    <string name="home_folder_help">Wybierz inny folder u góry, aby zobaczyć więcej wpisów.</string>
+    <string name="home_site_draft">Szkic na stronie</string>
+    <string name="home_attention_count">Wpisy wymagające uwagi: %1$d</string>
+    <string name="home_phone_count">Liczba wpisów w telefonie: %1$d</string>
     <string name="home_search">Szukaj</string>
     <string name="home_search_posts">Szukaj wpisów</string>
     <string name="home_close_search">Zamknij wyszukiwanie</string>

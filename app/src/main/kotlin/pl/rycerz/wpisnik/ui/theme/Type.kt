@@ -8,7 +8,7 @@ import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
 
-// The type scale of the look: serif for the owner's words, sans for the app's, monospace for paths and keys.
+// The type scale of the look: system sans for posts and controls, monospace for paths and keys.
 // All three families are the platform's; the app bundles no font. Monospace has one weight: never set it bold.
 
 private val Material = Typography()
@@ -39,16 +39,16 @@ val WpisnikTypography: Typography = Material.copy(
 /** The app's own styles, for what the owner wrote and for paths and keys. */
 object PostType {
     /** Home row: a post with a title of its own. */
-    val title: TextStyle = Material.bodyLarge.set(FontFamily.Serif, 17, 24, 700, 0.sp)
+    val title: TextStyle = Material.bodyLarge.set(FontFamily.SansSerif, 16, 22, 500, 0.sp)
 
     /** The text in the composer. */
-    val text: TextStyle = Material.bodyLarge.set(FontFamily.Serif, 17, 28, 400, 0.sp)
+    val text: TextStyle = Material.bodyLarge.set(FontFamily.SansSerif, 16, 24, 400, 0.sp)
 
     /** Home row: a short note; the title preview line in the composer. */
-    val note: TextStyle = Material.bodyLarge.set(FontFamily.Serif, 17, 24, 400, 0.sp)
+    val note: TextStyle = text
 
-    /** Home row: one line of a titled post's text; the description field. */
-    val excerpt: TextStyle = Material.bodyLarge.set(FontFamily.Serif, 14, 20, 400, 0.sp)
+    /** The description field. */
+    val excerpt: TextStyle = Material.bodyLarge.set(FontFamily.SansSerif, 14, 20, 400, 0.sp)
 
     /** Paths, folder names, the repository address. */
     val code: TextStyle = Material.bodyLarge.set(FontFamily.Monospace, 13, 20, 400, 0.sp)

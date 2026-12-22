@@ -8,6 +8,16 @@
     <string name="new_post">New post</string>
     <string name="new_post_close">Close</string>
 
+    <string name="home_timeline">Home</string>
+    <string name="home_phone_tab">On phone</string>
+    <string name="home_all_folders">All folders</string>
+    <string name="home_phone_empty">No posts on this phone</string>
+    <string name="home_phone_help">Unfinished and queued posts appear here.</string>
+    <string name="home_folder_empty">No posts in this folder</string>
+    <string name="home_folder_help">Choose another folder above to see more posts.</string>
+    <string name="home_site_draft">Site draft</string>
+    <string name="home_attention_count">Posts needing attention: %1$d</string>
+    <string name="home_phone_count">Posts on this phone: %1$d</string>
     <string name="home_search">Search</string>
     <string name="home_search_posts">Search posts</string>
     <string name="home_close_search">Close search</string>

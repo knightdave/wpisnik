@@ -463,11 +463,22 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
             if (nav.revision == asked && nav.isTop(owner)) nav.go(Route.Composer(opened, timeRemoved = offer.scheduled))
         }
     }
+    var phone by rememberSaveable { mutableStateOf(false) }
+    val folders = remember(site.profile) { site.profile.folders.filter { it.listed }.map { it.path } }
     Box(Modifier.fillMaxSize().testTag("route-Home")) {
         HomeScreen(
             state = state,
             onRefresh = model::userRefresh,
-            onSearch = model::openSearch,
+            listedFolders = folders,
+            phone = phone,
+            onPhone = {
+                opener.clear()
+                phone = it
+            },
+            onSearch = {
+                opener.clear()
+                model.openSearch()
+            },
             onCloseSearch = model::closeSearch,
             onQuery = model::onQuery,
             onSettings = { if (nav.isTop(owner)) nav.go(Route.Settings) },

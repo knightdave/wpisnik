@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -91,9 +92,9 @@ internal fun PostMenu(
 }
 
 @Composable
-internal fun SentLink(visit: () -> Unit) {
+internal fun SiteLink(visit: () -> Unit) {
     var lastVisit by remember { mutableStateOf<Long?>(null) }
-    TextButton(onClick = {
+    TextButton(colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant), onClick = {
         val now = SystemClock.uptimeMillis()
         if (lastVisit?.let { now - it <= ViewConfiguration.getDoubleTapTimeout() } != true) {
             lastVisit = now
@@ -101,7 +102,7 @@ internal fun SentLink(visit: () -> Unit) {
         }
     }) {
         Icon(external, null, modifier = Modifier.size(18.dp))
-        Text(stringResource(R.string.open_on_site), modifier = Modifier.padding(start = 6.dp))
+        Text(stringResource(R.string.open_on_site), modifier = Modifier.padding(start = 6.dp), fontWeight = androidx.compose.ui.text.font.FontWeight.Normal)
     }
 }
 
