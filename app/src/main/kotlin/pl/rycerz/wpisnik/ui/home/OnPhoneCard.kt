@@ -359,7 +359,8 @@ private fun StateItems(row: OnPhoneRow) {
             row.dueAt.onPhone(row.displayZone, row.displayYear).around()
         } else status
         val chip = Modifier.width(IntrinsicSize.Max)
-        StateChip(row.chip, label, row.chip.icon(),
+        val icon = if (row.chipLabel == R.string.pair_waiting) WpisnikIcons.Clock else row.chip.icon()
+        StateChip(row.chip, label, icon,
             if (row.chip == ChipKind.Scheduled) chip.semantics { stateDescription = status } else chip)
         if (row.draft) StateChip(ChipKind.Outline, stringResource(R.string.home_draft), WpisnikIcons.Draft)
         row.language?.let {

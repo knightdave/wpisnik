@@ -59,18 +59,23 @@ internal data class PairReceipt(
     val confirmed: Int = 0,
     val parent: RepositoryStep? = null,
     val checksum: String = "",
+    // A site-only change reused the old pins, and the site moved after an uncertain push.
+    val siteMoved: Boolean = false,
 ) {
+    val reservesSite get() = !siteMoved && parent != null && folders.none { it.changed }
     val author get() = Identity(name, email)
 
     fun follows(old: PairReceipt): Boolean =
         name == old.name && email == old.email && blobs == old.blobs && folders == old.folders &&
             confirmed in old.confirmed..old.confirmed + 1 &&
+            (!old.siteMoved || siteMoved) && (!siteMoved || old.parent == parent) &&
             (old.parent == null || parent != null && (parent == old.parent || parent.base != old.parent.base))
 
     fun matches(mark: Attempt, destination: Destination, date: String, message: String,
         targets: List<RepositoryTarget>, files: List<FileRecord>): Boolean =
         folders.size == targets.size && folders.all { it.valid() } && confirmed in 0..folders.size &&
             (parent == null || confirmed == folders.size && parent.valid() && parent.changed) &&
+            (!siteMoved || parent != null && folders.none { it.changed }) &&
             blobs.size == files.size && blobs.all(id::matches) && (blobs.isEmpty() || blobs.first() == mark.blob) &&
             checksum == proof(mark, destination, date, message, targets)
 
@@ -99,6 +104,7 @@ internal data class PairReceipt(
         }
         field(parent?.base.orEmpty())
         field(parent?.result.orEmpty())
+        if (siteMoved) field("site-moved")
     }
 }
 

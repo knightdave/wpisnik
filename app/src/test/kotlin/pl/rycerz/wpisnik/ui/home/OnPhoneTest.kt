@@ -83,7 +83,11 @@ class OnPhoneTest {
     @Test fun scheduledRowsKeepTheirTimeOfflineAndNeverHideAnUncertainAttempt() {
         val future = time.plusYears(100)
         val waiting = item(Waiting(null))
-        val scheduled = waiting.copy(queued = waiting.queued!!.copy(dueAt = future))
+        val blocked = waiting.copy(state = Waiting(null, behindFolder = true))
+        val pending = rows(blocked).single()
+        assertEquals(R.string.pair_waiting, pending.chipLabel)
+        assertEquals(RowMenu.EditDiscard, pending.menu)
+        val scheduled = blocked.copy(queued = waiting.queued!!.copy(dueAt = future))
         assertEquals(R.string.send_scheduled, rows(scheduled, online = false).single().chipLabel)
         val attempt = scheduled.copy(queued = scheduled.queued!!.copy(attempted = true))
         assertEquals(RowMenu.DiscardOnly, rows(attempt).single().menu)

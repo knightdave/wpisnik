@@ -65,6 +65,13 @@ internal class PairedPublish(
     /** Resolve each mapping on this parent before getting any access for that folder. */
     fun publish(claim: Claim, base: Snapshot, rejected: RepositoryStep?, read: (Snapshot) -> Item?): Site? {
         checkNetwork(null)
+        // Release the site even if the folder is now unreachable. Remember the move through
+        // restarts so returning to the old base cannot make an uncertain push safe to repeat.
+        val mark = claim.attempt
+        val old = mark?.pair
+        val current = if (old != null && old.reservesSite && old.parent?.base != base.tip && old.parent != rejected)
+            persist(claim.bindPair(mark.base, old.copy(siteMoved = true)))
+        else claim
         val modules = claim.targets.mapIndexed { i, target ->
             val child = site.children.single { it.path == target.root }
             val module = parent.submodule(base.tip, child.path) ?: stop(FolderProblem.Cause.Destination)
@@ -76,7 +83,7 @@ internal class PairedPublish(
         }
         val folders = mutableListOf<Folder>()
         fun connect(index: Int): Site? {
-            if (index == modules.size) return finish(claim, base, folders, rejected, read)
+            if (index == modules.size) return finish(current, base, folders, read)
             val (child, module) = modules[index]
             checkNetwork(child)
             val auth = sites.childAuth(site, child)
@@ -100,7 +107,7 @@ internal class PairedPublish(
         return connect(0)
     }
 
-    private fun finish(initial: Claim, base: Snapshot, folders: List<Folder>, rejected: RepositoryStep?,
+    private fun finish(initial: Claim, base: Snapshot, folders: List<Folder>,
         read: (Snapshot) -> Item?): Site? {
         val old = initial.attempt?.pair
         val author = old?.author ?: checkNotNull(site.author)
@@ -121,8 +128,7 @@ internal class PairedPublish(
             if (pins != old.folders.map { it.base }) stop(FolderProblem.Cause.Files)
             // A reused photo leaves the same pin whether or not the post was published. After a
             // lost reply a newer site may have removed it. Only a definite refusal permits a rebase.
-            if (old.parent != null && old.parent.base != base.tip && old.parent != rejected &&
-                old.folders.none { it.changed }) stop(FolderProblem.Cause.Files)
+            if (old.siteMoved) stop(FolderProblem.Cause.Files)
         }
         for ((i, folder) in folders.withIndex()) {
             affected = folder.child

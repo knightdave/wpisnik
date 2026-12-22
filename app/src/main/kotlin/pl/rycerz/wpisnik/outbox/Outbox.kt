@@ -91,7 +91,8 @@ sealed interface OutboxState {
      * [undoUntil] is the Undo deadline on [Outbox.elapsed]. The store does not emit when it passes: the screen compares
      * it with [Outbox.elapsed] and redraws at that moment. [Outbox.undo] refuses from the deadline on.
      */
-    data class Waiting(val undoUntil: Long?) : OutboxState           // on Outbox.elapsed(); null: Undo is not offered
+    /** [undoUntil] uses Outbox.elapsed(). Null means Undo is unavailable. */
+    data class Waiting(val undoUntil: Long?, val behindFolder: Boolean = false) : OutboxState
     data object Sending : OutboxState
     data class NeedsAttention(val reason: Attention) : OutboxState
 }
@@ -734,24 +735,30 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
      * When a reference reused every pin, the saved site tip is the only replay guard.
      * Rebuild the reservations once per queue scan, including after a restart.
      */
-    private fun readyToClaim(): (OutboxRecord) -> Boolean {
+    private fun blockedByFolder(): (OutboxRecord) -> Boolean {
         val sites = hashMapOf<Destination, String>()
         val folders = hashMapOf<Destination, MutableMap<String, String>>()
         for (record in records.values) {
             val queued = record.queued ?: continue
             val pair = queued.attempt?.pair ?: continue
-            if (pair.parent != null && pair.folders.none { it.changed }) sites[queued.destination] = record.id
+            if (pair.reservesSite) sites[queued.destination] = record.id
             val owners = folders.getOrPut(queued.destination) { hashMapOf() }
             for (target in queued.targets) owners[target.root] = record.id
         }
+        return blocked@{ record ->
+            val queued = record.queued ?: return@blocked false
+            val site = sites[queued.destination]
+            if (site != null && site != record.id) return@blocked true
+            val owners = folders[queued.destination] ?: return@blocked false
+            queued.targets.any { owners[it.root]?.let { id -> id != record.id } == true }
+        }
+    }
+
+    private fun readyToClaim(): (OutboxRecord) -> Boolean {
+        val blocked = blockedByFolder()
         return eligible@{ record ->
             val queued = record.queued ?: return@eligible false
-            if (!isWaiting(record)) return@eligible false
-            val site = sites[queued.destination]
-            if (site != null && site != record.id) return@eligible false
-            val owners = folders[queued.destination]
-            if (owners != null && queued.targets.any { owners[it.root]?.let { id -> id != record.id } == true })
-                return@eligible false
+            if (!isWaiting(record) || blocked(record)) return@eligible false
             val due = queued.dueAt
             queued.attempt?.pair != null || due == null || delayUntil(parseSentAt(due)) <= Duration.ZERO
         }
@@ -783,7 +790,6 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         val byParent = prepared.groupBy { it.receipt().parent }
         val seen = hashSetOf<String>()
         return buildList(records.size) {
-            addAll(pairs)
             for (record in prepared) {
                 if (record.receipt().parent != record.queued?.attempt?.base) continue
                 var current = record
@@ -794,6 +800,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
             }
             // An incomplete chain still needs reconciliation, even when its first post is gone.
             prepared.filterTo(this) { it.id !in seen }
+            addAll(pairs)
             addAll(fresh)
         }
     }
@@ -1159,13 +1166,14 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         revision++
         val now = clock()
         deadlines.values.removeIf { it.until - now <= 0 }
+        val blocked = blockedByFolder()
         shown.value = ordered().map { record ->
             val queued = record.queued
             val state = when {
                 queued == null -> OutboxState.Unfinished
                 record.attention != null -> OutboxState.NeedsAttention(record.attention)
                 record.id in claims -> OutboxState.Sending
-                else -> OutboxState.Waiting(deadlines[record.id]?.until)
+                else -> OutboxState.Waiting(deadlines[record.id]?.until, behindFolder = blocked(record))
             }
             OutboxItem(record.id, record.seq, record.draft, queued?.let {
                 Queued(it.title, it.path, parseSentAt(it.sentAt), it.message, it.destination, attempted = it.attempt != null,

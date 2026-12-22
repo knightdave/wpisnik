@@ -16,7 +16,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
+import pl.rycerz.wpisnik.core.git.Identity
+import pl.rycerz.wpisnik.core.git.PreparedCommit
 import pl.rycerz.wpisnik.core.git.Publishers
+import pl.rycerz.wpisnik.core.git.TreeEntry
 import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.core.post.PostFile
 import pl.rycerz.wpisnik.core.post.PostFile.Layout
@@ -677,6 +680,7 @@ class OutboxTest {
 
         val cold = open()
         val next = cold.beginRun()!!
+        assertEquals(Waiting(null, behindFolder = true), cold.items.value.single { it.id == sibling }.state)
         assertEquals(mark, cold.claim(next, 20, all).single().attempt)
         assertNull(cold.clearAttempt(next, id))
         val confirmed = claim.bindPair(mark.base, receipt.copy(confirmed = 1))
@@ -684,7 +688,12 @@ class OutboxTest {
         assertThrows(IllegalArgumentException::class.java) { cold.markAttempt(next, id, mark) }
         assertTrue(cold.attention(next, id, Attention.Failed, clearMark = true))
         // While the receipt is held a site-only post can pass, but its sibling must wait.
-        assertEquals(earlier, cold.claim(next, 20, all).single().id)
+        val ordinary = cold.claim(next, 20, all).single()
+        assertEquals(earlier, ordinary.id)
+        val commit = PreparedCommit(mark.base, "5".repeat(40), Identity("Ola", "ola@example.org"),
+            ordinary.sentAt, ordinary.message, listOf(TreeEntry(p2, goldenBlob, 0x81a4)), emptyList())
+        val pending = ordinary.bind(ordinary.attemptOn(mark.base), listOf(goldenBlob), commit)
+        assertNotNull(cold.markAttempt(next, earlier, pending))
         assertFalse(cold.hasReady())
         cold.endRun(next)
         assertFalse(cold.discard(id))
@@ -693,7 +702,9 @@ class OutboxTest {
         assertEquals(EditResult.Attempted, cold.edit(id))
         assertTrue(cold.retry(id, Attention.Failed))
         val restarted = open()
-        assertEquals(confirmed, restarted.claim(restarted.beginRun()!!, 20, all).single().attempt)
+        val resume = restarted.beginRun()!!
+        assertEquals(pending, restarted.claim(resume, 20, all).single().attempt)
+        assertEquals(confirmed, restarted.claim(resume, 20, all).single().attempt)
 
         val saved = record(id).readText()
         assertTrue(saved.contains("\"version\":6"))

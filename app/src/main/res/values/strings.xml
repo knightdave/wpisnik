@@ -474,6 +474,7 @@
     <string name="pair_warning">A change may already be public in a separate repository.</string>
     <string name="pair_delete_warning">The post may already be deleted from a separate repository.</string>
     <string name="pair_updating">Updating site</string>
+    <string name="pair_waiting">Waiting for a folder update</string>
     <string name="pair_pending">The site update is still in progress.</string>
     <string name="pair_offline">Wpisnik will check all repositories when you reconnect.</string>
     <string name="pair_check">Check repositories</string>

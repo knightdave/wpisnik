@@ -202,6 +202,7 @@ class OutboxSenderGitTest {
         val app = App(dying)
         val pin = app.selectFolder(existing = true)
         val id = app.existingPost(delete = false, media = sharded.copy(folder = "writing/public/media"))
+        val base = main()
         now += 5 * second
         assertThrows(Death::class.java) { app.sender.run() }
         assertTrue("pier" in serverBytes(rain).decodeToString())
@@ -213,10 +214,23 @@ class OutboxSenderGitTest {
         assertEquals(NeedsAttention(Attention.OtherDestination), cold.state(id))
         assertTrue(cold.outbox.items.value.single().queued!!.attempted)
         assertTrue(!cold.outbox.discard(id))
-        // With no changed pin even a site-only commit could invalidate the last known base.
+        // The site has already moved. Its old tip no longer protects a retry.
         cold.queue("Fog", fog)
         now += 5 * second
-        assertTrue(!cold.outbox.hasReady())
+        val restart = App()
+        assertTrue(restart.outbox.hasReady())
+        assertEquals(SendRun.Finished, restart.sender.run())
+        assertArrayEquals(post("Fog"), serverBytes(fog))
+        assertArrayEquals(originalBytes, serverBytes(rain))
+        assertEquals(NeedsAttention(Attention.OtherDestination), restart.state(id))
+
+        // Even a return to the exact original tip cannot erase the observed change.
+        server.git("site", "update-ref", "refs/heads/main", base, main())
+        val restored = App()
+        assertTrue(restored.outbox.retry(id, Attention.OtherDestination))
+        assertEquals(SendRun.Finished, restored.sender.run())
+        assertEquals(base, main())
+        assertEquals(NeedsAttention(Attention.OtherDestination), restored.state(id))
     }
 
     @Test fun aFolderOutageWaitsWithoutBlockingTheSiteOrConflictingWithADependentEdit() {

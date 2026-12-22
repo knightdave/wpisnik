@@ -1869,7 +1869,9 @@ class HomeScreenTest {
     @Test fun goldenPairPending() {
         val post = item(1, OutboxState.Sending, "The morning ferry", language = "en", attempted = true)
         val entry = post.copy(queued = post.queued!!.copy(folders = FolderProgress(listOf("writing/photos"), true)))
-        rule.shot("home-pair-pending") { CardScreen(home.copy(outbox = cardRows(entry, online = true))) }
+        val later = item(2, OutboxState.Waiting(null, behindFolder = true), "Last crossing", language = "en")
+        rule.shot("home-pair-pending") { CardScreen(home.copy(outbox = cardRows(entry, later, online = true))) }
+        rule.onNodeWithText("Waiting for a folder update", useUnmergedTree = true).assertIsDisplayed()
         rule.onNodeWithText("Updating site", useUnmergedTree = true).assertIsDisplayed()
     }
 

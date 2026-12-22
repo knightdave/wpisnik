@@ -64,8 +64,11 @@ fun onPhoneRows(items: List<OutboxItem>, online: Boolean, problem: HomeProblem?,
     )
     val spoken = HashSet<Cause>()
     return ordered.map { item ->
-        val row = rowOf(item, online, hasMismatch, elapsedNow, wallNow)
-        if (item.queued?.folders != null) return@map row.withFolders(item, online)
+        val base = rowOf(item, online, hasMismatch, elapsedNow, wallNow)
+        val row = if (item.queued?.folders != null) base.withFolders(item, online) else base
+        if ((item.state as? OutboxState.Waiting)?.behindFolder == true && row.chip != ChipKind.Scheduled)
+            return@map row.copy(chip = ChipKind.Waiting, chipLabel = R.string.pair_waiting)
+        if (item.queued?.folders != null) return@map row
         val reason = (item.state as? OutboxState.NeedsAttention)?.reason ?: return@map row
         val first = spoken.add(Cause(reason, row.sentence, row.server, row.action))
         when {
