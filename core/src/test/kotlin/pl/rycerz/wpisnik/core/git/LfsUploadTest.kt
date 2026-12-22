@@ -109,6 +109,33 @@ class LfsUploadTest {
         assertEquals(2, wire.requests)
     }
 
+    @Test fun onlyAnApprovedSeparateBatchCanAskForItsOwnSignIn() {
+        val batch = LfsTarget(destination.url, "$storage/lfs", storage)
+        val tip = "[lfs]\nurl = ${batch.endpoint}\n".encodeToByteArray()
+        val credentials = Auth.Password("photos", "token".toCharArray())
+        val access = LfsAccess(setOf(batch), credentials = {
+            assertEquals(batch, it)
+            credentials
+        }) { true }
+        val refused = Wire { _, _, headers, _ ->
+            assertEquals("Basic cGhvdG9zOnRva2Vu", headers["authorization"])
+            LfsReply(401, byteArrayOf())
+        }
+        val failure = refuses(LfsProblem.Access) {
+            LfsUpload(destination, "main", access, refused).send(listOf(photo), Config(), tip)
+        }
+        assertEquals(batch, failure.target)
+        assertTrue(credentials.secret.all { it == '\u0000' })
+        assertEquals("secret", String((destination.auth as Auth.Password).secret))
+
+        val denied = Wire { _, _, _, _ -> LfsReply(403, byteArrayOf()) }
+        assertEquals(null, refuses(LfsProblem.Access) { send(denied) }.target)
+        val action = Wire { _, uri, _, _ ->
+            if (uri.path.endsWith("/batch")) accepted(batch(upload)) else LfsReply(401, byteArrayOf())
+        }
+        assertEquals(null, refuses(LfsProblem.Access) { send(action, approvals = setOf(consent)) }.target)
+    }
+
     @Test fun validateEveryActionAndRecheckAccessBeforeSendingAnyBytes() {
         val wire = Wire { _, _, _, _ -> accepted(batch("$upload,$verify")) }
         for (wrong in listOf(consent.copy(repository = "$origin/other"), consent.copy(endpoint = "$origin/else"),

@@ -79,7 +79,7 @@ internal class LfsUpload(
         } else null
         val base = endpoint ?: checkNotNull(grant).uri
         val site = LfsSite(remote, access, base)
-        site.approve(base)
+        site.approve()
         val headers = mutableMapOf("accept" to LFS_JSON, "content-type" to LFS_JSON)
         if (grant != null) headers.putAll(grant.headers)
         else site.authorization()?.let { headers["authorization"] = it }
@@ -90,14 +90,14 @@ internal class LfsUpload(
         val started = Instant.now()
         val reply = contact(url.host, url.port) { wire.request("POST", url, headers, request) }
         if (reply.code != 200) {
-            if (reply.code == 401 || reply.code == 403) grant?.checkTime()
+            if (reply.code == 401 || reply.code == 403) {
+                if (grant == null) throw LfsFailure(LfsProblem.Access, site.separateLogin)
+                grant.checkTime()
+            }
             throw LfsFailure(statusProblem(reply.code, batch = true))
         }
         val objects = batchResponse(reply.body, payloads.keys, started)
-        for (item in objects) {
-            site.approve(item.upload.uri)
-            item.verify?.let { site.approve(it.uri) }
-        }
+        site.approve(objects.flatMap { listOfNotNull(it.upload.uri, it.verify?.uri) })
         for (item in objects) {
             perform(item.upload, "PUT", payloads.getValue(item.pointer))
             item.verify?.let { perform(it, "POST", item.pointer.description().toString().encodeToByteArray()) }
