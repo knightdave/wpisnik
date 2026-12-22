@@ -19,6 +19,8 @@ import pl.rycerz.wpisnik.core.git.HostKeyOffer
 import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.outbox.Attention
 import pl.rycerz.wpisnik.outbox.Destination
+import pl.rycerz.wpisnik.outbox.FolderProblem
+import pl.rycerz.wpisnik.outbox.FolderProgress
 import pl.rycerz.wpisnik.outbox.OutboxItem
 import pl.rycerz.wpisnik.outbox.OutboxState
 import pl.rycerz.wpisnik.outbox.OutboxState.NeedsAttention
@@ -47,10 +49,49 @@ class OnPhoneTest {
         return OutboxItem(id, seq, draft, queued, state)
     }
 
+    @Test fun anInterruptedUpdateKeepsItsOwnWarningAndOnlySafeActions() {
+        fun stopped(reason: Attention, child: String?, deleting: Boolean = false): OutboxItem {
+            val current = item(NeedsAttention(reason), attempted = true)
+            return current.copy(queued = current.queued!!.copy(deleting = deleting,
+                folders = FolderProgress(listOf("writing", "pictures"), true, FolderProblem(child))))
+        }
+        val refusal = Attention.PushRefused("Branch protected")
+        val list = rows(stopped(refusal, null), stopped(refusal, "pictures", true), stopped(refusal, "writing"))
+        for (row in list) {
+            assertEquals(RowMenu.None, row.menu)
+            assertEquals(RowTap.None, row.tap)
+            assertEquals(RowAction.Retry, row.action)
+            assertEquals("Branch protected", row.server)
+            assertEquals(if (row.deleting) R.string.pair_delete_warning else R.string.pair_warning, row.warning)
+        }
+        assertEquals(listOf("pictures"), list[1].repositories.first().args)
+        assertEquals(text(R.string.pair_folder_write), list[1].sentence)
+        assertEquals(text(R.string.pair_site_write), list[2].sentence)
+        val redirected = rows(stopped(Attention.Redirected("git.example.org"), "writing")).single()
+        assertTrue(redirected.redirect)
+        assertEquals(listOf("git.example.org"), redirected.sentence!!.args)
+        val rule = stopped(Attention.DraftRuleChanged, null)
+        val changed = rule.copy(queued = rule.queued!!.copy(
+            folders = FolderProgress(listOf("writing"), false, FolderProblem(cause = FolderProblem.Cause.Files))))
+        assertEquals(text(R.string.pair_destination), rows(changed).single().sentence)
+        val asking = stopped(Attention.OtherDestination, null)
+        val fresh = asking.copy(queued = asking.queued!!.copy(attempted = false,
+            folders = FolderProgress(listOf("writing"), false, FolderProblem(cause = FolderProblem.Cause.Destination))))
+        assertEquals(RowAction.CheckFolder, rows(fresh).single().action)
+        val otherSite = fresh.copy(queued = fresh.queued!!.copy(folders = FolderProgress(listOf("writing"), false)))
+        assertEquals(RowAction.Edit, rows(otherSite).single().action)
+        assertEquals(R.string.home_att_other_site, rows(otherSite).single().chipLabel)
+        assertEquals(RowAction.Retry, rows(asking).single().action)
+    }
+
     @Test fun scheduledRowsKeepTheirTimeOfflineAndNeverHideAnUncertainAttempt() {
         val future = time.plusYears(100)
         val waiting = item(Waiting(null))
-        val scheduled = waiting.copy(queued = waiting.queued!!.copy(dueAt = future))
+        val blocked = waiting.copy(state = Waiting(null, behindFolder = true))
+        val pending = rows(blocked).single()
+        assertEquals(R.string.pair_waiting, pending.chipLabel)
+        assertEquals(RowMenu.EditDiscard, pending.menu)
+        val scheduled = blocked.copy(queued = waiting.queued!!.copy(dueAt = future))
         assertEquals(R.string.send_scheduled, rows(scheduled, online = false).single().chipLabel)
         val attempt = scheduled.copy(queued = scheduled.queued!!.copy(attempted = true))
         assertEquals(RowMenu.DiscardOnly, rows(attempt).single().menu)
@@ -155,6 +196,9 @@ class OnPhoneTest {
         val delete = waiting.copy(queued = waiting.queued!!.copy(deleting = true))
         val offline = rows(delete, online = false).single()
         assertEquals(R.string.home_waiting_delete, offline.chipLabel)
+        val blocked = rows(delete.copy(state = Waiting(null, behindFolder = true))).single()
+        assertTrue(blocked.deleting)
+        assertEquals(R.string.pair_waiting_delete, blocked.chipLabel)
         assertEquals("Rain over the old bridge", offline.text)
         assertEquals(RowMenu.None, offline.menu)
         assertTrue(offline.phoneOnlyDiscard)

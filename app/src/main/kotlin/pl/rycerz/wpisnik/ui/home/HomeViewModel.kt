@@ -389,7 +389,7 @@ class HomeViewModel(
         val item = actions.items.value.firstOrNull { it.id == id } ?: return false
         if (reasonOf(item) != Attention.NoFilter || isWorking(id)) return false
         if (destination != null && item.queued?.destination == destination) return true
-        message(R.string.home_att_other_site_help)
+        message(if (item.queued?.folders != null) R.string.pair_destination else R.string.home_att_other_site_help)
         return false
     }
 
@@ -407,7 +407,7 @@ class HomeViewModel(
             return
         }
         val owner = Any()
-        val taken = reserve(actions.items.value.filter { it.id == id || reasonOf(it) == shown }.map { it.id }, owner, id)
+        val taken = reserve(matchingRows(id, shown), owner, id)
         if (taken.isEmpty()) return
         holdUntilDone(taken, owner, viewModelScope.launch {
             withContext(io) {
@@ -496,7 +496,7 @@ class HomeViewModel(
     internal fun confirmPhotos(ask: PhotoPrompt) {
         if (ask.saving || prompt.value !== ask || ask.fields?.complete == false) return
         val owner = Any()
-        val rows = actions.items.value.filter { reasonOf(it) == ask.reason }.map { it.id }
+        val rows = matchingRows(ask.id, ask.reason)
         if (ask.id !in rows) {
             closePhotos(ask)
             return
@@ -569,7 +569,7 @@ class HomeViewModel(
                 else it.copy(author = null)
             }
             withContext(io) {
-                actions.eachCured { id, reason ->
+                actions.eachCured(onlyFolder = row) { id, reason ->
                     ensureActive()
                     val each = Any()
                     if (reserve(listOf(id), each, id).isNotEmpty()) {
@@ -591,6 +591,13 @@ class HomeViewModel(
 
     private var nextEditId = 0L
     private var authorRow: String? = null
+
+    private fun matchingRows(id: String, reason: Attention): List<String> {
+        val rows = actions.items.value
+        val source = rows.firstOrNull { it.id == id } ?: return emptyList()
+        if (source.queued?.folders != null) return if (reasonOf(source) == reason) listOf(id) else emptyList()
+        return rows.filter { it.queued?.folders == null && reasonOf(it) == reason }.map { it.id }
+    }
 
     private fun reasonOf(item: OutboxItem): Attention? = (item.state as? OutboxState.NeedsAttention)?.reason
 

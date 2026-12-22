@@ -16,10 +16,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
+import pl.rycerz.wpisnik.core.git.Identity
+import pl.rycerz.wpisnik.core.git.PreparedCommit
 import pl.rycerz.wpisnik.core.git.Publishers
+import pl.rycerz.wpisnik.core.git.TreeEntry
 import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.core.post.PostFile
 import pl.rycerz.wpisnik.core.post.PostFile.Layout
+import pl.rycerz.wpisnik.data.ChildRepository
 import pl.rycerz.wpisnik.outbox.OutboxState.NeedsAttention
 import pl.rycerz.wpisnik.outbox.OutboxState.Sending
 import pl.rycerz.wpisnik.outbox.OutboxState.Unfinished
@@ -634,6 +638,80 @@ class OutboxTest {
         assertEquals(Unfinished, o.item(d).state)
         assertNull(o.undo(d))
         assertEquals(QueueResult.Queued(p2), o.queueDraft(d))
+    }
+
+    @Test fun anInterruptedFolderPushKeepsItsOwnReceiptAndCannotBeDiscarded() {
+        val files = FaultyFiles()
+        val outbox = open(files = files)
+        val pin = "1".repeat(40)
+        val tip = "2".repeat(40)
+        val child = ChildRepository("src", "../writing.git", null, "ssh://git@git.example.org/ola/writing.git",
+            null, "main", pin, pin, "saved", "secret", "previous")
+        val earlier = outbox.queued(renderedPath = p2)
+        now += 5 * second
+        val initial = outbox.beginRun()!!
+        assertEquals(earlier, outbox.claim(initial, 20, all).single().id)
+        assertTrue(outbox.attention(initial, earlier, Attention.Failed, clearMark = false))
+        outbox.endRun(initial)
+        val id = outbox.saveDraft(null, draft)!!
+        files.fail = { it == "sync" }
+        assertEquals(QueueResult.WriteFailed, outbox.queue(id, draft, prepared(), sentAt, destination,
+            emptyList(), children = listOf(child)))
+        files.fail = { false }
+        assertEquals(QueueResult.Queued(p), outbox.queue(id, draft, prepared(), sentAt, destination,
+            emptyList(), children = listOf(child, child.copy(path = "unused"))))
+        val sibling = outbox.saveDraft(null, draft)!!
+        assertEquals(QueueResult.Queued(p3), outbox.queue(sibling, draft, prepared(p3), sentAt, destination,
+            emptyList(), children = listOf(child)))
+        now += 5 * second
+        val run = outbox.beginRun()!!
+        val claim = outbox.claim(run, 20, all).single()
+        assertEquals(listOf("src"), claim.targets.map { it.root })
+        // The user can confirm a new host key separately without changing repository identity.
+        assertEquals(claim.targets, targetsFor(listOf(child.copy(fingerprint = "confirmed")),
+            claim.path, claim.files, claim.change))
+        val receipt = PairReceipt("Ola", "ola@example.org", listOf(goldenBlob), listOf(RepositoryStep(pin, tip)))
+        val mark = claim.bindPair("3".repeat(40), receipt)
+        files.fail = { it == "sync" }
+        assertNull(outbox.markAttempt(run, id, mark))
+        outbox.endRun(run)
+        files.fail = { false }
+        assertTrue(outbox.retry(earlier, Attention.Failed))
+
+        val cold = open()
+        val next = cold.beginRun()!!
+        assertEquals(Waiting(null, behindFolder = true), cold.items.value.single { it.id == sibling }.state)
+        assertEquals(mark, cold.claim(next, 20, all).single().attempt)
+        assertNull(cold.clearAttempt(next, id))
+        val confirmed = claim.bindPair(mark.base, receipt.copy(confirmed = 1))
+        assertNotNull(cold.markAttempt(next, id, confirmed))
+        assertThrows(IllegalArgumentException::class.java) { cold.markAttempt(next, id, mark) }
+        assertTrue(cold.attention(next, id, Attention.Failed, clearMark = true))
+        // While the receipt is held a site-only post can pass, but its sibling must wait.
+        val ordinary = cold.claim(next, 20, all).single()
+        assertEquals(earlier, ordinary.id)
+        val commit = PreparedCommit(mark.base, "5".repeat(40), Identity("Ola", "ola@example.org"),
+            ordinary.sentAt, ordinary.message, listOf(TreeEntry(p2, goldenBlob, 0x81a4)), emptyList())
+        val pending = ordinary.bind(ordinary.attemptOn(mark.base), listOf(goldenBlob), commit)
+        assertNotNull(cold.markAttempt(next, earlier, pending))
+        assertFalse(cold.hasReady())
+        cold.endRun(next)
+        assertFalse(cold.discard(id))
+        assertFalse(cold.sendAgain(id))
+        assertNull(cold.undo(id))
+        assertEquals(EditResult.Attempted, cold.edit(id))
+        assertTrue(cold.retry(id, Attention.Failed))
+        val restarted = open()
+        val resume = restarted.beginRun()!!
+        assertEquals(pending, restarted.claim(resume, 20, all).single().attempt)
+        assertEquals(confirmed, restarted.claim(resume, 20, all).single().attempt)
+
+        val saved = record(id).readText()
+        assertTrue(saved.contains("\"version\":6"))
+        assertFalse(saved.contains("secret"))
+        record(id).writeText(saved.replace(tip, "4".repeat(40)))
+        assertEquals(1, open().unreadable.value)
+        assertTrue(payloadDir(id).isDirectory)
     }
 
     @Test fun unreadableRecordsKeepTheirFolder() {

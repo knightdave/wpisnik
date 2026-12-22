@@ -60,6 +60,7 @@ import pl.rycerz.wpisnik.core.git.TreeEntry
 import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.core.post.PostFile
 import pl.rycerz.wpisnik.core.site.SiteProfile
+import pl.rycerz.wpisnik.data.ChildRepository
 import pl.rycerz.wpisnik.data.CredentialsUnreadable
 import pl.rycerz.wpisnik.data.HostKeyStore
 import pl.rycerz.wpisnik.data.PostCache
@@ -699,17 +700,18 @@ class HomeViewModelTest {
     private fun unfinished(text: String) = outbox.saveDraft(null, draft(text))!!
 
     /** Queued now: its Undo period ends five seconds from now on the outbox's clock. */
-    private fun waiting(text: String, to: Destination = destination): String {
+    private fun waiting(text: String, to: Destination = destination, folders: List<ChildRepository> = emptyList()): String {
         val draft = draft(text)
         val id = outbox.saveDraft(null, draft)!!
-        val queued = outbox.queue(id, draft, PostFile.prepare(workedExample, draft, sentAt), sentAt, to, emptyList())
+        val queued = outbox.queue(id, draft, PostFile.prepare(workedExample, draft, sentAt), sentAt, to, emptyList(), children = folders)
         assertTrue(queued is QueueResult.Queued)
         return id
     }
 
     /** Queued, then stopped by a run with [reason]; the clock jumps past its Undo period. Make these before waiting ones. */
-    private fun failed(text: String, reason: Attention, to: Destination = destination): String {
-        val id = waiting(text, to)
+    private fun failed(text: String, reason: Attention, to: Destination = destination,
+        folders: List<ChildRepository> = emptyList()): String {
+        val id = waiting(text, to, folders)
         jump += Outbox.UNDO_WINDOW.toNanos()
         val run = outbox.beginRun()!!
         assertEquals(listOf(id), outbox.claim(run, 20, Long.MAX_VALUE).map { it.id })
@@ -1203,6 +1205,9 @@ class HomeViewModelTest {
 
     /** Retry acts on the cause: every item whose reason equals the one shown (the same kind and the same words). */
     @Test fun retryRetriesEveryItemWithAnEqualReason() = outboxTest {
+        val folder = ChildRepository("src", "../writing.git", null, "https://git.example.org/ola/writing.git",
+            null, "main", "1".repeat(40), "1".repeat(40), "saved", "slot", null)
+        val isolated = failed("High water.", hook, folders = listOf(folder))
         val same = List(3) { failed("Fog over the harbour $it.", hook) }
         val otherWords = failed("Rain over the old bridge.", Attention.PushRefused("branch is protected"))
         val otherKind = failed("Wind on the pier.", Attention.Failed)
@@ -1214,6 +1219,10 @@ class HomeViewModelTest {
         io.release()
         advanceUntilIdle()
         for (id in same) assertTrue(state(id) is OutboxState.Waiting)
+        assertEquals(OutboxState.NeedsAttention(hook), state(isolated))
+        m.retry(isolated, hook)
+        advanceUntilIdle()
+        assertTrue(state(isolated) is OutboxState.Waiting)
         assertEquals(OutboxState.NeedsAttention(Attention.PushRefused("branch is protected")), state(otherWords))
         assertEquals(OutboxState.NeedsAttention(Attention.Failed), state(otherKind))
         assertEquals(emptySet<String>(), m.state.value.working)

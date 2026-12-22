@@ -20,15 +20,17 @@ import pl.rycerz.wpisnik.core.git.RemoteAddress
 import pl.rycerz.wpisnik.core.git.RemoteSpec
 import pl.rycerz.wpisnik.core.git.TreeEntry
 import pl.rycerz.wpisnik.core.post.PostFile
+import pl.rycerz.wpisnik.data.ChildRepository
 import pl.rycerz.wpisnik.data.CredentialsUnreadable
 import pl.rycerz.wpisnik.data.HostKeyStore
 import pl.rycerz.wpisnik.data.LocalPhotoRef
+import pl.rycerz.wpisnik.data.PinnedSite
 import pl.rycerz.wpisnik.data.PostCache
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteStore
 import pl.rycerz.wpisnik.data.failedLocally
 import pl.rycerz.wpisnik.data.localHost
-import pl.rycerz.wpisnik.data.open
+import pl.rycerz.wpisnik.data.openParent
 import pl.rycerz.wpisnik.data.redirectHost
 import pl.rycerz.wpisnik.data.syncSaved
 import java.io.File
@@ -120,6 +122,7 @@ class OutboxSender(
         private var deferred = false
         private val waitingPhotos = hashSetOf<String>()
         private val waitingCommits = hashSetOf<String>()
+        private var folderProblem: FolderProblem? = null
 
         fun send(): SendRun {
             val answer = try {
@@ -213,7 +216,8 @@ class OutboxSender(
             return item.copy(photos = writes)
         }
 
-        private fun upload(item: Item, site: Site, publisher: Publisher, snapshot: Snapshot): Boolean {
+        private fun upload(item: Item, site: Site, publisher: Publisher, snapshot: Snapshot,
+            child: ChildRepository? = null): Boolean {
             if (uploadedAt != snapshot.tip) {
                 uploadedAt = snapshot.tip
                 uploaded.clear()
@@ -235,8 +239,8 @@ class OutboxSender(
                 return false
             }
             val access = LfsAccess(
-                credentials = { sites.photoLogin(site, it) },
-                approvedOrigins = { batch, actions -> sites.approvedPhotos(site, batch, actions) },
+                credentials = { sites.photoLogin(site, it, child) },
+                approvedOrigins = { batch, actions -> sites.approvedPhotos(site, batch, actions, child) },
                 deniedLocally = { host, port, failure -> needsLocalAccess() && failedLocally(host, port, failure) },
                 network = ::allowed,
             )
@@ -248,7 +252,7 @@ class OutboxSender(
                 uploaded.addAll(wanted.keys)
                 return true
             } catch (e: LfsFailure) {
-                val reason = Attention.PhotoUpload(e.problem, e.target?.let { sites.photoRequest(site, it) })
+                val reason = Attention.PhotoUpload(e.problem, e.target?.let { sites.photoRequest(site, it, child) })
                 failures[wanted.keys.toSet()] = reason
                 return stopPhoto(item.claim, reason)
             } finally {
@@ -267,13 +271,13 @@ class OutboxSender(
                 claim.change?.required.orEmpty().any { it in waitingPhotos && snapshot[it] == null }
 
         private fun stopPhoto(claim: Claim, reason: Attention.PhotoUpload): Boolean {
-            if (reason.problem == LfsProblem.Retry) retryPhoto(claim)
+            if (reason.problem == LfsProblem.Retry) countOrDefer(claim)
             else hold(claim, reason, clearMark = false)
             return false
         }
 
-        private fun retryPhoto(claim: Claim) {
-            if (stored(outbox.countFailure(run, claim.id, MAX_FAILURES)) < MAX_FAILURES) defer(claim)
+        private fun countOrDefer(claim: Claim) {
+            if (stored(outbox.countFailure(run, claim.id, MAX_FAILURES, folderProblem)) < MAX_FAILURES) defer(claim)
         }
 
         /** A failed photo must never keep another post from being sent. A retry stays claimed until endRun. */
@@ -302,7 +306,7 @@ class OutboxSender(
                     if (denied) hold(item.claim, Attention.PhotoUpload(LfsProblem.LocalNetwork), clearMark = false)
                     else when (val outcome = outcomeOf(failed(e), site)) {
                         is Outcome.Hold -> hold(item.claim, outcome.reason, clearMark = false)
-                        Outcome.Count -> retryPhoto(item.claim)
+                        Outcome.Count -> countOrDefer(item.claim)
                         Outcome.Release -> defer(item.claim)
                     }
                     null
@@ -327,6 +331,7 @@ class OutboxSender(
 
         /** Null: the batch is settled and the run goes on. Otherwise the run ends with that answer. */
         private fun batch(claims: List<Claim>): SendRun? {
+            folderProblem = null
             // An item this run marked is back (Retry was pressed meanwhile): a later run reconciles it on a fresh sync.
             claims.firstOrNull { it.id in marked }?.let {
                 outbox.release(run, it.id)
@@ -337,7 +342,8 @@ class OutboxSender(
             // The open publisher must still belong to the record, also when no claim is left in this batch.
             val current = opened
             if (current != null && (site.generation != current.generation || site.address != current.address ||
-                    site.credentialId != current.credentialId || site.branch != current.branch)) {
+                    site.credentialId != current.credentialId || site.branch != current.branch ||
+                    site.children != current.children)) {
                 close(null)
                 return SendRun.Retry
             }
@@ -360,11 +366,14 @@ class OutboxSender(
             val author = checkNotNull(site.author)
 
             val here = live.filter { claim ->
-                val same = claim.destination.branch == branch
+                // The paired route records a moved site tip before checking the folder settings.
+                val same = claim.destination.branch == branch && (claim.targets.isNotEmpty() ||
+                    targetsFor(site.children, claim.path, claim.files, claim.change).isEmpty())
                 if (!same) hold(claim, Attention.OtherDestination, clearMark = false)
                 same
             }
             if (here.isEmpty()) return null
+            if (here.first().targets.isNotEmpty()) return paired(here.single(), site, publisher)
             val snapshot = try {
                 snapshot(publisher)
             } catch (failure: RemoteFailure) {
@@ -450,7 +459,101 @@ class OutboxSender(
             return snapshot.holds(claim, outputs)
         }
 
-        /** Claims for another address than the record's never reach the repository: OtherDestination, before anything opens. */
+        /** Remote receipt verification comes first, even if the device has lost its local payload. */
+        private fun pairedItem(claim: Claim, snapshot: Snapshot): Item? {
+            if (dependsOnDeferred(claim, snapshot)) {
+                defer(claim)
+                return null
+            }
+            val named = if (claim.change == null && claim.attempt == null) {
+                name(claim, snapshot.paths) ?: throw PairStopped(Attention.NoFreeName)
+            } else claim
+            val data = try {
+                outbox.payload(run, named)
+            } catch (e: IOException) {
+                throw storeFailure(e)
+            } ?: throw PairStopped(Attention.Damaged)
+            return Item(named, data, replay = named.attempt != null)
+        }
+
+        private fun paired(first: Claim, site: Site, publisher: Publisher): SendRun? {
+            var claim = first
+            var rejected: RepositoryStep? = null
+            while (true) {
+                folderProblem = null
+                val pair = PairedPublish(sites, site, publisher, hostKeys, open, beforeCall = { address ->
+                    stopCheck()
+                    if (!allowed(requireNotNull(RemoteAddress.parse(address)).host)) throw LfsFailure(LfsProblem.LocalNetwork)
+                }, persist = { attempt ->
+                    marked += claim.id
+                    stored(outbox.markAttempt(run, claim.id, attempt)).also { claim = it }
+                }, sitePushed = { base ->
+                    retireEarlier(base, listOf(claim))
+                }, upload = { child, owner, tree, item ->
+                    // A matching commit id in two repositories does not imply shared LFS storage.
+                    uploadedAt = null
+                    folderProblem = child?.let { FolderProblem(it.path) }
+                    upload(item, site, owner, tree, child).also {
+                        uploadedAt = null
+                        folderProblem = null
+                    }
+                })
+                try {
+                    val updated = pair.publish(claim, snapshot(publisher), rejected) { tree ->
+                        pairedItem(claim, tree)?.also { claim = it.claim }
+                    } ?: return null
+                    deliver(updated, publisher, listOf(claim))
+                    close(null)
+                    opened = null
+                    return null
+                } catch (move: ParentMoved) {
+                    if (move.rejected != null) rejected = move.rejected
+                    if (++moves >= MAX_MOVES || remaining() <= 0) return SendRun.Retry
+                    try {
+                        remote {
+                            checkSite(site)
+                            publisher.syncSaved()
+                        }
+                    } catch (failure: RemoteFailure) {
+                        return endAfter(failure, listOf(claim), site)
+                    }
+                } catch (stopped: PairStopped) {
+                    folderProblem = FolderProblem(pair.affected?.path, stopped.causeOfHold)
+                    val reason = if (claim.attempt != null && stopped.reason is Attention.Stale)
+                        Attention.OtherDestination else stopped.reason
+                    if (reason is Attention.Stale && reason.photo) {
+                        // Only the affected folders were read. Preserve known paths from all others.
+                        val cache = postCache(site)
+                        synchronized(cache) { cache.rememberPaths(cache.knownPaths() + reason.path) }
+                    }
+                    hold(claim, reason, clearMark = false)
+                    return null
+                } catch (e: StoreFailed) {
+                    throw e
+                } catch (e: Exception) {
+                    if (e.isCancellation()) throw e
+                    folderProblem = if (e is IllegalArgumentException)
+                        FolderProblem(pair.affected?.path, FolderProblem.Cause.Destination)
+                    else pair.affected?.let { FolderProblem(it.path) }
+                    if (e is IllegalArgumentException || e is CredentialsUnreadable) {
+                        hold(claim, if (e is CredentialsUnreadable) Attention.KeyUnreadable else Attention.OtherDestination,
+                            clearMark = false)
+                        return null
+                    }
+                    val failure = e as? RemoteFailure ?: failed(e, pair.pushing)
+                    val child = pair.affected ?: return endAfter(failure, listOf(claim), site, setOf(claim.id))
+                    // Only this folder is blocked. Leave a retry claimed so later posts have a turn.
+                    when (val outcome = outcomeOf(failure, site, child)) {
+                        is Outcome.Hold -> hold(claim, outcome.reason, clearMark = false)
+                        Outcome.Release -> defer(claim)
+                        Outcome.Count -> countOrDefer(claim)
+                    }
+                    return null
+                }
+            }
+        }
+
+        /** Hold claims for another address before opening either repository. */
         private fun sameAddress(claims: List<Claim>, site: Site): List<Claim> = claims.filter { claim ->
             val same = claim.destination.address == site.address
             if (!same) hold(claim, Attention.OtherDestination, clearMark = false)
@@ -476,7 +579,7 @@ class OutboxSender(
         private fun connect(site: Site, claims: List<Claim>, firstTry: Boolean): Connected {
             val opened = try {
                 // HostKeyStore.accept never pins: the background trusts only keys the user pinned.
-                remote { sites.open(site, auth(site), hostKeys, open) }
+                remote { sites.openParent(site, auth(site), hostKeys, open) }
             } catch (failure: RemoteFailure) {
                 if (failure.error is CredentialsUnreadable) {
                     val https = RemoteAddress.parse(site.address)?.kind == RemoteAddress.Kind.HTTPS
@@ -568,7 +671,7 @@ class OutboxSender(
                     }
                 }
                 if (items.isEmpty()) return null
-                val removals = if (items.any { !it.claim.change?.removals.isNullOrEmpty() } &&
+                val removals = if (site.children.isEmpty() && items.any { !it.claim.change?.removals.isNullOrEmpty() } &&
                     outbox.coversPendingWrites(items.first().claim.destination, items.mapTo(hashSetOf()) { it.claim.id })
                 ) snapshot.removals(items, publisher, site) else emptyMap()
                 val marks = items.map { item ->
@@ -617,10 +720,7 @@ class OutboxSender(
                     when (result) {
                         is PublishResult.Done -> {
                             val sent = items.map { it.claim }
-                            val retired = outbox.retireAttempts(run, snapshot.tip, sent) { claim ->
-                                snapshot.canReplay(claim) && !snapshot.holds(claim) && !snapshot.hasPostOnly(claim)
-                            }
-                            if (!retired) storeFailed()
+                            retireEarlier(snapshot, sent)
                             deliver(site, publisher, sent)
                             return null
                         }
@@ -721,6 +821,14 @@ class OutboxSender(
             else hold(claim, snapshot.photoConflict(claim), clearMark = true)
         }
 
+        /** Only a successful guarded push rules out deferred attempts from this base. */
+        private fun retireEarlier(snapshot: Snapshot, sent: List<Claim>) {
+            val retired = outbox.retireAttempts(run, snapshot.tip, sent) { claim ->
+                snapshot.canReplay(claim) && !snapshot.holds(claim) && !snapshot.hasPostOnly(claim)
+            }
+            if (!retired) storeFailed()
+        }
+
         /** The posts are on the server: refresh the cache Home shows (a failure there changes nothing), then end each item. */
         private fun deliver(site: Site, publisher: Publisher, claims: List<Claim>) {
             try {
@@ -729,7 +837,8 @@ class OutboxSender(
                     val photo = image.photo ?: return@mapNotNull null
                     (claim.path to claim.blob) to LocalPhotoRef(image.path, image.blob, photo.sha256)
                 }.toMap()
-                postCache(site).update(publisher, site.profile, previews)
+                val view = if (site.children.isEmpty()) publisher else PinnedSite(sites, site, publisher)
+                postCache(site).update(view, site.profile, previews)
             } catch (e: Exception) {
                 if (e.isCancellation()) throw e
             }
@@ -739,7 +848,7 @@ class OutboxSender(
         /** Never turns a stop into an attention. */
         private fun hold(claim: Claim, reason: Attention, clearMark: Boolean) {
             stopCheck()
-            if (!outbox.attention(run, claim.id, reason, clearMark)) storeFailed()
+            if (!outbox.attention(run, claim.id, reason, clearMark, folderProblem)) storeFailed()
         }
 
         private fun <T : Any> stored(value: T?): T = value ?: storeFailed()
@@ -767,22 +876,20 @@ class OutboxSender(
             return SendRun.Retry
         }
 
-        private fun outcomeOf(failure: RemoteFailure, site: Site): Outcome {
+        private fun outcomeOf(failure: RemoteFailure, site: Site, child: ChildRepository? = null): Outcome {
             val error = failure.error
-            val refused = error is GitError.AuthRefused || error is GitError.NoSuchRepository ||
-                error is GitError.PushRefused || error is GitError.Unexpected
+            val owner = RemoteAddress.parse(child?.address ?: site.address)
             if (error is LfsFailure) return Outcome.Hold(Attention.PhotoUpload(error.problem), clearMark = failure.afterPublish)
-            if (error is GitError && needsLocalAccess() && RemoteAddress.parse(site.address)?.failedLocally(error) == true)
+            if (error is GitError && needsLocalAccess() && owner?.failedLocally(error) == true)
                 return Outcome.Hold(Attention.PhotoUpload(LfsProblem.LocalNetwork))
-            val current = publisher
-            if (failure.afterPublish && refused && current != null && canPush(current) == false) {
+            if (child == null && failure.afterPublish && publisher?.refusesWritesAfter(error) == true) {
                 // A definite refusal proves nothing was pushed. After Unexpected the push may have landed: the mark stays.
                 return Outcome.Hold(Attention.ReadOnly, clearMark = error !is GitError.Unexpected)
             }
             return when (error) {
                 is GitError.NoConnection -> Outcome.Release
                 is GitError.AuthRefused -> Outcome.Hold(
-                    if (RemoteAddress.parse(site.address)?.kind == RemoteAddress.Kind.SSH) Attention.KeyNotOnServer
+                    if (owner?.kind == RemoteAddress.Kind.SSH) Attention.KeyNotOnServer
                     else Attention.SignInRefused,
                 )
                 is GitError.HostKeyRejected -> when (hostKeys.verdict(error.offer)) {
@@ -790,7 +897,11 @@ class OutboxSender(
                         if (error.offer.host.length <= MAX_HOST_UNITS) Outcome.Hold(Attention.KeyChanged(error.offer.host, error.offer.port))
                         else Outcome.Count
                     HostKeyStore.Verdict.Unknown -> Outcome.Hold(Attention.ServerNotTrusted)
-                    HostKeyStore.Verdict.Trusted -> Outcome.Count
+                    HostKeyStore.Verdict.Trusted ->
+                        if (child?.fingerprint != null && child.fingerprint != error.offer.fingerprint &&
+                            error.offer.host.length <= MAX_HOST_UNITS)
+                            Outcome.Hold(Attention.KeyChanged(error.offer.host, error.offer.port))
+                        else Outcome.Count
                 }
                 is GitError.NoSuchRepository -> Outcome.Hold(Attention.NotFound)
                 is GitError.NoFilter -> Outcome.Hold(Attention.NoFilter)
@@ -799,14 +910,17 @@ class OutboxSender(
                 else -> Outcome.Count
             }
         }
+    }
+}
 
-        /** check() once, right after the failed publish it belongs to (the run then ends); null when it failed too. */
-        private fun canPush(publisher: Publisher): Boolean? = try {
-            publisher.check().canPush
-        } catch (e: Exception) {
-            if (e.isCancellation()) throw e
-            null
-        }
+internal fun Publisher.refusesWritesAfter(error: Exception): Boolean {
+    if (error !is GitError.AuthRefused && error !is GitError.NoSuchRepository &&
+        error !is GitError.PushRefused && error !is GitError.Unexpected) return false
+    return try {
+        !check().canPush
+    } catch (e: Exception) {
+        if (e.isCancellation()) throw e
+        false
     }
 }
 
@@ -825,7 +939,7 @@ private fun Claim.concerns(path: String): Boolean {
         change?.retained.orEmpty().any { names(it.path) } || change?.required.orEmpty().any(::names)
 }
 
-private class Snapshot(val tip: String, val tree: Map<String, TreeEntry>) {
+internal class Snapshot(val tip: String, val tree: Map<String, TreeEntry>) {
     val paths: Set<String> get() = tree.keys
 
     operator fun get(path: String) = tree[path]
@@ -918,7 +1032,7 @@ private sealed interface Outcome {
 }
 
 /** One item of the batch being published. [replay]: it came with a mark on this run's opening tip and keeps its path. */
-private data class Item(
+internal data class Item(
     val claim: Claim,
     val payload: List<Payload>,
     val replay: Boolean,
@@ -974,7 +1088,7 @@ private data class Item(
 }
 
 /** A store write answered null or false, or the store could not read: the run ends with Retry (Decision 18). */
-private class StoreFailed : Exception()
+internal class StoreFailed : Exception()
 
 /** A call to the repository failed; [afterPublish] when publish threw after this run's sync. */
 private class RemoteFailure(val error: Exception, val afterPublish: Boolean) : Exception(error)
@@ -996,7 +1110,7 @@ private inline fun <T> remote(afterPublish: Boolean = false, call: () -> T): T =
 }
 
 /** A stop of the run, never an outcome: rethrown as it is. */
-private fun Throwable.isCancellation(): Boolean {
+internal fun Throwable.isCancellation(): Boolean {
     if (Thread.currentThread().isInterrupted) return true
     val seen = Collections.newSetFromMap(IdentityHashMap<Throwable, Boolean>())
     var failure: Throwable? = this

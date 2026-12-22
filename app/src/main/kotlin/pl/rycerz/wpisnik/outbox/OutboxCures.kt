@@ -11,8 +11,8 @@ import kotlin.coroutines.cancellation.CancellationException
 fun OutboxActions.retryCured() = eachCured { id, reason -> retry(id, reason) }
 
 /** A new cache can clear only the matching destination's download holds. */
-internal fun OutboxActions.retryDownload(destination: Destination) {
-    eachCured { id, reason ->
+internal fun OutboxActions.retryDownload(destination: Destination, row: String? = null) {
+    eachCured(onlyFolder = row) { id, reason ->
         if (reason == Attention.NoFilter && items.value.firstOrNull { it.id == id }?.queued?.destination == destination) {
             retry(id, reason)
         }
@@ -35,8 +35,13 @@ internal fun OutboxActions.retryAccess(destination: Destination) {
  * [retry] for every item that holds a curable attention, with that attention as seen right before. An unexpected error
  * in one item does not keep the others from theirs; it is thrown after them (see [forEachThenThrow]).
  */
-internal inline fun OutboxActions.eachCured(retry: (id: String, reason: Attention) -> Unit) {
-    items.value.filter { it.curedReason() != null }.map { it.id }.forEachThenThrow { id ->
+internal inline fun OutboxActions.eachCured(onlyFolder: String? = null, retry: (id: String, reason: Attention) -> Unit) {
+    val rows = items.value
+    val isolated = rows.any { it.id == onlyFolder && it.queued?.folders != null }
+    rows.filter { item ->
+        val eligible = if (isolated) item.id == onlyFolder else item.queued?.folders == null
+        eligible && item.curedReason() != null
+    }.map { it.id }.forEachThenThrow { id ->
         // Each retry waits for WorkManager, so an item may have changed meanwhile: look again just before.
         val reason = items.value.firstOrNull { it.id == id }?.curedReason() ?: return@forEachThenThrow
         retry(id, reason)
