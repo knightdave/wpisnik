@@ -457,6 +457,15 @@ bundle_ok() (
             scenario-queued) phase_count=3 ;;
             scenario-delivered) phase_count=2 ;;
             scenario-photos) phase_count=4 ;;
+            scenario-untrusted|scenario-uploaded|scenario-paused) phase_count=2 ;;
+            scenario-missing) phase_count=1 ;;
+            scenario-finished)
+                phase_count=1
+                required+=("$img-scenario-"{base,untrusted,missing,uploaded,paused,finished}-server.txt)
+                if ! python3 -IB "$HERE/publishing.py" verify "$dir/$img-scenario" >/dev/null; then
+                    _gate_bundle_bad 5 'incomplete upload or broken repository history'
+                    return
+                fi ;;
             scenario-edit)
                 phase_count=2
                 if ! _gate_edit_history "$dir/$img-scenario" 2>/dev/null; then

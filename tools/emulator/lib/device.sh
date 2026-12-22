@@ -865,8 +865,16 @@ setup_read_phase() {
 
     local host=127.0.0.1
     if [[ ${access_fixture:-no} == yes ]]; then host=10.0.2.2; fi
+    local address="ssh://$GIT_USER@$host:$SSH_PORT$SRV/site.git" anchor
+    if [[ $class:$phase == SharePhotosScenario:untrusted ]]; then
+        address="https://127.0.0.1:$HTTP_PORT"
+    elif [[ $class == SharePhotosScenario && ( $phase == missing || $phase == uploaded ) ]]; then
+        anchor=$(_gate_b64_file "$CA_PEM") &&
+            dadb shell 'am instrument -e nonce %s -e anchor %s pl.rycerz.wpisnik.devicetest/.FixtureTrust' \
+                "$nonce" "$anchor" >/dev/null || { _gate_harness fixture-trust; return; }
+    fi
     dadb --timeout 600 shell 'am instrument -w -r -e class pl.rycerz.wpisnik.devicetest.%s#%s -e nonce %s -e address %s -e hostFp %s -e posts %s pl.rycerz.wpisnik.devicetest.test/androidx.test.runner.AndroidJUnitRunner' \
-        "$class" "$phase" "$nonce" "ssh://$GIT_USER@$host:$SSH_PORT$SRV/site.git" "$HOST_FP" "$POSTS" \
+        "$class" "$phase" "$nonce" "$address" "$HOST_FP" "$POSTS" \
         >"$path.instrument.txt" 2>&1 || instrument_rc=$?
     # Only the natural wake must leave the registered job intact.
     if [[ $class:$phase != DeliveryScenario:natural ]]; then
@@ -875,6 +883,11 @@ setup_read_phase() {
     if ! dadb logcat -d -v threadtime -T "$t0" "--uid=$app_uid,$tester_uid" >"$path.txt" ||
         ! dadb logcat -d -v threadtime -T "$t0" >"$path.full.txt"; then
         _gate_harness logcat
+        return
+    fi
+
+    if [[ -n ${anchor:-} ]] && ! grep -Eq "WpisnikFixture: Photo TLS pid=[0-9]+ nonce=$nonce$" "$path.txt"; then
+        _gate_harness fixture-trust
         return
     fi
 
@@ -981,7 +994,7 @@ _scenario_steps() {
         if (( rc > worst )); then worst=$rc; fi
         # Edits depend on an unbroken chain of verified server commits. A failed
         # phase cannot supply the parent required by the next one.
-        if (( rc == 2 )) || [[ ( ${edit_fixture:-no} == yes || ${delivery_fixture:-no} == yes || ${access_fixture:-no} == yes ) && $rc != 0 ]]; then break; fi
+        if (( rc == 2 )) || [[ ( ${edit_fixture:-no} == yes || ${publishing_fixture:-no} == yes || ${delivery_fixture:-no} == yes || ${access_fixture:-no} == yes ) && $rc != 0 ]]; then break; fi
     done
     return "$worst"
 }
@@ -1531,6 +1544,34 @@ _access_finish() {
     (( elapsed > 0 && elapsed <= 600 )) || { _gate_check_failed access-duration; return; }
 }
 
+# On each restart compare the remote state with the last verified receipt.
+_publishing_server() {
+    local phase=$1 answer status=0
+    answer=$(bounded 40 python3 -IB "$HERE/publishing.py" "$phase" "$OUT/$IMAGE-scenario" "$SRV" "${2-}") || status=$?
+    if (( status == 1 )) && [[ $answer =~ ^CHECK_FAILED\ publishing-[a-z-]+$ ]]; then
+        printf '%s\n' "$answer"
+        return 1
+    fi
+    if (( status != 0 )); then _gate_harness publishing-fixture; return; fi
+    if [[ $phase == seed ]]; then
+        _gate_server_oid "$answer" && printf '%s\n' "$answer" >"$scenario_dir/seed" ||
+            { _gate_harness publishing-seed; return; }
+    fi
+}
+
+_publishing_phase() {
+    local phase=$1 result seed
+    if [[ $phase == untrusted ]]; then
+        seed=$(_write_send_saved seed) && [[ $seed == "$scenario_start" ]] ||
+            { _gate_harness publishing-parent; return; }
+        _publishing_server base "$scenario_pin" || return
+    fi
+    result=$(setup_read_phase "$phase" SharePhotosScenario) || { local rc=$?; printf '%s\n' "$result"; return "$rc"; }
+    if [[ $phase == finished ]]; then _scenario_unreverse || return; fi
+    _publishing_server "$phase" || return
+    printf '%s\n' "$result"
+}
+
 _write_send_step() {
     case $1 in
         install) _setup_read_install ;;
@@ -1546,11 +1587,14 @@ _write_send_step() {
                 local start
                 start=$(_gate_server_tip) || { _gate_harness server-read; return; }
                 _edit_server seed "$start" seed || return
+            elif [[ ${publishing_fixture:-no} == yes ]]; then
+                _publishing_server seed "$HTTP_PORT" || return
             fi
             setup_read_phase read ;;
         send) _write_send_send ;;
         queued) _write_send_queued ;;
         delivered) _write_send_delivered ;;
+        untrusted|missing|uploaded|paused|finished) _publishing_phase "$1" ;;
         photos|restart) _share_photo_offline "$1" ;;
         published) _share_photo_published ;;
         edit|reopen|conflict|overwrite|delete) _edit_post_phase "$1" ;;
@@ -1617,6 +1661,11 @@ _write_send_leave() {
 # A subshell: its traps and scenario_dir stay inside, and the exit trap sees both.
 write_send_steps() { _posting_steps install compile frame key read send queued delivered; }
 share_photo_steps() { _posting_steps install compile key read send photos restart published; }
+publishing_steps() {
+    local publishing_fixture=yes
+    _posting_steps install compile key read send untrusted missing uploaded paused finished
+}
+
 edit_post_steps() {
     local edit_fixture=yes
     _posting_steps install compile key read send edit reopen conflict overwrite delete
