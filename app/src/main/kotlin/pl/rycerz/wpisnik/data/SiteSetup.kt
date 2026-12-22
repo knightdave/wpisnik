@@ -35,6 +35,8 @@ sealed interface ConnectOutcome {
         val generation: String,
         val credentialId: String? = null,
         val replacesTip: String? = null,
+        val links: List<String> = emptyList(),
+        val child: ChildRepository? = null,
     ) : ConnectOutcome
 
     data class TrustNeeded(val challenge: HostKeyStore.Challenge) : ConnectOutcome
@@ -51,6 +53,8 @@ sealed interface ConnectOutcome {
     data object NotFound : ConnectOutcome
     data object SecureConnectionFailed : ConnectOutcome
     data object NoFilter : ConnectOutcome
+    data object MissingBranch : ConnectOutcome
+    data object PinUnavailable : ConnectOutcome
     data class Redirected(val host: String?) : ConnectOutcome
     data object Failed : ConnectOutcome
 }
@@ -96,7 +100,7 @@ class SetupDownload internal constructor(
 }
 
 open class SiteSetup(
-    private val sites: SiteStore,
+    internal val sites: SiteStore,
     private val hostKeys: HostKeyStore,
     private val open: (File, RemoteSpec, HostKeyTrust) -> Publisher = Publishers::open,
 ) {
@@ -127,12 +131,13 @@ open class SiteSetup(
     internal fun rebuild(
         original: Site, auth: Auth, download: SetupDownload, stage: (SetupStage) -> Unit,
     ): ConnectOutcome {
+        if (original.children.isNotEmpty()) return ConnectOutcome.Failed
         val address = RemoteAddress.parse(original.address) ?: return ConnectOutcome.Failed
         return attempt(address, auth, original.branch, download, stage, saveAccess = false, original)
     }
 
     @OptIn(ExperimentalPathApi::class)
-    private fun attempt(
+    internal fun attempt(
         address: RemoteAddress,
         auth: Auth,
         branch: String?,
@@ -140,21 +145,30 @@ open class SiteSetup(
         stage: (SetupStage) -> Unit,
         saveAccess: Boolean,
         rebuild: Site? = null,
+        child: ChildRequest? = null,
     ): ConnectOutcome {
         if ((auth is Auth.Password) != (address.kind == RemoteAddress.Kind.HTTPS)) return ConnectOutcome.Failed
         val trust = SetupTrust(hostKeys)
         return try {
             var lease = sites.lease()
             try {
+                if (child != null) {
+                    check(address == child.remote && branch == child.branch && rebuild == null)
+                    sites.checkRequest(child)
+                }
                 stage(SetupStage.CONNECTING)
                 download?.transfer?.ensureActive()
                 val previousTip = rebuild?.let(sites::savedTip)
                 val dir = sites.newGeneration()
                 val remote = RemoteSpec(address.url, branch, auth)
 
-                fun read(publisher: Publisher, effective: String): ConnectOutcome.Ready {
+                fun read(publisher: Publisher, effective: String, checked: pl.rycerz.wpisnik.core.git.CheckResult): ConnectOutcome {
                     download?.transfer?.ensureActive()
                     stage(SetupStage.READING)
+                    if (child != null) {
+                        sites.checkRequest(child)
+                        return child.readPin(publisher, checked, checkNotNull(download).transfer, dir, trust.fingerprint)
+                    }
                     if (rebuild != null) {
                         val previews = PostCache(File(sites.generationDir(rebuild), "post-cache.json"))
                             .posts().mapNotNull { post -> post.thumbnail?.let { (post.path to post.blobId) to it } }.toMap()
@@ -168,7 +182,9 @@ open class SiteSetup(
                     val preset = SiteDetect.detect(entries.mapTo(mutableSetOf()) { it.path })
                     val profile = SiteLearn.learn(preset, entries, publisher::read)
                     val counts = profile.folders.associate { it.path to PostFiles.of(entries, it.path).size }
-                    return ConnectOutcome.Ready(address, effective, profile, counts, mediaDirs(entries), dir.name)
+                    val links = entries.filter { it.mode == 0xe000 }.map { it.path }
+                    return ConnectOutcome.Ready(address, effective, profile, counts, mediaDirs(entries), dir.name,
+                        links = links)
                 }
 
                 fun connect(): ConnectOutcome {
@@ -177,7 +193,8 @@ open class SiteSetup(
                         if (!first.canPush) return ConnectOutcome.ReadOnly
                         val target = branch ?: first.headBranch
                         if (rebuild != null) check(target == (rebuild.branch ?: rebuild.resolvedBranch))
-                        if (first.filterSupported) return read(publisher, target)
+                        if (child != null && target !in first.branches) return ConnectOutcome.MissingBranch
+                        if (first.filterSupported) return read(publisher, target, first)
                         target
                     }
                     if (download == null) return ConnectOutcome.NoFilter
@@ -188,6 +205,7 @@ open class SiteSetup(
                     download.transfer.ensureActive()
                     check(sites.stillStaged(dir, original))
                     if (rebuild != null) check(sites.savedTip(rebuild) == previousTip)
+                    if (child != null) sites.checkRequest(child)
                     return open(repoDir(dir), remote, trust).use { publisher ->
                         val next = publisher.check(download.transfer)
                         if (!next.canPush) return ConnectOutcome.ReadOnly
@@ -197,7 +215,7 @@ open class SiteSetup(
                                 download.progress(it.receivedBytes)
                             }
                         }
-                        read(publisher, effective)
+                        read(publisher, effective, next)
                     }
                 }
 
@@ -206,7 +224,15 @@ open class SiteSetup(
                     val ready = connect()
                     if (ready !is ConnectOutcome.Ready) return ready
                     download?.transfer?.ensureActive()
-                    val answer = if (saveAccess) ready.copy(credentialId = sites.stage(address, auth)) else ready
+                    val answer = when {
+                        child != null -> {
+                            sites.checkRequest(child)
+                            val stored = sites.stageChild(child.parent, checkNotNull(ready.child), auth)
+                            ready.copy(child = stored, credentialId = stored.credentialId)
+                        }
+                        saveAccess -> ready.copy(credentialId = sites.stage(address, auth))
+                        else -> ready
+                    }
                     if (download != null) download.discard = { sites.discardStaged(answer) }
                     keepGeneration = true
                     answer
@@ -243,9 +269,15 @@ open class SiteSetup(
 /** Retain only the observation made through this connect attempt's callback. */
 private class SetupTrust(private val hostKeys: HostKeyStore) : HostKeyTrust {
     private var rejected: HostKeyStore.Challenge? = null
+    @Volatile var fingerprint: String? = null
+        private set
 
     override fun accept(offer: HostKeyOffer): Boolean = synchronized(hostKeys) {
         val accepted = hostKeys.accept(offer)
+        if (accepted) {
+            if (fingerprint != null && fingerprint != offer.fingerprint) return false
+            fingerprint = offer.fingerprint
+        }
         rejected = if (accepted) null else hostKeys.challenge(offer)
         accepted
     }
@@ -278,7 +310,8 @@ fun SiteStore.open(
     try {
         held = lease(site)
         val publisher = open(repoDir(generationDir(site)), RemoteSpec(site.address, site.branch, auth), trust)
-        return LeasedPublisher(publisher, held, auth, site.branch ?: site.resolvedBranch)
+        val view = if (site.children.isEmpty()) publisher else PinnedSite(this, site, publisher)
+        return LeasedPublisher(view, held, auth, site.branch ?: site.resolvedBranch)
     } catch (error: Throwable) {
         auth.erase()
         held?.release()

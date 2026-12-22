@@ -46,6 +46,7 @@ data class Site(
     @EncodeDefault(EncodeDefault.Mode.NEVER) val credentialId: String? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val photoAccess: PhotoAccess? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val rebuiltBytes: Long? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val children: List<ChildRepository> = emptyList(),
 )
 
 /**
@@ -60,6 +61,7 @@ class SiteStore internal constructor(
     // How the record's bytes are read. Tests make a read fail here.
     private val readRecord: (Path) -> ByteArray = Files::readAllBytes,
     private val credentials: CredentialStore? = null,
+    internal val childFolders: Boolean = false,
 ) {
     constructor(dir: File) : this(dir, {})
 
@@ -83,13 +85,30 @@ class SiteStore internal constructor(
     private var clears = 0L
     private val allocatedAt = HashMap<String, Long>()
 
+    private fun Site.validChildren(): Boolean {
+        if (children.isEmpty()) return true
+        if (!childFolders || children.map { it.path }.distinct().size != children.size) return false
+        val slots = mutableSetOf(credentialId, photoAccess?.credentialId)
+        val dirs = mutableSetOf(generation)
+        return children.all { child ->
+            generationId.matches(child.generation) && child.generation != "0" && dirs.add(child.generation) &&
+                credentialIdPattern.matches(child.credentialId) && slots.add(child.credentialId) &&
+                child.path.isNotEmpty() && children.none { it !== child && it.contains(child.path) } &&
+                child.branch.isNotBlank() && (child.requestedBranch == null || child.requestedBranch == child.branch) &&
+                RemoteAddress.parse(child.address)?.let { remote ->
+                    remote.url == child.address && (remote.kind == RemoteAddress.Kind.SSH) == (child.fingerprint != null)
+                } == true
+        }
+    }
+
     @Synchronized
     fun load(): Site? = try {
         val path = record.toPath()
         if (Files.isRegularFile(path, NOFOLLOW_LINKS)) {
             val text = readRecord(path).decodeToString(throwOnInvalidSequence = true)
             siteJson.decodeFromString<Site>(text).takeIf {
-                generationId.matches(it.generation) && (it.credentialId == null || credentialIdPattern.matches(it.credentialId))
+                generationId.matches(it.generation) && (it.credentialId == null || credentialIdPattern.matches(it.credentialId)) &&
+                    it.validChildren()
             }
         } else null
     } catch (_: SerializationException) {
@@ -123,12 +142,17 @@ class SiteStore internal constructor(
     private fun write(
         site: Site, previous: Site?, rebuiltBytes: Long? = null,
         commit: (() -> Boolean) -> Boolean = { it() },
+        foldersChecked: Boolean = false,
         photos: PhotoAccess? = previous?.photoAccess?.takeIf {
             site.generation == previous.generation && site.address == previous.address &&
                 site.branch == previous.branch && site.resolvedBranch == previous.resolvedBranch
         },
     ): Boolean {
-        if (!generationId.matches(site.generation) || RemoteAddress.parse(site.address) == null) return false
+        if (!generationId.matches(site.generation) || RemoteAddress.parse(site.address) == null || !site.validChildren()) return false
+        if (site.children != previous?.children.orEmpty() && !foldersChecked) return false
+        if (site.children.isNotEmpty() && previous != null &&
+            (previous.address != site.address || previous.branch != site.branch ||
+                previous.resolvedBranch != site.resolvedBranch)) return false
         if (site.generation != previous?.generation && clearedSinceAllocation(site.generation)) return false
         // A repair switches both references at once. A settings write cannot replace or detach a secret.
         if (previous?.credentialId != null && site.credentialId == null) return false
@@ -154,6 +178,12 @@ class SiteStore internal constructor(
         if (written) {
             revision++
             presence.value = true
+            if (foldersChecked) for (child in previous?.children.orEmpty()) {
+                if (site.children.none { it.generation == child.generation } && isGenerationRootDirectory()) {
+                    deleteTree(File(generations, child.generation).toPath())
+                }
+                if (site.children.none { it.credentialId == child.credentialId }) credentials?.retire(child.credentialId)
+            }
             previous?.photoAccess?.credentialId?.takeUnless { it == photos?.credentialId || it == site.credentialId }
                 ?.let { credentials?.retire(it) }
         }
@@ -308,6 +338,44 @@ class SiteStore internal constructor(
         }
     }
 
+    /** One adoption after all folders are ready. Neither the old downloads nor their keys
+     * are retired until the new set is durable and all old readers have left. */
+    internal fun adoptFolders(original: Site?, next: Site, confirm: () -> Boolean): Boolean = withPermit {
+        if (!childFolders || !next.validChildren() || original != null && original.generation != next.generation)
+            return@withPermit false
+        val valid = try {
+            if (original == null && !stillStaged(generationDir(next), null)) return@withPermit false
+            if (load() != original) return@withPermit false
+            for (child in next.children) {
+                val dir = File(generations, child.generation)
+                if (child !in original?.children.orEmpty() && !stillStaged(dir, original)) return@withPermit false
+                checkNotNull(credentials).childAuth(next, child).erase()
+            }
+            checkedFolders(next)
+        } catch (_: Exception) {
+            false
+        }
+        synchronized(this) {
+            valid && load() == original && (original != null || recordIsAbsent()) &&
+                confirm() && write(next, original, foldersChecked = true)
+        }
+    }
+
+    internal fun parentAccess(request: ChildRequest): Auth {
+        check(childFolders && request.useSiteAccess)
+        return checkNotNull(credentials).auth(request.parent)
+    }
+
+    internal fun stageChild(parent: Site, child: ChildRepository, auth: Auth): ChildRepository {
+        check(childFolders)
+        return checkNotNull(credentials).stageChild(parent, child, auth)
+    }
+
+    internal fun childAuth(site: Site, child: ChildRepository): Auth {
+        check(childFolders && child in site.children)
+        return checkNotNull(credentials).childAuth(site, child)
+    }
+
     /** Setup holds the repository permit here. An unfinished connection never changes the active slot. */
     internal fun stage(address: RemoteAddress, access: Auth): String =
         checkNotNull(credentials).stage(address, access)
@@ -318,7 +386,9 @@ class SiteStore internal constructor(
         val current = load()
         if (current == null && !recordIsAbsent()) return
         if (!discardGeneration(ready.generation, current)) return
-        ready.credentialId?.takeUnless { it == current?.credentialId }?.let { credentials?.retire(it) }
+        ready.credentialId?.takeUnless { slot ->
+            slot == current?.credentialId || current?.children.orEmpty().any { it.credentialId == slot }
+        }?.let { credentials?.retire(it) }
     }
 
     @Synchronized
@@ -326,7 +396,8 @@ class SiteStore internal constructor(
 
     private fun discardGeneration(id: String, current: Site?): Boolean {
         if (current == null && !recordIsAbsent()) return false
-        if (current?.generation == id || allocatedAt[id] != clears) return false
+        if (current?.generation == id || current?.children.orEmpty().any { it.generation == id } ||
+            allocatedAt[id] != clears) return false
         if (isGenerationRootDirectory()) deleteTree(File(generations, id).toPath())
         return true
     }
@@ -368,12 +439,13 @@ class SiteStore internal constructor(
         val current = load()
         presence.value = current != null
         if (current == null && !recordIsAbsent()) return
+        val selected = current?.children.orEmpty()
         if (current == null || RemoteAddress.parse(current.address) != null)
-            credentials?.sweepSlots(current?.credentialId, current?.photoAccess?.credentialId)
+            credentials?.sweepSlots(current?.credentialId, current?.photoAccess?.credentialId, selected.map { it.credentialId }.toSet())
         if (!isGenerationRootDirectory()) return
         val children = try { generations.listFiles() } catch (_: SecurityException) { null } ?: return
         for (child in children) {
-            if (child.name != current?.generation) deleteTree(child.toPath())
+            if (child.name != current?.generation && selected.none { it.generation == child.name }) deleteTree(child.toPath())
         }
     }
 
@@ -467,7 +539,7 @@ class SiteStore internal constructor(
         val current = load()
         if (current == null || current.generation != site.generation || current.address != site.address ||
             current.branch != site.branch || current.resolvedBranch != site.resolvedBranch ||
-            current.credentialId != site.credentialId) throw StaleGeneration()
+            current.credentialId != site.credentialId || current.children != site.children) throw StaleGeneration()
     }
 
     private fun acquirePermit() {

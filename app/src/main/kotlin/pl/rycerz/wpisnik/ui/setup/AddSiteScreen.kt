@@ -424,6 +424,8 @@ private fun SetupOutcome(
         ConnectOutcome.NoConnection -> NoticeText(stringResource(R.string.setup_no_connection, host))
         ConnectOutcome.SecureConnectionFailed -> NoticeText(stringResource(R.string.setup_https_failed), error = true)
         ConnectOutcome.NoFilter -> NoticeText(stringResource(R.string.setup_no_filter))
+        ConnectOutcome.MissingBranch -> NoticeText(stringResource(R.string.child_no_branch), error = true)
+        ConnectOutcome.PinUnavailable -> NoticeText(stringResource(R.string.child_pin_unavailable), error = true)
         ConnectOutcome.SignInUnreadable -> NoticeText(stringResource(R.string.setup_sign_in_unreadable), error = true)
         ConnectOutcome.SignInRefused -> NoticeText(stringResource(R.string.setup_sign_in_refused), error = true)
         ConnectOutcome.NotFound -> NoticeText(stringResource(R.string.setup_not_found), error = true)

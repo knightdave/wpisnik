@@ -426,4 +426,6 @@
     <string name="home_photo_save">Save photo</string>
     <string name="home_photo_saved">Photo saved</string>
     <string name="home_photo_failed">Could not save this photo.</string>
+    <string name="child_no_branch">The branch named for this folder is missing from the repository.</string>
+    <string name="child_pin_unavailable">Wpisnik could not download the version this site uses. Check that the server still offers it.</string>
 </resources>

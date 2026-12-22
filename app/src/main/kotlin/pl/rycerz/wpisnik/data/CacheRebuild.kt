@@ -24,7 +24,8 @@ internal class CacheRebuild(
     fun prepare(
         site: Site, result: SyncResult, cache: PostCache, installed: (Site) -> Unit,
     ): RebuildWork? {
-        if (!result.filtered) return null
+        // A parent-only rebuild cannot recreate a pinned child projection.
+        if (!result.filtered || site.children.isNotEmpty()) return null
         val branch = site.branch ?: site.resolvedBranch ?: return null
         val queue = outbox.emptyRevision() ?: return null
         val version = sites.revision

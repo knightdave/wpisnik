@@ -442,4 +442,6 @@
     <string name="home_photo_save">Zapisz zdjęcie</string>
     <string name="home_photo_saved">Zdjęcie zapisane</string>
     <string name="home_photo_failed">Nie udało się zapisać zdjęcia.</string>
+    <string name="child_no_branch">W repozytorium brakuje gałęzi wskazanej dla tego folderu.</string>
+    <string name="child_pin_unavailable">Nie udało się pobrać wersji, której używa strona. Sprawdź, czy serwer nadal ją udostępnia.</string>
 </resources>
