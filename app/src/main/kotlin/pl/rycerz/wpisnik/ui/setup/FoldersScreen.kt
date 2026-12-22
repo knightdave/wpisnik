@@ -234,13 +234,14 @@ fun FoldersScreen(
             if (state.failed) Text(stringResource(R.string.child_changed), Modifier.padding(16.dp), color = colors.error)
             if (required != null) {
                 val reason = when {
+                    !repositories.enabled -> R.string.child_unavailable
                     required in repositories.nested -> R.string.child_nested
                     required in repositories.stale -> R.string.child_reload
                     else -> R.string.child_needed
                 }
                 Text(stringResource(reason), Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodyMedium)
                 if (repositories.enabled && required !in repositories.nested && required !in repositories.stale) {
-                    CheckFolder(required, editingEnabled) { inspect(required, profile.media.folder.startsWith(required)) }
+                    CheckFolder(required, editingEnabled) { inspect(required, profile.media.folder == required || profile.media.folder.startsWith("$required/")) }
                 }
             }
             repositories.connected.forEach { child ->
@@ -254,7 +255,10 @@ fun FoldersScreen(
                 }
                 CheckFolder(child.path, editingEnabled) { inspect(child.path, false) }
             }
-            val others = profile.folders.filter { it.path != profile.defaultFolder && repositories.blocked(it.path) == null }
+            // A stale or no longer available folder must still be removable from the list.
+            val others = profile.folders.filter {
+                it.path != profile.defaultFolder && (it.listed || repositories.blocked(it.path) == null)
+            }
             if (state.noneFound && required == null) {
                 Text(
                     stringResource(R.string.folders_none_found),
@@ -500,11 +504,11 @@ private fun DefaultFolderDialog(
                         onClick = { onChoose(folder.path) },
                     )
                 }
-            }
-            repositories.directories.filter { path ->
-                repositories.blocked(path) == null && folders.none { it.path == path }
-            }.forEach { path ->
-                RadioRow(path, mono = true, selected = false) { onChoose(path) }
+                repositories.directories.filter { path ->
+                    repositories.blocked(path) == null && folders.none { it.path == path }
+                }.forEach { path ->
+                    RadioRow(path, mono = true, selected = false) { onChoose(path) }
+                }
             }
             RepositoryChoices(repositories, check)
             DialogButtons { DialogButton(R.string.setup_cancel, onClick = onDismiss) }

@@ -447,10 +447,10 @@
     <string name="child_setup">Dostęp do repozytorium</string>
     <string name="child_branch">Gałąź</string>
     <string name="child_default">Gałąź domyślna. Po połączeniu Wpisnik zapamięta jej nazwę.</string>
-    <string name="child_key_help">Skonfiguruj osobny klucz. Strona zachowa swój obecny klucz.</string>
+    <string name="child_key_help">Skonfiguruj osobny klucz. Nie zamykaj aplikacji do czasu zapisania folderów. Strona zachowa swój obecny klucz.</string>
     <string name="child_access">Zaloguj się osobno do tego repozytorium. Dane logowania strony pozostaną bez zmian.</string>
-    <string name="child_refused">Serwer odrzucił klucz strony dla tego repozytorium.</string>
-    <string name="child_denied">Serwer odrzucił dane logowania strony dla tego repozytorium.</string>
+    <string name="child_refused">Serwer odrzucił ten klucz dla wybranego repozytorium.</string>
+    <string name="child_denied">Serwer odrzucił te dane logowania dla wybranego repozytorium.</string>
     <string name="child_missing">Serwer nie znalazł repozytorium. Sprawdź adres lub użyj innych danych logowania.</string>
     <string name="child_read_only">Możesz odczytywać to repozytorium, ale te dane logowania nie pozwalają w nim publikować.</string>
     <string name="child_new_key">Użyj innego klucza</string>
@@ -479,9 +479,12 @@
     <string name="child_link">Połącz repozytorium</string>
     <string name="child_inner">Zagnieżdżone repozytorium</string>
     <string name="child_changed">Nie udało się zapisać folderu. Sprawdź go ponownie.</string>
+    <string name="child_unavailable">Wybierz folder w repozytorium strony. Ta wersja aplikacji nie obsługuje osobnych repozytoriów.</string>
+    <string name="child_select">Wybierz folder</string>
     <string name="child_needed">Przed zapisaniem połącz się z tym folderem lub wybierz inny.</string>
     <string name="child_refresh">Sprawdź folder</string>
     <string name="child_ahead">Ta gałąź różni się od wersji, której używa strona. Możesz czytać wersję ze strony. Wysyłanie do tego folderu będzie możliwe, gdy wersje będą zgodne.</string>
-    <string name="child_edit">Edytować wersję ze strony?</string>
+    <string name="child_wait">Możesz dalej pisać. Aby wysłać zmiany do folderu z tej listy, jego gałąź musi wskazywać wersję używaną przez stronę.</string>
+    <string name="child_edit">Wersje się różnią</string>
     <string name="child_open">Otwórz edytor</string>
 </resources>

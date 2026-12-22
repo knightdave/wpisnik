@@ -170,7 +170,7 @@ class FoldersViewModel(
             if (pattern.isNullOrEmpty() || PostLinks.validPattern(pattern)) folder
             else folder.copy(permalink = site.profile.folders.firstOrNull { it.path == folder.path }?.permalink)
         }
-        return save(site.copy(profile = profile.copy(folders = folders), children = current.repositories.connected))
+        return save(site.copy(profile = profile.copy(folders = folders), children = current.repositories.selected(profile)))
     }
 
     // Edits come from the main thread; done() may read the state from a worker.

@@ -11,6 +11,7 @@ import pl.rycerz.wpisnik.core.git.localBlob
 import pl.rycerz.wpisnik.core.git.localSubmodule
 import pl.rycerz.wpisnik.core.git.localTip
 import pl.rycerz.wpisnik.core.git.localTree
+import pl.rycerz.wpisnik.core.site.SiteProfile
 
 internal class ChildChanged : IOException("Check the selected repository")
 
@@ -54,26 +55,37 @@ internal fun SiteStore.siteTree(site: Site): SiteTree {
     return SiteTree(parent.branch, parent.commit, entries.sortedBy { it.path })
 }
 
-internal fun SiteStore.checkedFolders(site: Site): Boolean {
-    val profile = site.profile
-    val paths = profile.folders.filter { it.listed }.map { it.path } + profile.media.folder + profile.defaultFolder
-    return permitsPaths(site, paths)
-}
+internal fun SiteProfile.destinations(): List<String> =
+    listOf(defaultFolder, media.folder) + folders.filter { it.listed }.map { it.path }
 
-/** The local tree is authoritative even for a hand-entered media path or an undetected preset. */
-private fun SiteStore.permitsPaths(site: Site, paths: List<String>): Boolean {
-    val links = siteTree(site).entries.filter { it.mode == 0xe000 }
-    return links.none { link ->
-        paths.any { it == link.path || it.startsWith(link.path + "/") } && site.children.none { it.path == link.path }
-    }
-}
-
-internal fun SiteStore.canChoose(site: Site, paths: List<String>? = null): Boolean {
-    if (site.children.isEmpty() && !File(repoDir(generationDir(site)), "config").exists()) return true
+/** Only a known link can rule out a local draft. Publishing also needs a readable, current tree. */
+internal fun SiteStore.canChoose(
+    site: Site, paths: List<String> = site.profile.destinations(), savingDraft: Boolean = false,
+): Boolean {
+    val dir = repoDir(generationDir(site))
+    if (site.children.isEmpty() && !File(dir, "config").exists()) return true
     return try {
-        if (paths == null) checkedFolders(site) else permitsPaths(site, paths)
+        val parent = Publishers.localTree(dir, site.address, site.branch)
+        val links = parent.entries.filter { it.mode == 0xe000 }.map { it.path }
+        if (links.any { root ->
+                paths.any { it == root || it.startsWith("$root/") } && site.children.none { it.path == root }
+            }) return false
+        for (child in site.children) {
+            val owned = paths.filter(child::contains)
+            if (owned.isEmpty()) continue
+            if (!savingDraft) revalidate(site, child, parent.commit)
+            val tree = Publishers.localTree(childDir(site, child), child.address, child.requestedBranch, child.pin)
+            if (tree.branch != child.branch) return savingDraft
+            if (tree.entries.any { file ->
+                    file.mode == 0xe000 && owned.any { path ->
+                        val nested = child.path + "/" + file.path
+                        path == nested || path.startsWith("$nested/")
+                    }
+                }) return false
+        }
+        true
     } catch (_: Exception) {
-        false
+        savingDraft
     }
 }
 

@@ -38,6 +38,8 @@ import pl.rycerz.wpisnik.core.site.folder
 import pl.rycerz.wpisnik.core.site.MediaRule
 import pl.rycerz.wpisnik.core.site.PostFiles
 import pl.rycerz.wpisnik.outbox.Outbox
+import pl.rycerz.wpisnik.outbox.OutboxActions
+import pl.rycerz.wpisnik.RecordingScheduler
 import pl.rycerz.wpisnik.workedExample
 import java.io.File
 import java.io.IOException
@@ -136,18 +138,53 @@ class SiteSetupTest {
 
         val cold = records(true)
         cold.sweep()
-        val saved = checkNotNull(cold.load())
-        assertEquals(next, saved)
+        val original = checkNotNull(cold.load())
+        assertEquals(next, original)
         val cache = PostCache(tmp.root.resolve("posts.json"))
         val path = "writing/posts/fog.md"
-        cold.open(saved, access().auth(saved), keys).use { cache.update(it, profile) }
+        cold.open(original, access().auth(original), keys).use { cache.update(it, profile) }
         assertEquals(path, cache.search("Seawall").single().path)
         val box = Outbox(tmp.newFolder("outbox")) { 0L }
         val reader = PostReader(cold, box, keys, tmp.root) { error("Parent login used for a child photo") }
-        val opened = reader.open(saved, path, Publishers.blobId(body))
+        val opened = reader.open(original, path, Publishers.blobId(body))
         val revision = checkNotNull(box.revisions.open(opened))
         assertEquals(path, revision.post.entry.path)
-        assertArrayEquals(photo, reader.photo(saved, revision, "writing/media/pier.jpg"))
+        assertArrayEquals(photo, reader.photo(original, revision, "writing/media/pier.jpg"))
+
+        // A pin move invalidates only this repository. Parent drafts still have a home.
+        index("update-index", "--cacheinfo", "160000,$tip,writing")
+        val moved = index("commit-tree", index("write-tree"), "-p", base, "-m", "New version")
+        index("update-ref", "refs/heads/main", moved, base)
+        cold.open(original, access().auth(original), keys).use { assertEquals(moved, it.sync().tip) }
+        val actions = OutboxActions(box, cold, { cache }, RecordingScheduler()) { OffsetDateTime.now() }
+        val draft = PostDraft("Low water", "posts")
+        assertNotNull(actions.saveDraft(null, draft))
+        assertNotNull(actions.saveDraft(null, draft.copy(folder = "writing/posts")))
+        val now = cold.mapping(original, path)
+        fun reuse(site: Site) = ChildRequest(site, now, now.destination(), false, useSavedAccess = true)
+        server.git("writing", "config", "uploadpack.allowFilter", "false")
+        var requests = 0
+        val approved = SetupDownload({ choice, branch ->
+            assertEquals("main", branch)
+            requests++
+            choice.approve()
+        }, {})
+        val recheck = SiteSetup(cold, keys)
+        val refreshed = recheck.connectChild(reuse(original), null, approved) as ConnectOutcome.Ready
+        assertEquals(1, requests)
+        val replacement = checkNotNull(refreshed.child)
+        assertTrue(replacement.fullTip)
+        assertEquals(tip, replacement.pin)
+        assertNotEquals(child.generation, replacement.generation)
+        assertNotEquals(child.credentialId, replacement.credentialId)
+        val saved = original.copy(children = listOf(replacement))
+        assertTrue(cold.adoptFolders(original, saved) { true })
+        assertFalse(cold.childDir(original, child).exists())
+        assertThrows(CredentialsUnreadable::class.java) { cold.childAuth(original, child) }
+        cold.open(saved, access().auth(saved), keys).use { assertEquals("Newer", it.read(path)!!.decodeToString()) }
+        val remembered = recheck.connectChild(reuse(saved), null, transfer()) as ConnectOutcome.Ready
+        cold.discardStaged(remembered)
+        assertEquals(saved, cold.load())
 
         val absent = server.commitDirect("site", ".gitmodules", (config + " branch = missing\n").encodeToByteArray())
         cold.open(saved, access().auth(saved), keys).use { assertEquals(absent, it.sync().tip) }
@@ -191,8 +228,13 @@ class SiteSetupTest {
         assertTrue(asked)
         assertEquals(1, probes)
         assertEquals(saved, cold.load())
-        cold.childAuth(saved, child).erase()
-        access().auth(saved).erase()
+        cold.childAuth(saved, replacement).erase()
+        val parentOnly = saved.copy(profile = parent.profile, children = emptyList())
+        assertTrue(cold.adoptFolders(saved, parentOnly) { true })
+        assertEquals(parentOnly, cold.load())
+        assertFalse(cold.childDir(saved, replacement).exists())
+        assertThrows(CredentialsUnreadable::class.java) { cold.childAuth(saved, replacement) }
+        access().auth(parentOnly).erase()
     }
 
     @Test fun firstConnectAsksForTrustThenReadsTheSite() {

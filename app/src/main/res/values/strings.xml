@@ -431,10 +431,10 @@
     <string name="child_setup">Repository access</string>
     <string name="child_branch">Branch</string>
     <string name="child_default">Default branch. Wpisnik will remember its name after connecting.</string>
-    <string name="child_key_help">Set up a separate key here. Your site will keep its current key.</string>
+    <string name="child_key_help">Set up a separate key here. Keep Wpisnik open until you finish saving the folders. Your site will keep its current key.</string>
     <string name="child_access">Sign in separately for this repository. Your site sign-in will stay the same.</string>
-    <string name="child_refused">The server refused your site key for this repository.</string>
-    <string name="child_denied">The server refused your site sign-in for this repository.</string>
+    <string name="child_refused">The server refused this key for the repository.</string>
+    <string name="child_denied">The server refused this sign-in for the repository.</string>
     <string name="child_missing">The server could not find this repository. Check the address or try a different sign-in.</string>
     <string name="child_read_only">You can read this repository but cannot publish to it with this sign-in.</string>
     <string name="child_new_key">Use a different key</string>
@@ -463,9 +463,12 @@
     <string name="child_link">Connect repository</string>
     <string name="child_inner">Nested repository</string>
     <string name="child_changed">The folder could not be saved. Check it again before continuing.</string>
+    <string name="child_unavailable">Choose a folder in the site repository. This version cannot use a separate repository.</string>
+    <string name="child_select">Use folder</string>
     <string name="child_needed">Connect this folder or choose another one before saving.</string>
     <string name="child_refresh">Check folder</string>
     <string name="child_ahead">This branch differs from the version your site uses. You can read the site’s version. Sending to this folder must wait until the versions match.</string>
-    <string name="child_edit">Edit the site’s version?</string>
+    <string name="child_wait">You can keep writing. To send changes to a folder listed here, its branch must match the version the site uses.</string>
+    <string name="child_edit">These versions differ</string>
     <string name="child_open">Open editor</string>
 </resources>

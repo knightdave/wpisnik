@@ -6,6 +6,7 @@ import pl.rycerz.wpisnik.core.site.SiteProfile
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteStore
 import pl.rycerz.wpisnik.data.childDir
+import pl.rycerz.wpisnik.data.destinations
 import pl.rycerz.wpisnik.data.repoDir
 import pl.rycerz.wpisnik.data.revalidate
 import pl.rycerz.wpisnik.data.ChildRepository
@@ -25,10 +26,11 @@ data class FolderRepositories(
     fun blocked(path: String): String? =
         (nested + unconnected + stale).firstOrNull { path == it || path.startsWith("$it/") }
 
-    fun required(profile: SiteProfile): String? {
-        val folders = profile.folders.filter { it.listed }.map { it.path }
-        return (listOf(profile.defaultFolder, profile.media.folder) + folders).firstNotNullOfOrNull(::blocked)
-            ?: stale.firstOrNull()
+    fun required(profile: SiteProfile): String? = profile.destinations().firstNotNullOfOrNull(::blocked)
+
+    fun selected(profile: SiteProfile): List<ChildRepository> {
+        val paths = profile.destinations()
+        return connected.filter { child -> paths.any(child::contains) }
     }
 
     fun include(ready: ConnectOutcome.Ready): FolderRepositories {

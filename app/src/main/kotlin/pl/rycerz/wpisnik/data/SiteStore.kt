@@ -162,7 +162,9 @@ class SiteStore internal constructor(
         if (!foldersChecked && previous?.profile != site.profile) {
             val scanned = previous == null && site.branch == null &&
                 plainStages[site.generation] == (site.address to site.resolvedBranch)
-            if (!scanned && !canChoose(site)) return false
+            val sameFolders = previous != null && previous.generation == site.generation &&
+                site.children.isEmpty() && site.profile.destinations() == previous.profile.destinations()
+            if (!scanned && !sameFolders && !canChoose(site)) return false
         }
         if (site.children.isNotEmpty() && previous != null &&
             (previous.address != site.address || previous.branch != site.branch ||
@@ -361,12 +363,14 @@ class SiteStore internal constructor(
         val valid = try {
             if (original == null && !stillStaged(generationDir(next), null)) return@withPermit false
             if (load() != original) return@withPermit false
+            val paths = next.profile.destinations()
             for (child in next.children) {
+                if (paths.none(child::contains)) return@withPermit false
                 val dir = File(generations, child.generation)
                 if (child !in original?.children.orEmpty() && !stillStaged(dir, original)) return@withPermit false
                 checkNotNull(credentials).childAuth(next, child).erase()
             }
-            checkedFolders(next)
+            canChoose(next, paths)
         } catch (_: Exception) {
             false
         }

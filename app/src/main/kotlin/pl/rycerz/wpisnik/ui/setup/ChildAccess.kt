@@ -31,16 +31,16 @@ internal class FolderCheck(
 )
 
 @Composable
-internal fun AheadQuestion(path: String, cancel: () -> Unit, open: () -> Unit) {
+internal fun AheadQuestion(paths: List<String>, cancel: () -> Unit, open: () -> Unit, choosing: Boolean = false) {
     val title = stringResource(R.string.child_edit)
     WpisnikDialog(cancel) {
         DialogPane(title) {
             DialogTitle(title)
-            Text(path, style = PostType.code)
-            Text(stringResource(R.string.child_ahead))
+            paths.forEach { Text(it, style = PostType.code) }
+            Text(stringResource(R.string.child_wait))
             DialogButtons {
                 DialogButton(R.string.setup_cancel, cancel)
-                DialogButton(R.string.child_open, open)
+                DialogButton(if (choosing) R.string.child_select else R.string.child_open, open)
             }
         }
     }

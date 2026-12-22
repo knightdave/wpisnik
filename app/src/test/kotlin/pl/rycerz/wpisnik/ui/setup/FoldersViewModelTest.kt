@@ -64,6 +64,17 @@ class FoldersViewModelTest {
         assertEquals(image, saved!!.profile.media.folder)
         assertEquals(post, saved!!.profile.defaultFolder)
         assertEquals(listOf("pictures", "writing"), saved!!.children.map { it.path })
+
+        model.setMedia(profile.media.folder)
+        assertTrue(model.done())
+        assertEquals(listOf("writing"), saved!!.children.map { it.path })
+        model.useRepositories(model.state.value.repositories.copy(stale = setOf("writing")))
+        assertFalse(model.done())
+        model.setDefault(profile.defaultFolder)
+        assertFalse(model.done())
+        model.setListed(post, false)
+        assertTrue(model.done())
+        assertTrue(saved!!.children.isEmpty())
     }
 
     @Test fun siteLinksShowEachListedPatternAndRefuseUnsafeChanges() {

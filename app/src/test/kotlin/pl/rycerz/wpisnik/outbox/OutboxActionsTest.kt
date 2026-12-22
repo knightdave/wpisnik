@@ -23,6 +23,8 @@ import pl.rycerz.wpisnik.data.PostCache
 import pl.rycerz.wpisnik.data.PostMeta
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteStore
+import pl.rycerz.wpisnik.data.repoDir
+import pl.rycerz.wpisnik.ui.setup.selectedFolder
 import pl.rycerz.wpisnik.outbox.OutboxState.NeedsAttention
 import pl.rycerz.wpisnik.outbox.OutboxState.Unfinished
 import pl.rycerz.wpisnik.outbox.OutboxState.Waiting
@@ -90,6 +92,27 @@ class OutboxActionsTest {
         val rows = paths.map { PostMeta(it, "1".repeat(40), "An older post", "An older post.", null, "en", emptyList(), 0, false) }
         cacheFile.writeText("""{"facts":{},"posts":${Json.encodeToString(rows)}}""")
         assertEquals(paths.toList(), cache.posts().map { it.path })
+    }
+
+    @Test fun folderChecksDistinguishARepositoryFromAnUnreadableCache() {
+        val site = selectedFolder(sites).copy(author = author)
+        assertTrue(sites.create(site))
+        val elsewhere = draft.copy(folder = "writing/notes")
+        val changed = site.profile.copy(media = site.profile.media.copy(folder = "writing/images"))
+        assertFalse(sites.update { it.copy(profile = changed) })
+        assertEquals(site, sites.load())
+        assertEquals(null, actions.saveDraft(null, elsewhere))
+        val id = checkNotNull(actions.saveDraft(null, draft))
+        assertEquals(SendOutcome.WriteFailed, actions.send(id, elsewhere))
+        assertEquals(Unfinished, state(id))
+
+        // Keep the text and allow settings edits if only the local copy needs repair.
+        val ref = repoDir(sites.generationDir(site)).resolve("refs/remotes/origin/main")
+        assertTrue(ref.delete())
+        val fresh = actions.saveDraft(null, draft.copy(text = "Offline"))
+        assertNotNull(fresh)
+        assertTrue(sites.update { it.copy(profile = it.profile.copy(siteUrl = "https://example.org/")) })
+        assertEquals(SendOutcome.WriteFailed, actions.send(id, draft))
     }
 
     @Test fun sendSchedulesThenQueues() {

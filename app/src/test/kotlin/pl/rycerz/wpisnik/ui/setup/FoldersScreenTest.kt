@@ -186,7 +186,7 @@ class FoldersScreenTest {
 
     @Test fun goldenChildAddress() = consent("-address", "git://git.example.org/ola/writing.git")
 
-    @Test fun goldenChildAhead() = childDialog("-ahead", dark = true) { AheadQuestion("writing", {}, {}) }
+    @Test fun goldenChildAhead() = childDialog("-ahead", dark = true) { AheadQuestion(listOf("writing", "pictures"), {}, {}) }
 
     @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi") fun goldenChildNested() = childDialog("-error-pl") {
         ChildAccess(Site("git@git.example.org:ola/blog.git", "main", workedExample),
