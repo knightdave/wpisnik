@@ -27,8 +27,11 @@ import pl.rycerz.wpisnik.core.git.Auth
 import pl.rycerz.wpisnik.core.git.Change
 import pl.rycerz.wpisnik.core.git.CheckResult
 import pl.rycerz.wpisnik.core.git.GitError
+import pl.rycerz.wpisnik.core.git.GitTransfer
 import pl.rycerz.wpisnik.core.git.HostKeyOffer
 import pl.rycerz.wpisnik.core.git.Identity
+import pl.rycerz.wpisnik.core.git.LfsAccess
+import pl.rycerz.wpisnik.core.git.LfsFailure
 import pl.rycerz.wpisnik.core.git.LfsProblem
 import pl.rycerz.wpisnik.core.git.Preparation
 import pl.rycerz.wpisnik.core.git.PreparedCommit
@@ -52,6 +55,7 @@ import pl.rycerz.wpisnik.data.trustForTest
 import pl.rycerz.wpisnik.outbox.OutboxState.NeedsAttention
 import pl.rycerz.wpisnik.outbox.OutboxState.Sending
 import pl.rycerz.wpisnik.outbox.OutboxState.Waiting
+import pl.rycerz.wpisnik.photos.ImportedPhoto
 import pl.rycerz.wpisnik.workedExample
 import java.io.File
 import java.io.IOException
@@ -155,6 +159,14 @@ class OutboxSenderTest {
         override fun list(prefix: String): List<TreeEntry> = tree.values.filter { it.path.startsWith(prefix) }
         override fun read(path: String): ByteArray? = blobs[path]
         override fun fetch(paths: List<String>): Map<String, ByteArray> = error("unexpected call: fetch")
+
+        var upload: () -> Unit = { error("unexpected photo upload") }
+
+        override fun uploadPhotos(expectedTip: String, photos: Collection<ByteArray>, access: LfsAccess,
+            transfer: GitTransfer, remainingMillis: Long) {
+            calls += "upload"
+            upload()
+        }
 
         override fun prepare(changes: List<Change>, author: Identity): Preparation {
             var parent = tip
@@ -1125,6 +1137,48 @@ class OutboxSenderTest {
         assertEquals(1, f.publisher.published.size)
         assertEquals(Waiting(null), f.state(first))
         assertEquals(Waiting(null), f.state(waiting))
+
+        // No push mark yet. Access is granted while the sender waits out the next post's Undo interval.
+        fun Env.queuePier(): String {
+            publisher.put(".gitattributes", "*.webp filter=lfs\n".encodeToByteArray())
+            publisher.upload = { throw LfsFailure(LfsProblem.LocalNetwork) }
+            val photo = outbox.photos.save(ImportedPhoto(byteArrayOf(3, 5, 7), "webp"))!!
+            val draft = PostDraft("Pier", layout.folder, title = "Pier", language = "en", photos = listOf(photo))
+            val post = outbox.saveDraft(null, draft)!!
+            val prepared = PostFile.prepare(workedExample, draft, sentAt)
+            assertEquals(QueueResult.Queued(prepared.renderedPath), outbox.queue(post, draft, prepared, sentAt,
+                Destination(address, "main"), emptyList()))
+            now += 5 * second
+            return post
+        }
+        val g = Env("retried-photo")
+        val post = g.queuePier()
+        val original = g.pathOf(post)
+        val next = g.queue(2)
+        g.onSleep = {
+            g.publisher.upload = {}
+            assertTrue(g.outbox.retry(post, Attention.PhotoUpload(LfsProblem.LocalNetwork)))
+        }
+        val result = g.run()
+        assertEquals(original to Waiting(null), g.pathOf(post) to g.state(post))
+        assertEquals(SendRun.Retry, result)
+        assertEquals(Waiting(null), g.state(next))
+        assertEquals(SendRun.Finished, g.run())
+        assertEquals(2, g.publisher.calls.count { it == "upload" })
+        assertEquals(listOf(original, path(2)), g.publisher.published.flatten().map { it.writes.keys.first() })
+
+        // Discarding the unmarked post also frees its name for a different post in this run.
+        val h = Env("discarded-photo")
+        val discarded = h.queuePier()
+        h.queue(2)
+        h.onSleep = {
+            assertEquals(NeedsAttention(Attention.PhotoUpload(LfsProblem.LocalNetwork)), h.state(discarded))
+            assertTrue(h.outbox.discard(discarded))
+            h.queue(3, rendered = original)
+            h.now += 5 * second
+        }
+        assertEquals(SendRun.Finished, h.run())
+        assertEquals(listOf(path(2), original), h.publisher.published.flatten().map { it.path() })
     }
 
     @Test fun aFailedPublishEndsTheRun() {

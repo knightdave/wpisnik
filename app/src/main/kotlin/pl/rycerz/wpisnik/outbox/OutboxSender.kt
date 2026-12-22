@@ -108,14 +108,14 @@ class OutboxSender(
         return answer
     }
 
-    /** One run: its publisher, the ids it marked, the names it chose and how often it renamed each item. */
+    /** One run: its publisher, the ids needing a fresh run, the chosen names and the rename counts. */
     private inner class Pass(private val run: Run) {
         private val started = outbox.elapsed()
         private var publisher: Publisher? = null
         private var opened: Site? = null              // the record the publisher was opened for
         private var openingTip: String? = null        // the tip of this run's opening sync
         private var branch: String? = null
-        private val marked = HashSet<String>()
+        private val needsFreshRun = HashSet<String>()
         private val chosen = HashSet<String>()
         private val renames = HashMap<String, Int>()
         private var moves = 0
@@ -277,7 +277,8 @@ class OutboxSender(
         }
 
         private fun countOrDefer(claim: Claim) {
-            if (stored(outbox.countFailure(run, claim.id, MAX_FAILURES, folderProblem)) < MAX_FAILURES) defer(claim)
+            val failures = stored(outbox.countFailure(run, claim.id, MAX_FAILURES, folderProblem))
+            if (failures < MAX_FAILURES) defer(claim) else rememberHold(claim, Attention.Failed)
         }
 
         /** A failed photo must never keep another post from being sent. A retry stays claimed until endRun. */
@@ -332,8 +333,9 @@ class OutboxSender(
         /** Null: the batch is settled and the run goes on. Otherwise the run ends with that answer. */
         private fun batch(claims: List<Claim>): SendRun? {
             folderProblem = null
-            // An item this run marked is back (Retry was pressed meanwhile): a later run reconciles it on a fresh sync.
-            claims.firstOrNull { it.id in marked }?.let {
+            // A retry or an edit can return before this run ends. Recheck it with a fresh sync,
+            // without this run's reserved names or cached photo failures.
+            claims.firstOrNull { it.id in needsFreshRun }?.let {
                 outbox.release(run, it.id)
                 return SendRun.Retry
             }
@@ -485,7 +487,7 @@ class OutboxSender(
                     stopCheck()
                     if (!allowed(requireNotNull(RemoteAddress.parse(address)).host)) throw LfsFailure(LfsProblem.LocalNetwork)
                 }, persist = { attempt ->
-                    marked += claim.id
+                    needsFreshRun += claim.id
                     stored(outbox.markAttempt(run, claim.id, attempt)).also { claim = it }
                 }, sitePushed = { base ->
                     retireEarlier(base, listOf(claim))
@@ -709,7 +711,7 @@ class OutboxSender(
                             }
                             items = items.mapIndexed { index, item ->
                                 val id = item.claim.id
-                                marked += id
+                                needsFreshRun += id
                                 item.copy(claim = stored(outbox.markAttempt(run, id, bound[index])))
                             }
                             remote(afterPublish = true) {
@@ -748,7 +750,7 @@ class OutboxSender(
         private fun reconsider(items: List<Item>): SendRun? {
             val claims = items.map { item ->
                 val claim = item.claim
-                marked.remove(claim.id)
+                needsFreshRun.remove(claim.id)
                 chosen.remove(claim.path)
                 if (item.replay) claim else stored(outbox.clearAttempt(run, claim.id))
             }
@@ -860,6 +862,15 @@ class OutboxSender(
                 else -> folderProblem
             }
             if (!outbox.attention(run, claim.id, reason, clearMark, problem)) storeFailed()
+            rememberHold(claim, reason)
+        }
+
+        private fun rememberHold(claim: Claim, reason: Attention) {
+            // A retry must not reuse a failed upload. An older push with an uncertain result
+            // can still become a new post in this run when the writer chooses Send again.
+            if (reason is Attention.PhotoUpload || reason == Attention.Failed) needsFreshRun += claim.id
+            // The queue reserves the name until discard. Keep it beyond that only for a possible push.
+            if (claim.change == null && claim.attempt == null) chosen.remove(claim.path)
         }
 
         private fun <T : Any> stored(value: T?): T = value ?: storeFailed()
