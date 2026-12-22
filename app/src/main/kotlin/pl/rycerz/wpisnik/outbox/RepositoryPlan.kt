@@ -6,6 +6,18 @@ import pl.rycerz.wpisnik.data.ChildRepository
 import java.security.MessageDigest
 import java.time.format.DateTimeFormatter.ISO_OFFSET_DATE_TIME
 
+/** Only site-relative paths and the last confirmed step are exposed on Home. */
+data class FolderProgress(
+    val roots: List<String>,
+    val updated: Boolean,
+    val problem: FolderProblem? = null,
+)
+
+@Serializable
+data class FolderProblem(val root: String? = null, val cause: Cause? = null) {
+    enum class Cause { Version, Destination, Files }
+}
+
 /** A change belongs to the confirmed branch, even if the user later reconfigures the same folder.
  * Pins may advance while the item waits. Credentials and local cache names are replaceable. */
 @Serializable

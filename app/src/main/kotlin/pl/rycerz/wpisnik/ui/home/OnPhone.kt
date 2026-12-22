@@ -7,6 +7,7 @@ import pl.rycerz.wpisnik.core.git.RemoteAddress
 import pl.rycerz.wpisnik.core.post.DraftPhoto
 import pl.rycerz.wpisnik.core.post.PostPhotos
 import pl.rycerz.wpisnik.outbox.Attention
+import pl.rycerz.wpisnik.outbox.FolderProblem
 import pl.rycerz.wpisnik.outbox.OutboxItem
 import pl.rycerz.wpisnik.outbox.OutboxState
 import pl.rycerz.wpisnik.ui.parts.ChipKind
@@ -24,7 +25,7 @@ enum class RowTap { OpenDraft, Edit, None }
 enum class RowMenu { EditDiscard, DiscardOnly, None }
 
 /** The one action on the state line of a failed item (E.3). */
-enum class RowAction { Fix, Settings, Author, Retry, SendAgain, Edit, SavePhoto, Resolve, AllowPhotos, PhotoLogin }
+enum class RowAction { CheckFolder, Fix, Settings, Author, Retry, SendAgain, Edit, SavePhoto, Resolve, AllowPhotos, PhotoLogin }
 
 /** One row of the card "On this phone" (D.4), ready to draw: every text is still a resource. */
 data class OnPhoneRow(
@@ -42,6 +43,9 @@ data class OnPhoneRow(
     val dueAt: OffsetDateTime? = null,
     val displayZone: ZoneId? = null,
     val displayYear: Int? = null,
+    @StringRes val warning: Int? = null,
+    val repositories: List<UiText> = emptyList(),
+    val redirect: Boolean = false,
 )
 
 /**
@@ -61,6 +65,7 @@ fun onPhoneRows(items: List<OutboxItem>, online: Boolean, problem: HomeProblem?,
     val spoken = HashSet<Cause>()
     return ordered.map { item ->
         val row = rowOf(item, online, hasMismatch, elapsedNow, wallNow)
+        if (item.queued?.folders != null) return@map row.withFolders(item, online)
         val reason = (item.state as? OutboxState.NeedsAttention)?.reason ?: return@map row
         val first = spoken.add(Cause(reason, row.sentence, row.server, row.action))
         when {
@@ -72,6 +77,71 @@ fun onPhoneRows(items: List<OutboxItem>, online: Boolean, problem: HomeProblem?,
             else -> row
         }
     }
+}
+
+/** A marked pair has a single safe action. The post can be visible in a folder already.
+ * Keep the warning, the failed repository and the server's own refusal separate. */
+private fun OnPhoneRow.withFolders(item: OutboxItem, online: Boolean): OnPhoneRow {
+    val queued = item.queued ?: return this
+    val folders = queued.folders ?: return this
+    val locked = queued.attempted
+    val cause = folders.problem?.cause
+    val root = folders.problem?.root
+    val child = root != null
+    val paths = buildList {
+        if (root != null) add(UiText(R.string.pair_check_folder, listOf(root)))
+        else if (reason != null && cause == null && reason !is Attention.OtherDestination)
+            add(says(R.string.pair_site))
+        for (path in folders.roots) if (path != root)
+            add(UiText(R.string.pair_related, listOf(path)))
+    }
+    val row = copy(
+        warning = if (!locked) null else if (deleting) R.string.pair_delete_warning else R.string.pair_warning,
+        repositories = paths,
+        tap = if (locked) RowTap.None else tap,
+        menu = if (locked) RowMenu.None else menu,
+    )
+    if (reason == null) {
+        if (!locked) return this
+        val offline = !online && item.state is OutboxState.Waiting
+        return row.copy(chipLabel = if (!offline && folders.updated) R.string.pair_updating else chipLabel,
+            sentence = says(if (offline) R.string.pair_offline else R.string.pair_pending))
+    }
+    if (!locked && reason is Attention.Stale) return this
+    val explanation = when (reason) {
+        Attention.OtherDestination, Attention.DraftRuleChanged -> when {
+            cause == FolderProblem.Cause.Files -> R.string.pair_files
+            cause == FolderProblem.Cause.Version -> if (locked) R.string.pair_version else R.string.pair_differ
+            locked || reason == Attention.DraftRuleChanged -> R.string.pair_destination
+            else -> R.string.pair_changed
+        }
+        Attention.NoFilter -> if (child) R.string.pair_folder_download else R.string.pair_site_download
+        Attention.KeyNotOnServer, Attention.SignInRefused, Attention.KeyUnreadable, Attention.NotFound ->
+            if (child) R.string.pair_folder_login else R.string.pair_site_login
+        Attention.ServerNotTrusted, is Attention.KeyChanged -> if (child) R.string.pair_folder_key else R.string.pair_site_key
+        Attention.ReadOnly, is Attention.PushRefused -> if (child) R.string.pair_folder_write else R.string.pair_site_write
+        Attention.Damaged -> R.string.pair_damaged
+        Attention.Failed -> R.string.pair_retry
+        is Attention.PhotoUpload -> if (reason.problem == LfsProblem.Consent) R.string.pair_consent else null
+        else -> null
+    }
+    val next = when {
+        explanation == R.string.pair_changed -> RowAction.CheckFolder
+        reason == Attention.NoFilter && !child -> RowAction.Fix
+        reason == Attention.NoAuthor -> RowAction.Author
+        action == RowAction.AllowPhotos || action == RowAction.PhotoLogin -> action
+        else -> RowAction.Retry
+    }
+    return row.copy(
+        chipLabel = when {
+            locked && deleting -> R.string.pair_delete_stopped
+            reason == Attention.OtherDestination || reason == Attention.DraftRuleChanged -> R.string.pair_check
+            else -> chipLabel
+        },
+        sentence = explanation?.let(::says) ?: sentence,
+        redirect = reason is Attention.Redirected,
+        action = next,
+    )
 }
 
 /** Rows with an equal reason and equal words are one cause. */
@@ -145,7 +215,7 @@ private fun rowOf(item: OutboxItem, online: Boolean, hasMismatch: (String, Int) 
             val locked = attempted || state.reason is Attention.Uncertain ||
                 (state.reason as? Attention.Stale)?.missingFromPost == true
             val advice = when {
-                attempted && state.reason is Attention.PhotoUpload -> attemptHelp
+                attempted && item.queued?.folders == null && state.reason is Attention.PhotoUpload -> attemptHelp
                 state.reason !is Attention.Uncertain -> reason.sentence
                 deleting -> says(R.string.home_att_uncertain_delete)
                 editing -> says(R.string.home_att_uncertain_update)

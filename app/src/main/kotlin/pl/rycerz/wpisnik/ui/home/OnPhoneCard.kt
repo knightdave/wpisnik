@@ -198,6 +198,10 @@ private fun CardRow(
             }
         }
         StateLine(row, working, onAction)
+        row.warning?.let {
+            Text(stringResource(it), modifier = Modifier.padding(top = 6.dp),
+                color = colors.onSurface, style = MaterialTheme.typography.bodyMedium)
+        }
         row.sentence?.let { sentence ->
             Text(
                 if (sentence.args.isEmpty()) stringResource(sentence.id) else stringResource(sentence.id, *sentence.args.toTypedArray()),
@@ -205,6 +209,14 @@ private fun CardRow(
                 color = colors.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall,
             )
+        }
+        if (row.redirect) {
+            Text(stringResource(R.string.pair_redirect), color = colors.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall)
+        }
+        for (path in row.repositories) {
+            Text(stringResource(path.id, *path.args.toTypedArray()), modifier = Modifier.padding(top = 6.dp),
+                color = colors.onSurfaceVariant, style = PostType.codeSmall)
         }
         row.server?.let { words ->
             Text(
@@ -383,6 +395,7 @@ private fun ChipKind.icon(): ImageVector? = when (this) {
 @StringRes
 private fun RowAction.label(): Int = when (this) {
     RowAction.Fix, RowAction.Author -> R.string.home_fix
+    RowAction.CheckFolder -> R.string.child_refresh
     RowAction.Settings -> R.string.setup_settings
     RowAction.Retry -> R.string.home_retry
     RowAction.SendAgain -> R.string.home_send_again

@@ -96,6 +96,8 @@ import pl.rycerz.wpisnik.core.git.LfsProblem
 import pl.rycerz.wpisnik.data.PhotoRequest
 import pl.rycerz.wpisnik.outbox.Attention
 import pl.rycerz.wpisnik.outbox.Destination
+import pl.rycerz.wpisnik.outbox.FolderProblem
+import pl.rycerz.wpisnik.outbox.FolderProgress
 import pl.rycerz.wpisnik.outbox.OutboxItem
 import pl.rycerz.wpisnik.outbox.OutboxState
 import pl.rycerz.wpisnik.outbox.Queued
@@ -1862,6 +1864,23 @@ class HomeScreenTest {
         rule.shot("home-photo-missing-pl") { CardScreen(home.copy(outbox = rows)) }
         rule.onNodeWithText("Brak zdjęcia na stronie", useUnmergedTree = true).assertIsDisplayed()
         rule.target("Zapisz zdjęcie").assertTarget48().assertIsDisplayed()
+    }
+
+    @Test fun goldenPairPending() {
+        val post = item(1, OutboxState.Sending, "The morning ferry", language = "en", attempted = true)
+        val entry = post.copy(queued = post.queued!!.copy(folders = FolderProgress(listOf("writing/photos"), true)))
+        rule.shot("home-pair-pending") { CardScreen(home.copy(outbox = cardRows(entry, online = true))) }
+        rule.onNodeWithText("Updating site", useUnmergedTree = true).assertIsDisplayed()
+    }
+
+    @Test @Config(qualifiers = "pl-w320dp-h760dp-xhdpi")
+    fun goldenPairHoldPolish() {
+        RuntimeEnvironment.setFontScale(1.3f)
+        val post = failed(1, Attention.PushRefused("Branch protected"), "Poranny prom", language = "pl")
+        val entry = post.copy(queued = post.queued!!.copy(attempted = true,
+            folders = FolderProgress(listOf("writing", "photos"), true, FolderProblem("photos"))))
+        rule.shot("home-pair-hold-pl") { CardScreen(home.copy(outbox = cardRows(entry))) }
+        rule.target("Ponów").performScrollTo().assertTarget48().assertIsDisplayed()
     }
 
     @Test fun goldenMissingServerPhoto() {

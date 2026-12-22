@@ -128,9 +128,9 @@ sealed interface Route {
     data object AddSite : Route
     data object Repair : Route
     class Child internal constructor(val request: ChildRequest, val connected: (ConnectOutcome.Ready) -> Unit) : Route
-    data class Download(val generation: String, val destination: Destination) : Route
+    data class Download(val generation: String, val destination: Destination, val row: String? = null) : Route
     data object Home : Route
-    data class Folders(val ready: ConnectOutcome.Ready? = null) : Route
+    data class Folders(val ready: ConnectOutcome.Ready? = null, val recheck: String? = null) : Route
     data class Composer(
         val id: String? = null, val photoConflict: String? = null, val revision: String? = null,
         val timeRemoved: Boolean = false,
@@ -292,7 +292,7 @@ fun AppNav(container: AppContainer) {
                             Route.Home -> homeState.SaveableStateProvider("home") { HomeRoute(container, nav, owner) }
                             is Route.Composer -> ComposerRoute(container, nav, owner, route, picker, inbox, incoming)
                             Route.Settings -> SettingsRoute(container, nav, owner)
-                            is Route.Folders -> FoldersRoute(container, nav, owner, route.ready)
+                            is Route.Folders -> FoldersRoute(container, nav, owner, route.ready, route.recheck)
                         }
                     }
                 }
@@ -363,10 +363,10 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
             (context.applicationContext as WpisnikApp).checkOutbox()
         }
     }
-    fun download() {
+    fun download(row: String? = null) {
         val branch = site.branch ?: site.resolvedBranch
         if (branch == null) model.message(R.string.setup_failed)
-        else nav.go(Route.Download(generation(), Destination(site.address, branch)))
+        else nav.go(Route.Download(generation(), Destination(site.address, branch), row))
     }
     val savePhoto = rememberSavePhoto(container.outbox)
     val opener = viewModel { OpenPost(container) }
@@ -452,7 +452,10 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
                     // reach the drawn control before the frame that disables it.
                     RowAction.Fix -> if (!model.isWorking(row.id) && nav.isTop(owner)) {
                         if (row.reason != Attention.NoFilter) nav.go(Route.Repair)
-                        else if (model.needsDownload(row.id)) download()
+                        else if (model.needsDownload(row.id)) download(row.id)
+                    }
+                    RowAction.CheckFolder -> if (!model.isWorking(row.id) && nav.isTop(owner)) {
+                        nav.go(Route.Folders(recheck = row.id))
                     }
                     RowAction.Settings -> if (!model.isWorking(row.id) && nav.isTop(owner)) nav.go(Route.Settings)
                     RowAction.Author -> model.openAuthor(row.id)
@@ -583,7 +586,7 @@ private fun SetupRoute(
                     // so a Back that clears this entry before the return cannot lose it.
                     if (stored) process.launch {
                         val destination = Destination(ready.address.url, ready.branch)
-                        if (download != null) container.outboxActions.retryDownload(destination)
+                        if (download != null) container.outboxActions.retryDownload(destination, download.row)
                         else container.outboxActions.retryAccess(destination)
                     }
                     stored
@@ -748,7 +751,8 @@ private class FoldersEntry(
 }
 
 @Composable
-private fun FoldersRoute(container: AppContainer, nav: NavState, owner: ViewModelStoreOwner, ready: ConnectOutcome.Ready?) {
+private fun FoldersRoute(container: AppContainer, nav: NavState, owner: ViewModelStoreOwner,
+    ready: ConnectOutcome.Ready?, recheck: String?) {
     val process = (LocalContext.current.applicationContext as WpisnikApp).processScope
     val entry = viewModel { FoldersEntry(container, ready, process) }
     val back: () -> Unit = { if (nav.isTop(owner) && nav.canGoBack) entry.back { nav.back() } }
@@ -811,6 +815,9 @@ private fun FoldersRoute(container: AppContainer, nav: NavState, owner: ViewMode
             model.finish {
                 if (nav.isTop(owner)) {
                     // Setup ends on Home, which reads the local repository first. Settings reloads when it returns.
+                    if (recheck != null) process.launch(Dispatchers.IO) {
+                        container.outboxActions.retry(recheck, Attention.OtherDestination)
+                    }
                     if (ready != null) nav.replaceAll(Route.Home) else nav.back()
                 }
             }

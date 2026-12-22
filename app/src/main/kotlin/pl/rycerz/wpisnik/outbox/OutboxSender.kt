@@ -122,6 +122,7 @@ class OutboxSender(
         private var deferred = false
         private val waitingPhotos = hashSetOf<String>()
         private val waitingCommits = hashSetOf<String>()
+        private var folderProblem: FolderProblem? = null
 
         fun send(): SendRun {
             val answer = try {
@@ -330,6 +331,7 @@ class OutboxSender(
 
         /** Null: the batch is settled and the run goes on. Otherwise the run ends with that answer. */
         private fun batch(claims: List<Claim>): SendRun? {
+            folderProblem = null
             // An item this run marked is back (Retry was pressed meanwhile): a later run reconciles it on a fresh sync.
             claims.firstOrNull { it.id in marked }?.let {
                 outbox.release(run, it.id)
@@ -469,6 +471,7 @@ class OutboxSender(
                 return null
             }
             while (true) {
+                folderProblem = null
                 val pair = PairedPublish(sites, site, publisher, hostKeys, open, beforeCall = { address ->
                     stopCheck()
                     if (!allowed(requireNotNull(RemoteAddress.parse(address)).host)) throw LfsFailure(LfsProblem.LocalNetwork)
@@ -478,7 +481,11 @@ class OutboxSender(
                 }, upload = { child, owner, tree, item ->
                     // A matching commit id in two repositories does not imply shared LFS storage.
                     uploadedAt = null
-                    upload(item, site, owner, tree, child).also { uploadedAt = null }
+                    folderProblem = child?.let { FolderProblem(it.path) }
+                    upload(item, site, owner, tree, child).also {
+                        uploadedAt = null
+                        folderProblem = null
+                    }
                 })
                 try {
                     val updated = pair.publish(claim, data, snapshot(publisher)) ?: return null
@@ -497,6 +504,7 @@ class OutboxSender(
                         return endAfter(failure, listOf(claim), site)
                     }
                 } catch (stopped: PairStopped) {
+                    folderProblem = FolderProblem(pair.affected?.path, stopped.causeOfHold)
                     val reason = if (claim.attempt != null && stopped.reason is Attention.Stale)
                         Attention.OtherDestination else stopped.reason
                     hold(claim, reason, clearMark = false)
@@ -505,6 +513,7 @@ class OutboxSender(
                     throw e
                 } catch (e: Exception) {
                     if (e.isCancellation()) throw e
+                    folderProblem = pair.affected?.let { FolderProblem(it.path) }
                     if (e is IllegalArgumentException || e is CredentialsUnreadable) {
                         hold(claim, if (e is CredentialsUnreadable) Attention.KeyUnreadable else Attention.OtherDestination,
                             clearMark = false)
@@ -805,7 +814,7 @@ class OutboxSender(
         /** Never turns a stop into an attention. */
         private fun hold(claim: Claim, reason: Attention, clearMark: Boolean) {
             stopCheck()
-            if (!outbox.attention(run, claim.id, reason, clearMark)) storeFailed()
+            if (!outbox.attention(run, claim.id, reason, clearMark, folderProblem)) storeFailed()
         }
 
         private fun <T : Any> stored(value: T?): T = value ?: storeFailed()

@@ -83,7 +83,7 @@ data class OutboxItem(val id: String, val seq: Long, val draft: PostDraft, val q
 /** [attempted] is true while the record holds an attempt mark: a push of this item may have left the phone. */
 data class Queued(val title: String, val path: String, val sentAt: OffsetDateTime, val message: String,
     val destination: Destination, val attempted: Boolean, val deleting: Boolean = false, val copying: Boolean = false,
-    val dueAt: OffsetDateTime? = null)
+    val dueAt: OffsetDateTime? = null, val folders: FolderProgress? = null)
 
 sealed interface OutboxState {
     data object Unfinished : OutboxState
@@ -557,7 +557,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         val attention = current.attention
         if (attention is Attention.Stale && (attention.photo || attention.existing)) return false
         if (attention == null || attention is Attention.Uncertain || attention != expected || id in claims) return false
-        return rewrite(current.copy(queued = queued.copy(failures = 0), attention = null))
+        return rewrite(current.copy(queued = queued.copy(failures = 0, folderProblem = null), attention = null))
     }
 
     @Synchronized
@@ -1056,11 +1056,14 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
      * that could not be reconciled. False: the record could not be written and the claim stays.
      */
     @Synchronized
-    internal fun attention(run: Run, id: String, reason: Attention, clearMark: Boolean): Boolean {
+    internal fun attention(run: Run, id: String, reason: Attention, clearMark: Boolean,
+        folder: FolderProblem? = null): Boolean {
         val (current, _) = held(run, id)
         require(!clearMark || reason !is Attention.Uncertain) { "Uncertain keeps its mark until Send again" }
         val queued = current.queued!!
-        return stopForAttention(current.copy(queued = if (clearMark && queued.attempt?.pair == null) queued.copy(attempt = null) else queued, attention = reason))
+        val attempt = queued.attempt?.takeUnless { clearMark && it.pair == null }
+        val problem = folder.takeIf { queued.targets.isNotEmpty() }
+        return stopForAttention(current.copy(queued = queued.copy(attempt = attempt, folderProblem = problem), attention = reason))
     }
 
     /**
@@ -1143,7 +1146,10 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
             OutboxItem(record.id, record.seq, record.draft, queued?.let {
                 Queued(it.title, it.path, parseSentAt(it.sentAt), it.message, it.destination, attempted = it.attempt != null,
                     deleting = it.change?.delete == true, copying = it.change?.asNew == true,
-                    dueAt = it.dueAt?.let(::parseSentAt))
+                    dueAt = it.dueAt?.let(::parseSentAt),
+                    folders = if (it.targets.isEmpty()) null else FolderProgress(it.targets.map { target -> target.root },
+                        it.attempt?.pair?.let { receipt -> receipt.folders.take(receipt.confirmed).any { step -> step.changed } }
+                            ?: false, it.folderProblem))
             }, state, editing = record.editing != null)
         }
     }
@@ -1397,6 +1403,8 @@ private data class QueuedRecord(
     @EncodeDefault(EncodeDefault.Mode.NEVER) val dueAt: String? = null,
     @OptIn(ExperimentalSerializationApi::class)
     @EncodeDefault(EncodeDefault.Mode.NEVER) val targets: List<RepositoryTarget> = emptyList(),
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val folderProblem: FolderProblem? = null,
 )
 
 @Serializable
@@ -1519,6 +1527,7 @@ private fun OutboxRecord.isReadable(): Boolean {
     if (q.files.any { !blobPattern.matches(it.blob) }) return false
     if (q.targets.any { !isSafePath(it.root) || it.binding.length != 64 } ||
         q.targets.distinctBy { it.root }.size != q.targets.size) return false
+    if (q.folderProblem?.root != null && q.targets.none { it.root == q.folderProblem.root }) return false
     if (q.attempt != null && !q.attempt.fits(q)) return false
     val paths = listOf(q.path, q.renderedPath) + q.files.map { it.path }
     if (!paths.all(::isSafePath) || (q.layout.folder.isNotEmpty() && !isSafePath(q.layout.folder))) return false

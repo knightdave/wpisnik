@@ -24,7 +24,7 @@ import pl.rycerz.wpisnik.data.erase
 import pl.rycerz.wpisnik.data.syncSaved
 import java.io.File
 
-internal class PairStopped(val reason: Attention) : Exception()
+internal class PairStopped(val reason: Attention, val causeOfHold: FolderProblem.Cause = FolderProblem.Cause.Files) : Exception()
 internal class ParentMoved : Exception()
 
 /** Keep the parent lease for the entire operation. Never hold the queue lock during a Git call.
@@ -52,7 +52,8 @@ internal class PairedPublish(
         beforeCall(child?.address ?: site.address)
     }
 
-    private fun stop(): Nothing = throw PairStopped(Attention.OtherDestination)
+    private fun stop(cause: FolderProblem.Cause = FolderProblem.Cause.Version): Nothing =
+        throw PairStopped(Attention.OtherDestination, cause)
 
     private fun Publisher.refresh(child: ChildRepository): String {
         checkNetwork(child)
@@ -66,10 +67,10 @@ internal class PairedPublish(
         checkNetwork(null)
         val modules = claim.targets.mapIndexed { i, target ->
             val child = site.children.single { it.path == target.root }
-            val module = parent.submodule(base.tip, child.path) ?: stop()
+            val module = parent.submodule(base.tip, child.path) ?: stop(FolderProblem.Cause.Destination)
             val step = claim.attempt?.pair?.folders?.get(i)
-            if (!child.sameRepository(module) ||
-                (step == null && module.pin != child.pin) ||
+            if (!child.sameRepository(module)) stop(FolderProblem.Cause.Destination)
+            if ((step == null && module.pin != child.pin) ||
                 (step != null && module.pin != step.base && module.pin != step.result)) stop()
             child to module
         }
@@ -119,21 +120,23 @@ internal class PairedPublish(
         }
         // A nested link is never a directory we can write through.
         for (entry in tree.values) if (entry.mode == 0xe000 && folders.none { it.child.path == entry.path } &&
-            paths.any { it == entry.path || it.startsWith(entry.path + "/") }) stop()
+            paths.any { it == entry.path || it.startsWith(entry.path + "/") }) stop(FolderProblem.Cause.Files)
 
         if (old != null) {
             val pins = folders.map { it.destination.module.pin }
             if (pins == old.folders.map { it.result } && snapshot.holds(initial, old.blobs))
                 return adopt(folders, pins)
-            if (pins != old.folders.map { it.base }) stop()
+            if (pins != old.folders.map { it.base }) stop(FolderProblem.Cause.Files)
         }
         for ((i, folder) in folders.withIndex()) {
+            affected = folder.child
             val step = old?.folders?.get(i)
             if (folder.tip != folder.destination.module.pin &&
                 (step == null || i > old.confirmed || folder.tip != step.result)) stop()
             if (old != null && i < old.confirmed && folder.tip != step?.result) stop()
         }
 
+        affected = null
         val rule = claim.draftRule
         if (rule != null && site.profile.folders.none { it.path == claim.layout.folder && it.draft == rule })
             throw PairStopped(Attention.DraftRuleChanged)

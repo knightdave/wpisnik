@@ -19,6 +19,8 @@ import pl.rycerz.wpisnik.core.git.HostKeyOffer
 import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.outbox.Attention
 import pl.rycerz.wpisnik.outbox.Destination
+import pl.rycerz.wpisnik.outbox.FolderProblem
+import pl.rycerz.wpisnik.outbox.FolderProgress
 import pl.rycerz.wpisnik.outbox.OutboxItem
 import pl.rycerz.wpisnik.outbox.OutboxState
 import pl.rycerz.wpisnik.outbox.OutboxState.NeedsAttention
@@ -45,6 +47,33 @@ class OnPhoneTest {
         val queued = if (state == Unfinished) null else Queued("Rain over the old bridge", "src/content/post/rain-$seq.md", time,
             "post: Rain over the old bridge", destination, attempted)
         return OutboxItem(id, seq, draft, queued, state)
+    }
+
+    @Test fun anInterruptedUpdateKeepsItsOwnWarningAndOnlySafeActions() {
+        fun stopped(reason: Attention, child: String?, deleting: Boolean = false): OutboxItem {
+            val current = item(NeedsAttention(reason), attempted = true)
+            return current.copy(queued = current.queued!!.copy(deleting = deleting,
+                folders = FolderProgress(listOf("writing", "pictures"), true, FolderProblem(child))))
+        }
+        val refusal = Attention.PushRefused("Branch protected")
+        val list = rows(stopped(refusal, null), stopped(refusal, "pictures", true), stopped(refusal, "writing"))
+        for (row in list) {
+            assertEquals(RowMenu.None, row.menu)
+            assertEquals(RowTap.None, row.tap)
+            assertEquals(RowAction.Retry, row.action)
+            assertEquals("Branch protected", row.server)
+            assertEquals(if (row.deleting) R.string.pair_delete_warning else R.string.pair_warning, row.warning)
+        }
+        assertEquals(listOf("pictures"), list[1].repositories.first().args)
+        assertEquals(text(R.string.pair_folder_write), list[1].sentence)
+        assertEquals(text(R.string.pair_site_write), list[2].sentence)
+        val redirected = rows(stopped(Attention.Redirected("git.example.org"), "writing")).single()
+        assertTrue(redirected.redirect)
+        assertEquals(listOf("git.example.org"), redirected.sentence!!.args)
+        val asking = stopped(Attention.OtherDestination, null)
+        val fresh = asking.copy(queued = asking.queued!!.copy(attempted = false))
+        assertEquals(RowAction.CheckFolder, rows(fresh).single().action)
+        assertEquals(RowAction.Retry, rows(asking).single().action)
     }
 
     @Test fun scheduledRowsKeepTheirTimeOfflineAndNeverHideAnUncertainAttempt() {
