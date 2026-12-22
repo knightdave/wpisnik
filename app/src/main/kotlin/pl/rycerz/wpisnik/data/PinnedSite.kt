@@ -58,6 +58,19 @@ internal fun SiteStore.siteTree(site: Site): SiteTree {
 internal fun SiteProfile.destinations(): List<String> =
     listOf(defaultFolder, media.folder) + folders.filter { it.listed }.map { it.path }
 
+/** Collect the boundaries before locking the outbox. Only the final prepared paths tell us
+ * where a placed photo or an older edit will write, independently of today's media rule. */
+internal fun SiteStore.unconnectedLinks(site: Site): List<String>? {
+    if (site.children.isEmpty() && !File(repoDir(generationDir(site)), "config").exists()) return emptyList()
+    return try {
+        siteTree(site).entries.mapNotNull { entry ->
+            entry.path.takeIf { entry.mode == 0xe000 && site.children.none { child -> child.path == entry.path } }
+        }
+    } catch (_: Exception) {
+        null
+    }
+}
+
 /** Only a known link can rule out a local draft. Publishing also needs a readable, current tree. */
 internal fun SiteStore.canChoose(
     site: Site, paths: List<String> = site.profile.destinations(), savingDraft: Boolean = false,

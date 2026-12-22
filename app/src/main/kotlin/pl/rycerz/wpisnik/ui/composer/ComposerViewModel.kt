@@ -278,6 +278,13 @@ class ComposerViewModel(
         return (PostPhotos.LIMIT - photos.size - (checked?.originalCount ?: opened.photos.size)).coerceAtLeast(0)
     }
 
+    private suspend fun photoSite(): Site? {
+        val folder = choice.folder
+        return withContext(plain) {
+            site()?.takeIf { PostPhotos.usable(it.profile.media) && outbox.canAddPhoto(it, folder) }
+        }
+    }
+
     fun preparePicker(camera: Boolean = false) {
         if (!canChangePhotos() || missingPhoto != null) return
         when {
@@ -286,10 +293,16 @@ class ComposerViewModel(
             else -> {
                 photoIssue = null
                 busy = Busy.Saving
-                session.beforePicker { saved ->
-                    busy = null
-                    if (saved) picker = PickerRequest(session.id, camera, room(), dueAt) else saveFailed(Failed.Save)
-                    publish()
+                viewModelScope.launch {
+                    if (photoSite() == null) {
+                        busy = null
+                        photoIssue = PhotoIssue.Folder
+                        publish()
+                    } else session.beforePicker { saved ->
+                        busy = null
+                        if (saved) picker = PickerRequest(session.id, camera, room(), dueAt) else saveFailed(Failed.Save)
+                        publish()
+                    }
                 }
             }
         }
@@ -318,11 +331,14 @@ class ComposerViewModel(
         publish()
         viewModelScope.launch {
             val added = read(photos)
+            // A refresh or process restart can change the destination while the camera is open.
+            val blocked = !added?.photos.isNullOrEmpty() && photoSite() == null
             importing = false
             if (closed || busy == Busy.Closing) return@launch
             when {
                 added == null || (selected <= 1 && added.skipped[1] == PhotoFailure.Read) -> photoIssue = PhotoIssue.Read
                 added.photos.size > room() -> photoIssue = PhotoIssue.Limit
+                blocked -> photoIssue = PhotoIssue.Folder
                 else -> {
                     if (added.photos.isNotEmpty()) updatePhotos(photos + added.photos)
                     if (added.skipped.isNotEmpty()) photoIssue = PhotoIssue.Skipped(added.skipped, selected)
@@ -465,8 +481,8 @@ class ComposerViewModel(
         publish()
         session.run {
             val target = session.id
-            val current = withContext(plain) { site() }
-            val placed = if (current == null || !PostPhotos.usable(current.profile.media)) {
+            val current = photoSite()
+            val placed = if (current == null) {
                 photoIssue = PhotoIssue.Folder
                 null
             } else try {

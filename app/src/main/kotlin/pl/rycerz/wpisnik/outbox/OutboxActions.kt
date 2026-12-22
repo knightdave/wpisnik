@@ -12,6 +12,7 @@ import pl.rycerz.wpisnik.data.PostCache
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteStore
 import pl.rycerz.wpisnik.data.canChoose
+import pl.rycerz.wpisnik.data.unconnectedLinks
 import java.time.Duration
 import java.time.OffsetDateTime
 
@@ -46,15 +47,18 @@ class OutboxActions(
         val before = id?.let { items.value.singleOrNull { it.id == id }?.draft }
         if (!draft.awaitingSetup && (before?.folder != draft.folder || before.photos.isEmpty() && draft.photos.isNotEmpty())) {
             val site = sites.load()
-            if (site != null && !allowed(site, draft, savingDraft = true)) return null
+            if (site != null && !allowedDraft(site, draft)) return null
         }
         return outbox.saveDraft(id, draft)
     }
 
-    private fun allowed(site: Site, draft: PostDraft, savingDraft: Boolean = false): Boolean {
+    private fun allowedDraft(site: Site, draft: PostDraft): Boolean {
         val paths = if (draft.photos.isEmpty()) listOf(draft.folder) else listOf(draft.folder, site.profile.media.folder)
-        return sites.canChoose(site, paths, savingDraft)
+        return sites.canChoose(site, paths, savingDraft = true)
     }
+
+    internal fun canAddPhoto(site: Site, folder: String, originalMedia: String = site.profile.media.folder): Boolean =
+        sites.canChoose(site, listOf(folder, site.profile.media.folder, originalMedia), savingDraft = true)
 
     /** Check once when opening a draft. Send verifies the bytes again before queueing. */
     internal fun missingPhotos(photos: List<DraftPhoto>): Set<String> =
@@ -71,7 +75,9 @@ class OutboxActions(
         val site = sites.load() ?: return SendOutcome.NoSite
         val branch = site.branch ?: site.resolvedBranch ?: return SendOutcome.NoSite
         if (site.author == null) return SendOutcome.NoAuthor
-        if (!allowed(site, draft)) return SendOutcome.WriteFailed
+        val unconnected = sites.unconnectedLinks(site) ?: return SendOutcome.WriteFailed
+        if (unconnected.blocksPath(draft.folder) ||
+            draft.photos.isNotEmpty() && unconnected.blocksPath(site.profile.media.folder)) return SendOutcome.WriteFailed
         val problems = PostFile.validate(site.profile, draft, time)
         if (problems.isNotEmpty()) return SendOutcome.Refused(problems)
         if (dueAt == null && !scheduler.afterSend(Outbox.UNDO_WINDOW)) return SendOutcome.NotScheduled
@@ -92,7 +98,8 @@ class OutboxActions(
                 if (delay < Outbox.MIN_LEAD) return SendOutcome.InvalidTime
                 if (!outbox.armTimer(scheduler, dueAt)) return SendOutcome.NotScheduled
             }
-            outbox.queue(id, draft, prepared, time, Destination(site.address, branch), taken, scheduled = dueAt != null)
+            outbox.queue(id, draft, prepared, time, Destination(site.address, branch), taken, scheduled = dueAt != null,
+                unconnected = unconnected)
         }
         return afterQueue(id, queued, immediate = dueAt == null)
     }
@@ -102,9 +109,10 @@ class OutboxActions(
         val site = sites.load() ?: return SendOutcome.NoSite
         val branch = site.branch ?: site.resolvedBranch ?: return SendOutcome.NoSite
         if (site.author == null) return SendOutcome.NoAuthor
+        val unconnected = sites.unconnectedLinks(site) ?: return SendOutcome.WriteFailed
         if (!scheduler.afterSend(Outbox.UNDO_WINDOW)) return SendOutcome.NotScheduled
         val taken = if (delete) emptySet() else postCache(site).knownPaths().toSet()
-        val queued = outbox.queueEdit(id, clock(), Destination(site.address, branch), delete, taken)
+        val queued = outbox.queueEdit(id, clock(), Destination(site.address, branch), delete, taken, unconnected)
         return afterQueue(id, queued)
     }
 
@@ -112,11 +120,12 @@ class OutboxActions(
         val site = sites.load() ?: return SendOutcome.NoSite
         val branch = site.branch ?: site.resolvedBranch ?: return SendOutcome.NoSite
         if (site.author == null) return SendOutcome.NoAuthor
+        val unconnected = sites.unconnectedLinks(site) ?: return SendOutcome.WriteFailed
         if (!scheduler.afterSend(Outbox.UNDO_WINDOW)) return SendOutcome.NotScheduled
         val destination = Destination(site.address, branch)
         val time = clock()
         val sent = synchronized(outbox) {
-            when (val queued = outbox.queueDelete(revision, time, destination)) {
+            when (val queued = outbox.queueDelete(revision, time, destination, unconnected)) {
                 is QueueResult.Queued -> SendOutcome.Queued(checkNotNull(outbox.editId(destination, queued.path)), queued.path)
                 QueueResult.NotADraft -> return SendOutcome.NotADraft
                 else -> return SendOutcome.WriteFailed
@@ -186,9 +195,10 @@ class OutboxActions(
         val site = sites.load() ?: return SendOutcome.NoSite
         val branch = site.branch ?: site.resolvedBranch ?: return SendOutcome.NoSite
         if (site.author == null) return SendOutcome.NoAuthor
+        val unconnected = sites.unconnectedLinks(site) ?: return SendOutcome.WriteFailed
         if (!scheduler.afterSend(Outbox.UNDO_WINDOW)) return SendOutcome.NotScheduled
         val paths = postCache(site).knownPaths().toSet()
-        val result = outbox.keepAsNew(id, expected, clock(), Destination(site.address, branch), paths, { shared(site) }) { fetch(site, it) }
+        val result = outbox.keepAsNew(id, expected, clock(), Destination(site.address, branch), paths, { shared(site) }, unconnected) { fetch(site, it) }
         return afterQueue(id, result)
     }
 

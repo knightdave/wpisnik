@@ -52,6 +52,9 @@ import pl.rycerz.wpisnik.data.SettingsStorageQueue
 import pl.rycerz.wpisnik.data.ChildRepository
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteStore
+import pl.rycerz.wpisnik.data.repoDir
+import pl.rycerz.wpisnik.ui.setup.selectedFolder
+import pl.rycerz.wpisnik.photos.ImportedPhoto
 import pl.rycerz.wpisnik.outbox.Outbox
 import pl.rycerz.wpisnik.outbox.OutboxActions
 import pl.rycerz.wpisnik.outbox.OutboxState
@@ -533,6 +536,55 @@ class ComposerViewModelTest {
         val restored = vm(fake, fake.drafts.keys.single())
         assertEquals(m.now.photos, restored.now.photos)
         assertEquals(m.text.text, restored.text.text)
+    }
+
+    @Test fun aLinkedPhotoFolderDoesNotStopSavingTheWords() = composerTest {
+        val sites = SiteStore(File(tmp.root, "site"))
+        val linked = selectedFolder(sites)
+        val profile = workedExample.copy(media = MediaRule("writing/images", "/images", "slug-n"))
+        val current = linked.copy(profile = profile, generation = sites.newGeneration().name, author = ola)
+        assertTrue(sites.create(current))
+        val dir = File(tmp.root, "outbox")
+        val box = Outbox(dir) { 0L }
+        val scheduler = RecordingScheduler()
+        val actions = OutboxActions(box, sites, { error("No publication") }, scheduler) { error("No send") }
+        val draft = PostDraft(rain, post, language = "en")
+        val id = checkNotNull(actions.saveDraft(null, draft))
+        val m = vm(actions.asComposerOutbox(), id, site = current)
+        m.preparePicker()
+        runCurrent()
+        assertEquals(id, m.now.picker?.draftId)
+        m.pickerLaunched()
+
+        // The site refreshes while the picker is in front. The saved photo folder is now a gitlink.
+        assertTrue(repoDir(sites.generationDir(linked)).renameTo(repoDir(sites.generationDir(current))))
+        val photo = checkNotNull(box.photos.save(ImportedPhoto(byteArrayOf(1, 2), "webp")))
+        m.importPhotos { PhotoBatch(listOf(photo)) }
+        checked()
+        assertEquals(PhotoIssue.Folder, m.now.photoIssue)
+        assertTrue(m.now.photos.isEmpty())
+        m.dismissPhotoIssue()
+        m.preparePicker(camera = true)
+        checked()
+        assertNull(m.now.picker)
+        assertEquals(PhotoIssue.Folder, m.now.photoIssue)
+        type(m.text, "Still writing")
+        m.onBackground()
+        runCurrent()
+        assertEquals("Still writing", box.items.value.single().draft.text)
+        assertNull(m.now.message)
+
+        // Existing edits retain the original photo rule even if the current settings point elsewhere.
+        val existing = Real(actions, dir, scheduler, current, box).existing()
+        val original = checkNotNull(existing.opened).initial
+        val edit = original.copy(draft = original.draft.copy(photos = listOf(photo)))
+        val editId = checkNotNull(existing.saveEdit(null, edit))
+        val editor = vm(existing, editId, site = current.copy(profile = workedExample))
+        editor.placePhoto(0, "Coast")
+        checked()
+        assertEquals(PhotoIssue.Folder, editor.now.photoIssue)
+        assertEquals(edit.draft.text, editor.text.text.toString())
+        assertNull(editor.now.photos.single().placement)
     }
 
     @Test fun thePickerWaitsForAnAcknowledgedDraftAndDoesNotLaunchAfterAFailedSave() = composerTest {

@@ -18,6 +18,7 @@ interface ComposerOutbox {
     val opened: OpenedPost? get() = null
     fun savedEdit(id: String): PostEdit? = null
     fun saveEdit(id: String?, edit: PostEdit): String? = null
+    fun canAddPhoto(site: Site, folder: String): Boolean = true
     fun missing(photos: List<DraftPhoto>): Set<String> = emptySet()
     fun saveDraft(id: String?, draft: PostDraft): String?
     fun send(id: String, draft: PostDraft, dueAt: OffsetDateTime? = null): SendOutcome
@@ -28,6 +29,8 @@ interface ComposerOutbox {
 }
 
 fun OutboxActions.asComposerOutbox(): ComposerOutbox = object : ComposerOutbox {
+    override fun canAddPhoto(site: Site, folder: String) = this@asComposerOutbox.canAddPhoto(site, folder)
+
     override fun missing(photos: List<DraftPhoto>) = this@asComposerOutbox.missingPhotos(photos)
 
     override fun saveDraft(id: String?, draft: PostDraft): String? = this@asComposerOutbox.saveDraft(id, draft)
@@ -48,6 +51,8 @@ fun OutboxActions.asComposerOutbox(): ComposerOutbox = object : ComposerOutbox {
 internal fun OutboxActions.editComposer(box: Outbox, key: String, base: Revision): ComposerOutbox =
     object : ComposerOutbox by asComposerOutbox() {
         override val opened = base.post
+        override fun canAddPhoto(site: Site, folder: String) =
+            this@editComposer.canAddPhoto(site, folder, base.profile.media.folder)
         override fun savedEdit(id: String): PostEdit? =
             if (box.editRevision(id) == key && draft(id) != null) box.loadEdit(id) else null
 
