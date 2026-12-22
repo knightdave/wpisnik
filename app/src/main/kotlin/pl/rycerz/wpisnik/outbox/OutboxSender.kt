@@ -362,11 +362,8 @@ class OutboxSender(
             val author = checkNotNull(site.author)
 
             val here = live.filter { claim ->
-                val same = claim.destination.branch == branch && site.children.none { child ->
-                    child.contains(claim.path) || claim.files.any { child.contains(it.path) } ||
-                        claim.change?.retained.orEmpty().any { child.contains(it.path) } ||
-                        claim.change?.required.orEmpty().any(child::contains)
-                }
+                val same = claim.destination.branch == branch && claim.targets.isEmpty() &&
+                    targetsFor(site.children, claim.path, claim.files, claim.change).isEmpty()
                 if (!same) hold(claim, Attention.OtherDestination, clearMark = false)
                 same
             }
