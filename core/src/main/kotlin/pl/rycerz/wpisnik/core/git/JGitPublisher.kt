@@ -443,18 +443,31 @@ internal class JGitPublisher(
         }
     }
 
-    private fun fetchMissingBlobs(ids: Set<ObjectId>) = transportCall { call ->
-        // A want by blob ID must not offer the main repo's refs as haves.
+    private fun fetchMissingBlobs(ids: Set<ObjectId>) = fetchExact(ids, null)
+
+    override fun cachePin(destination: ChildDestination, transfer: GitTransfer) = gitIo {
+        transfer.ensureActive()
+        require(destination.remote.url == remote.url && destination.branch == storedBranch())
+        val pinned = ObjectId.fromString(destination.module.pin)
+        if (!repo.objectDatabase.has(pinned)) fetchExact(setOf(pinned), transfer)
+        repo.open(pinned, Constants.OBJ_COMMIT)
+        transfer.ensureActive()
+    }
+
+    private fun fetchExact(ids: Set<ObjectId>, pin: GitTransfer?) = transportCall(transfer = pin) { call ->
+        // Never offer the main repo's refs as haves. The private view also
+        // isolates the shallow boundary from the branch used for publishing.
         withPrivateObjectView("side-") { view, metadata ->
             Files.createDirectories(metadata.resolve("refs/heads"))
             Files.write(metadata.resolve(Constants.HEAD), Constants.encode("ref: refs/heads/none\n"))
             view.config.configureCacheSafety()
             view.config.save()
-            if (view.additionalHaves.isNotEmpty()) throw IOException("blob fetch view has additional haves")
+            if (view.additionalHaves.isNotEmpty()) throw IOException("object fetch view has additional haves")
             Transport.open(view, uri).use { transport ->
                 call.configure(transport)
                 transport.tagOpt = TagOpt.NO_TAGS
                 transport.filterSpec = FilterSpec.fromFilterLine(TIP_FILTER)
+                if (pin != null) transport.setDepth(1)
                 transport.fetch(NullProgressMonitor.INSTANCE, ids.map { RefSpec(it.name()) })
             }
         }
@@ -667,7 +680,7 @@ private inline fun <T> readCache(dir: File, url: String, branch: String?, read: 
 }
 
 /** The entries belong to a single immutable commit, even if a concurrent sync moves the ref. */
-class LocalTree internal constructor(val branch: String, val entries: List<TreeEntry>)
+class LocalTree internal constructor(val branch: String, val entries: List<TreeEntry>, val commit: String)
 
 /** Read only the pinned ref when a staged replacement must still match the active cache. */
 fun Publishers.localTip(dir: File, url: String, branch: String?, expected: String): String =
@@ -677,11 +690,23 @@ fun Publishers.localTip(dir: File, url: String, branch: String?, expected: Strin
         checkNotNull(repo.exactRef(trackingRef(expected))?.objectId).name()
     }
 
-fun Publishers.localTree(dir: File, url: String, branch: String?): LocalTree = readCache(dir, url, branch) { repo ->
+fun Publishers.localTree(dir: File, url: String, branch: String?, pin: String? = null): LocalTree = readCache(dir, url, branch) { repo ->
     val resolved = checkNotNull(repo.config.getString(WPISNIK, null, "branch"))
     check(branch == null || branch == resolved)
     val tip = checkNotNull(repo.exactRef(trackingRef(resolved))?.objectId)
-    LocalTree(resolved, entriesAt(repo, tip, ""))
+    val commit = if (pin == null) tip else ObjectId.fromString(pin).also {
+        require(it.name() == pin)
+        repo.open(it, Constants.OBJ_COMMIT)
+    }
+    LocalTree(resolved, entriesAt(repo, commit, ""), commit.name())
+}
+
+/** Resolve one explicitly chosen path without opening a network transport or reading a secret. */
+fun Publishers.localSubmodule(dir: File, url: String, branch: String?, folder: String): Submodule? {
+    val tree = localTree(dir, url, branch)
+    return selectedSubmodule(url, tree.branch, tree.commit, folder, tree.entries) { entry, limit ->
+        localBlob(dir, url, branch, entry, limit)
+    }
 }
 
 /** Read one verified object without credentials or network access. Only a missing object needs a fetch. */

@@ -398,9 +398,21 @@ class JGitPublisherWriteTest(transport: String) : JGitPublisherTestBase(transpor
 
             val next = server.git("site", "rev-parse", "main")
             val fresh = parentGit.submodule(moved, path)!!
-            val repin = Publishers.open(tmp.newFolder(), remote(), trustAll).use { child ->
+            val childCache = tmp.newFolder()
+            val repin = Publishers.open(childCache, remote(), trustAll).use { child ->
                 val checked = child.check()
                 val binding = fresh.bind(fresh.destination(), checked)
+                val target = remote()
+                assertThrows(GitError.Unexpected::class.java) {
+                    Publishers.localTree(childCache, target.url, target.branch, old)
+                }
+                child.cachePin(binding, GitTransfer())
+                val pinned = Publishers.localTree(childCache, target.url, target.branch, old)
+                assertFalse(pinned.entries.any { it.path == "new.md" })
+                assertTrue(child.list().any { it.path == "new.md" })
+                assertEquals(next, child.syncedTip())
+                val parentRemote = remote("withsub")
+                assertEquals(old, Publishers.localSubmodule(cache, parentRemote.url, parentRemote.branch, path)!!.pin)
                 // A fresh depth-one fetch has no ancestry to walk. Only the actual parent in
                 // the commit is evidence. A valid commit with another parent cannot be pinned.
                 fun mapped(pinId: String, data: ByteArray): ChildDestination {

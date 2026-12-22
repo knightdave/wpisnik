@@ -86,6 +86,10 @@ interface Publisher : AutoCloseable {
     /** Resolve a folder at one synced parent revision, without fetching or opening a child. */
     fun submodule(expectedTip: String, folder: String): Submodule? =
         throw UnsupportedOperationException("This publisher cannot inspect submodules")
+    /** Cache only the version named by the parent. Never move the child's tracking branch. */
+    fun cachePin(destination: ChildDestination, transfer: GitTransfer) {
+        throw UnsupportedOperationException("This publisher cannot load a pinned commit")
+    }
     /** Confirm a known commit at the synced child tip after publishing or recovering it. */
     fun confirmGitlink(destination: ChildDestination, expectedCommit: String): GitlinkUpdate =
         throw UnsupportedOperationException("This publisher cannot verify a child commit")

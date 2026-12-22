@@ -8,6 +8,12 @@ import java.net.URISyntaxException
 data class RemoteAddress(val url: String, val kind: Kind, val host: String, val port: Int, val name: String) {
     enum class Kind { SSH, HTTPS }
 
+    /** Only offer the same sign-in when both transports use exactly the same identity. */
+    fun canShareAccessWith(other: RemoteAddress): Boolean =
+        parse(url) == this && parse(other.url) == other &&
+            kind == other.kind && host.equals(other.host, ignoreCase = true) && port == other.port &&
+            parseTransportAddress(url, false)?.user == parseTransportAddress(other.url, false)?.user
+
     companion object {
         fun parse(text: String): RemoteAddress? {
             val url = text.trim()
