@@ -56,6 +56,15 @@ class SubmodulesTest {
     }
 
     @Test fun ambiguousSectionsAndPathsAreRejectedWithoutFollowingDirectives() {
+        val header = source.substringBefore('\n')
+        for (extra in listOf("branch = pages", "url = ../other.git", header)) {
+            assertThrows(extra, IllegalArgumentException::class.java) {
+                selected(source.replace(header, "$header $extra"))
+            }
+        }
+        for (comment in listOf("# documents", "; another ]")) {
+            assertEquals("pages", selected(source.replace(header, "$header $comment") + " branch = pages\n")!!.branch)
+        }
         val extras = " update = !ignored\n[include]\n path = /ignored\n[core]\n sshCommand = ignored\n"
         assertEquals(selected()!!.url, selected(source + extras)!!.url)
         for (config in listOf(
@@ -72,6 +81,11 @@ class SubmodulesTest {
     }
 
     @Test fun relativeAddressesUseTheRepositoryAsADirectoryIncludingForScp() {
+        assertEquals("git@host:~ola/posts.git", selected(parentUrl = "git@host:~ola/site.git")!!.url)
+        assertEquals("git@host:/srv/site/posts.git", selected(parentUrl = "git@host:/srv/site/.git")!!.url)
+        assertThrows(IllegalArgumentException::class.java) {
+            selected(source.replace("../posts.git", "git@host:/srv/site.git"), "git@host:/srv/site/.git")
+        }
         for (root in listOf("https://git.example.org:8443/", "ssh://writer@git.example.org:2222/",
             "git@git.example.org:", "git@git.example.org:/")) {
             val base = root + "team/site.git"
@@ -114,7 +128,9 @@ class SubmodulesTest {
         assertEquals("main", bind(null, "main", check.copy(headBranch = "pages")))
         assertThrows(IllegalArgumentException::class.java) { bind(".", "main") }
         assertThrows(IllegalArgumentException::class.java) { bind(null, "old") }
-        for (name in listOf("", "HEAD", "-topic", "a..b", "a.lock", "refs/heads/main", "missing", "a b", "a~1")) {
+        assertThrows(IllegalArgumentException::class.java) { bind("") }
+        assertThrows(IllegalArgumentException::class.java) { bind("\"\"") }
+        for (name in listOf("HEAD", "-topic", "a..b", "a.lock", "refs/heads/main", "missing", "a b", "a~1")) {
             assertThrows(name, IllegalArgumentException::class.java) { bind(name, result = check.copy(branches = listOf(name).filter { it != "missing" })) }
         }
     }

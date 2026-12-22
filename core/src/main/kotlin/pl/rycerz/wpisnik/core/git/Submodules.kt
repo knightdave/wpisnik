@@ -61,9 +61,9 @@ class GitlinkUpdate internal constructor(internal val module: Submodule, interna
 private fun validBranch(name: String) = name != "HEAD" && !name.startsWith("-") && !name.startsWith("refs/") &&
     name.length in 1..1024 && Charsets.UTF_8.newEncoder().canEncode(name) && Repository.isValidRefName("refs/heads/$name")
 
-private fun validPath(path: String) = path.length in 1..4096 && Charsets.UTF_8.newEncoder().canEncode(path) &&
+private fun validPath(path: String, repository: Boolean = false) = path.length in 1..4096 && Charsets.UTF_8.newEncoder().canEncode(path) &&
     path.none { it.isISOControl() || it == '\\' } && path.split('/').all {
-        it.isNotEmpty() && it != "." && it != ".." && !it.equals(".git", ignoreCase = true)
+        it.isNotEmpty() && it != "." && it != ".." && (repository || !it.equals(".git", ignoreCase = true))
     }
 
 private fun under(folder: String, path: String) = folder == path || folder.startsWith("$path/")
@@ -96,6 +96,27 @@ internal fun selectedSubmodule(
 
 private fun validId(id: String) = id.length == 40 && id.all { it in '0'..'9' || it in 'a'..'f' } && id.any { it != '0' }
 
+// Git accepts assignments beside the header, but Config ignores them. A lost
+// branch here would silently change which branch receives the next post.
+private fun submoduleHeader(line: String): Boolean {
+    if (!line.startsWith('[')) return false
+    var quoted = false
+    var escaped = false
+    for ((i, c) in line.withIndex()) {
+        when {
+            escaped -> escaped = false
+            quoted && c == '\\' -> escaped = true
+            c == '"' -> quoted = !quoted
+            !quoted && c == ']' -> {
+                val rest = line.substring(i + 1).trimStart(' ', '\t')
+                require(rest.isEmpty() || rest.startsWith('#') || rest.startsWith(';'))
+                return line.startsWith("[submodule", ignoreCase = true)
+            }
+        }
+    }
+    throw IllegalArgumentException("Invalid section header")
+}
+
 private fun mapping(bytes: ByteArray, path: String): Pair<String, String?> {
     val text = try {
         bytes.decodeToString(throwOnInvalidSequence = true)
@@ -111,7 +132,7 @@ private fun mapping(bytes: ByteArray, path: String): Pair<String, String?> {
     }
     // Config combines repeated sections. Refuse them even when each section supplies different keys.
     val sections = config.getSubsections("submodule")
-    val headers = text.lineSequence().map { it.trimStart() }.count { it.startsWith("[submodule", ignoreCase = true) }
+    val headers = text.lineSequence().map { it.trimStart() }.count(::submoduleHeader)
     require(sections.size in 1..256 && headers == sections.size)
     val paths = mutableSetOf<String>()
     var selected: Pair<String, String?>? = null
@@ -120,9 +141,10 @@ private fun mapping(bytes: ByteArray, path: String): Pair<String, String?> {
         val current = requireNotNull(values("path").singleOrNull())
         require(name.isNotEmpty() && validPath(current) && paths.add(current))
         val url = requireNotNull(values("url").singleOrNull())
-        val branches = values("branch")
-        require(url.isNotBlank() && branches.size <= 1)
-        if (current == path) selected = url to branches.singleOrNull()
+        val declared = config.getNames("submodule", name).any { it.equals("branch", ignoreCase = true) }
+        val branch = if (declared) requireNotNull(values("branch").singleOrNull()) else null
+        require(url.isNotBlank() && (branch == null || branch.isNotEmpty()))
+        if (current == path) selected = url to branch
     }
     return requireNotNull(selected)
 }
@@ -133,8 +155,12 @@ private fun repositoryKey(url: String): Pair<String, String> {
     val parsed = if (url.startsWith("git://")) "https" + url.removePrefix("git") else url
     val uri = requireNotNull(parseTransportAddress(parsed, allowHttp = false))
     val path = uri.path.removePrefix("/").removeSuffix("/")
-    require(validPath(path) && !path.startsWith("~") && !path.startsWith("-"))
-    return uri.host.lowercase() to path.removeSuffix(".git")
+    // A remote repository may live in a home directory or end in /.git.
+    // These are transport paths, never filenames in the parent tree.
+    require(validPath(path, repository = true) && !path.startsWith("-"))
+    val key = path.removeSuffix("/.git").removeSuffix(".git")
+    require(key.isNotEmpty())
+    return uri.host.lowercase().removeSuffix(".") to key
 }
 
 private fun resolveChild(parent: String, value: String): String {
