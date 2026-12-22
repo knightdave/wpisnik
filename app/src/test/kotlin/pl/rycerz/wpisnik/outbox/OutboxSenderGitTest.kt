@@ -444,18 +444,22 @@ class OutboxSenderGitTest {
         keys().trustForTest(offer)
         assertTrue(rotated.outbox.retry(id, reason))
         val other = server.commitDirect("writing", "other", byteArrayOf(3))
-        val parent = main()
-        fun held(tip: String, locked: Boolean) {
+        fun held(tip: String, locked: Boolean, cause: FolderProblem.Cause? = null) {
             val cold = App()
             assertEquals(SendRun.Finished, cold.sender.run())
             assertEquals(tip, main())
             val reason = (cold.state(id) as NeedsAttention).reason
-            assertEquals(locked, cold.outbox.items.value.single().queued!!.attempted)
+            val queued = cold.outbox.items.value.single().queued!!
+            assertEquals(locked, queued.attempted)
+            if (cause != null) assertEquals(cause, queued.folders!!.problem?.cause)
             if (locked) assertTrue(!cold.outbox.discard(id))
             assertTrue(cold.outbox.retry(id, reason))
         }
-        held(parent, false)
+        held(main(), false, FolderProblem.Cause.Version)
+        // The site now uses the same commit as the folder. Only the phone's settings are stale.
+        held(pin("writing", other), false, FolderProblem.Cause.Destination)
         assertEquals(other, server.git("writing", "rev-parse", "main"))
+        val parent = pin("writing", pin)
         server.git("writing", "update-ref", "refs/heads/main", pin, other)
         assertThrows(Death::class.java) { App(dying).sender.run() }
         val pushed = server.git("writing", "rev-parse", "main")

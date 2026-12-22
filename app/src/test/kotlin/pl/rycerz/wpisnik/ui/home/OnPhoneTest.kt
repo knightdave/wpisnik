@@ -75,8 +75,12 @@ class OnPhoneTest {
             folders = FolderProgress(listOf("writing"), false, FolderProblem(cause = FolderProblem.Cause.Files))))
         assertEquals(text(R.string.pair_destination), rows(changed).single().sentence)
         val asking = stopped(Attention.OtherDestination, null)
-        val fresh = asking.copy(queued = asking.queued!!.copy(attempted = false))
+        val fresh = asking.copy(queued = asking.queued!!.copy(attempted = false,
+            folders = FolderProgress(listOf("writing"), false, FolderProblem(cause = FolderProblem.Cause.Destination))))
         assertEquals(RowAction.CheckFolder, rows(fresh).single().action)
+        val otherSite = fresh.copy(queued = fresh.queued!!.copy(folders = FolderProgress(listOf("writing"), false)))
+        assertEquals(RowAction.Edit, rows(otherSite).single().action)
+        assertEquals(R.string.home_att_other_site, rows(otherSite).single().chipLabel)
         assertEquals(RowAction.Retry, rows(asking).single().action)
     }
 

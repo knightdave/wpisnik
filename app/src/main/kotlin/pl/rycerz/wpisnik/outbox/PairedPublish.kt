@@ -80,8 +80,8 @@ internal class PairedPublish(
             val module = parent.submodule(base.tip, child.path) ?: stop(FolderProblem.Cause.Destination)
             val step = claim.attempt?.pair?.folders?.get(i)
             if (!child.sameRepository(module)) stop(FolderProblem.Cause.Destination)
-            if ((step == null && module.pin != child.pin) ||
-                (step != null && module.pin != step.base && module.pin != step.result)) stop()
+            if (step == null && module.pin != child.pin) stop(FolderProblem.Cause.Destination)
+            if (step != null && module.pin != step.base && module.pin != step.result) stop()
             child to module
         }
         val folders = mutableListOf<Folder>()

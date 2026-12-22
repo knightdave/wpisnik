@@ -111,7 +111,7 @@ private fun OnPhoneRow.withFolders(item: OutboxItem, online: Boolean): OnPhoneRo
         return row.copy(chipLabel = if (!offline && folders.updated) R.string.pair_updating else chipLabel,
             sentence = says(if (offline) R.string.pair_offline else R.string.pair_pending))
     }
-    if (!locked && reason is Attention.Stale) return this
+    if (!locked && (reason is Attention.Stale || reason == Attention.OtherDestination && cause == null)) return this
     val explanation = when (reason) {
         Attention.OtherDestination, Attention.DraftRuleChanged -> when {
             reason == Attention.DraftRuleChanged -> R.string.pair_destination
