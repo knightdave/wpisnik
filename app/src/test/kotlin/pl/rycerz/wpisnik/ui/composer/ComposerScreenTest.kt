@@ -652,6 +652,7 @@ class ComposerScreenTest {
     @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
     fun goldenPhotoFailurePolish() {
         setScreen(polish.copy(photos = photos, photoIssue = PhotoIssue.Read), field(FERRY))
+        rule.onNodeWithText("Nie udało się dodać zdjęć. Wybierz inne.").assertIsDisplayed()
         rule.target("Wybierz zdjęcia").assertIsDisplayed()
         rule.captureWindows("composer-photo-failed-pl")
     }
@@ -709,6 +710,7 @@ class ComposerScreenTest {
 
     @Test fun goldenPhotoFailure() {
         setScreen(pictured.copy(photoIssue = PhotoIssue.Read), field(FERRY))
+        rule.onNodeWithText("Could not add the photos. Try another selection.").assertIsDisplayed()
         rule.target("Choose photos").assertIsDisplayed()
         rule.captureWindows("composer-photo-failed")
         rule.target("Choose photos").performClick()
@@ -739,6 +741,7 @@ class ComposerScreenTest {
 
     @Test fun goldenPhotoFolder() {
         setScreen(base.copy(photoIssue = PhotoIssue.Folder), field())
+        rule.onNodeWithText("Choose where photos go first.").assertIsDisplayed()
         rule.target("Where posts go").assertIsDisplayed()
         rule.captureWindows("composer-photo-folder")
         rule.target("Where posts go").performClick()

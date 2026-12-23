@@ -62,18 +62,25 @@ fun ComposeContentTestRule.shot(
     changeThreshold: Float = DEFAULT_CHANGE_THRESHOLD, content: @Composable () -> Unit,
 ) = show(dark, atMillis, then = {
     // Roborazzi's own view capture sometimes read nothing Compose had drawn (a page-colored golden, in long runs), so
-    // the golden is Compose's bitmap. Rarely that one is blank as well, about once in 60 hosted runs. The cause is
-    // unknown, so a blank picture tells what it can: how a second one looks, and an error that drawing kept aside.
-    fun picture() = onNodeWithTag(GOLDEN).captureToImage().asAndroidBitmap()
+    // the golden is Compose's bitmap.
     val image = picture()
-    try {
-        checkDrawn(image, name)
-    } catch (blank: AssertionError) {
-        val second = if (runCatching { checkDrawn(picture(), name) }.isSuccess) "is drawn" else "is blank too"
-        throw AssertionError("${blank.message}. A second picture $second.", runCatching { waitForIdle() }.exceptionOrNull())
-    }
+    checkPicture(image, name)
     image.captureRoboImage("src/test/screenshots/$name.png", options(changeThreshold))
 }, content = content)
+
+private fun ComposeContentTestRule.picture() = onNodeWithTag(GOLDEN).captureToImage().asAndroidBitmap()
+
+/**
+ * Fails when [image] is blank. That happens about once in 60 hosted runs and the cause is unknown, so the failure tells
+ * what it can: how a second picture looks, or the error that drawing kept aside.
+ */
+internal fun ComposeContentTestRule.checkPicture(image: android.graphics.Bitmap, name: String) = try {
+    checkDrawn(image, name)
+} catch (blank: AssertionError) {
+    // Taking a picture waits for idle first, and that throws a kept error, once.
+    val second = runCatching { checkDrawn(picture(), name) }.exceptionOrNull()
+    throw AssertionError("${blank.message}. A second picture: ${second ?: "drawn"}", second)
+}
 
 /** Waits until the screen has a node that matches, for screens an activity opens by itself. */
 fun ComposeTestRule.waitFor(matcher: SemanticsMatcher) = waitUntil(10_000) { onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty() }
