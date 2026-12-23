@@ -383,7 +383,6 @@ private fun RowAction.label(): Int = when (this) {
  * Discard last in the error colour (D.15). [phoneOnly]: the post may already be on the site, so the sentence says that
  * only the copy on this phone goes.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun DiscardDialog(
     text: String, phoneOnly: Boolean, onCancel: () -> Unit, onDiscard: () -> Unit,

@@ -249,7 +249,6 @@ fun AddSiteScreen(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DownloadDialog(active: Download, approve: () -> Unit, cancel: () -> Unit, repository: String?) {
     val bytes = active.received

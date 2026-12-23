@@ -7,7 +7,6 @@ import pl.rycerz.wpisnik.data.FolderScan
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteStore
 import pl.rycerz.wpisnik.data.addFolders
-import pl.rycerz.wpisnik.data.childDir
 import pl.rycerz.wpisnik.data.childTree
 import pl.rycerz.wpisnik.data.destinations
 import pl.rycerz.wpisnik.data.repoDir

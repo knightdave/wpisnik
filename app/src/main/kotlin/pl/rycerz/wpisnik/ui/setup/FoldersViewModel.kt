@@ -8,8 +8,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import pl.rycerz.wpisnik.core.git.Publisher
-import pl.rycerz.wpisnik.core.git.TreeEntry
 import pl.rycerz.wpisnik.core.git.links
 import pl.rycerz.wpisnik.core.post.PostDate
 import pl.rycerz.wpisnik.core.post.PostFile

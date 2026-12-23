@@ -8,7 +8,6 @@ import android.content.pm.PackageManager
 import android.os.Process
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldState
@@ -83,7 +82,7 @@ private fun pastedText(context: Context): CharSequence? = try {
     null
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun KeyImportDialog(prompt: KeyPrompt, entry: KeyImport, repair: Boolean) {
     val (headingId, help) = when (prompt) {

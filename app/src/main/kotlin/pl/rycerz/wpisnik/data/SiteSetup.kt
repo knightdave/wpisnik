@@ -173,13 +173,13 @@ open class SiteSetup(
                     sites.checkRequest(child)
                 }
                 stage(SetupStage.CONNECTING)
-                download.transfer?.ensureActive()
+                download.transfer.ensureActive()
                 val previousTip = rebuild?.let(sites::savedTip)
                 val dir = sites.newGeneration()
                 val remote = RemoteSpec(address.url, branch, auth)
 
                 fun read(publisher: Publisher, effective: String, checked: pl.rycerz.wpisnik.core.git.CheckResult): ConnectOutcome {
-                    download.transfer?.ensureActive()
+                    download.transfer.ensureActive()
                     stage(SetupStage.READING)
                     if (child != null) {
                         sites.checkRequest(child)
@@ -262,7 +262,7 @@ open class SiteSetup(
                         val now = Publishers.localTree(repoDir(dir), address.url, branch).entries.mapTo(HashSet()) { it.path }
                         if (known.count { it in now } * 2 < known.size) return ConnectOutcome.OtherRepository
                     }
-                    download.transfer?.ensureActive()
+                    download.transfer.ensureActive()
                     val answer = when {
                         child != null -> {
                             sites.checkRequest(child)

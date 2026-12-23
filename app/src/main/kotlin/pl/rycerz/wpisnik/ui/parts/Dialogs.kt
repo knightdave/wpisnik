@@ -124,7 +124,6 @@ fun WpisnikDialog(
  * [editKey]. Opened with an empty name, the Name field takes focus. While [saving], the fields and Save are disabled and
  * Cancel still works. Save needs a name that is not blank and an email with an at sign.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AuthorDialog(
     editKey: Any,

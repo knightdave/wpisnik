@@ -10,7 +10,6 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -24,7 +23,6 @@ import pl.rycerz.wpisnik.ui.parts.WpisnikDialog
 internal fun Context.needsLocalAccess(): Boolean = Build.VERSION.SDK_INT >= 37 &&
     checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun LocalAccessPrompt(access: LocalAccess, repository: String? = null) {
     val step = access.step ?: return

@@ -1,7 +1,6 @@
 package pl.rycerz.wpisnik.ui.settings
 
 import android.os.Bundle
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -19,7 +18,6 @@ import pl.rycerz.wpisnik.ui.parts.WpisnikDialog
 import pl.rycerz.wpisnik.ui.parts.keyBefore
 import pl.rycerz.wpisnik.ui.parts.keyNow
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun KeyChangedDialog(
     change: HostKeyStore.Mismatch,
