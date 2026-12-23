@@ -104,6 +104,7 @@ class SiteActionsTest {
 
     private fun option(text: String) = rule.onNode(hasText(text) and hasClickAction() and hasAnyAncestor(isPopup()))
     private fun menu() = rule.onNodeWithTag("post-menu").assertTarget48().performSemanticsAction(SemanticsActions.OnClick)
+    // By its action, not a press: a press leaves a fading mark in the next picture.
     private fun tap(text: String) = rule.target(text).assertTarget48().performSemanticsAction(SemanticsActions.OnClick)
     private fun capture(name: String) {
         rule.captureWindows(name)
@@ -181,7 +182,7 @@ class SiteActionsTest {
     @Test fun uncertainUpdateAsksAboutTheChanges() {
         show(uncertain(delete = false))
         rule.onNodeWithText("Check the post on the site. If it shows your changes, discard the local edit. If it still shows the old version, send the update again.").assertIsDisplayed()
-        rule.target("More options").performClick()
+        rule.target("More options").performSemanticsAction(SemanticsActions.OnClick)
         tap("Discard")
         rule.assertNamedDialog("Discard local changes?")
         rule.onNodeWithText("This removes the edit from this phone. The update may already be on the site. This will not undo it.").assertIsDisplayed()
@@ -192,7 +193,7 @@ class SiteActionsTest {
     fun uncertainDeleteAsksAboutTheOriginalPost() {
         show(uncertain(delete = true))
         rule.onNodeWithText("Sprawdź stronę. Jeśli wpisu już nie ma, usuń zlecenie z telefonu. Jeśli nadal widzisz pierwotny wpis, wyślij zlecenie usunięcia ponownie.").assertIsDisplayed()
-        rule.target("Więcej opcji").performClick()
+        rule.target("Więcej opcji").performSemanticsAction(SemanticsActions.OnClick)
         tap("Usuń z telefonu")
         rule.assertNamedDialog("Usunąć zlecenie z telefonu?")
         rule.onNodeWithText("Zlecenie zniknie z telefonu. Jeśli wpis został już usunięty ze strony, ta czynność go nie przywróci.").assertIsDisplayed()
@@ -433,7 +434,7 @@ class SiteActionsTest {
     fun changedDeletionAtLargeText() {
         RuntimeEnvironment.setFontScale(2f)
         show(conflict(delete = true))
-        rule.target("Rozwiąż").performScrollTo().performClick()
+        rule.target("Rozwiąż").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
         rule.assertNamedDialog("Wpis zmienił się na stronie")
         rule.captureWindows("home-site-changed-delete-pl-large")
         rule.target("Anuluj usuwanie").performScrollTo().assertIsDisplayed().assertTarget48()
@@ -457,14 +458,14 @@ class SiteActionsTest {
         RuntimeEnvironment.setFontScale(2f)
         show(conflict(), dark = true)
         rule.captureWindows("home-site-conflict-pl-large-dark")
-        rule.target("Rozwiąż").performScrollTo().performClick()
+        rule.target("Rozwiąż").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
         rule.assertNamedDialog("Wpis zmienił się na stronie")
         rule.captureWindows("home-site-resolve-pl-large-dark")
         for (text in listOf("Zachowaj jako nowy wpis", "Odrzuć moje zmiany", "Nadpisz wersję na stronie")) {
             rule.target(text).performScrollTo().assertIsDisplayed().assertTarget48()
         }
         rule.captureWindows("home-site-resolve-pl-large-dark-end")
-        rule.target("Odrzuć moje zmiany").performScrollTo().performClick()
+        rule.target("Odrzuć moje zmiany").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
         rule.assertNamedDialog("Usunąć zmiany z telefonu?")
         rule.captureWindows("home-site-discard-changes-pl-large-dark")
         for (text in listOf("Anuluj", "Usuń z telefonu")) {

@@ -14,12 +14,12 @@ if (( $# )); then
     shard=$2
 fi
 case $shard in
-    all) expected_groups=({1..33}) ;;
+    all) expected_groups=({1..34}) ;;
     phases) expected_groups=({1..15}) ;;
     driver) expected_groups=({16..19}) ;;
     interruptions) expected_groups=(20) ;;
     revisions-pixel) expected_groups=({21..26}) ;;
-    scenario) expected_groups=({27..33}) ;;
+    scenario) expected_groups=({27..34}) ;;
     *) echo "Unknown gate test shard: $shard" >&2; exit 2 ;;
 esac
 readonly shard expected_groups
@@ -172,6 +172,7 @@ if wants scenario; then
     source "$here/tests/write-send-fixture.sh"
     source "$here/tests/write-send.sh"
     source "$here/tests/write-send-driver.sh"
+    source "$here/tests/git-servers.sh"
 fi
 
 if [[ ${completed_groups[*]} != "${expected_groups[*]}" ]]; then
