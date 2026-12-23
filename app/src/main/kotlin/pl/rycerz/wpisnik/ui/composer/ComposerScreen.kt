@@ -34,13 +34,11 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
-import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
@@ -95,18 +93,19 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import java.time.OffsetDateTime
+import java.time.ZonedDateTime
+import java.util.Locale
 import kotlinx.coroutines.delay
 import pl.rycerz.wpisnik.R
 import pl.rycerz.wpisnik.ui.deliveryClock
 import pl.rycerz.wpisnik.ui.enoughTimeFrom
 import pl.rycerz.wpisnik.ui.parts.AuthorDialog
+import pl.rycerz.wpisnik.ui.parts.BusyRing
 import pl.rycerz.wpisnik.ui.parts.WpisnikIcons
 import pl.rycerz.wpisnik.ui.parts.WpisnikMenu
 import pl.rycerz.wpisnik.ui.setup.shownPath
 import pl.rycerz.wpisnik.ui.theme.PostType
-import java.time.OffsetDateTime
-import java.time.ZonedDateTime
-import java.util.Locale
 
 /**
  * The composer (E.2): the header (D.9), one scrolling column with the title line or the opened blocks (D.10) and the
@@ -251,19 +250,21 @@ internal fun ComposerScreen(
             onTime(it)
         }
     }
-    state.author?.let { ask ->
-        AuthorDialog(
-            editKey = ask.editId,
-            initialName = "",
-            initialEmail = "",
-            saving = ask.saving,
-            failed = ask.failed,
-            sentence = stringResource(R.string.composer_author_help),
-            onDismiss = onAuthorDismiss,
-            onSave = onAuthorSave,
-        )
-    }
+    state.author?.let { AuthorQuestion(it, onAuthorDismiss, onAuthorSave) }
 }
+
+/** Sending needs an author. Each ask starts empty and keeps what was typed through a rotation or a failed save. */
+@Composable
+internal fun AuthorQuestion(ask: AuthorAsk, dismiss: () -> Unit, save: (name: String, email: String) -> Unit) = AuthorDialog(
+    editKey = ask.editId,
+    initialName = "",
+    initialEmail = "",
+    saving = ask.saving,
+    failed = ask.failed,
+    sentence = stringResource(R.string.composer_author_help),
+    onDismiss = dismiss,
+    onSave = save,
+)
 
 /** The stock snackbar's short time, before the accessibility settings lengthen it. */
 private const val MESSAGE_TIME_MS = 4_000L
@@ -971,24 +972,14 @@ private fun SendButton(state: ComposerState, expired: Boolean, onSend: () -> Uni
                     modifier = Modifier.drawWithContent { if (!sending) drawContent() },
                     style = MaterialTheme.typography.labelLarge,
                 )
-                if (sending) Ring()
+                if (sending) BusyRing("composer-sending")
             }
         } else {
             Text(label, style = MaterialTheme.typography.labelLarge)
             Spacer(Modifier.width(8.dp))
-            if (sending) Ring() else Icon(WpisnikIcons.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+            if (sending) BusyRing("composer-sending") else Icon(WpisnikIcons.Send, contentDescription = null, modifier = Modifier.size(18.dp))
         }
     }
-}
-
-/** The 18 dp progress ring of a busy Send, in the button's content colour; decoration, with no progress stop of its own. */
-@Composable
-private fun Ring() {
-    CircularProgressIndicator(
-        modifier = Modifier.size(18.dp).testTag("composer-sending").clearAndSetSemantics {},
-        color = LocalContentColor.current,
-        strokeWidth = 2.dp,
-    )
 }
 
 @Composable

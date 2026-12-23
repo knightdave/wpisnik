@@ -17,13 +17,11 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
-import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -45,9 +43,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -59,8 +54,11 @@ import pl.rycerz.wpisnik.ui.around
 import pl.rycerz.wpisnik.ui.composer.PhotoPreview
 import pl.rycerz.wpisnik.ui.onPhone
 import pl.rycerz.wpisnik.ui.parts.ActionLine
+import pl.rycerz.wpisnik.ui.parts.BusyRing
 import pl.rycerz.wpisnik.ui.parts.ChipKind
+import pl.rycerz.wpisnik.ui.parts.DestructiveButton
 import pl.rycerz.wpisnik.ui.parts.DialogButton
+import pl.rycerz.wpisnik.ui.parts.DialogButtons
 import pl.rycerz.wpisnik.ui.parts.StateChip
 import pl.rycerz.wpisnik.ui.parts.WpisnikDialog
 import pl.rycerz.wpisnik.ui.parts.WpisnikIcons
@@ -310,7 +308,7 @@ private fun StateLine(row: OnPhoneRow, working: Boolean, onAction: (OnPhoneRow) 
                             Box(contentAlignment = Alignment.Center) {
                                 // Not alpha: a node drawn fully transparent is left out by accessibility services.
                                 Text(stringResource(action.label()), modifier = Modifier.drawWithContent { if (!working) drawContent() })
-                                if (working) WorkingRing()
+                                if (working) BusyRing(OUTBOX_WORKING_TAG)
                             }
                         }
                     }
@@ -355,16 +353,6 @@ private fun StateItems(row: OnPhoneRow) {
     }
 }
 
-/** The 18 dp ring of a working action, in the button's content colour; decoration, with no progress stop of its own. */
-@Composable
-private fun WorkingRing() {
-    CircularProgressIndicator(
-        modifier = Modifier.size(18.dp).testTag(OUTBOX_WORKING_TAG).clearAndSetSemantics {},
-        color = LocalContentColor.current,
-        strokeWidth = 2.dp,
-    )
-}
-
 /** D.3's icons. In the card the outline state chip is Unfinished; Sending draws its ring instead of an icon. */
 private fun ChipKind.icon(): ImageVector? = when (this) {
     ChipKind.Outline -> WpisnikIcons.Pen
@@ -407,30 +395,23 @@ internal fun DiscardDialog(
         editing -> R.string.home_discard_edit_title
         else -> R.string.home_discard_title
     })
-    WpisnikDialog(onCancel) {
-        // Named by its title for accessibility services, as a stock AlertDialog names itself; 12 dp as WpisnikDialog's column.
-        Column(Modifier.semantics { paneTitle = title }, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(title, modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
-            Text(text, color = colors.onSurface, style = PostType.note, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text(
-                stringResource(when {
-                    deleting && mayHaveLanded -> R.string.home_discard_sent_delete
-                    deleting -> R.string.home_discard_delete_text
-                    editing && mayHaveLanded -> R.string.home_discard_sent_update
-                    editing -> R.string.home_discard_edit_text
-                    phoneOnly -> R.string.home_discard_text_phone
-                    else -> R.string.home_discard_text
-                }),
-                color = colors.onSurfaceVariant,
-                style = MaterialTheme.typography.bodyMedium,
-            )
-            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                DialogButton(R.string.setup_cancel, onCancel)
-                // The shared button, in the error colour: it destroys something.
-                MaterialTheme(colorScheme = colors.copy(primary = colors.error)) {
-                    DialogButton(R.string.home_discard, onDiscard)
-                }
-            }
+    WpisnikDialog(title, onCancel) {
+        Text(text, color = colors.onSurface, style = PostType.note, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(
+            stringResource(when {
+                deleting && mayHaveLanded -> R.string.home_discard_sent_delete
+                deleting -> R.string.home_discard_delete_text
+                editing && mayHaveLanded -> R.string.home_discard_sent_update
+                editing -> R.string.home_discard_edit_text
+                phoneOnly -> R.string.home_discard_text_phone
+                else -> R.string.home_discard_text
+            }),
+            color = colors.onSurfaceVariant,
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        DialogButtons {
+            DialogButton(R.string.setup_cancel, onCancel)
+            DestructiveButton(R.string.home_discard, onDiscard)
         }
     }
 }

@@ -8,12 +8,8 @@ import android.content.pm.PackageManager
 import android.os.Process
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.TextObfuscationMode
@@ -22,7 +18,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -39,15 +34,14 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.unit.dp
 import pl.rycerz.wpisnik.R
 import pl.rycerz.wpisnik.WpisnikApp
+import pl.rycerz.wpisnik.ui.parts.CodeBlock
 import pl.rycerz.wpisnik.ui.parts.DialogButton
+import pl.rycerz.wpisnik.ui.parts.DialogButtons
 import pl.rycerz.wpisnik.ui.parts.WpisnikDialog
 import pl.rycerz.wpisnik.ui.theme.PostType
 
@@ -107,81 +101,76 @@ internal fun KeyImportDialog(prompt: KeyPrompt, entry: KeyImport, repair: Boolea
             if (repair) R.string.setup_confirm_current else R.string.setup_confirm_first
     }
     val title = stringResource(headingId)
-    WpisnikDialog(entry::dismiss) {
-        Column(Modifier.semantics { paneTitle = title }, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
-            if (help != null) {
-                Text(stringResource(help), color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodyMedium)
+    WpisnikDialog(title, entry::dismiss) {
+        if (help != null) {
+            Text(stringResource(help), color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodyMedium)
+        }
+        val passphrase = if (prompt is KeyPrompt.Unlock) remember(prompt) { TextFieldState() } else null
+        if (prompt is KeyPrompt.Unlock && passphrase != null) {
+            val focus = remember { FocusRequester() }
+            DisposableEffect(passphrase) {
+                onDispose {
+                    passphrase.clearText()
+                    passphrase.undoState.clearHistory()
+                }
             }
-            val passphrase = if (prompt is KeyPrompt.Unlock) remember(prompt) { TextFieldState() } else null
-            if (prompt is KeyPrompt.Unlock && passphrase != null) {
-                val focus = remember { FocusRequester() }
-                DisposableEffect(passphrase) {
-                    onDispose {
+            OutlinedSecureTextField(
+                state = passphrase,
+                modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                label = { Text(stringResource(R.string.setup_passphrase)) },
+                textObfuscationMode = TextObfuscationMode.Hidden,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                isError = prompt.wrong,
+                supportingText = if (prompt.wrong) ({
+                    Text(stringResource(R.string.setup_wrong_passphrase),
+                        Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                }) else null,
+            )
+            LaunchedEffect(passphrase) { focus.requestFocus() }
+        }
+        if (prompt is KeyPrompt.Paste) {
+            val context = LocalContext.current
+            // No editable text, selection, autofill or Undo history ever contains the clipboard value.
+            OutlinedTextField(
+                value = if (prompt.filled) "••••••••" else "",
+                onValueChange = {},
+                modifier = Modifier.fillMaxWidth(),
+                readOnly = true,
+                label = { Text(stringResource(R.string.setup_private)) },
+                trailingIcon = { DialogButton(R.string.setup_paste, { entry.paste(pastedText(context)) }) },
+                textStyle = PostType.codeSmall,
+                supportingText = if (prompt.filled) ({
+                    Text(stringResource(R.string.setup_pasted), Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                }) else null,
+            )
+        }
+        if (prompt is KeyPrompt.Confirm) {
+            CodeBlock(prompt.fingerprint)
+        }
+        DialogButtons {
+            DialogButton(R.string.setup_cancel, entry::dismiss)
+            when (prompt) {
+                KeyPrompt.Source -> {
+                    DialogButton(R.string.setup_paste_key, entry::choosePaste)
+                    DialogButton(R.string.setup_choose_key, { entry.chooseFile() })
+                }
+                is KeyPrompt.Paste -> DialogButton(R.string.setup_read_key, entry::readPaste, prompt.filled)
+                is KeyPrompt.Confirm -> DialogButton(R.string.setup_use_key, { entry.confirm(prompt) })
+                is KeyPrompt.Unlock -> if (passphrase != null) {
+                    DialogButton(R.string.setup_unlock, {
+                        val value = passphrase.text
+                        val chars = CharArray(value.length) { value[it] }
                         passphrase.clearText()
                         passphrase.undoState.clearHistory()
-                    }
+                        entry.unlock(chars)
+                    }, passphrase.text.isNotEmpty())
                 }
-                OutlinedSecureTextField(
-                    state = passphrase,
-                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
-                    label = { Text(stringResource(R.string.setup_passphrase)) },
-                    textObfuscationMode = TextObfuscationMode.Hidden,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-                    isError = prompt.wrong,
-                    supportingText = if (prompt.wrong) ({
-                        Text(stringResource(R.string.setup_wrong_passphrase),
-                            Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-                    }) else null,
-                )
-                LaunchedEffect(passphrase) { focus.requestFocus() }
-            }
-            if (prompt is KeyPrompt.Paste) {
-                val context = LocalContext.current
-                // No editable text, selection, autofill or Undo history ever contains the clipboard value.
-                OutlinedTextField(
-                    value = if (prompt.filled) "••••••••" else "",
-                    onValueChange = {},
-                    modifier = Modifier.fillMaxWidth(),
-                    readOnly = true,
-                    label = { Text(stringResource(R.string.setup_private)) },
-                    trailingIcon = { DialogButton(R.string.setup_paste, { entry.paste(pastedText(context)) }) },
-                    textStyle = PostType.codeSmall,
-                    supportingText = if (prompt.filled) ({
-                        Text(stringResource(R.string.setup_pasted), Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-                    }) else null,
-                )
-            }
-            if (prompt is KeyPrompt.Confirm) {
-                Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                    Text(prompt.fingerprint, Modifier.fillMaxWidth().padding(12.dp), style = PostType.codeSmall)
-                }
-            }
-            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                DialogButton(R.string.setup_cancel, entry::dismiss)
-                when (prompt) {
-                    KeyPrompt.Source -> {
-                        DialogButton(R.string.setup_paste_key, entry::choosePaste)
-                        DialogButton(R.string.setup_choose_key, { entry.chooseFile() })
-                    }
-                    is KeyPrompt.Paste -> DialogButton(R.string.setup_read_key, entry::readPaste, prompt.filled)
-                    is KeyPrompt.Confirm -> DialogButton(R.string.setup_use_key, { entry.confirm(prompt) })
-                    is KeyPrompt.Unlock -> if (passphrase != null) {
-                        DialogButton(R.string.setup_unlock, {
-                            val value = passphrase.text
-                            val chars = CharArray(value.length) { value[it] }
-                            passphrase.clearText()
-                            passphrase.undoState.clearHistory()
-                            entry.unlock(chars)
-                        }, passphrase.text.isNotEmpty())
-                    }
-                    KeyPrompt.TooLarge, KeyPrompt.Failed -> DialogButton(R.string.setup_import_retry, {
-                        entry.dismiss()
-                        entry.begin()
-                    })
-                    is KeyPrompt.Picker, is KeyPrompt.Reading -> Unit
-                }
+                KeyPrompt.TooLarge, KeyPrompt.Failed -> DialogButton(R.string.setup_import_retry, {
+                    entry.dismiss()
+                    entry.begin()
+                })
+                is KeyPrompt.Picker, is KeyPrompt.Reading -> Unit
             }
         }
     }
