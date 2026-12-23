@@ -14,9 +14,9 @@ Run `python3 -I scripts/public-audit.py "$candidate"` with the commit ID or anno
 
 ## The freeze
 
-Start with a clean checkout of the exact candidate commit. The newest push run of `ci.yml` on `main` for that SHA must succeed. The Milestone 1 release gate requires the minified setup-and-read scenario on both emulator images. Run them in order as described in the emulator guide. Set `sha` to the full candidate commit ID.
+Start with a clean checkout of the exact candidate commit. The newest push run of `ci.yml` on `main` for that SHA must succeed. The candidate must also pass the `setup-read` and `write-send` scenarios of the [emulator guide](tools/emulator/README.md) on both emulator images, so the minified app has set up a site, read it, and sent a post online and after an outage.
 
-Run the emulator guide's `bundle_ok` check for each image using the five scenario steps and the labels `app devicetest instr`. Both driver invocations must exit 0. Run this block in Bash. It keeps a transcript for each image, stops at the first failed driver or bundle check, and prints the directory containing the records.
+Set `sha` to the full candidate commit ID and run this block in Bash. It keeps a transcript of each run, stops at the first failed run or evidence check, and prints the directory containing the records. Then look at the first frames of `write-send` as the emulator guide describes.
 
 ```bash
 (
@@ -25,27 +25,28 @@ Run the emulator guide's `bundle_ok` check for each image using the five scenari
     records=$(mktemp -d)
     printf 'Candidate records: %s\n' "$records"
     source tools/emulator/run-device-gate.sh
-    steps='scenario-install scenario-compile scenario-key scenario-read scenario-offline'
-    for image in min newest; do
-        log="$records/$image.driver"
-        rc=0
-        tools/emulator/run-device-gate.sh --image "$image" --scenario setup-read --commit "$sha" >"$log" || rc=$?
-        printf '%s\n' "$rc" > "$records/$image.exit"
-        cat "$log"
-        if (( rc != 0 )); then exit "$rc"; fi
+    for scenario in setup-read write-send; do
+        for image in min newest; do
+            log="$records/$scenario-$image.driver"
+            rc=0
+            tools/emulator/run-device-gate.sh --image "$image" --scenario "$scenario" --commit "$sha" >"$log" || rc=$?
+            printf '%s\n' "$rc" > "$records/$scenario-$image.exit"
+            cat "$log"
+            if (( rc != 0 )); then exit "$rc"; fi
 
-        mapfile -t paths < <(sed -n 's/^EVIDENCE //p' "$log")
-        [[ ${#paths[@]} == 1 && -d ${paths[0]} ]] || exit 1
-        evidence=${paths[0]}
-        bundle_ok "$evidence" "$image" "$sha" "$steps" "app devicetest instr" > "$records/$image.bundle" || exit $?
-        grep -Fx "BUNDLE OK ${evidence##*/}" "$records/$image.bundle" || exit 1
+            mapfile -t paths < <(sed -n 's/^EVIDENCE //p' "$log")
+            [[ ${#paths[@]} == 1 && -d ${paths[0]} ]] || exit 1
+            evidence=${paths[0]}
+            scenario_ok "$evidence" "$image" "$sha" "$scenario" > "$records/$scenario-$image.bundle" || exit $?
+            grep -Fx "BUNDLE OK ${evidence##*/}" "$records/$scenario-$image.bundle" || exit 1
+        done
     done
 )
 ```
 
-Record a candidate only if the block exits 0. Keep both driver exit records and the corresponding `EVIDENCE` paths in the candidate ledger. From each verified bundle's `provenance.txt`, copy `SOURCE`, `TREE` and the APK digests. A driver can import a bundle before reporting a cleanup failure, so an imported bundle alone cannot establish that the gate passed.
+Record a candidate only if the block exits 0. Keep all four driver exit records and the corresponding `EVIDENCE` paths in the candidate ledger. From each verified bundle's `provenance.txt`, copy `SOURCE`, `TREE` and the APK digests. A driver can import a bundle before reporting a cleanup failure, so an imported bundle alone cannot establish that the gate passed.
 
-Before the first normal release, the ledger must also contain the controller's by-hand real-forge check from the public-release milestone and the **full** physical Pixel result. Run `tools/emulator/pixel-gate.sh` and record its success as `PIXEL GATE PASSED <date>: <model> API <sdk>, evidence <folder>` in the Milestone 0 ledger. A run with `--only` produces `PIXEL GATE PARTIAL` and leaves the first release blocked. For later releases the Pixel run is a trial. An installation fix ships as a new patch.
+Before the first normal release, the candidate ledger must also contain a check by hand against a real Git host and the **full** physical Pixel result. Run `tools/emulator/pixel-gate.sh` and record its success as `PIXEL GATE PASSED <date>: <model> API <sdk>, evidence <folder>` in that ledger. A run with `--only` produces `PIXEL GATE PARTIAL` and leaves the first release blocked. For later releases the Pixel run is a trial. An installation fix ships as a new patch.
 
 Record `Candidate passed: <SHA>` only after all applicable checks above pass and the remote `main` still names that commit. From that record until publication and verification, freeze merges to `main`. A necessary repair replaces the candidate and repeats its checks. If tagging stops or its outcome is unknown, the freeze continues until the owner decides.
 
@@ -139,4 +140,4 @@ Preserve a published incomplete release and its tag. For a pre-release use the n
 
 ## The Obtainium badge
 
-Until the first normal release, the badge imports with `includePrereleases=true` and `verifyLatestTag=false`. When preparing the first normal release in Milestone 8, change those values to `false` and `true`, update the expected configuration in `scripts/readme-test.sh` and the installation sentence in the README. Verify the import on a physical device and record the result.
+Until the first normal release, the badge imports with `includePrereleases=true` and `verifyLatestTag=false`. When preparing it, change those values to `false` and `true`, update the expected configuration in `scripts/readme-test.sh` and the installation sentence in the README. Verify the import on a physical device and record the result.

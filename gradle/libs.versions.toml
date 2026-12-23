@@ -1,4 +1,4 @@
-# Single source of truth: Gradle reads these via `libs`, flake.nix via builtins.fromTOML and tools/emulator via sed.
+# Single source of truth: Gradle reads these via `libs`, flake.nix via builtins.fromTOML and tools/emulator via _gate_catalog_version.
 [versions]
 minSdk = "33"
 compileSdk = "37"

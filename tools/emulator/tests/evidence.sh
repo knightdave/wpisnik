@@ -423,7 +423,7 @@ bundle_cases() {
     bad=$t/evidence-cases/bundle-outcome/out/$run
     result=$(bash -c '
         set -euo pipefail
-        WPISNIK_GATE_LIB=1 source "$1"; shift
+        source "$1"; shift
         good=$1 bad=$2; shift 2
         # The caller expects the negative status; keep errexit from handling it before echo.
         { bundle_ok "$good" "$@" && bundle_ok "$bad" "$@"; echo "after=$?"; } || exit $?

@@ -52,7 +52,7 @@ scenario_write_send() {
     EVIDENCE+=('*-scenario-frame-*.png')
 }
 
-_gate_scenario_valid() { [[ $1 == gate || $1 == setup-read || $1 == write-send || $1 == share-photos || $1 == edit-posts || $1 == site-access || $1 == scheduled-writing || $1 == linked-publishing ]]; }
+_gate_scenario_valid() ( _gate_select_scenario "$1" )
 
 _gate_select_scenario() {
     case $1 in
@@ -73,6 +73,16 @@ _gate_select_scenario() {
     esac
 }
 
+# scenario_ok <evidence directory> <min|newest> <commit> <scenario>: the imported bundle passed every step.
+scenario_ok() (
+    local names
+    if ! _gate_select_scenario "${4-}" || [[ $4 == gate ]]; then printf '%s\n' 'refused: not a scenario with an app'; return 2; fi
+    names=${STEPS%_steps}_names
+    : "${!names:?no step list}"
+    # shellcheck disable=SC2086 # One word per step.
+    bundle_ok "$1" "$2" "$3" "$(printf 'scenario-%s ' ${!names})" "${INSTALLS[*]%%=*}"
+)
+
 setup_read_prepare() (
     set +x
     local sign=${APKS%/*}/sign file password
@@ -84,7 +94,8 @@ setup_read_prepare() (
     done
     cp -- "${inputs[@]}" "$APKS/" || { _gate_harness build; return; }
 
-    local signer=${ANDROID_HOME-}/build-tools/37.0.0/apksigner
+    local signer
+    signer=${ANDROID_HOME-}/build-tools/$(_gate_catalog_version buildTools)/apksigner
     [[ -n ${ANDROID_HOME-} && -x $signer ]] || { _gate_harness sign; return; }
     umask 077
     if ! mkdir -- "$sign" ||
@@ -587,7 +598,7 @@ stage_finish() {
                         'CHECK_FAILED '*)
                             STAGE_OUTCOME=${STAGE_OUTCOME:-$line}
                             # A scenario's later harness error outranks its earlier check failure.
-                            [[ $SCENARIO == setup-read || $SCENARIO == write-send || $SCENARIO == share-photos || $SCENARIO == edit-posts || $SCENARIO == scheduled-writing ]] || break ;;
+                            [[ $SCENARIO != gate ]] || break ;;
                     esac
                 done <"$OUT/summary.txt"
             fi

@@ -450,7 +450,8 @@ bundle_ok() (
     done
 
     for step in "${steps[@]}"; do
-        phase_count=''
+        # Every named check of a phase must have been reported.
+        phase_count=$(scan_scenario_names "$step" | wc -w) || : # not every step has names
         case $step in
             release-*) required+=(release-mapping.txt) ;;
             scenario-install)
@@ -458,54 +459,32 @@ bundle_ok() (
                     _gate_bundle_bad 5 'BYTES_app must be a single positive byte count'
                     return
                 fi ;;
-            scenario-identity) phase_count=1 ;;
-            scenario-enrol) phase_count=3 ;;
             scenario-repair)
-                phase_count=3
                 if ! printf 'verified %s\n' "${field[INSTALLED_app]-}" | cmp -s - "$dir/$img-scenario-audit.txt" ||
                     ! _gate_access_history "$dir/$img-scenario" "$sdk" 2>/dev/null; then
                     _gate_bundle_bad 5 'incomplete site access evidence'
                     return
                 fi ;;
-            scenario-key) phase_count=4 ;;
-            scenario-read) phase_count=6 ;;
-            scenario-offline) phase_count=2 ;;
-            scenario-send) phase_count=4 ;;
-            scenario-queued) phase_count=3 ;;
-            scenario-delivered) phase_count=2 ;;
-            scenario-photos) phase_count=4 ;;
-            scenario-untrusted|scenario-uploaded|scenario-paused) phase_count=2 ;;
-            scenario-missing) phase_count=1 ;;
             scenario-finished)
-                phase_count=1
                 required+=("$img-scenario-"{base,untrusted,missing,uploaded,paused,finished}-server.txt)
                 if ! _gate_publishing_history "$dir/$img-scenario" "$run" >/dev/null; then
                     _gate_bundle_bad 5 'incomplete upload or broken repository history'
                     return
                 fi ;;
             scenario-edit)
-                phase_count=2
                 if ! _gate_edit_history "$dir/$img-scenario" 2>/dev/null; then
                     _gate_bundle_bad 5 'incomplete edit history or broken chain of server commits'
                     return
                 fi ;;
             scenario-reopen|scenario-conflict|scenario-overwrite|scenario-delete)
-                phase_count=2
                 required+=("$img-$step-server.txt") ;;
-            scenario-keyboard) phase_count=8 ;;
-            scenario-withdraw) phase_count=3 ;;
-            scenario-arrived|scenario-schedule|scenario-resume|scenario-immediate|scenario-together)
-                phase_count=2 ;;
             scenario-natural)
-                phase_count=2
                 required+=("$img-scenario-"{arm,withdraw,immediate,due,awake,natural}-server.txt "$img-scenario-"{wake,processes,wake-log}.txt)
                 if ! python3 -IB "$HERE/check-delivery.py" "$dir/$img-scenario" >/dev/null; then
                     _gate_bundle_bad 5 'incomplete scheduled delivery history or process evidence'
                     return
                 fi ;;
-            scenario-restart) phase_count=1 ;;
             scenario-published)
-                phase_count=2
                 required+=("$img-scenario-photos-server.txt") ;;
             scenario-frame)
                 for n in 1 2 3 4 5 6; do
@@ -516,7 +495,7 @@ bundle_ok() (
                     fi
                 done ;;
         esac
-        if [[ -n $phase_count ]]; then
+        if (( phase_count )); then
             required+=("$img-$step.full.txt" "$img-$step.instrument.txt")
         elif [[ $step =~ ^(.+)-(keygen|run)[0-9]+$ ]]; then
             required+=(status.txt)
@@ -530,7 +509,7 @@ bundle_ok() (
                 return
             fi
         fi
-        if [[ -n $phase_count ]]; then
+        if (( phase_count )); then
             file=$img-$step.txt
             if ! _gate_bundle_record "$dir/$file" WpisnikCheck 'done' "WPISNIK-DONE $phase_count/$phase_count" 2>/dev/null; then
                 _gate_bundle_bad 5 "$file is missing or lacks exactly one expected DONE record"

@@ -116,10 +116,12 @@ git -C "$w" -c user.signingkey="$tmp/wrong" tag -s v0.3.0 "$main_sha" -m t
 git -C "$w" tag -s v0.4.0 "$c1" -m t
 git -C "$w" tag -s v0.5.0 "$main_sha" -m t
 git -C "$w" tag -s v0.1 "$main_sha" -m t
+git -C "$w" tag -s v0.1.08 "$main_sha" -m t
 git -C "$w" tag -s x0.1.0 "$main_sha" -m t
 git -C "$w" update-ref refs/tags/v0.1.1 "$(git -C "$w" rev-parse v0.5.0)"
 git -C "$w" tag -s v0.6.0 "$c1" -m t
 check "guard refuses v0.1" "$(st guard v0.1 "$main_sha")" 1
+check "guard refuses a padded number, which the next pre-release name could not follow" "$(st guard v0.1.08 "$main_sha")" 1
 check "guard refuses x0.1.0" "$(st guard x0.1.0 "$main_sha")" 1
 check "guard refuses a commit not on origin/main" "$(st guard v0.1.0 "$side")" 1
 check "guard refuses a lightweight tag" "$(st guard v0.2.0 "$main_sha")" 1

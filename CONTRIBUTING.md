@@ -26,6 +26,7 @@ CI runs the Gradle checks in eight shards:
 Keep every app test that captures a screenshot in `pl.rycerz.wpisnik.ui` or a
 subpackage, so hosted CI verifies its baseline. The five device self-test shards, `phases`, `driver`,
 `interruptions`, `revisions-pixel` and `scenario`, each get a fresh loopback-only Docker container.
+In a pull request they skip the tests when `tools/emulator`, `gradle`, `devicetest/src` and the workflow are unchanged.
 Locally the default runs all groups in a private network
 namespace; set `WPISNIK_TEST_NETWORK=docker` to use the container instead.
 
