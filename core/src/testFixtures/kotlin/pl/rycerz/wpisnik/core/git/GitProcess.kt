@@ -65,7 +65,7 @@ object GitProcess {
         val requestLimit = requestDeadline.get()
         val deadline = requestLimit ?: (System.nanoTime() + SECONDS.toNanos(60))
         if (deadline - System.nanoTime() <= 0) throw FixtureRequestTimeout()
-        return FixtureProcess(builder(dir, command, env)).use { owned ->
+        return FixtureProcess(builder(dir, command, env), supervised = requestLimit != null).use { owned ->
             val process = owned.process
             val input = fixtureIo { process.outputStream.use { it.write(stdin) } }
             val output = fixtureIo {
@@ -141,8 +141,9 @@ internal fun InputStream.drainDiagnostic(): String {
 // The pinned Linux dev shell supplies Python. Java's ProcessHandle.descendants() cannot
 // recover children after reparenting. A subreaper per invocation adopts and reaps only
 // this Git tree, even if an intermediate parent exits before Java observes the child.
-internal class FixtureProcess(builder: ProcessBuilder) : AutoCloseable {
-    val process: Process = builder.command(listOf("python3", "-I", "-c", SUPERVISOR) + builder.command()).start()
+// A test's own Git call runs to its end, so it skips the 50 ms this costs. A server's call can be cut off.
+internal class FixtureProcess(builder: ProcessBuilder, supervised: Boolean = true) : AutoCloseable {
+    val process: Process = (if (supervised) builder.command(listOf("python3", "-I", "-c", SUPERVISOR) + builder.command()) else builder).start()
     private val cancelled = AtomicBoolean()
     val wasCancelled: Boolean get() = cancelled.get()
 

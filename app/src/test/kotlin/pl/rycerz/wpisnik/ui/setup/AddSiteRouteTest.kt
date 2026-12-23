@@ -6,13 +6,11 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Looper
-import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.junit4.ComposeTestRule
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -22,9 +20,12 @@ import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.viewModelScope
-import kotlinx.coroutines.Job
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Job
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
@@ -39,6 +40,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import pl.rycerz.wpisnik.MainActivity
 import pl.rycerz.wpisnik.TestWpisnikApp
+import pl.rycerz.wpisnik.blockedIn
 import pl.rycerz.wpisnik.core.git.Auth
 import pl.rycerz.wpisnik.core.git.GitError
 import pl.rycerz.wpisnik.core.git.GitTestServer
@@ -48,17 +50,16 @@ import pl.rycerz.wpisnik.core.git.SshKeys
 import pl.rycerz.wpisnik.data.ConnectOutcome
 import pl.rycerz.wpisnik.data.CredentialStore
 import pl.rycerz.wpisnik.data.HostKeyStore
-import pl.rycerz.wpisnik.data.SetupDownload
 import pl.rycerz.wpisnik.data.SetupStage
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteSetup
 import pl.rycerz.wpisnik.data.SiteStore
+import pl.rycerz.wpisnik.data.answering
 import pl.rycerz.wpisnik.ui.NavHolder
 import pl.rycerz.wpisnik.ui.Route
+import pl.rycerz.wpisnik.ui.target
+import pl.rycerz.wpisnik.ui.waitFor
 import pl.rycerz.wpisnik.workedExample
-import java.util.concurrent.CompletableFuture
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [37], qualifiers = "en-w360dp-h760dp-xhdpi", application = TestWpisnikApp::class)
@@ -68,18 +69,11 @@ class AddSiteRouteTest {
     private val offer = HostKeyOffer("git.example.org", 22, "ssh-ed25519", "SHA256:" + "A".repeat(43))
     private val app get() = ApplicationProvider.getApplicationContext<TestWpisnikApp>()
 
-    private fun waitFor(matcher: SemanticsMatcher) = rule.waitUntil(10_000) {
-        rule.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty()
-    }
-
     private fun enterSshAddress() {
-        waitFor(hasTestTag("address-field"))
+        rule.waitFor(hasTestTag("address-field"))
         rule.onNodeWithTag("address-field").performTextInput(address)
-        waitFor(hasTestTag("public-key"))
+        rule.waitFor(hasTestTag("public-key"))
     }
-
-    /** The one node with a click action whose text or content description is [label] (the activity owns the content here). */
-    private fun ComposeTestRule.target(label: String) = onNode(hasClickAction() and (hasText(label) or hasContentDescription(label)))
 
     /**
      * Waits for a view-model job to finish. The test thread is Robolectric's main thread: a cancelled attempt still resumes
@@ -96,14 +90,14 @@ class AddSiteRouteTest {
         val permission = "android.permission.ACCESS_LOCAL_NETWORK"
         shadowOf(app).denyPermissions(permission)
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            waitFor(hasTestTag("address-field"))
+            rule.waitFor(hasTestTag("address-field"))
             rule.onNodeWithTag("address-field").performTextInput("git@blog.local:ola/blog.git")
-            waitFor(hasTestTag("public-key"))
+            rule.waitFor(hasTestTag("public-key"))
             scenario.onActivity { assertNull(shadowOf(it).lastRequestedPermission) }
             rule.target("Connect").performClick()
-            waitFor(hasText("Connect on the local network?"))
+            rule.waitFor(hasText("Connect on the local network?"))
             scenario.recreate()
-            waitFor(hasText("Continue"))
+            rule.waitFor(hasText("Continue"))
             rule.target("Continue").performClick()
             scenario.onActivity {
                 val ask = checkNotNull(shadowOf(it).lastRequestedPermission)
@@ -111,7 +105,7 @@ class AddSiteRouteTest {
                 it.onRequestPermissionsResult(ask.requestCode, arrayOf(permission),
                     intArrayOf(android.content.pm.PackageManager.PERMISSION_DENIED))
             }
-            waitFor(hasText("Open app settings"))
+            rule.waitFor(hasText("Open app settings"))
             rule.target("Open app settings").performClick()
             scenario.onActivity {
                 val request = checkNotNull(shadowOf(it).nextStartedActivityForResult)
@@ -120,7 +114,7 @@ class AddSiteRouteTest {
                 shadowOf(app).grantPermissions(permission)
                 assertTrue(it.activityResultRegistry.dispatchResult(request.requestCode, Activity.RESULT_CANCELED, null))
             }
-            waitFor(hasText("Could not reach blog.local. Check the address and your connection."))
+            rule.waitFor(hasText("Could not reach blog.local. Check the address and your connection."))
             rule.onNodeWithText("Open app settings").assertDoesNotExist()
         }
     }
@@ -136,9 +130,9 @@ class AddSiteRouteTest {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             enterSshAddress()
             rule.target("Connect").performClick()
-            waitFor(hasText("Trust this server?"))
+            rule.waitFor(hasText("Trust this server?"))
             scenario.recreate()
-            waitFor(hasText("Trust this server?"))   // the new activity composes its route only after its container load
+            rule.waitFor(hasText("Trust this server?"))   // the new activity composes its route only after its container load
             rule.onNodeWithText("Trust this server?").assertIsDisplayed()
             rule.onNodeWithText(offer.fingerprint).assertIsDisplayed()
             rule.target("Cancel").performClick()
@@ -182,9 +176,9 @@ class AddSiteRouteTest {
                 clipboard.clearPrimaryClip()
             }
             rule.target("Read key").performClick()
-            waitFor(hasText("Use this key?"))
+            rule.waitFor(hasText("Use this key?"))
             scenario.recreate()
-            waitFor(hasText("Use this key?"))
+            rule.waitFor(hasText("Use this key?"))
             rule.onNodeWithText(SshKeys.fingerprint(expected)).assertIsDisplayed()
             rule.target("Use key").performClick()
             rule.onNodeWithText(expected).assertIsDisplayed()
@@ -217,7 +211,7 @@ class AddSiteRouteTest {
                 }
                 if (rotate) {
                     scenario.recreate()
-                    waitFor(hasTestTag("public-key"))
+                    rule.waitFor(hasTestTag("public-key"))
                     scenario.onActivity { assertNull(shadowOf(it).nextStartedActivityForResult) }
                 }
                 shadowOf(app.contentResolver).registerInputStream(file, encrypted.inputStream())
@@ -230,15 +224,15 @@ class AddSiteRouteTest {
             rule.target("More options").performClick()
             rule.target("Use my own key").performClick()
             select(grant = false, rotate = false)
-            waitFor(hasText("Try again") or hasText("Unlock this key"))
+            rule.waitFor(hasText("Try again") or hasText("Unlock this key"))
             rule.onNodeWithText("Unlock this key").assertDoesNotExist()
             rule.target("Try again").performClick()
             app.grantUriPermission(app.packageName, file, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             select(grant = true, rotate = true)
-            waitFor(hasText("Unlock this key"))
+            rule.waitFor(hasText("Unlock this key"))
             rule.onNodeWithText("Passphrase").performTextInput("example")
             rule.target("Unlock").performClick()
-            waitFor(hasText("Use this key?"))
+            rule.waitFor(hasText("Use this key?"))
             rule.target("Cancel").performClick()
             rule.onNodeWithText(original.publicLine).assertIsDisplayed()
         }
@@ -249,7 +243,7 @@ class AddSiteRouteTest {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             enterSshAddress()
             rule.target("Connect").performClick()
-            waitFor(hasTestTag("route-Folders"))
+            rule.waitFor(hasTestTag("route-Folders"))
             scenario.onActivity { activity -> assertSame(ready, (activity.nav().top as Route.Folders).ready) }
             assertNull(app.container.siteStore.load())
         }
@@ -260,60 +254,52 @@ class AddSiteRouteTest {
         val remote = RemoteAddress.parse("https://git.example.org/ola/blog.git")!!
         val finish = CountDownLatch(1)
         app.setupFactory = {
-            object : SiteSetup(container.siteStore, container.hostKeys) {
-                override fun connect(
-                    address: RemoteAddress,
-                    auth: Auth,
-                    branch: String?,
-                    download: SetupDownload,
-                    stage: (SetupStage) -> Unit,
-                ): ConnectOutcome.Ready {
-                    check(address == remote && auth is Auth.Password && auth.user == "ola" && auth.secret.isNotEmpty())
-                    if (container.siteStore.load() == null) {
-                        download.awaitApproval("main")
-                        download.progress(123)
-                        check(finish.await(15, TimeUnit.SECONDS))
-                    }
-                    return ConnectOutcome.Ready(remote, "main", workedExample, emptyMap(), emptyList(),
-                        container.siteStore.newGeneration().name, container.credentials.stage(remote, auth))
+            answering(container.siteStore, container.hostKeys) {
+                check(address == remote && auth is Auth.Password && auth.user == "ola" && auth.secret.isNotEmpty())
+                if (container.siteStore.load() == null) {
+                    download.awaitApproval("main")
+                    download.progress(123)
+                    check(finish.await(15, TimeUnit.SECONDS))
                 }
+                ConnectOutcome.Ready(remote, "main", workedExample, emptyMap(), emptyList(),
+                    container.siteStore.newGeneration().name, container.credentials.stage(remote, auth))
             }
         }
         fun signIn() {
-            waitFor(hasTestTag("sign-in-user"))
+            rule.waitFor(hasTestTag("sign-in-user"))
             rule.onNodeWithTag("sign-in-user").performTextInput("ola")
             rule.onNodeWithTag("sign-in-secret").performTextInput("sample")
         }
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            waitFor(hasTestTag("address-field"))
+            rule.waitFor(hasTestTag("address-field"))
             rule.onNodeWithTag("address-field").performTextInput(remote.url)
             signIn()
             rule.target("Show password for 5 seconds").performClick()
             rule.target("Hide password").assertIsDisplayed()
             scenario.recreate()
-            waitFor(hasContentDescription("Show password for 5 seconds"))
+            rule.waitFor(hasContentDescription("Show password for 5 seconds"))
             rule.target("Connect").performClick()
             try {
-                waitFor(hasText("Download all files?"))
+                rule.waitFor(hasText("Download all files?"))
                 scenario.recreate()
-                waitFor(hasText("Continue"))
+                rule.waitFor(hasText("Continue"))
                 rule.target("Continue").performClick()
-                waitFor(hasText("123 bytes received"))
+                rule.waitFor(hasText("123 bytes received"))
                 assertNull(container.siteStore.load())
             } finally {
                 finish.countDown()
             }
-            waitFor(hasTestTag("route-Folders"))
+            rule.waitFor(hasTestTag("route-Folders"))
             assertNull(container.siteStore.load())
-            waitFor(hasText("Done"))
+            rule.waitFor(hasText("Done"))
             rule.target("Done").performClick()
-            waitFor(hasTestTag("route-Home"))
+            rule.waitFor(hasTestTag("route-Home"))
             val original = checkNotNull(container.siteStore.load())
             checkNotNull(original.credentialId)
             scenario.onActivity { it.nav().go(Route.Repair) }
             signIn()
             rule.target("Connect").performClick()
-            waitFor(hasTestTag("route-Home"))
+            rule.waitFor(hasTestTag("route-Home"))
             val repaired = checkNotNull(container.siteStore.load())
             assertTrue(original.credentialId != repaired.credentialId && repaired.credentialId != null)
             assertTrue(original.generation != repaired.generation)
@@ -327,16 +313,16 @@ class AddSiteRouteTest {
         assertTrue(app.container.siteStore.save(site))
         val ready = fakeReady(requestedBranch = site.branch)
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            waitFor(hasTestTag("route-Home"))
+            rule.waitFor(hasTestTag("route-Home"))
             var oldHome = Any()
             scenario.onActivity { activity ->
                 val nav = activity.nav()
                 oldHome = nav.topOwner
                 nav.go(Route.Repair)
             }
-            waitFor(hasTestTag("public-key"))
+            rule.waitFor(hasTestTag("public-key"))
             rule.target("Connect").performClick()
-            waitFor(hasTestTag("route-Home"))
+            rule.waitFor(hasTestTag("route-Home"))
             scenario.onActivity { activity ->
                 val nav = activity.nav()
                 assertNotSame(oldHome, nav.topOwner)
@@ -357,20 +343,20 @@ class AddSiteRouteTest {
                 lateinit var repairWork: Job
                 lateinit var originalHome: ViewModelStoreOwner
                 try {
-                    waitFor(hasTestTag("route-Home"))
+                    rule.waitFor(hasTestTag("route-Home"))
                     scenario.onActivity {
                         originalHome = it.nav().topOwner
                         it.nav().go(Route.Repair)
                     }
-                    waitFor(hasTestTag("public-key"))
+                    rule.waitFor(hasTestTag("public-key"))
                     rule.target("Connect").performClick()
-                    waitFor(hasText("Reading your posts...") and hasClickAction())
+                    rule.waitFor(hasText("Reading your posts...") and hasClickAction())
                     scenario.onActivity {
                         val vm = ViewModelProvider(it.nav().topOwner)[AddSiteViewModel::class.java]
                         repairWork = requireNotNull(vm.viewModelScope.coroutineContext[Job])
                     }
                     rule.target("Back").performClick()
-                    waitFor(hasTestTag("route-Home"))
+                    rule.waitFor(hasTestTag("route-Home"))
                 } finally {
                     release.countDown()
                 }
@@ -390,35 +376,27 @@ class AddSiteRouteTest {
         val second = CountDownLatch(1)
         val otherAddress = "git@other.example.org:ola/blog.git"
         app.setupFactory = { container ->
-            object : SiteSetup(container.siteStore, container.hostKeys) {
-                override fun connect(
-                    address: RemoteAddress,
-                    auth: Auth,
-                    branch: String?,
-                    download: SetupDownload,
-                    stage: (SetupStage) -> Unit,
-                ): ConnectOutcome {
-                    if (address.host == "other.example.org") {
-                        second.countDown()
-                        return ConnectOutcome.NotFound
-                    }
-                    stage(SetupStage.READING)
-                    check(release.await(30, TimeUnit.SECONDS))
-                    return ConnectOutcome.Failed
+            answering(container.siteStore, container.hostKeys) {
+                if (address.host == "other.example.org") {
+                    second.countDown()
+                    return@answering ConnectOutcome.NotFound
                 }
+                stage(SetupStage.READING)
+                check(release.await(30, TimeUnit.SECONDS))
+                ConnectOutcome.Failed
             }
         }
         ActivityScenario.launch(MainActivity::class.java).use {
             try {
                 enterSshAddress()
                 rule.target("Connect").performClick()
-                waitFor(hasText("Reading your posts...") and hasClickAction())
+                rule.waitFor(hasText("Reading your posts...") and hasClickAction())
                 rule.onNodeWithTag("address-field").performTextClearance()
                 rule.onNodeWithTag("address-field").performTextInput(otherAddress)
-                waitFor(hasTestTag("public-key"))
+                rule.waitFor(hasTestTag("public-key"))
                 rule.target("Connect").performClick()
                 rule.waitUntil(10_000) { second.count == 0L }
-                waitFor(hasText("There is no repository at this address."))
+                rule.waitFor(hasText("There is no repository at this address."))
             } finally {
                 release.countDown()
             }
@@ -433,11 +411,11 @@ class AddSiteRouteTest {
         fakeReady(requestedBranch = null) { check(returnReady.await(20, TimeUnit.SECONDS)) }
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             try {
-                waitFor(hasTestTag("route-Home"))
+                rule.waitFor(hasTestTag("route-Home"))
                 scenario.onActivity { it.nav().go(Route.Repair) }
-                waitFor(hasTestTag("public-key"))
+                rule.waitFor(hasTestTag("public-key"))
                 rule.target("Connect").performClick()
-                waitFor(hasText("Reading your posts...") and hasClickAction())
+                rule.waitFor(hasText("Reading your posts...") and hasClickAction())
                 lateinit var work: Job
                 scenario.onActivity {
                     val vm = ViewModelProvider(it.nav().topOwner)[AddSiteViewModel::class.java]
@@ -454,11 +432,7 @@ class AddSiteRouteTest {
                     var writer: Thread? = null
                     rule.waitUntil(10_000) {
                         shadowOf(Looper.getMainLooper()).idle()
-                        writer = Thread.getAllStackTraces().entries.firstOrNull { (thread, trace) ->
-                            thread.state == Thread.State.BLOCKED && trace.any {
-                                it.className == SiteStore::class.java.name && it.methodName == "update"
-                            }
-                        }?.key
+                        writer = blockedIn("SiteStore", "update")
                         writer != null
                     }
                     assertNotSame("Repair must not block Main on the store", Looper.getMainLooper().thread, writer)
@@ -468,7 +442,7 @@ class AddSiteRouteTest {
                     lockHolder.get(5, TimeUnit.SECONDS)
                 }
                 waitForCompletion(work)
-                waitFor(hasTestTag("route-Home"))
+                rule.waitFor(hasTestTag("route-Home"))
                 assertEquals(site, store.load())
             } finally {
                 returnReady.countDown()
@@ -481,20 +455,12 @@ class AddSiteRouteTest {
         val generation = app.container.siteStore.newGeneration().name
         val ready = ConnectOutcome.Ready(RemoteAddress.parse(address)!!, "resolved", workedExample, emptyMap(), emptyList(), generation)
         app.setupFactory = { container ->
-            object : SiteSetup(container.siteStore, container.hostKeys) {
-                override fun connect(
-                    address: RemoteAddress,
-                    auth: Auth,
-                    branch: String?,
-                    download: SetupDownload,
-                    stage: (SetupStage) -> Unit,
-                ): ConnectOutcome {
-                    assertEquals(ready.address, address)
-                    assertEquals(requestedBranch, branch)
-                    stage(SetupStage.READING)
-                    afterReading()
-                    return ready
-                }
+            answering(container.siteStore, container.hostKeys) {
+                assertEquals(ready.address, address)
+                assertEquals(requestedBranch, branch)
+                stage(SetupStage.READING)
+                afterReading()
+                ready
             }
         }
         return ready

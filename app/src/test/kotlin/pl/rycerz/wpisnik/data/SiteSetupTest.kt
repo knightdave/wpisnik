@@ -417,10 +417,10 @@ class SiteSetupTest {
         val latched = SiteSetup(sites, keys) { dir, remote, trust ->
             val publisher = Publishers.open(dir, remote, trust)
             object : Publisher by publisher {
-                override fun check(): CheckResult {
+                override fun check(transfer: GitTransfer): CheckResult {
                     checking.countDown()
                     if (!proceed.await(10, SECONDS)) error("the test never released the check")
-                    return publisher.check()
+                    return publisher.check(transfer)
                 }
             }
         }

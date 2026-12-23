@@ -1,11 +1,11 @@
 package pl.rycerz.wpisnik.ui
 
-import android.os.Looper
 import android.app.Activity
 import android.content.Intent
-import android.provider.MediaStore
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Looper
+import android.provider.MediaStore
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
@@ -15,10 +15,10 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onAllNodesWithTag
-import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.isEnabled
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -33,6 +33,14 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.espresso.Espresso.pressBack
+import java.io.File
+import java.time.OffsetDateTime
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
@@ -44,54 +52,45 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
-import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowSystemClock
+import pl.rycerz.wpisnik.FileSite
 import pl.rycerz.wpisnik.MainActivity
 import pl.rycerz.wpisnik.TestWpisnikApp
+import pl.rycerz.wpisnik.blockedIn
 import pl.rycerz.wpisnik.core.git.Auth
-import pl.rycerz.wpisnik.core.git.Change
 import pl.rycerz.wpisnik.core.git.CheckResult
 import pl.rycerz.wpisnik.core.git.GitError
+import pl.rycerz.wpisnik.core.git.HostKeyOffer
+import pl.rycerz.wpisnik.core.git.HostKeyTrust
 import pl.rycerz.wpisnik.core.git.Identity
-import pl.rycerz.wpisnik.core.git.PublishResult
 import pl.rycerz.wpisnik.core.git.Publisher
-import pl.rycerz.wpisnik.core.git.Publishers
 import pl.rycerz.wpisnik.core.git.RemoteAddress
 import pl.rycerz.wpisnik.core.git.SyncProgress
 import pl.rycerz.wpisnik.core.git.SyncResult
-import pl.rycerz.wpisnik.core.git.TreeEntry
 import pl.rycerz.wpisnik.core.post.PostDraft
+import pl.rycerz.wpisnik.core.post.PostFile
 import pl.rycerz.wpisnik.core.post.PostPhotos
 import pl.rycerz.wpisnik.core.site.MediaRule
-import pl.rycerz.wpisnik.data.PostCache
 import pl.rycerz.wpisnik.data.ConnectOutcome
+import pl.rycerz.wpisnik.data.PostCache
 import pl.rycerz.wpisnik.data.SetupDownload
 import pl.rycerz.wpisnik.data.SetupStage
 import pl.rycerz.wpisnik.data.Site
-import pl.rycerz.wpisnik.outbox.OutboxState
-import pl.rycerz.wpisnik.ui.composer.ComposerViewModel
-import pl.rycerz.wpisnik.ui.composer.draftLane
-import pl.rycerz.wpisnik.workedExample
-import org.robolectric.shadows.ShadowSystemClock
-import pl.rycerz.wpisnik.core.git.HostKeyOffer
-import pl.rycerz.wpisnik.core.git.HostKeyTrust
-import pl.rycerz.wpisnik.core.post.PostFile
 import pl.rycerz.wpisnik.data.SiteSetup
 import pl.rycerz.wpisnik.data.SiteStore
 import pl.rycerz.wpisnik.data.trustForTest
 import pl.rycerz.wpisnik.outbox.Attention
 import pl.rycerz.wpisnik.outbox.Destination
 import pl.rycerz.wpisnik.outbox.Outbox
+import pl.rycerz.wpisnik.outbox.OutboxState
 import pl.rycerz.wpisnik.outbox.QueueResult
 import pl.rycerz.wpisnik.photos.ImportedPhoto
-import java.time.OffsetDateTime
-import kotlinx.coroutines.runBlocking
-import java.util.concurrent.atomic.AtomicReference
-import java.io.File
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import kotlin.concurrent.thread
-import kotlin.coroutines.EmptyCoroutineContext
+import pl.rycerz.wpisnik.stop
+import pl.rycerz.wpisnik.ui.composer.ComposerViewModel
+import pl.rycerz.wpisnik.ui.composer.draftLane
+import pl.rycerz.wpisnik.workedExample
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [37], application = TestWpisnikApp::class)
@@ -339,16 +338,9 @@ class AppNavTest {
     }
 
     /** Serves posts from memory, for filling a post cache; it never connects. */
-    private class TaggedSite(private val files: Map<String, String>) : Publisher {
+    private class TaggedSite(files: Map<String, String>) : FileSite(files) {
         override fun check(): CheckResult = throw GitError.NoConnection(null)
         override fun sync(allowFullTip: Boolean, progress: (SyncProgress) -> Unit): SyncResult = throw GitError.NoConnection(null)
-        override fun list(prefix: String) = files.filterKeys { it.startsWith(prefix) }.map { (path, text) ->
-            TreeEntry(path, Publishers.blobId(text.encodeToByteArray()), 0x81A4)
-        }
-        override fun read(path: String) = files[path]?.encodeToByteArray()
-        override fun fetch(paths: List<String>): Map<String, ByteArray> = error("unexpected call: fetch")
-        override fun publish(changes: List<Change>, author: Identity): PublishResult = error("unexpected call: publish")
-        override fun close() = Unit
     }
 
     /**
@@ -387,7 +379,7 @@ class AppNavTest {
                 rule.onAllNodesWithTag("composer-text").assertCountEquals(0)
                 rule.onAllNodes(hasText("#prom")).assertCountEquals(0)
                 release.countDown()
-                rule.waitUntil(10_000) { rule.onAllNodes(hasText("#prom") and hasClickAction()).fetchSemanticsNodes().isNotEmpty() }
+                rule.waitFor(hasText("#prom") and hasClickAction())
                 rule.target("#przystan").assertExists()
                 assertEquals("Fog on the pass this morning.\n\n#pr",
                     rule.onNodeWithTag("composer-text").fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
@@ -587,17 +579,12 @@ class AppNavTest {
     }
 
     /** Answers Connect for a key the phone trusts: the repository can be pushed to and filters. */
-    private class Reachable(private val trust: HostKeyTrust, private val offer: HostKeyOffer) : Publisher {
+    private class Reachable(private val trust: HostKeyTrust, private val offer: HostKeyOffer) : FileSite() {
         override fun check(): CheckResult {
             if (!trust.accept(offer)) throw GitError.HostKeyRejected(offer)
             return CheckResult("main", listOf("main"), canPush = true, filterSupported = true)
         }
         override fun sync(allowFullTip: Boolean, progress: (SyncProgress) -> Unit): SyncResult = throw GitError.NoConnection(null)
-        override fun list(prefix: String) = emptyList<TreeEntry>()
-        override fun read(path: String): ByteArray? = null
-        override fun fetch(paths: List<String>): Map<String, ByteArray> = error("unexpected call: fetch")
-        override fun publish(changes: List<Change>, author: Identity): PublishResult = error("unexpected call: publish")
-        override fun close() = Unit
     }
 
     /** A queued post that a run stopped with [reason]. */
@@ -610,10 +597,7 @@ class AppNavTest {
             Destination(ready.address.url, "main"), emptyList())
         assertTrue(queued is QueueResult.Queued)
         ShadowSystemClock.advanceBy(Outbox.UNDO_WINDOW)
-        val run = outbox.beginRun()!!
-        assertEquals(listOf(id), outbox.claim(run, 20, Long.MAX_VALUE).map { it.id })
-        assertTrue(outbox.attention(run, id, reason, clearMark = false))
-        outbox.endRun(run)
+        outbox.stop(id, reason)
         return id
     }
 
@@ -640,7 +624,7 @@ class AppNavTest {
         outbox.endRun(run)
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             awaitRoute("Home")
-            rule.waitUntil(10_000) { rule.onAllNodes(hasTestTag("home-attention")).fetchSemanticsNodes().isNotEmpty() }
+            rule.waitFor(hasTestTag("home-attention"))
             rule.onNodeWithTag("home-attention").performClick()
             rule.waitUntil(10_000) { rule.onAllNodesWithText("Edit").fetchSemanticsNodes().isNotEmpty() }
             rule.target("Edit").performClick()
@@ -684,7 +668,7 @@ class AppNavTest {
         outbox.endRun(run)
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             awaitRoute("Home")
-            rule.waitUntil(10_000) { rule.onAllNodes(hasTestTag("home-attention")).fetchSemanticsNodes().isNotEmpty() }
+            rule.waitFor(hasTestTag("home-attention"))
             rule.onNodeWithTag("home-attention").performClick()
             rule.waitUntil(10_000) { rule.onAllNodesWithText("Save photo").fetchSemanticsNodes().isNotEmpty() }
             rule.target("Save photo").performClick()
@@ -725,7 +709,7 @@ class AppNavTest {
             // A first setup: Where posts go adopts the site and Home opens.
             scenario.onActivity { ViewModelProvider(it)[NavHolder::class.java].nav!!.go(Route.Folders(first)) }
             awaitRoute("Folders")
-            rule.waitUntil(10_000) { rule.onAllNodes(hasText("Done") and hasClickAction()).fetchSemanticsNodes().isNotEmpty() }
+            rule.waitFor(hasText("Done") and hasClickAction())
             rule.target("Done").performClick()
             awaitRoute("Home")
             app.awaitProcessWork()
@@ -735,7 +719,7 @@ class AppNavTest {
             // A repair: the key is trusted, so Connect is adopted at once and a new Home opens.
             scenario.onActivity { ViewModelProvider(it)[NavHolder::class.java].nav!!.go(Route.Repair) }
             awaitRoute("Repair")
-            rule.waitUntil(10_000) { rule.onAllNodes(hasTestTag("public-key")).fetchSemanticsNodes().isNotEmpty() }
+            rule.waitFor(hasTestTag("public-key"))
             rule.target("Connect").performClick()
             awaitRoute("Home")
             rule.waitUntil(10_000) { stateOf(keyMissing) is OutboxState.Waiting }
@@ -766,7 +750,7 @@ class AppNavTest {
             awaitRoute("Home")
             scenario.onActivity { ViewModelProvider(it)[NavHolder::class.java].nav!!.go(Route.Repair) }
             awaitRoute("Repair")
-            rule.waitUntil(10_000) { rule.onAllNodes(hasTestTag("public-key")).fetchSemanticsNodes().isNotEmpty() }
+            rule.waitFor(hasTestTag("public-key"))
             rule.onNodeWithTag("address-field").performTextReplacement(address)
             rule.onNodeWithText("If this is the same repository", substring = true).assertExists()
             rule.target("Connect").performClick()
@@ -780,12 +764,6 @@ class AppNavTest {
     /** Like [Reachable], and tells when its connection closes, which is the end of Connect's work with the server. */
     private class Closing(trust: HostKeyTrust, offer: HostKeyOffer, private val closed: () -> Unit) : Publisher by Reachable(trust, offer) {
         override fun close() = closed()
-    }
-
-    /** True while some thread waits for the site store's lock inside [SiteStore.update]. */
-    private fun anUpdateWaitsForTheStore(): Boolean = Thread.getAllStackTraces().any { (thread, frames) ->
-        thread.state == Thread.State.BLOCKED &&
-            frames.any { it.className == SiteStore::class.java.name && it.methodName == "update" }
     }
 
     /**
@@ -829,14 +807,14 @@ class AppNavTest {
                 val nav = scenario.nav()
                 scenario.onActivity { nav.go(Route.Repair) }
                 awaitRoute("Repair")
-                rule.waitUntil(10_000) { rule.onAllNodes(hasTestTag("public-key")).fetchSemanticsNodes().isNotEmpty() }
+                rule.waitFor(hasTestTag("public-key"))
                 rule.target("Connect").performClick()
                 rule.waitUntil(10_000) { taken.count == 0L }
                 // The main thread hands Connect's answer to the adoption once it has arrived; its update then waits for
                 // the lock.
                 rule.waitUntil(10_000) {
                     rule.waitForIdle()
-                    anUpdateWaitsForTheStore()
+                    blockedIn("SiteStore", "update") != null
                 }
                 release.countDown()
                 val held = checkNotNull(holder)
@@ -874,9 +852,9 @@ class AppNavTest {
                 c.settingsStorage.submit { slow.await(30, TimeUnit.SECONDS) }
                 val older = c.settingsStorage.submit { c.siteStore.update { it.copy(author = Identity("Older Name", "older@example.invalid")) } }
                 // Send waits for the live check of what was typed.
-                rule.waitUntil(10_000) { rule.onAllNodes(hasText("Send") and hasClickAction() and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+                rule.waitFor(hasText("Send") and hasClickAction() and isEnabled())
                 rule.target("Send").performClick()
-                rule.waitUntil(10_000) { rule.onAllNodes(hasTestTag("author-name")).fetchSemanticsNodes().isNotEmpty() }
+                rule.waitFor(hasTestTag("author-name"))
                 rule.onNodeWithTag("author-name").performTextInput("Ola")
                 rule.onNodeWithTag("author-email").performTextInput("ola@example.invalid")
                 rule.onNode(hasText("Save") and hasClickAction()).performClick()

@@ -1,5 +1,7 @@
 package pl.rycerz.wpisnik.data
 
+import java.io.File
+import java.time.Instant
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -8,34 +10,22 @@ import org.junit.Assume.assumeFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
-import pl.rycerz.wpisnik.core.git.Change
-import pl.rycerz.wpisnik.core.git.CheckResult
+import pl.rycerz.wpisnik.FileSite
 import pl.rycerz.wpisnik.core.git.GitError
-import pl.rycerz.wpisnik.core.git.Identity
-import pl.rycerz.wpisnik.core.git.PublishResult
 import pl.rycerz.wpisnik.core.git.Publisher
 import pl.rycerz.wpisnik.core.git.Publishers
-import pl.rycerz.wpisnik.core.git.SyncProgress
-import pl.rycerz.wpisnik.core.git.SyncResult
 import pl.rycerz.wpisnik.core.git.TreeEntry
 import pl.rycerz.wpisnik.core.site.DraftRule
 import pl.rycerz.wpisnik.core.site.Field
 import pl.rycerz.wpisnik.core.site.Folder
 import pl.rycerz.wpisnik.core.site.MediaRule
 import pl.rycerz.wpisnik.core.site.SiteProfile
-import java.io.File
-import java.time.Instant
 
 class PostCacheTest {
     @get:Rule val tmp = TemporaryFolder()
-    private class FakePublisher(val files: MutableMap<String, String>) : Publisher {
+    private open class FakePublisher(override val files: MutableMap<String, String>) : FileSite() {
         var reads = 0
-        override fun list(prefix: String) = files.filterKeys { it.startsWith(prefix) }.map { TreeEntry(it.key, Publishers.blobId(it.value.toByteArray()), 0x81A4) }
-        override fun read(path: String): ByteArray? { reads++; return files[path]?.toByteArray() }
-        // an accidental network or write call fails with its own name, never a generic TODO
-        override fun check(): CheckResult = error("unexpected call: check"); override fun sync(allowFullTip: Boolean, progress: (SyncProgress) -> Unit): SyncResult = error("unexpected call: sync")
-        override fun fetch(paths: List<String>): Map<String, ByteArray> = error("unexpected call: fetch")
-        override fun publish(changes: List<Change>, author: Identity): PublishResult = error("unexpected call: publish"); override fun close() {}
+        override fun read(path: String): ByteArray? { reads++; return super.read(path) }
     }
     private fun folder(path: String, listed: Boolean = true, draft: DraftRule? = null) =
         Folder(path, listed, "yaml", emptyList(), "{slug}.md", false, null, draft, "language", listOf("pl"), true)

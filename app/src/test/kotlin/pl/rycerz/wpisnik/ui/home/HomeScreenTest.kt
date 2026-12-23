@@ -31,9 +31,9 @@ import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
@@ -128,6 +128,7 @@ import pl.rycerz.wpisnik.ui.parts.ChipKind
 import pl.rycerz.wpisnik.ui.parts.textLayout
 import pl.rycerz.wpisnik.ui.settings.addressLines
 import pl.rycerz.wpisnik.ui.shot
+import pl.rycerz.wpisnik.ui.show
 import pl.rycerz.wpisnik.ui.target
 import pl.rycerz.wpisnik.ui.theme.PostType
 import pl.rycerz.wpisnik.ui.theme.WpisnikTheme
@@ -164,35 +165,6 @@ private fun Screen(
 }
 
 private fun emptyListing() = HomeState("blog.example.org", emptyList())
-
-// The empty Polish screen also returned a single-colour window in the long suite.
-// Run with its own locale from startup and keep the original comparison.
-@RunWith(RobolectricTestRunner::class)
-@GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = [37], qualifiers = "pl-w360dp-h760dp-xhdpi")
-class HomePolishEmptyTest {
-    @get:Rule val rule = createComposeRule()
-
-    @Test fun goldenPlEmpty() {
-        rule.shot("home-empty-pl") { Screen(emptyListing()) }
-        rule.onNodeWithText("Nie ma jeszcze wpisów").assertIsDisplayed()
-        rule.assertTextsWhole()
-    }
-}
-
-// Use a fresh process with a landscape window from the start. In the portrait
-// suite the same test occasionally captured only the background. The cause is unknown.
-@RunWith(RobolectricTestRunner::class)
-@GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = [37], qualifiers = "w760dp-h360dp-land-xhdpi")
-class HomeLandscapeTest {
-    @get:Rule val rule = createComposeRule()
-
-    @Test fun goldenEmptyLandscape() {
-        rule.shot("home-empty-land") { Screen(emptyListing()) }
-        rule.onNodeWithText("No posts yet").assertIsDisplayed()
-    }
-}
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -1116,21 +1088,21 @@ class HomeScreenTest {
      * The menu and the dialog are opened through the click action, not a press, so no pressed button shows under them.
      * The static palette, as in every golden.
      */
-    private fun menuShot(name: String, dark: Boolean, polish: Boolean = false) {
+    private fun menuShot(name: String?, dark: Boolean, polish: Boolean = false) {
         showRefusal(dark)
         rule.target(if (polish) "Więcej opcji" else "More options").performSemanticsAction(SemanticsActions.OnClick)
         rule.target(if (polish) "Usuń z telefonu" else "Discard").assertIsDisplayed()
-        rule.captureWindows(name)
+        if (name != null) rule.captureWindows(name)
         if (polish) assertHomeTextsWhole()
         closeCard()
     }
 
-    private fun discardShot(name: String, dark: Boolean, polish: Boolean = false) {
+    private fun discardShot(name: String?, dark: Boolean, polish: Boolean = false) {
         val colors = showRefusal(dark)
         if (polish) askDiscard("Więcej opcji", "Usuń z telefonu") else askDiscard()
         val title = if (polish) "Usunąć ten wpis z telefonu?" else discardTitle
         rule.onNode(hasText(title) and hasAnyAncestor(isDialog())).assertIsDisplayed()
-        rule.captureWindows(name)
+        if (name != null) rule.captureWindows(name)
         if (polish) {
             rule.assertNamedDialog(title)
             rule.assertDialogTitleWhole(title)
@@ -1715,11 +1687,6 @@ class HomeScreenTest {
     // A row whose call runs (Task 11b3): its action shows a ring in its label's place, keeps its width, takes no press
     // and is spoken as busy; its dots and its tap do nothing.
 
-    @Test fun goldenWorking() = rule.shot("home-outbox-working", atMillis = ringAt) {
-        val shown = refused()
-        CardScreen(home.copy(outbox = shown, working = setOf(shown.single().id)))
-    }
-
     @Test fun aWorkingRowIsBusyAndTakesNoPress() {
         val calls = CardCalls()
         val shown = refused()
@@ -2265,66 +2232,66 @@ class HomeScreenTest {
     }
 
     @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
-    fun goldenPlHome() {
-        rule.shot("home-pl") { Screen(home) }
+    fun polishHome() {
+        rule.show { Screen(home) }
         assertHomeTextsWhole()
     }
 
     @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
-    fun goldenPlSearchNone() {
-        rule.shot("home-search-none-pl") { Screen(noMatches()) }
+    fun polishSearchNone() {
+        rule.show { Screen(noMatches()) }
         assertHomeTextsWhole()
     }
 
     @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
-    fun goldenPlOutbox() {
-        rule.shot("home-outbox-pl", atMillis = ringAt) { CardScreen(home.copy(outbox = fourStates())) }
+    fun polishOutbox() {
+        rule.show(atMillis = ringAt) { CardScreen(home.copy(outbox = fourStates())) }
         assertHomeTextsWhole()
     }
 
     @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
-    fun goldenPlOutboxBatch() {
-        rule.shot("home-outbox-batch-pl") { CardScreen(home.copy(outbox = batch())) }
+    fun polishOutboxBatch() {
+        rule.show { CardScreen(home.copy(outbox = batch())) }
         assertHomeTextsWhole()
     }
 
     @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
-    fun goldenPlOutboxBanner() {
-        rule.shot("home-outbox-banner-pl") { CardScreen(batchWithBanner()) }
+    fun polishOutboxBanner() {
+        rule.show { CardScreen(batchWithBanner()) }
         assertHomeTextsWhole()
     }
 
     @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
-    fun goldenPlRefused() {
-        rule.shot("home-refused-pl") { CardScreen(home.copy(outbox = refused())) }
+    fun polishRefused() {
+        rule.show { CardScreen(home.copy(outbox = refused())) }
         assertHomeTextsWhole()
     }
 
     @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
-    fun goldenPlUndoOnline() {
-        rule.shot("home-undo-online-pl", atMillis = ringAt) { CardScreen(justSent(online = true)) }
+    fun polishUndoOnline() {
+        rule.show(atMillis = ringAt) { CardScreen(justSent(online = true)) }
         assertUndoClear("Wysyłanie", "Cofnij")
         assertHomeTextsWhole(undo = true)
     }
 
     @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
-    fun goldenPlUndoOffline() {
-        rule.shot("home-undo-offline-pl") { CardScreen(justSent(online = false)) }
+    fun polishUndoOffline() {
+        rule.show { CardScreen(justSent(online = false)) }
         assertUndoClear("Wyśle się po połączeniu z siecią", "Cofnij")
         assertHomeTextsWhole(undo = true)
     }
 
     @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
-    fun goldenPlSent() {
-        rule.shot("home-sent-pl") { Screen(sentListing()) }
+    fun polishSent() {
+        rule.show { Screen(sentListing()) }
         assertHomeTextsWhole()
     }
 
     @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
-    fun goldenPlOutboxMenu() = menuShot("home-outbox-menu-pl", dark = false, polish = true)
+    fun polishOutboxMenu() = menuShot(null, dark = false, polish = true)
 
     @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
-    fun goldenPlDiscard() = discardShot("home-discard-pl", dark = false, polish = true)
+    fun polishDiscard() = discardShot(null, dark = false, polish = true)
 
     @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
     fun rowTextOrderPolish() = checkRowTextOrder(

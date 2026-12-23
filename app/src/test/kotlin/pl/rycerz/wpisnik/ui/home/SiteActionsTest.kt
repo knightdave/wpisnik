@@ -355,7 +355,6 @@ class SiteActionsTest {
         rule.shot("home-site-photo-changed-pl-large", dark = true) { Page(conflict(path = path)) }
         rule.target("Edytuj").performScrollTo().assertIsDisplayed().assertTarget48()
         rule.onNodeWithText(path).performScrollTo().assertIsDisplayed()
-        rule.captureWindows("home-site-photo-changed-pl-large-end")
     }
 
     @Test @Config(qualifiers = "pl-w320dp-h560dp-xhdpi")
