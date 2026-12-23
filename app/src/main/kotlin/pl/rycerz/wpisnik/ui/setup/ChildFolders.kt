@@ -22,7 +22,6 @@ data class FolderRepositories(
     val nested: List<String> = emptyList(),
     val stale: Set<String> = emptySet(),
     val directories: List<String> = emptyList(),
-    val enabled: Boolean = false,
 ) {
     val unconnected = roots.filter { path -> connected.none { it.path == path } }
 
@@ -76,7 +75,7 @@ internal fun SiteStore.folderRepositories(site: Site, scan: FolderScan): FolderR
         }
         paths
     }
-    return FolderRepositories(roots, site.children, nested, stale, directories.sorted(), childFolders)
+    return FolderRepositories(roots, site.children, nested, stale, directories.sorted())
 }
 
 /** Preserve a writer's edits to previously chosen folders. A photo selection never adds a post list. */

@@ -16,7 +16,6 @@ import pl.rycerz.wpisnik.core.site.SiteLearn
 
 /** Check again under the repository permit, including after any wait for consent. */
 internal fun SiteStore.checkRequest(request: ChildRequest) {
-    check(childFolders)
     val site = request.parent
     val current = load()
     if (current == null) check(stillStaged(generationDir(site), null))
@@ -32,7 +31,7 @@ internal fun SiteSetup.connectChild(
     request: ChildRequest, separate: Auth?, download: SetupDownload,
     confirmed: ConnectOutcome.FolderKey? = null, stage: (SetupStage) -> Unit = {},
 ): ConnectOutcome {
-    if (!sites.childFolders || request.reuse != (separate == null)) return ConnectOutcome.Failed
+    if (request.reuse != (separate == null)) return ConnectOutcome.Failed
     val access = try {
         when {
             separate != null -> separate

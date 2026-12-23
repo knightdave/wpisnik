@@ -40,6 +40,7 @@ class CredentialStore(private val dir: File, private val key: () -> SecretKey = 
     }
 
     private val sshFile = File(dir, "ssh-key.enc")
+    // An early version kept the one site password here. Nothing reads it, but a clear still removes it.
     private val passwordFile = File(dir, "password.enc")
 
     @Synchronized
@@ -111,6 +112,11 @@ class CredentialStore(private val dir: File, private val key: () -> SecretKey = 
 
     private fun stage(address: RemoteAddress, auth: Auth, context: (String) -> ByteArray): String {
         require((auth is Auth.Password) == (address.kind == RemoteAddress.Kind.HTTPS))
+        return newSlot(auth, context) ?: throw IOException("Could not save credentials")
+    }
+
+    /** [context] ties the stored bytes to the slot's name and to where they may be used. */
+    private fun newSlot(auth: Auth, context: (String) -> ByteArray): String? {
         val id = ByteArray(16).also { SecureRandom().nextBytes(it) }.toHexString()
         val bound = context(id)
         val file = File(dir, "$id.enc")
@@ -120,36 +126,35 @@ class CredentialStore(private val dir: File, private val key: () -> SecretKey = 
                 is Auth.SshKey -> save(file, auth.privateKey, binding = bound)
             }
         }
-        if (saved != true) throw IOException("Could not save credentials")
-        return id
+        return id.takeIf { saved == true }
+    }
+
+    private fun slotPassword(id: String?, context: (String) -> ByteArray): Auth.Password {
+        if (id == null || !credentialIdPattern.matches(id)) throw CredentialsUnreadable()
+        return storageOperation { readPassword(File(dir, "$id.enc"), context(id)) } ?: throw CredentialsUnreadable()
     }
 
     /** Return a new owned copy. A caller never needs to hold this lock while using the secret. */
     @Synchronized
     internal fun auth(site: Site): Auth {
         val address = RemoteAddress.parse(site.address) ?: throw CredentialsUnreadable()
-        val id = site.credentialId
         if (address.kind == RemoteAddress.Kind.SSH) {
             val key = sshKey(site) as? KeyRead.Present ?: throw CredentialsUnreadable()
             return Auth.SshKey(key.key.privateKey)
         }
-        if (id == null || !credentialIdPattern.matches(id)) throw CredentialsUnreadable()
-        return storageOperation { readPassword(File(dir, "$id.enc"), binding(id, address)) }
-            ?: throw CredentialsUnreadable()
+        return slotPassword(site.credentialId) { binding(it, address) }
     }
 
     @Synchronized
     internal fun childAuth(site: Site, child: ChildRepository): Auth {
         if (!credentialIdPattern.matches(child.credentialId)) throw CredentialsUnreadable()
         val remote = RemoteAddress.parse(child.address) ?: throw CredentialsUnreadable()
-        val file = File(dir, "${child.credentialId}.enc")
-        val bound = child.binding(site)
         return when (remote.kind) {
             RemoteAddress.Kind.SSH -> {
-                val key = readKey(file, bound) as? KeyRead.Present ?: throw CredentialsUnreadable()
+                val key = readKey(File(dir, "${child.credentialId}.enc"), child.binding(site)) as? KeyRead.Present ?: throw CredentialsUnreadable()
                 Auth.SshKey(key.key.privateKey)
             }
-            RemoteAddress.Kind.HTTPS -> storageOperation { readPassword(file, bound) } ?: throw CredentialsUnreadable()
+            RemoteAddress.Kind.HTTPS -> slotPassword(child.credentialId) { child.binding(site) }
         }
     }
 
@@ -160,21 +165,12 @@ class CredentialStore(private val dir: File, private val key: () -> SecretKey = 
     internal fun stagePhoto(endpoint: String, login: Auth.Password): String {
         if (login.user.isBlank() || login.user.any { it == ':' || it.isISOControl() } ||
             login.secret.isEmpty() || login.secret.any { it.isISOControl() }) throw CredentialsUnreadable()
-        val id = ByteArray(16).also { SecureRandom().nextBytes(it) }.toHexString()
-        val file = File(dir, "$id.enc")
-        if (storageOperation {
-                Files.notExists(file.toPath(), NOFOLLOW_LINKS) &&
-                    writePassword(file, login.user, login.secret, photoBinding(id, endpoint))
-            } != true) throw CredentialsUnreadable()
-        return id
+        return newSlot(login) { photoBinding(it, endpoint) } ?: throw CredentialsUnreadable()
     }
 
     @Synchronized
-    internal fun photoLogin(id: String, endpoint: String): Auth.Password {
-        if (!credentialIdPattern.matches(id)) throw CredentialsUnreadable()
-        return storageOperation { readPassword(File(dir, "$id.enc"), photoBinding(id, endpoint)) }
-            ?: throw CredentialsUnreadable()
-    }
+    internal fun photoLogin(id: String, endpoint: String): Auth.Password =
+        slotPassword(id) { photoBinding(it, endpoint) }
 
     private fun binding(id: String, address: RemoteAddress) =
         "wpisnik/v1/$id/${address.kind}/${address.host}/${address.port}/${address.url}".encodeToByteArray()
@@ -199,10 +195,7 @@ class CredentialStore(private val dir: File, private val key: () -> SecretKey = 
         cleared
     } ?: false
 
-    @Synchronized
-    fun password(): Auth.Password? = storageOperation { readPassword(passwordFile, null) }
-
-    private fun readPassword(file: File, binding: ByteArray?): Auth.Password? {
+    private fun readPassword(file: File, binding: ByteArray): Auth.Password? {
         val path = file.toPath()
         if (!Files.isRegularFile(path, NOFOLLOW_LINKS)) return null
         val bytes = decrypt(Files.readAllBytes(path), binding) ?: return null
@@ -223,11 +216,7 @@ class CredentialStore(private val dir: File, private val key: () -> SecretKey = 
         }
     }
 
-    @Synchronized
-    fun savePassword(user: String, secret: CharArray): Boolean =
-        storageOperation { writePassword(passwordFile, user, secret, null) } ?: false
-
-    private fun writePassword(file: File, user: String, secret: CharArray, binding: ByteArray?): Boolean {
+    private fun writePassword(file: File, user: String, secret: CharArray, binding: ByteArray): Boolean {
         if ('\u0000' in user) return false
         val text = CharArray(user.length + 1 + secret.size)
         user.toCharArray(text, 0)

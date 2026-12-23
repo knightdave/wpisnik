@@ -45,7 +45,7 @@ class FoldersViewModelTest {
             return ConnectOutcome.Ready(remote, "main", options, mapOf(path to 2), listOf(root, path), child.generation,
                 links = listOf("$root/nested"), child = child)
         }
-        model.useRepositories(FolderRepositories(listOf("writing", "pictures"), enabled = true))
+        model.useRepositories(FolderRepositories(listOf("writing", "pictures")))
         model.setSiteUrl("https://example.org/site/")
         model.setMedia(image)
         assertFalse(model.done())

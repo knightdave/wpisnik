@@ -42,6 +42,7 @@ object PostRules {
 
     private const val ELLIPSIS = "..."
     private const val MAX_TAG_LENGTH = 64
+    private const val MAX_SLUG = 60
     private val markdown = Parser.builder().build()
     private val markdownWithLines = Parser.builder().includeSourceSpans(IncludeSourceSpans.BLOCKS).build()
     private val whitespace = Regex("[\\s\\p{Z}]+")
@@ -116,7 +117,7 @@ object PostRules {
     fun tagKey(tag: String): String =
         Normalizer.normalize(Normalizer.normalize(tag, Normalizer.Form.NFC).lowercase(Locale.ROOT), Normalizer.Form.NFC)
 
-    fun slug(title: String, max: Int = 60): String {
+    fun slug(title: String): String {
         val lower = combiningMarks.replace(Normalizer.normalize(title, Normalizer.Form.NFD), "").lowercase()
         val ascii = buildString {
             for (c in lower) when (c) {
@@ -129,10 +130,9 @@ object PostRules {
             }
         }
         val words = separators.replace(ascii, "-").trim('-')
-        val limit = max.coerceAtLeast(0)
-        val shortened = if (words.length <= limit) words else {
-            val boundary = words.lastIndexOf('-', limit)
-            words.take(if (boundary < 0) limit else boundary)
+        val shortened = if (words.length <= MAX_SLUG) words else {
+            val boundary = words.lastIndexOf('-', MAX_SLUG)
+            words.take(if (boundary < 0) MAX_SLUG else boundary)
         }
         return shortened.ifEmpty { "post" }
     }

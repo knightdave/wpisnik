@@ -48,6 +48,8 @@ import pl.rycerz.wpisnik.data.SetupDownload
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteSetup
 import pl.rycerz.wpisnik.data.SiteStore
+import pl.rycerz.wpisnik.data.connect
+import pl.rycerz.wpisnik.data.declining
 import pl.rycerz.wpisnik.data.connectChild
 import pl.rycerz.wpisnik.data.mapping
 import pl.rycerz.wpisnik.data.open
@@ -165,7 +167,7 @@ class OutboxSenderGitTest {
     /** The stores one process holds. A test that simulates a new process makes a new one on the same folders. */
     private inner class App(open: (File, RemoteSpec, HostKeyTrust) -> Publisher = Publishers::open) {
         val outbox = Outbox(File(siteDir, "outbox"), { now }, now = wallClock)
-        val sites = SiteStore(siteDir, {}, credentials = CredentialStore(siteDir) { photoKey }, childFolders = true)
+        val sites = SiteStore(siteDir, {}, credentials = CredentialStore(siteDir) { photoKey })
         private val caches = HashMap<String, PostCache>()
         fun cache(site: Site): PostCache =
             caches.getOrPut(site.generation) { PostCache(File(sites.generationDir(site), "post-cache.json")) }
@@ -1519,7 +1521,7 @@ class OutboxSenderGitTest {
         app.queue("Rain over the old bridge", rain)
         now += 5 * second
         assertTrue(repo.dir.copyRecursively(File(server.root, "moved.git")))
-        val ready = SiteSetup(app.sites, keys()).move(site, RemoteAddress.parse(server.sshUrl("moved"))!!, auth(), keep = false, null) {}
+        val ready = SiteSetup(app.sites, keys()).move(site, RemoteAddress.parse(server.sshUrl("moved"))!!, auth(), keep = false, declining()) {}
             as ConnectOutcome.Ready
         val before = main()
         assertTrue(app.sites.update { it.movedTo(ready.address.url).copy(generation = ready.generation) })

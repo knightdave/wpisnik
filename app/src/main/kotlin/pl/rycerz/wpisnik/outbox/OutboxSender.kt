@@ -304,9 +304,7 @@ class OutboxSender(
                     stopPhoto(item.claim, Attention.PhotoUpload(e.problem))
                     null
                 } catch (e: GitError) {
-                    val denied = needsLocalAccess() && RemoteAddress.parse(site.address)?.failedLocally(e) == true
-                    if (denied) hold(item.claim, Attention.PhotoUpload(LfsProblem.LocalNetwork), clearMark = false)
-                    else when (val outcome = outcomeOf(failed(e), site)) {
+                    when (val outcome = outcomeOf(failed(e), site)) {
                         is Outcome.Hold -> hold(item.claim, outcome.reason, clearMark = false)
                         Outcome.Count -> countOrDefer(item.claim)
                         Outcome.Release -> defer(item.claim)

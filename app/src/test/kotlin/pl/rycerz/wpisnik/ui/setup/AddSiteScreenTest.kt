@@ -519,7 +519,7 @@ class AddSiteScreenTest {
     }
 
     @Test fun reconnectShowsTheFoldersOwnKeyEvenWhenTheSiteTrustsItsReplacement() {
-        val store = SiteStore(RuntimeEnvironment.getApplication().cacheDir.resolve("site"), {}, childFolders = true)
+        val store = SiteStore(RuntimeEnvironment.getApplication().cacheDir.resolve("site"), {})
         val site = selectedFolder(store)
         val module = store.mapping(site, "writing")
         val remote = module.destination()

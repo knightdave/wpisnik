@@ -23,8 +23,6 @@ internal class DraftPhotos(private val dir: Path, private val files: OutboxFiles
         block()
     } catch (_: IOException) {
         null
-    } catch (_: SecurityException) {
-        null
     }
 
     fun save(input: ImportedPhoto): DraftPhoto? = save(input, repair = false)

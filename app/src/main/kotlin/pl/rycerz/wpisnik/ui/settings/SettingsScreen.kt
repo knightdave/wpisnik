@@ -81,7 +81,6 @@ fun SettingsScreen(
     onSaveAuthor: (Long, String, String) -> Unit,
     onToggleDynamicColor: () -> Unit,
     onPhotoSize: (Int) -> Unit,
-    keyDialogOpen: Boolean = false,
     onForgetPhotos: (PhotoAccess, String?) -> Unit = { _, _ -> },
     onSavedCopies: (() -> Unit)? = null,
 ) {
@@ -91,7 +90,7 @@ fun SettingsScreen(
     var dialog by rememberSaveable { mutableStateOf<SettingsDialog?>(null) }
     val isSsh = state.connection == RemoteAddress.Kind.SSH
     var keyDialog by rememberSaveable(state.connection, stateSaver = KeyDialogSnapshot.Saver) {
-        mutableStateOf(if (keyDialogOpen) state.keyDialogSnapshot() else null)
+        mutableStateOf(null)
     }
     val colors = MaterialTheme.colorScheme
 

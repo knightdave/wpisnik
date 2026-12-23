@@ -8,7 +8,6 @@ import java.nio.charset.CharacterCodingException
 private const val MAX_CONFIG = 64 * 1024
 internal const val MODULES = ".gitmodules"
 
-class NestedSubmodule : IllegalArgumentException("The selected folder belongs to a nested submodule")
 
 /** One selected link in a particular parent tree. Discovery has no child network access. */
 class Submodule internal constructor(
@@ -41,14 +40,6 @@ class Submodule internal constructor(
         require(frozen == null || frozen == name)
         require(validBranch(name) && name in check.branches)
         return ChildDestination(this, remote, name)
-    }
-
-    /** Translate a parent folder once, using entries at the child's pinned revision. */
-    fun childPath(folder: String, entries: List<TreeEntry>): String {
-        require(validPath(folder) && under(folder, path))
-        val inside = folder.removePrefix(path).removePrefix("/")
-        if (entries.any { it.isLink && under(inside, it.path) }) throw NestedSubmodule()
-        return inside
     }
 }
 

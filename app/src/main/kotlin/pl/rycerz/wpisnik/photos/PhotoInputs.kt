@@ -68,8 +68,6 @@ internal class PhotoInputs(
             FileProvider.getUriForFile(context, authority, photo)
         } catch (_: IOException) {
             null
-        } catch (_: SecurityException) {
-            null
         } catch (_: IllegalArgumentException) {
             capture(id)?.delete()
             null
@@ -164,20 +162,16 @@ internal class PhotoInputs(
     /** After delivery only. The draft's full image may go away on the next cold start. */
     @Synchronized
     fun keepPreview(photo: DraftPhoto) {
+        if (!PostPhotos.valid(photo)) return
+        previews.mkdirs()
+        if (!Files.isDirectory(previews.toPath(), NOFOLLOW_LINKS)) return
+        val target = File(previews, photo.sha256)
+        if (Files.isRegularFile(target.toPath(), NOFOLLOW_LINKS)) return
+        val image = decode(files.read(photo) ?: return, 192) ?: return
         try {
-            if (!PostPhotos.valid(photo)) return
-            previews.mkdirs()
-            if (!Files.isDirectory(previews.toPath(), NOFOLLOW_LINKS)) return
-            val target = File(previews, photo.sha256)
-            if (Files.isRegularFile(target.toPath(), NOFOLLOW_LINKS)) return
-            val image = decode(files.read(photo) ?: return, 192) ?: return
-            try {
-                savePreview(target, image)
-            } finally {
-                image.recycle()
-            }
-        } catch (_: SecurityException) {
-            // A thumbnail is optional. Failure must not affect delivery.
+            savePreview(target, image)
+        } finally {
+            image.recycle()
         }
     }
 
@@ -200,8 +194,6 @@ internal class PhotoInputs(
                 Files.newInputStream(target, NOFOLLOW_LINKS).use { decode(it.readBytes(), 192) }
             } else null
         } catch (_: IOException) {
-            null
-        } catch (_: SecurityException) {
             null
         }
     }

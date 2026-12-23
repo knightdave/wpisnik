@@ -265,11 +265,11 @@ class AddSiteRouteTest {
                     address: RemoteAddress,
                     auth: Auth,
                     branch: String?,
-                    download: SetupDownload?,
+                    download: SetupDownload,
                     stage: (SetupStage) -> Unit,
                 ): ConnectOutcome.Ready {
                     check(address == remote && auth is Auth.Password && auth.user == "ola" && auth.secret.isNotEmpty())
-                    if (container.siteStore.load() == null && download != null) {
+                    if (container.siteStore.load() == null) {
                         download.awaitApproval("main")
                         download.progress(123)
                         check(finish.await(15, TimeUnit.SECONDS))
@@ -395,7 +395,7 @@ class AddSiteRouteTest {
                     address: RemoteAddress,
                     auth: Auth,
                     branch: String?,
-                    download: SetupDownload?,
+                    download: SetupDownload,
                     stage: (SetupStage) -> Unit,
                 ): ConnectOutcome {
                     if (address.host == "other.example.org") {
@@ -486,7 +486,7 @@ class AddSiteRouteTest {
                     address: RemoteAddress,
                     auth: Auth,
                     branch: String?,
-                    download: SetupDownload?,
+                    download: SetupDownload,
                     stage: (SetupStage) -> Unit,
                 ): ConnectOutcome {
                     assertEquals(ready.address, address)

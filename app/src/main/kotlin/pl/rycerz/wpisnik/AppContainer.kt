@@ -55,7 +55,7 @@ open class AppContainer internal constructor(
 
     // One shared cache per generation, so that every writer's update reaches Home. Dropped only when the generation retires.
     private val postCaches = HashMap<String, PostCache>()
-    val siteStore = SiteStore(siteDir, retired = ::forgetPostCaches, credentials = credentials, childFolders = true)
+    val siteStore = SiteStore(siteDir, retired = ::forgetPostCaches, credentials = credentials)
     val hostKeys = HostKeyStore(File(siteDir, "host-keys.json"))
     val outbox = Outbox(File(siteDir, "outbox"), SystemClock::elapsedRealtimeNanos)
     internal val photoInputs = PhotoInputs(context, outbox.photos) { prefs.photoSize.value }

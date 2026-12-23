@@ -38,8 +38,6 @@ internal class RevisionStore(private val dir: Path, private val files: OutboxFil
         block()
     } catch (_: IOException) {
         null
-    } catch (_: SecurityException) {
-        null
     } catch (_: IllegalArgumentException) {
         null
     }

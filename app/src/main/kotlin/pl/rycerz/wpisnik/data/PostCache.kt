@@ -82,7 +82,7 @@ fun PostMeta.isNote(): Boolean = title.isNullOrBlank() || text.startsWith(title)
  * The accessible row text: a separate title, else the text cut to [noteLimit] units, ending in three dots
  * when the cut shortened it.
  */
-fun PostMeta.rowText(noteLimit: Int = 200): String = if (isNote()) text.cut(noteLimit).marked(text) else checkNotNull(title)
+fun PostMeta.rowText(noteLimit: Int = 200): String = if (isNote()) text.shortened(noteLimit) else checkNotNull(title)
 
 /** Skip an opening sentence already shown in full. Keep the whole preview if the title cuts into a word. */
 internal fun String.afterHeadline(headline: String): String {
@@ -96,10 +96,10 @@ internal fun String.afterHeadline(headline: String): String {
 }
 
 /** The first 160 units of the text, the one line under a title, ending in three dots when the cut shortened it. */
-fun PostMeta.excerpt(): String = text.cut(160).marked(text)
+fun PostMeta.excerpt(): String = text.shortened(160)
 
-/** A cut that shortened [whole] ends in three dots after its trailing whitespace is trimmed. */
-private fun String.marked(whole: String): String = if (length < whole.length) trimEnd() + "..." else this
+/** At most [units] units, then three dots after a cut. Its trailing whitespace is trimmed first. */
+internal fun String.shortened(units: Int): String = cut(units).let { if (it.length < length) it.trimEnd() + "..." else this }
 
 /** At most [units] UTF-16 units, never ending inside a surrogate pair. */
 private fun String.cut(units: Int): String {
@@ -227,11 +227,7 @@ class PostCache(private var file: File, private val keepPreview: (DraftPhoto) ->
 
     private fun save(next: CacheSnapshot) {
         // On write failure the previous file is still usable, but this instance serves fresh rows.
-        try {
-            atomicWrite(file, Json.encodeToString(next).encodeToByteArray())
-        } catch (_: SecurityException) {
-            // File access denied before the rename.
-        }
+        atomicWrite(file, Json.encodeToString(next).encodeToByteArray())
         current = next
     }
 
@@ -259,8 +255,6 @@ class PostCache(private var file: File, private val keepPreview: (DraftPhoto) ->
     } catch (_: SerializationException) {
         null
     } catch (_: IOException) {
-        null
-    } catch (_: SecurityException) {
         null
     }
 }

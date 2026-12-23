@@ -754,7 +754,7 @@ class AppNavTest {
         val generation = c.siteStore.newGeneration().name
         app.setupFactory = { cc ->
             object : SiteSetup(cc.siteStore, cc.hostKeys) {
-                override fun move(original: Site, address: RemoteAddress, auth: Auth, keep: Boolean, download: SetupDownload?,
+                override fun move(original: Site, address: RemoteAddress, auth: Auth, keep: Boolean, download: SetupDownload,
                     stage: (SetupStage) -> Unit): ConnectOutcome {
                     assertEquals(site, original)
                     assertFalse("The phone's key stays shared", keep)

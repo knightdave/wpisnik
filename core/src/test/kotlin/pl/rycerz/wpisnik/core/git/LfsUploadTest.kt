@@ -44,10 +44,14 @@ class LfsUploadTest {
     }
 
     private fun accepted(body: String = "") = LfsReply(200, body.encodeToByteArray())
+    private fun Set<LfsTarget>.origins() = { batch: LfsTarget, _: Set<String>? ->
+        filter { it.repository == batch.repository && it.endpoint == batch.endpoint }.mapTo(mutableSetOf()) { it.origin }
+    }
+
     private fun send(
         wire: Wire, remote: RemoteSpec = destination, tip: String? = null, local: String = "",
         approvals: Set<LfsTarget> = emptySet(), network: (String) -> Boolean = { true },
-    ) = LfsUpload(remote, "main", LfsAccess(approvals, network = network), wire)
+    ) = LfsUpload(remote, "main", LfsAccess(approvedOrigins = approvals.origins(), network = network), wire)
         .send(listOf(photo, photo), Config().apply { fromText(local) }, tip?.encodeToByteArray())
 
     private fun refuses(problem: LfsProblem, call: () -> Unit): LfsFailure =
@@ -113,7 +117,7 @@ class LfsUploadTest {
         val batch = LfsTarget(destination.url, "$storage/lfs", storage)
         val tip = "[lfs]\nurl = ${batch.endpoint}\n".encodeToByteArray()
         val credentials = Auth.Password("photos", "token".toCharArray())
-        val access = LfsAccess(setOf(batch), credentials = {
+        val access = LfsAccess(approvedOrigins = setOf(batch).origins(), credentials = {
             assertEquals(batch, it)
             credentials
         }) { true }

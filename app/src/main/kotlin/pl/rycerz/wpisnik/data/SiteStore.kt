@@ -80,7 +80,6 @@ class SiteStore internal constructor(
     // How the record's bytes are read. Tests make a read fail here.
     private val readRecord: (Path) -> ByteArray = Files::readAllBytes,
     private val credentials: CredentialStore? = null,
-    internal val childFolders: Boolean = false,
 ) {
     constructor(dir: File) : this(dir, {})
 
@@ -115,7 +114,7 @@ class SiteStore internal constructor(
 
     private fun Site.validChildren(): Boolean {
         if (children.isEmpty()) return folderPhotos.isEmpty()
-        if (!childFolders || children.map { it.path }.distinct().size != children.size) return false
+        if (children.map { it.path }.distinct().size != children.size) return false
         val slots = mutableSetOf(credentialId, photoAccess?.credentialId)
         if (folderPhotos.any { (path, access) ->
                 children.none { it.path == path && it.generation == access.connection } ||
@@ -146,8 +145,6 @@ class SiteStore internal constructor(
     } catch (_: SerializationException) {
         null
     } catch (_: IOException) {
-        null
-    } catch (_: SecurityException) {
         null
     }
 
@@ -217,8 +214,6 @@ class SiteStore internal constructor(
             Files.createDirectories(dir.toPath())
             commit { atomicWrite(record, bytes) }
         } catch (_: IOException) {
-            false
-        } catch (_: SecurityException) {
             false
         }
         if (written) {
@@ -412,7 +407,7 @@ class SiteStore internal constructor(
     /** One adoption after all folders are ready. Neither the old downloads nor their keys
      * are retired until the new set is durable and all old readers have left. */
     internal fun adoptFolders(original: Site?, next: Site, confirm: () -> Boolean): Boolean = withPermit {
-        if (!childFolders || original != null && original.generation != next.generation ||
+        if (original != null && original.generation != next.generation ||
             !next.copy(folderPhotos = next.retainedPhotoAccess(original)).validChildren())
             return@withPermit false
         val valid = try {
@@ -436,12 +431,11 @@ class SiteStore internal constructor(
     }
 
     internal fun parentAccess(request: ChildRequest): Auth {
-        check(childFolders && request.useSiteAccess)
+        check(request.useSiteAccess)
         return checkNotNull(credentials).auth(request.parent)
     }
 
     internal fun stageChild(parent: Site, child: ChildRepository, auth: Auth): ChildRepository {
-        check(childFolders)
         return checkNotNull(credentials).stageChild(parent, child, auth)
     }
 
@@ -461,7 +455,7 @@ class SiteStore internal constructor(
     }
 
     internal fun childAuth(site: Site, child: ChildRepository): Auth {
-        check(childFolders && child in site.children)
+        check(child in site.children)
         return checkNotNull(credentials).childAuth(site, child)
     }
 
@@ -536,7 +530,7 @@ class SiteStore internal constructor(
             credentials?.sweepSlots(current?.credentialId, current?.photoAccess?.credentialId, active)
         }
         if (!isGenerationRootDirectory()) return
-        val children = try { generations.listFiles() } catch (_: SecurityException) { null } ?: return
+        val children = generations.listFiles() ?: return
         for (child in children) {
             if (child.name != current?.generation && selected.none { it.generation == child.name }) deleteTree(child.toPath())
         }
@@ -645,17 +639,9 @@ class SiteStore internal constructor(
     private fun clearedSinceAllocation(generation: String): Boolean = allocatedAt[generation]?.let { it != clears } == true
 
     // Unlike !exists, notExists is false when existence cannot be determined.
-    internal fun recordIsAbsent(): Boolean = try {
-        Files.notExists(record.toPath(), NOFOLLOW_LINKS)
-    } catch (_: SecurityException) {
-        false
-    }
+    internal fun recordIsAbsent(): Boolean = Files.notExists(record.toPath(), NOFOLLOW_LINKS)
 
-    private fun isGenerationRootDirectory(): Boolean = try {
-        Files.isDirectory(generations.toPath(), NOFOLLOW_LINKS)
-    } catch (_: SecurityException) {
-        false
-    }
+    private fun isGenerationRootDirectory(): Boolean = Files.isDirectory(generations.toPath(), NOFOLLOW_LINKS)
 }
 
 private val siteJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -666,8 +652,6 @@ private fun deletePath(path: Path): Boolean = try {
     Files.deleteIfExists(path)
     true
 } catch (_: IOException) {
-    false
-} catch (_: SecurityException) {
     false
 }
 
@@ -689,7 +673,5 @@ private fun deleteTree(path: Path): Boolean = try {
     }
     true
 } catch (_: IOException) {
-    false
-} catch (_: SecurityException) {
     false
 }

@@ -7,6 +7,7 @@ import pl.rycerz.wpisnik.core.git.RemoteAddress
 import pl.rycerz.wpisnik.core.git.regularMode
 import pl.rycerz.wpisnik.core.post.DraftPhoto
 import pl.rycerz.wpisnik.core.post.PostPhotos
+import pl.rycerz.wpisnik.data.shortened
 import pl.rycerz.wpisnik.outbox.Attention
 import pl.rycerz.wpisnik.outbox.FolderProblem
 import pl.rycerz.wpisnik.outbox.FolderRepair
@@ -175,7 +176,7 @@ private fun rowOf(item: OutboxItem, online: Boolean, address: String?, hasMismat
     val deleting = item.queued?.deleting == true
     val title = if (deleting) item.queued.title else draft.title?.trim().orEmpty()
     val titled = title.isNotEmpty()
-    val text = (if (titled) title else draft.text.trim().ifEmpty { draft.description?.trim().orEmpty() }).shortened()
+    val text = (if (titled) title else draft.text.trim().ifEmpty { draft.description?.trim().orEmpty() }).shortened(MAX_TEXT_UNITS)
     val attempted = item.queued?.attempted == true
     val copying = item.queued?.copying == true
     val editing = item.editing && !copying
@@ -324,13 +325,6 @@ private fun bannerCures(problem: HomeProblem?, reason: Attention, action: RowAct
         reason is Attention.KeyChanged && action == RowAction.Settings && reason.host == problem.offered.host &&
             reason.port == problem.offered.port
     is HomeProblem.Redirected, HomeProblem.SecureConnectionFailed, HomeProblem.CheckFolder, HomeProblem.Failed, null -> false
-}
-
-/** At most 200 UTF-16 units of the text, never cut inside a surrogate pair, plus three dots after a cut (trimmed first). */
-private fun String.shortened(): String {
-    if (length <= MAX_TEXT_UNITS) return this
-    val splitPair = this[MAX_TEXT_UNITS - 1].isHighSurrogate() && this[MAX_TEXT_UNITS].isLowSurrogate()
-    return substring(0, if (splitPair) MAX_TEXT_UNITS - 1 else MAX_TEXT_UNITS).trimEnd() + "..."
 }
 
 private const val MAX_TEXT_UNITS = 200

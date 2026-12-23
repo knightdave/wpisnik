@@ -20,6 +20,8 @@ class FormattingTest {
         return out.toString()
     }
 
+    private fun PostAnalysis.marked(kind: Format, selection: TextRange) = markState(kind, selection) == true
+
     @Test fun headingAndNestedEmphasisUseOneParseAndShowTheirSourceAtEitherEdge() {
         val source = "## A **blue *boat***\n\nRest"
         val start = source.indexOf("**")

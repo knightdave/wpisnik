@@ -24,11 +24,8 @@ class FrontMatterPatchTest {
         assertEquals("NEW", target(header))
         assertThrows(IllegalArgumentException::class.java) { header.with("title", "updated") }
         assertThrows(IllegalArgumentException::class.java) { header.withList("title", listOf("updated")) }
-        assertThrows(IllegalArgumentException::class.java) { header.without("title") }
-        assertEquals("NEW", target(header.without("fallback")))
-        assertEquals("updated", header.without("refs").with("title", "updated").scalar("title"))
-        val local = FrontMatter.parse("---\nmeta: {source: &id x, copy: *id}\n---")!!.frontMatter
-        assertEquals("---\n---", local.without("meta").text)
+        assertEquals("NEW", target(header.with("fallback", "updated")))
+        assertEquals("updated", header.with("refs", "none").with("title", "updated").scalar("title"))
     }
 
     @Test fun tomlNumericEditsQuoteValuesOutsidePortableRanges() {
@@ -60,19 +57,12 @@ class FrontMatterPatchTest {
         val original = FrontMatter.parse(header + "body")!!.frontMatter
         val changed = original.withList("meta.tags", listOf("travel"))
         assertEquals(listOf("travel"), changed.list("meta.tags"))
-        val withoutKey = original.without("meta.tags")
-        val withoutTable = original.without("meta")
-        assertTrue("meta.tags" !in withoutKey.keys)
-        assertTrue("meta" !in withoutTable.keys)
-        for (result in listOf(changed, withoutKey, withoutTable)) {
-            val comments = result.text.split("\r\n").filter { it.startsWith('#') }
-            assertEquals(listOf(arrayComment, tableComment), comments)
-            assertEquals("Wpisnik", result.scalar("site.name"))
-            assertTrue("#old-entry" !in result.text)
-        }
+        assertEquals(listOf(arrayComment, tableComment), changed.text.split("\r\n").filter { it.startsWith('#') })
+        assertEquals("Wpisnik", changed.scalar("site.name"))
+        assertTrue("#old-entry" !in changed.text)
     }
 
-    @Test fun tomlCommentTriviaKeepsItsBytesWhenAContainerDisappears() {
+    @Test fun tomlCommentTriviaKeepsItsBytesWhenAListIsReplaced() {
         val input = "+++\r\nroot = 'x'\r\n\r\n[meta]  # table\r\n" +
             "tags = [\t # key\r\n\t# standalone  \r\n  '# not a comment',  # item \r\n\t\r\n]# closing\r\n" +
             "# table footer\r\n\r\n[site]\r\nname = 'Wpisnik'\r\n+++\r\n  body\r\n"
@@ -84,8 +74,6 @@ class FrontMatterPatchTest {
             patch(input) { it.withList("meta.tags", listOf("updated")) })
         assertEquals(head + table + "tags = \"new value\"\t # key\r\n" + tail,
             patch(input) { it.with("meta.tags", "new value") })
-        assertEquals(head + table + "\t # key\r\n" + tail, patch(input) { it.without("meta.tags") })
-        assertEquals(head + "  # table\r\n\t # key\r\n" + tail, patch(input) { it.without("meta") })
     }
 
     @Test fun missingKeysAreInsertedInTheRightScope() {
@@ -98,7 +86,6 @@ class FrontMatterPatchTest {
             patch(input) { it.withList("meta.tags", emptyList()) })
         assertEquals("---\n# end\nslug: \"true\"\n---", patch("---\n# end\n---") { it.with("slug", "true") })
         val fm = FrontMatter.parse(input)!!.frontMatter
-        assertTrue(fm === fm.without("missing"))
         assertThrows(IllegalArgumentException::class.java) { fm.withList("site", listOf("x")) }
         assertThrows(IllegalArgumentException::class.java) { fm.with("extra.name.child", "x") }
     }
@@ -170,7 +157,6 @@ class FrontMatterPatchTest {
         assertEquals(f.replace("publishDate: '2025-09-14T08:12:45.000Z'\n", "publishDate: '2026-12-02T13:05:12.000Z'\n"),
             edit("imported-note.md") { it.with("publishDate", "2026-12-02T13:05:12.000Z") })
         assertEquals(f.replace("draft: false\n", "draft: true\n"), edit("imported-note.md") { it.with("draft", "true") })
-        assertEquals(f.replace("draft: false\n", ""), edit("imported-note.md") { it.without("draft") })
         assertEquals(f.replace("language: pl\n", "language: '2024'\n"), edit("imported-note.md") { it.with("language", "2024") })
     }
 
@@ -199,7 +185,6 @@ class FrontMatterPatchTest {
             edit("zola-taxonomies.md") { it.withList("taxonomies.tags", listOf("walks", "autumn")) })
         assertEquals(f.replace("date = 2026-01-30\n", "date = 2026-02-01\n"), edit("zola-taxonomies.md") { it.with("date", "2026-02-01") })
         assertEquals(f.replace("title = \"A walk along the old railway\"\n", "title = \"Rails\"\n"), edit("zola-taxonomies.md") { it.with("title", "Rails") })
-        assertEquals(f.replace("\n[taxonomies]\ntags = [\"walks\", \"railway\"]\n", "\n"), edit("zola-taxonomies.md") { it.without("taxonomies") })
         assertThrows(IllegalArgumentException::class.java) { FrontMatter.parse(f)!!.frontMatter.with("taxonomies", "x") }
     }
 

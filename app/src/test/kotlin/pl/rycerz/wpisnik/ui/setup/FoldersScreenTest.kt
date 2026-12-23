@@ -159,7 +159,7 @@ class FoldersScreenTest {
     }
 
     private fun consent(name: String, address: String = "../writing.git") {
-        val store = SiteStore(RuntimeEnvironment.getApplication().cacheDir.resolve("site"), {}, childFolders = true)
+        val store = SiteStore(RuntimeEnvironment.getApplication().cacheDir.resolve("site"), {})
         val site = selectedFolder(store, address)
         val module = store.mapping(site, "writing")
         var accepted: ChildRequest? = null

@@ -115,8 +115,6 @@ internal class SavedCopies(
             null
         } catch (_: IOException) {
             null
-        } catch (_: SecurityException) {
-            null
         }
     }
 

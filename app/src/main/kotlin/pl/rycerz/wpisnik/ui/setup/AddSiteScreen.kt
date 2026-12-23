@@ -478,7 +478,6 @@ private fun SetupOutcome(
         ConnectOutcome.ReadOnly -> NoticeText(stringResource(if (ssh) R.string.setup_read_only else R.string.setup_https_read_only))
         ConnectOutcome.NoConnection -> NoticeText(stringResource(R.string.setup_no_connection, host))
         ConnectOutcome.SecureConnectionFailed -> NoticeText(stringResource(R.string.setup_https_failed), error = true)
-        ConnectOutcome.NoFilter -> NoticeText(stringResource(R.string.setup_no_filter))
         ConnectOutcome.MissingBranch -> NoticeText(
             stringResource(if (folder) R.string.child_no_branch else R.string.setup_no_branch), error = true)
         ConnectOutcome.OtherRepository -> NoticeText(stringResource(R.string.setup_other_repository), error = true)

@@ -445,7 +445,6 @@
     <string name="child_no_branch">The branch named for this folder is missing from the repository.</string>
     <string name="child_pin_unavailable">Wpisnik could not download the version this site uses. Check that the server still offers it.</string>
     <string name="child_setup">Repository access</string>
-    <string name="child_branch">Branch</string>
     <string name="child_default">Default branch. Wpisnik will remember its name after connecting.</string>
     <string name="child_key_help">Set up a separate key here. Keep Wpisnik open until you finish saving the folders. Your site will keep its current key.</string>
     <string name="child_access">Sign in separately for this repository. Your site sign-in will stay the same.</string>
@@ -479,7 +478,6 @@
     <string name="child_link">Connect repository</string>
     <string name="child_inner">Nested repository</string>
     <string name="child_changed">The folder could not be saved. Check it again before continuing.</string>
-    <string name="child_unavailable">This folder belongs to a separate repository. This version of Wpisnik cannot use it.</string>
     <string name="child_select">Use folder</string>
     <string name="child_needed">Connect this folder or choose another one before saving.</string>
     <string name="child_refresh">Check folder</string>

@@ -46,6 +46,7 @@ import pl.rycerz.wpisnik.data.SetupStage
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.ChildRepository
 import pl.rycerz.wpisnik.data.ChildRequest
+import pl.rycerz.wpisnik.data.connect
 import pl.rycerz.wpisnik.data.mapping
 import pl.rycerz.wpisnik.data.SiteSetup
 import pl.rycerz.wpisnik.data.SiteStore
@@ -325,7 +326,7 @@ class AddSiteViewModelTest {
         // The global confirmation is not permission to change a connected folder's own key.
         val access = newCredentials("writing")
         access.ensureSshKey()
-        val store = SiteStore(tmp.newFolder("folder"), {}, credentials = access, childFolders = true)
+        val store = SiteStore(tmp.newFolder("folder"), {}, credentials = access)
         val parent = selectedFolder(store)
         val module = store.mapping(parent, "writing")
         val remote = module.destination()
@@ -376,7 +377,7 @@ class AddSiteViewModelTest {
                     address: RemoteAddress,
                     auth: Auth,
                     branch: String?,
-                    download: SetupDownload?,
+                    download: SetupDownload,
                     stage: (SetupStage) -> Unit,
                 ) = ready
             }
@@ -422,7 +423,7 @@ class AddSiteViewModelTest {
                     address: RemoteAddress,
                     auth: Auth,
                     branch: String?,
-                    download: SetupDownload?,
+                    download: SetupDownload,
                     stage: (SetupStage) -> Unit,
                 ): ConnectOutcome {
                     if (address != first) return newest
@@ -502,7 +503,7 @@ class AddSiteViewModelTest {
                     address: RemoteAddress,
                     auth: Auth,
                     branch: String?,
-                    download: SetupDownload?,
+                    download: SetupDownload,
                     stage: (SetupStage) -> Unit,
                 ): ConnectOutcome {
                     assertEquals(site.branch, branch)

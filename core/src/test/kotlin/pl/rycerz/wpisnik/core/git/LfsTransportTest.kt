@@ -34,7 +34,7 @@ class LfsTransportTest {
 
     private fun send(remote: RemoteSpec, transfer: GitTransfer, key: KeyPair? = null, fingerprint: String? = null) {
         uploadLfs(remote, "main", tmp.root, FS.DETECTED.newInstance().setUserHome(tmp.root),
-            key, HostKeyTrust { it.fingerprint == fingerprint }, LfsAccess(emptySet()) { it == "127.0.0.1" },
+            key, HostKeyTrust { it.fingerprint == fingerprint }, LfsAccess(approvedOrigins = { _, _ -> emptySet() }) { it == "127.0.0.1" },
             listOf(photo), Config(), null, transfer, 10_000)
     }
 

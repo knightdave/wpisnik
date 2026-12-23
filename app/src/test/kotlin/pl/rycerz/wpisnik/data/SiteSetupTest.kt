@@ -104,16 +104,15 @@ class SiteSetupTest {
         val aes = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
         val dir = tmp.newFolder("credentials")
         fun access() = CredentialStore(dir) { aes }
-        fun records(enabled: Boolean) = SiteStore(File(tmp.root, "site"), {}, credentials = access(), childFolders = enabled)
-        val store = records(true)
+        fun records() = SiteStore(File(tmp.root, "site"), {}, credentials = access())
+        val store = records()
         val setup = SiteSetup(store, keys)
-        val root = setup.connectWithKey(ssh(), auth, null) {} as ConnectOutcome.Ready
+        val root = setup.connectWithKey(ssh(), auth, null, declining()) {} as ConnectOutcome.Ready
         assertEquals(listOf("writing"), root.links)
         val parent = site(root).copy(credentialId = root.credentialId)
         val module = store.mapping(parent, "writing/posts")
         val request = ChildRequest(parent, module, module.destination(), true)
         fun transfer() = SetupDownload({ _, _ -> fail("Unexpected download") }, {})
-        assertEquals(ConnectOutcome.Failed, SiteSetup(records(false), keys).connectChild(request, null, transfer()))
         val ready = setup.connectChild(request, null, transfer()) as ConnectOutcome.Ready
         val child = checkNotNull(ready.child)
         assertEquals(pin, child.pin)
@@ -124,11 +123,9 @@ class SiteSetupTest {
         val posts = ready.profile.folders.single { it.path == "writing/posts" }.copy(listed = true)
         val profile = parent.profile.copy(folders = listOf(posts), media = MediaRule("writing/media", "/media", "sha256-sharded"))
         val next = parent.copy(profile = profile, children = listOf(child))
-        val disabled = records(false)
-        assertFalse(disabled.create(next))
-        assertFalse(disabled.create(parent.copy(profile = profile)))
-        assertFalse(disabled.canChoose(parent, listOf("writing/posts")))
-        assertTrue(disabled.canChoose(parent, listOf("writing2/posts")))
+        assertFalse(store.create(parent.copy(profile = profile)))
+        assertFalse(store.canChoose(parent, listOf("writing/posts")))
+        assertTrue(store.canChoose(parent, listOf("writing2/posts")))
         assertFalse(store.adoptFolders(null, next) { false })
         assertNull(store.load())
         assertFalse(store.adoptFolders(null, next.copy(profile = profile.copy(
@@ -136,7 +133,7 @@ class SiteSetupTest {
         ))) { true })
         assertTrue(store.adoptFolders(null, next) { true })
 
-        val cold = records(true)
+        val cold = records()
         cold.sweep()
         val initial = checkNotNull(cold.load())
         assertEquals(next, initial)
@@ -348,11 +345,11 @@ class SiteSetupTest {
         assertEquals(ConnectOutcome.NotFound, setup().connect(ssh("nope"), auth))
     }
 
-    @Test fun serverWithoutFilterIsNoFilter() {
+    @Test fun aServerWithoutFilterNeedsAnApprovedDownload() {
         pinServer()
         SiteRepoBuilder.build(server.root, "nofilter", allowFilter = false)
         val address = ssh("nofilter")
-        assertEquals(ConnectOutcome.NoFilter, setup().connect(address, auth))
+        assertEquals(ConnectOutcome.Failed, setup().connect(address, auth))
         assertEquals(emptyList<String>(), gens())
 
         var received = 0L
@@ -372,7 +369,7 @@ class SiteSetupTest {
                 sites.lease().release()
                 answer(request)
             }, progress = { received = it })
-            return connection.connect(address, auth, download = choice)
+            return connection.connect(address, auth, null, choice) {}
         }
         assertEquals(ConnectOutcome.Failed, download(probe) { it.cancel() })
         assertEquals(emptyList<String>(), gens())
@@ -523,7 +520,7 @@ class SiteSetupTest {
         val setup = SiteSetup(store, keys)
         val refused = Auth.SshKey(old.privateKey)
         try {
-            assertEquals(ConnectOutcome.KeyNotOnServer, setup.connectWithKey(ssh(), refused, null) {})
+            assertEquals(ConnectOutcome.KeyNotOnServer, setup.connectWithKey(ssh(), refused, null, declining()) {})
         } finally {
             refused.erase()
         }
@@ -532,7 +529,7 @@ class SiteSetupTest {
         val imported = SshKeys.import(key.privateKey, null) as SshKeys.Imported.Ok
         val candidate = Auth.SshKey(imported.privateKey)
         val ready = try {
-            setup.connectWithKey(ssh(), candidate, null) {} as ConnectOutcome.Ready
+            setup.connectWithKey(ssh(), candidate, null, declining()) {} as ConnectOutcome.Ready
         } finally {
             candidate.erase()
         }
@@ -703,7 +700,7 @@ class SiteSetupTest {
         val access = CredentialStore(tmp.newFolder("credentials")) { aes }
         val store = SiteStore(File(tmp.root, "site"), {}, credentials = access)
         val setup = SiteSetup(store, keys)
-        val first = setup.connectWithKey(ssh(), auth, null) {} as ConnectOutcome.Ready
+        val first = setup.connectWithKey(ssh(), auth, null, declining()) {} as ConnectOutcome.Ready
         val saved = site(first).copy(credentialId = first.credentialId)
         assertTrue(store.create(saved))
         for (name in listOf("moved", "other", "old")) {
@@ -725,11 +722,11 @@ class SiteSetupTest {
         }
         index("update-ref", "refs/heads/main", index("commit-tree", index("write-tree"), "-m", "Other"))
         assertTrue(posts.none { it in index("ls-tree", "-r", "--name-only", "main").lines() })
-        assertEquals(ConnectOutcome.OtherRepository, setup.move(saved, ssh("other"), auth, keep = true, null) {})
+        assertEquals(ConnectOutcome.OtherRepository, setup.move(saved, ssh("other"), auth, keep = true, declining()) {})
         // The site's branch is gone, although the server still has a default one.
         server.git("old", "symbolic-ref", "HEAD", "refs/heads/preview")
         server.git("old", "update-ref", "-d", "refs/heads/main")
-        assertEquals(ConnectOutcome.MissingBranch, setup.move(saved, ssh("old"), auth, keep = true, null) {})
+        assertEquals(ConnectOutcome.MissingBranch, setup.move(saved, ssh("old"), auth, keep = true, declining()) {})
         assertEquals(saved, store.load())
         assertEquals(listOf(saved.generation), gens())
 
@@ -737,7 +734,7 @@ class SiteSetupTest {
         server.commitDirect("moved", "src/content/post/newer.md", "Newer".encodeToByteArray())
         server.git("moved", "symbolic-ref", "HEAD", "refs/heads/master")
         assertTrue(File(store.generationDir(saved), "repo/config").delete())
-        val ready = setup.move(saved, ssh("moved"), auth, keep = true, null) {} as ConnectOutcome.Ready
+        val ready = setup.move(saved, ssh("moved"), auth, keep = true, declining()) {} as ConnectOutcome.Ready
         assertEquals("main", ready.branch)
         assertNotEquals("A saved key belongs to one address", saved.credentialId, ready.credentialId)
         val moved = saved.movedTo(ready.address.url).copy(generation = ready.generation, credentialId = ready.credentialId)

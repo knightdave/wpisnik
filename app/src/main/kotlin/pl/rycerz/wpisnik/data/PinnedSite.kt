@@ -21,7 +21,6 @@ internal fun SiteStore.childDir(site: Site, child: ChildRepository): File =
 
 /** The caller holds the lease or a short generation read lock. No network or credential reads. */
 internal fun SiteStore.mapping(site: Site, folder: String): Submodule {
-    check(childFolders)
     val dir = repoDir(generationDir(site))
     Publishers.localTip(dir, site.address, site.branch, checkNotNull(site.activeBranch))
     return Publishers.localSubmodule(dir, site.address, site.branch, folder)

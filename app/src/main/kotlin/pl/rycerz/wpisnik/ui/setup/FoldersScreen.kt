@@ -235,7 +235,6 @@ fun FoldersScreen(
             if (blocked != null) {
                 val required = blocked.root
                 val reason = when {
-                    !repositories.enabled -> R.string.child_unavailable
                     required in repositories.nested -> R.string.child_nested
                     required in repositories.stale -> R.string.child_reload
                     else -> R.string.child_needed
@@ -246,7 +245,7 @@ fun FoldersScreen(
                     append(explanation)
                 }
                 Text(notice, Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodyMedium)
-                if (repositories.enabled && required !in repositories.nested && required !in repositories.stale) {
+                if (required !in repositories.nested && required !in repositories.stale) {
                     CheckFolder(required, editingEnabled) { inspect(required, profile.media.folder == required || profile.media.folder.startsWith("$required/")) }
                 }
             }
@@ -323,7 +322,7 @@ fun FoldersScreen(
             onDismiss = { dialog = null },
             onChoose = { path ->
                 val blocked = repositories.blocked(path)
-                if (blocked != null && repositories.enabled) inspect(blocked, true)
+                if (blocked != null) inspect(blocked, true)
                 else {
                     dialog = null
                     onMedia(path)
@@ -473,7 +472,6 @@ private fun CheckFolder(path: String, enabled: Boolean, check: () -> Unit) {
 
 @Composable
 private fun RepositoryChoices(repositories: FolderRepositories, check: (String) -> Unit) {
-    if (!repositories.enabled) return
     for (path in repositories.unconnected + repositories.nested) {
         val label = if (path in repositories.nested) R.string.child_inner else R.string.child_link
         TextButton(onClick = { check(path) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
