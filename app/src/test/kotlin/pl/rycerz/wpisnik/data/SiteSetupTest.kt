@@ -694,6 +694,7 @@ class SiteSetupTest {
         assertEquals(listOf(followed.generation), gens())
         val pinned = setup().connect(ssh(), auth, "main") as ConnectOutcome.Ready
         assertEquals("main", pinned.branch)
+        assertEquals(ConnectOutcome.MissingBranch, setup().connect(ssh(), auth, "renamed"))
     }
 
     @Test fun aMovedSiteNeedsTheSamePostsAndKeepsItsBranchAndKey() {
@@ -732,9 +733,9 @@ class SiteSetupTest {
         assertEquals(saved, store.load())
         assertEquals(listOf(saved.generation), gens())
 
-        // A newer post, another default branch on the server and a damaged old copy do not stop the move.
+        // A newer post, a damaged old copy and a new server whose HEAD names no branch do not stop the move.
         server.commitDirect("moved", "src/content/post/newer.md", "Newer".encodeToByteArray())
-        server.git("moved", "symbolic-ref", "HEAD", "refs/heads/preview")
+        server.git("moved", "symbolic-ref", "HEAD", "refs/heads/master")
         assertTrue(File(store.generationDir(saved), "repo/config").delete())
         val ready = setup.move(saved, ssh("moved"), auth, keep = true, null) {} as ConnectOutcome.Ready
         assertEquals("main", ready.branch)
@@ -744,7 +745,10 @@ class SiteSetupTest {
         assertEquals(moved, store.load())
         assertEquals(listOf(ready.generation), gens())
         assertArrayEquals(key.privateKey, (access.auth(moved) as Auth.SshKey).privateKey)
-        store.open(moved, access.auth(moved), keys).use { assertTrue(it.list("src/content/post/newer.md").isNotEmpty()) }
+        store.open(moved, access.auth(moved), keys).use {
+            it.sync()
+            assertTrue(it.list("src/content/post/newer.md").isNotEmpty())
+        }
 
         assertEquals("main", moved.branch)
         assertEquals(saved.address, moved.repository)

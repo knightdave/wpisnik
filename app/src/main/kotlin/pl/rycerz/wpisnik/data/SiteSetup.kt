@@ -288,7 +288,7 @@ open class SiteSetup(
                 lease.release()
             }
         } catch (error: GitError) {
-            if ((child != null || moved != null) && error.cause is MissingRemoteBranch) return ConnectOutcome.MissingBranch
+            if ((child != null || branch != null) && error.cause is MissingRemoteBranch) return ConnectOutcome.MissingBranch
             if (error is GitError.NoConnection) download?.onConnectionFailure?.invoke(error)
             runCatching { outcomeFor(error, address.kind, trust) }.getOrDefault(ConnectOutcome.Failed)
         } catch (_: Throwable) {
