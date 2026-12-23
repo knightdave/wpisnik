@@ -14,6 +14,7 @@ import pl.rycerz.wpisnik.core.git.Auth
 import pl.rycerz.wpisnik.core.git.Publisher
 import pl.rycerz.wpisnik.core.git.RemoteAddress
 import pl.rycerz.wpisnik.core.git.SyncResult
+import pl.rycerz.wpisnik.core.site.SiteLearn
 import pl.rycerz.wpisnik.data.AppPrefs
 import pl.rycerz.wpisnik.data.CacheRebuild
 import pl.rycerz.wpisnik.data.CredentialStore
@@ -194,6 +195,16 @@ open class AppContainer internal constructor(
     /** Recheck a waiting queue on foreground return or a new network. Call off the main thread. */
     fun onAppOpened() {
         outbox.recoverDelivery { outboxScheduler }
+        addPostTimes()
+    }
+
+    /** Earlier versions could save a date format without the time, although some of the site's posts have one. */
+    private fun addPostTimes() {
+        val site = siteStore.load() ?: return
+        // Read outside the site lock: a cold cache waits for a running refresh.
+        val dates = postCache(site).posts().mapNotNull { post -> post.link?.date?.let { post.path to it } }
+        val profile = SiteLearn.withPostTimes(site.profile, dates)
+        if (profile != site.profile) siteStore.update { if (it == site) it.copy(profile = profile) else null }
     }
 
     open fun siteSetup(): SiteSetup = SiteSetup(siteStore, hostKeys)

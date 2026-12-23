@@ -42,6 +42,25 @@ object SiteLearn {
         return profile(preset, folders, candidates.mapValues { it.value.size }, samples, entries)
     }
 
+    /**
+     * Upgrade a profile saved when the most common date format won, even over posts with a time.
+     * [dates] pairs each post's path with the date written in it, newest first.
+     */
+    fun withPostTimes(profile: SiteProfile, dates: List<Pair<String, String>>): SiteProfile {
+        val listed = profile.folders.filter { it.listed }.map { it.path }
+        return profile.copy(folders = profile.folders.map { folder ->
+            folder.copy(template = folder.template.map { field ->
+                if (field.kind != "date" || PostDate.hasTime(field.style.substringAfter(' '))) return@map field
+                val timed = majority(dates.filter { (path, _) -> PostFiles.owner(path, listed) == folder.path }
+                    .mapNotNull { (_, date) -> PostDate.parse(date)?.format }.filter(PostDate::hasTime)) ?: return@map field
+                val (quote, dayOnly) = field.style.split(' ')
+                // An English date is text even without quotes, and TOML has no bare form for every format. Keep it text.
+                val text = dayOnly != "date" || folder.format == "toml" && timed !in tomlBareDateFormats
+                field.copy(style = (if (quote == "plain" && text) "double" else quote) + " " + timed)
+            })
+        })
+    }
+
     private data class ReadPost(val path: String, val date: Instant?, val header: FrontMatter?, val body: String?)
     private class Sample {
         val newest = TreeSet(newestFirst)
@@ -175,7 +194,8 @@ object SiteLearn {
             val voters = sources.getValue(key)
             val kind = fieldKind(preset, key, voters)
             if (kind == null) constantField(key, voters, headers.size)
-            else if (atLeastHalf(voters.size, headers.size)) knownField(preset, key, kind, voters)
+            else if (atLeastHalf(voters.size, headers.size))
+                knownField(preset, key, kind, if (kind == "date") timedFirst(key, voters) else voters)
             else null
         }
     }
@@ -203,6 +223,11 @@ object SiteLearn {
         val first = voters.first().literal(key) ?: return null
         return if (voters.all { it.literal(key) == first }) Field(key, "constant", first.style, first.value) else null
     }
+
+    /** One post with a time shows that the site accepts it. Follow those posts, so several on one day keep their order. */
+    private fun timedFirst(key: String, voters: List<FrontMatter>): List<FrontMatter> = voters.filter { header ->
+        header.scalar(key)?.let(PostDate::parse)?.let { PostDate.hasTime(it.format) } == true
+    }.ifEmpty { voters }
 
     private fun knownField(preset: Preset, key: String, kind: String, voters: List<FrontMatter>): Field {
         val fallback = preset.template.firstOrNull { it.key == key && it.kind == kind }

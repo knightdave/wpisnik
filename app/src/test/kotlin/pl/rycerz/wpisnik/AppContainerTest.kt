@@ -173,6 +173,29 @@ class AppContainerTest {
         assertFalse(stale.exists())
     }
 
+    @Test fun openingTheAppAddsTheTimeToADateFormatSavedEarlier() {
+        val c = container()
+        val dayOnly = workedExample.copy(folders = workedExample.folders.map { folder ->
+            if (folder.path != "src/content/post") folder else folder.copy(template = folder.template.map {
+                if (it.kind == "date") it.copy(style = "double d-mmm-yyyy") else it
+            })
+        })
+        val saved = site.copy(generation = c.siteStore.newGeneration().name, profile = dayOnly)
+        assertTrue(c.siteStore.save(saved))
+        c.onAppOpened()
+        assertEquals(saved, c.siteStore.load())
+
+        val blob = "---\ntitle: Bay\npublishDate: \"2024-07-12T22:17:09.476Z\"\n---\n\nWater\n".toByteArray()
+        val publisher = object : Publisher by OfflinePublisher {
+            override fun list(prefix: String) = listOf(TreeEntry("src/content/post/bay.md", Publishers.blobId(blob), 0x81a4))
+                .filter { it.path.startsWith(prefix) }
+            override fun read(path: String) = blob
+        }
+        c.postCache(saved).update(publisher, saved.profile)
+        c.onAppOpened()
+        assertEquals(saved.copy(profile = workedExample), c.siteStore.load())
+    }
+
     @Test fun postCacheFollowsTheSuppliedGenerationNotTheActiveRecord() {
         val c = container()
         val keep = site.copy(generation = c.siteStore.newGeneration().name)
