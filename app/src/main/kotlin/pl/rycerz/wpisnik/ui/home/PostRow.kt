@@ -1,13 +1,10 @@
 package pl.rycerz.wpisnik.ui.home
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -22,11 +19,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -51,7 +43,7 @@ import pl.rycerz.wpisnik.ui.theme.PostType
 internal fun PostRow(
     post: PostMeta, date: String?, sent: Boolean, refreshSemantics: Modifier, preview: PhotoPreview,
     onPost: (PostMeta) -> Unit, visit: (() -> Unit)?, working: Boolean,
-    owner: String?, multiple: Boolean, compact: Boolean,
+    owner: String?, showFolder: Boolean, compact: Boolean,
 ) {
     val colors = MaterialTheme.colorScheme
     val note = post.downloaded && post.isNote()
@@ -77,12 +69,8 @@ internal fun PostRow(
     val edit = stringResource(R.string.home_edit)
     val open = { onPost(post) }
     val photo = post.thumbnail?.photo()
-    val heading = if (note) (if (multiple) folder else date) ?: folder ?: date else title
-    val meta = listOfNotNull(
-        folder?.takeIf { multiple && (compact || !note) },
-        date?.takeUnless { note && !compact && heading == date },
-        language,
-    )
+    val visibleFolder = folder.takeIf { showFolder }
+    val meta = if (compact) listOfNotNull(visibleFolder, date, language) else listOfNotNull(date, visibleFolder, language)
     val content = Modifier.fillMaxWidth().heightIn(min = 60.dp)
         .testTag("post-row").clickable(enabled = !working, onClickLabel = edit, onClick = open)
         .then(refreshSemantics).clearAndSetSemantics {
@@ -109,23 +97,24 @@ internal fun PostRow(
             }
         } else {
             Column(content) {
-                Row(Modifier.fillMaxWidth().padding(end = 36.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (photo != null || LocalDensity.current.fontScale <= 1.3f) {
-                        val tile = Modifier.size(46.dp).clip(RoundedCornerShape(14.dp))
-                        Box(tile) {
-                            FolderMark(folder ?: post.path.substringBeforeLast('/', "").substringAfterLast('/').ifEmpty { "/" })
-                            if (photo != null) preview(photo, Modifier.size(46.dp).testTag("home-thumbnail"))
-                        }
-                    }
+                val hasHeader = !note || meta.isNotEmpty() || status != null || delivered != null || count != null || photo != null
+                if (hasHeader) Row(
+                    Modifier.fillMaxWidth().padding(end = 36.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = if (note) Alignment.CenterVertically else Alignment.Top,
+                ) {
+                    if (photo != null) preview(photo, Modifier.size(46.dp).clip(RoundedCornerShape(14.dp)).testTag("home-thumbnail"))
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        if (heading != null) Text(heading,
+                        if (!note) Text(title,
                             style = if (post.downloaded) PostType.title else PostType.code,
                             maxLines = 2, overflow = TextOverflow.Ellipsis)
                         PostMetaLine(post, status, delivered, meta)
                     }
                 }
                 val body = if (note) title else excerpt
-                if (body != null) Text(body, Modifier.padding(top = 9.dp).testTag(if (note) "post-note" else "post-excerpt"),
+                // A note without metadata starts beside the menu.
+                val inset = if (hasHeader) Modifier.padding(top = 9.dp) else Modifier.padding(end = 36.dp)
+                if (body != null) Text(body, inset.testTag(if (note) "post-note" else "post-excerpt"),
                     style = PostType.text, maxLines = if (note) 6 else 3, overflow = TextOverflow.Ellipsis)
             }
             FlowRow(
@@ -165,27 +154,5 @@ private fun PostMetaLine(
             Text(post.photos.toString(), Modifier.padding(start = 4.dp),
                 style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
         }
-    }
-}
-
-private val folderColors = listOf(
-    Color(0xffbde9de) to Color(0xff10564f), Color(0xffd5e5ff) to Color(0xff204978),
-    Color(0xffe4ddfa) to Color(0xff53438a), Color(0xffffdfc3) to Color(0xff75451f),
-)
-
-@Composable
-private fun FolderMark(folder: String) {
-    val (paper, ink) = folderColors[folder.hashCode().mod(folderColors.size)]
-    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    Box(
-        Modifier.fillMaxSize().background(if (dark) paper.copy(alpha = 0.8f) else paper)
-            .drawBehind {
-                drawCircle(ink.copy(alpha = 0.12f), size.width * 0.72f, Offset(size.width * 0.18f, size.height * 1.45f))
-                drawCircle(ink.copy(alpha = 0.09f), size.width * 0.72f, Offset(size.width, size.height * 1.38f))
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(folder.substring(0, folder.offsetByCodePoints(0, 1)).uppercase(),
-            color = ink, fontWeight = FontWeight.Medium, fontSize = 22.sp, maxLines = 1)
     }
 }

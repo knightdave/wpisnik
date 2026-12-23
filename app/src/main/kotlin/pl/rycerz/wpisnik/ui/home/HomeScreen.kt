@@ -337,7 +337,8 @@ fun HomeScreen(
                                 val owner = PostFiles.owner(post.path, listedFolders)
                                 PostRow(
                                     post, dateLabel, post.path in state.sentPaths, refreshSemantics, preview, onPost, visit, working,
-                                    owner, listedFolders.size > 1, state.searching,
+                                    owner, showFolder = listedFolders.size > 1 && (folder == null || state.searching),
+                                    compact = state.searching,
                                 )
                                 Box(Modifier.align(Alignment.TopEnd)) {
                                     PostMenu(post, working, { onPost(post) }, visit) {

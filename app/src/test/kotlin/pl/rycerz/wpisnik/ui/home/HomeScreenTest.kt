@@ -295,18 +295,24 @@ class HomeScreenTest {
         var searching by mutableStateOf(false)
         val note = timeline.posts[0].copy(path = "travel/coast/index.md")
         val nested = timeline.posts[1].copy(path = "travel/coast/sea.md")
-        val state = timeline.copy(posts = listOf(note, nested, timeline.posts[2]))
+        val untitled = timeline.posts[2].copy(title = null)
+        val state = timeline.copy(posts = listOf(note, nested, untitled))
         rule.setContent {
             WpisnikTheme { Screen(state.copy(searching = searching), folders = listOf("travel", "travel/coast", "kitchen")) }
         }
+        rule.onNodeWithText("K", useUnmergedTree = true).assertDoesNotExist()
+        rule.onNodeWithText("kitchen", useUnmergedTree = true).assertDoesNotExist()
+        rule.onNodeWithText("13 Nov  ·  kitchen  ·  PL", useUnmergedTree = true).assertIsDisplayed()
         rule.onNodeWithText(state.siteName).performClick()
         rule.onNodeWithText("travel/coast").performClick()
         rule.onNodeWithText(state.siteName).assertIsDisplayed()
         rule.onNodeWithText("travel/coast").assertIsDisplayed()
+        rule.onNodeWithText("14 Nov  ·  EN", useUnmergedTree = true).assertIsDisplayed()
         rule.onNodeWithText(state.posts[2].text).assertDoesNotExist()
         rule.onAllNodesWithTag("post-row").assertCountEquals(2)
         searching = true
         rule.onAllNodesWithTag("post-row").assertCountEquals(3)
+        rule.onNodeWithText("coast  ·  14 Nov  ·  EN", useUnmergedTree = true).assertIsDisplayed()
         rule.onAllNodesWithTag("post-actions").assertCountEquals(0)
         assertEquals(dp(56f), bounds("home-thumbnail").width, 0.5f)
         searching = false
@@ -708,7 +714,7 @@ class HomeScreenTest {
         val draft = posts[4]
         rule.setContent { WpisnikTheme { Screen(home.copy(posts = listOf(fog, titled, draft, missing))) } }
         val kinds = listOf(
-            listOf(fogText, "12 lis", "EN"),
+            listOf(fogText, "12 lis  ·  EN"),
             listOf(checkNotNull(titled.title), "13 lis  ·  EN", "2", titledText),
             listOf(checkNotNull(draft.title), "Szkic na stronie", "12 lis  ·  EN", draftText),
             listOf("long-walk.md", "Nie pobrano"),
