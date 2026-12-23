@@ -61,10 +61,17 @@ fun ComposeContentTestRule.shot(
     name: String, dark: Boolean = false, atMillis: Long = 0,
     changeThreshold: Float = DEFAULT_CHANGE_THRESHOLD, content: @Composable () -> Unit,
 ) = show(dark, atMillis, then = {
-    // Roborazzi's own view capture sometimes read nothing Compose had drawn (a page-colored golden, in long runs);
-    // Compose's capture waits for a drawn frame, so the golden is that bitmap.
-    val image = onNodeWithTag(GOLDEN).captureToImage().asAndroidBitmap()
-    checkDrawn(image, name)
+    // Roborazzi's own view capture sometimes read nothing Compose had drawn (a page-colored golden, in long runs), so
+    // the golden is Compose's bitmap. Rarely that one is blank as well, about once in 60 hosted runs. The cause is
+    // unknown, so a blank picture tells what it can: how a second one looks, and an error that drawing kept aside.
+    fun picture() = onNodeWithTag(GOLDEN).captureToImage().asAndroidBitmap()
+    val image = picture()
+    try {
+        checkDrawn(image, name)
+    } catch (blank: AssertionError) {
+        val second = if (runCatching { checkDrawn(picture(), name) }.isSuccess) "is drawn" else "is blank too"
+        throw AssertionError("${blank.message}. A second picture $second.", runCatching { waitForIdle() }.exceptionOrNull())
+    }
     image.captureRoboImage("src/test/screenshots/$name.png", options(changeThreshold))
 }, content = content)
 
