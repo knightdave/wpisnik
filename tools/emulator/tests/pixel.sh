@@ -13,7 +13,7 @@ fi
 unset GATE_TEST_REMOTE GATE_FAULT
 export GATE_TEST_PIXEL=1
 export ANDROID_HOME="$t/pixel-sdk"
-build_tools=$(sed -n 's/^buildTools = "\([0-9.]*\)"$/\1/p' "$here/../../gradle/libs.versions.toml")
+build_tools=$(_gate_catalog_version buildTools)
 mkdir -p "$ANDROID_HOME/build-tools/$build_tools"
 cat >"$ANDROID_HOME/build-tools/$build_tools/aapt2" <<'FAKE_AAPT'
 #!/usr/bin/env bash

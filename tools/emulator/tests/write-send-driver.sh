@@ -121,7 +121,7 @@ assert device[start + 1:start + 13] == reads, device[start + 1:start + 13]
 assert device[start + 13] == ['shell', f'am force-stop {app}'], device[start + 13]
 PY_FRAME
     expect_result write-send-bundle 0 "BUNDLE OK $run" \
-        bundle_ok "$evidence" newest "$commit" "$write_send_driver_steps" "$write_send_driver_labels"
+        scenario_ok "$evidence" newest "$commit" write-send
     good_evidence=$evidence good_run=$run
 fi
 

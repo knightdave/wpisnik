@@ -35,10 +35,11 @@ expect_result scoped-transfer-outside-run 2 'wpisnik-gate-process: ValueError: u
 finish_check
 
 check=28
-mkdir -p "$ANDROID_HOME/build-tools/37.0.0" "$t/prepare/apks"
+build_tools=$ANDROID_HOME/build-tools/$(_gate_catalog_version buildTools)
+mkdir -p "$build_tools" "$t/prepare/apks"
 cp -- "$here/tests/fixtures/keytool" "$fakes/keytool"
-cp -- "$here/tests/fixtures/apksigner" "$ANDROID_HOME/build-tools/37.0.0/apksigner"
-chmod +x "$fakes/keytool" "$ANDROID_HOME/build-tools/37.0.0/apksigner"
+cp -- "$here/tests/fixtures/apksigner" "$build_tools/apksigner"
+chmod +x "$fakes/keytool" "$build_tools/apksigner"
 scenario_tasks=':app:assembleRelease :devicetest:assembleDebug :devicetest:assembleDebugAndroidTest'
 (
     scenario_setup_read
@@ -250,7 +251,7 @@ for f in evidence.iterdir():
 assert len(set(re.findall(rb'(?m)^INSTALLED_\w+=([0-9a-f]{64})$', (evidence / 'provenance.txt').read_bytes()))) == 3
 PY_E2E
 
-expect_result passing-scenario-bundle 0 "BUNDLE OK $run" bundle_ok "$evidence" newest "$commit" "$steps" "$labels"
+expect_result passing-scenario-bundle 0 "BUNDLE OK $run" scenario_ok "$evidence" newest "$commit" setup-read
 mutate_scenario_bundle() (
     local mutation=$1 copy=$t/bundle-$1/$run
     mkdir -- "${copy%/*}"

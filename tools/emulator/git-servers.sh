@@ -231,7 +231,7 @@ spawn() {
         bounded 2 sleep 0.05
     done
     [[ $ready_pid == "$pid" && $gate_start =~ ^[0-9]+$ && -z $extra ]] || die "invalid startup gate: $service"
-    if [[ ${WPISNIK_GS_FAIL_REGISTER:-} == "$service" ]] || ! proc_stat "$pid" ||
+    if ! proc_stat "$pid" ||
         [[ ${proc_fields[19]} != "$gate_start" || ${proc_fields[0]} == Z ]]; then
         die "ownership registration failed: $service"
     fi
@@ -246,19 +246,6 @@ spawn() {
     trap - PIPE
     exec {ack_fd}>&-
     ack_fd='' gate_pid='' gate_start=''
-    if [[ ${WPISNIK_GS_FAIL_AFTER:-} == "$service" ]]; then
-        # The failure test must first prove the registered backend was live.
-        deadline=$((SECONDS + 10))
-        until listener_is_child "$service" "$port"; do
-            check_interrupt
-            (( SECONDS < deadline )) || die "listener not ready for startup fault: $service"
-            bounded 2 sleep 0.1
-        done
-        die "injected startup failure: $service"
-    fi
-    if [[ $service == sshd && ${WPISNIK_GS_PAUSE_AFTER:-} == sshd ]]; then
-        for ((i=0; i<300; i++)); do bounded 2 sleep 0.1; check_interrupt; done
-    fi
 }
 
 tls_material() {

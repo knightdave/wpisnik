@@ -96,7 +96,7 @@ def write_lifecycle(prefix, suffix, text):
             os.fsync(evidence.fileno())
 
 
-def supervise(log_path, command, registration=None):
+def supervise(log_path, command, registration):
     requested = False
 
     def stop(_signal, _frame):
@@ -110,14 +110,12 @@ def supervise(log_path, command, registration=None):
         raise OSError(ctypes.get_errno(), 'prctl')
 
     with open(log_path, 'a', buffering=1, encoding='ascii') as log:
-        disposition = None
-        if registration is not None:
-            pid = os.getpid()
-            identity = f'{pid} {stat(pid)[2]}'
-            write_lifecycle(registration, 'ready', identity)
-            # The only writer belongs to the starter. EOF before a positive
-            # acknowledgement never reaches Popen, including on registration failure.
-            disposition = 'ACK' if sys.stdin.buffer.readline(7) == b'LAUNCH\n' else 'EOF'
+        pid = os.getpid()
+        identity = f'{pid} {stat(pid)[2]}'
+        write_lifecycle(registration, 'ready', identity)
+        # The only writer belongs to the starter. EOF before a positive
+        # acknowledgement never reaches Popen, including on registration failure.
+        disposition = 'ACK' if sys.stdin.buffer.readline(7) == b'LAUNCH\n' else 'EOF'
         leader = None
         own_exit = False
         if not requested and disposition != 'EOF':
@@ -154,8 +152,7 @@ def supervise(log_path, command, registration=None):
             if no_children:
                 # Unlike a sample of /proc, ECHILD from this subreaper proves
                 # that its backend and all adopted descendants have been reaped.
-                if registration is not None:
-                    write_lifecycle(registration, 'reaped', f'{identity} {disposition}')
+                write_lifecycle(registration, 'reaped', f'{identity} {disposition}')
                 return int(own_exit)
             if requested or own_exit:
                 now = time.monotonic()
@@ -317,8 +314,6 @@ def main(args):
         return cwd_checks(args[1], args[2], snapshot=False)
     if len(args) >= 5 and args[1] == '--registered' and args[3] == '--':
         log, registration, command = args[0], args[2], args[4:]
-    elif len(args) >= 3 and args[1] == '--':
-        log, registration, command = args[0], None, args[2:]
     else:
         return 2
     if command:
