@@ -378,7 +378,7 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
             online = online,
             needsLocalAccess = app::needsLocalAccess,
             recover = app::checkOutbox,
-            destination = (site.branch ?: site.resolvedBranch)?.let { Destination(site.repository, it) },
+            destination = site.destination,
             address = site.address,
             saveAuthor = container::saveAuthor,
         )
@@ -424,14 +424,14 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
         }
     }
     fun download(row: String? = null) {
-        val branch = site.branch ?: site.resolvedBranch
-        if (branch == null) model.message(R.string.setup_failed)
-        else nav.go(Route.Download(generation(), Destination(site.repository, branch), row))
+        val destination = site.destination
+        if (destination == null) model.message(R.string.setup_failed)
+        else nav.go(Route.Download(generation(), destination, row))
     }
     val savePhoto = rememberSavePhoto(container.outbox)
     val opener = viewModel { OpenPost(container) }
     val copies by container.outbox.posts.collectAsState()
-    val destination = (site.branch ?: site.resolvedBranch)?.let { Destination(site.repository, it) }
+    val destination = site.destination
     var reservedPath by rememberSaveable(destination) { mutableStateOf<String?>(null) }
 
     fun reserved(path: String): Boolean {
@@ -667,13 +667,11 @@ private fun SetupRoute(
             when {
                 site == null && nav.isTop(owner) -> nav.replaceAll(Route.AddSite)
                 access != null && (site?.generation != access.generation ||
-                    site.repository != access.issue.destination.address ||
-                    (site.branch ?: site.resolvedBranch) != access.issue.destination.branch) -> {
+                    site.destination != access.issue.destination) -> {
                     if (nav.isTop(owner)) nav.replaceAll(Route.Home)
                 }
                 download != null && (site?.generation != download.generation ||
-                    site.repository != download.destination.address ||
-                    (site.branch ?: site.resolvedBranch) != download.destination.branch) -> {
+                    site.destination != download.destination) -> {
                     if (nav.isTop(owner)) nav.replaceAll(Route.Home)
                 }
                 else -> value = site
@@ -801,8 +799,7 @@ private class FoldersEntry(
     private var inspected = false
 
     fun inspectOnce(issue: FolderRepair, site: Site) {
-        if (inspected || issue.root == null || site.repository != issue.destination.address ||
-            (site.branch ?: site.resolvedBranch) != issue.destination.branch) return
+        if (inspected || issue.root == null || site.destination != issue.destination) return
         inspected = true
         inspect(issue.root, media = false, nested = false)
     }

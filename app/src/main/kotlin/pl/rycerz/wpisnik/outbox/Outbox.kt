@@ -611,8 +611,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         val failed = records[repair.id]?.queued?.folderProblem?.generation ?: return false
         val current = if (repair.root == null) site.generation
             else site.children.find { it.path == repair.root }?.generation ?: return false
-        return current != failed && site.repository == repair.destination.address &&
-            (site.branch ?: site.resolvedBranch) == repair.destination.branch && matches(repair, site.children)
+        return current != failed && site.destination == repair.destination && matches(repair, site.children)
     }
 
     @Synchronized

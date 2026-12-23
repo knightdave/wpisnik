@@ -138,7 +138,7 @@ open class SiteSetup(
     internal open fun move(
         original: Site, address: RemoteAddress, auth: Auth, keep: Boolean, download: SetupDownload?,
         stage: (SetupStage) -> Unit,
-    ): ConnectOutcome = attempt(address, auth, original.branch ?: original.resolvedBranch, download, stage,
+    ): ConnectOutcome = attempt(address, auth, original.activeBranch, download, stage,
         saveAccess = keep, moved = original)
 
     /** This repair keeps the existing credential, requested branch and site settings. */
@@ -219,7 +219,7 @@ open class SiteSetup(
                         val first = if (download == null) publisher.check() else publisher.check(download.transfer)
                         if (!first.canPush) return ConnectOutcome.ReadOnly
                         val target = branch ?: first.headBranch
-                        if (rebuild != null) check(target == (rebuild.branch ?: rebuild.resolvedBranch))
+                        if (rebuild != null) check(target == rebuild.activeBranch)
                         if (child != null && target !in first.branches) return ConnectOutcome.MissingBranch
                         if (first.filterSupported) return read(publisher, target, first)
                         val approved = child?.previous
@@ -391,7 +391,7 @@ private fun SiteStore.leased(
         held = lease(site)
         val publisher = open(repoDir(generationDir(site)), RemoteSpec(site.address, site.branch, auth), trust)
         val view = if (!includeFolders || site.children.isEmpty()) publisher else PinnedSite(this, site, publisher)
-        return LeasedPublisher(view, held, auth, site.branch ?: site.resolvedBranch)
+        return LeasedPublisher(view, held, auth, site.activeBranch)
     } catch (error: Throwable) {
         auth.erase()
         held?.release()

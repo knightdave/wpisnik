@@ -27,7 +27,6 @@ import pl.rycerz.wpisnik.data.PostChanged
 import pl.rycerz.wpisnik.data.PostMeta
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.childFor
-import pl.rycerz.wpisnik.outbox.Destination
 import pl.rycerz.wpisnik.outbox.OutboxState
 import pl.rycerz.wpisnik.outbox.Revision
 
@@ -90,7 +89,7 @@ internal class OpenPost(private val container: AppContainer) : ViewModel() {
             var failure = OpenNotice.Unavailable
             val selected = withContext(Dispatchers.IO) {
                 readOrNull {
-                    val destination = Destination(site.repository, site.branch ?: site.resolvedBranch ?: return@readOrNull null)
+                    val destination = site.destination ?: return@readOrNull null
                     val box = container.outbox
                     val id = box.editId(destination, row.path)
                     if (id == null && box.reservedForCopy(destination, row.path)) {
@@ -170,8 +169,7 @@ internal class EditorEntry(
                         EditorSource(tags, container.outboxActions.asComposerOutbox(), site, null, folder)
                     } else {
                         val base = box.revisions.open(key) ?: return@readOrNull null
-                        if (base.destination.address != site.repository ||
-                            base.destination.branch != (site.branch ?: site.resolvedBranch)) return@readOrNull null
+                        if (base.destination != site.destination) return@readOrNull null
                         if (id != null && box.loadEdit(id) == null) return@readOrNull null
                         EditorSource(tags, container.outboxActions.editComposer(box, key, base), site, base)
                     }

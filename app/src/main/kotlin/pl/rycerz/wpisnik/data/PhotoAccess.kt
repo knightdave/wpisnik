@@ -46,7 +46,7 @@ data class PhotoAccess(
 }
 
 internal fun Site.endpointId(endpoint: String, connection: String): String {
-    val scope = listOf(connection, address, branch ?: resolvedBranch.orEmpty(), endpoint).joinToString("\u0000")
+    val scope = listOf(connection, address, activeBranch.orEmpty(), endpoint).joinToString("\u0000")
     return MessageDigest.getInstance("SHA-256").digest(scope.encodeToByteArray()).toHexString()
 }
 

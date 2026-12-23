@@ -70,7 +70,7 @@ class OutboxActions(
             return SendOutcome.InvalidTime
         val time = dueAt ?: clock()
         val site = sites.load() ?: return SendOutcome.NoSite
-        val branch = site.branch ?: site.resolvedBranch ?: return SendOutcome.NoSite
+        val destination = site.destination ?: return SendOutcome.NoSite
         if (site.author == null) return SendOutcome.NoAuthor
         val unconnected = sites.unconnectedLinks(site) ?: return SendOutcome.WriteFailed
         if (unconnected.blocksPath(draft.folder) ||
@@ -95,31 +95,30 @@ class OutboxActions(
                 if (delay < Outbox.MIN_LEAD) return SendOutcome.InvalidTime
                 if (!outbox.armTimer(scheduler, dueAt)) return SendOutcome.NotScheduled
             }
-            outbox.queue(id, draft, prepared, time, Destination(site.repository, branch), taken, scheduled = dueAt != null,
+            outbox.queue(id, draft, prepared, time, destination, taken, scheduled = dueAt != null,
                 unconnected = unconnected, children = site.children)
         }
         return afterQueue(id, queued, immediate = dueAt == null)
     }
 
     /** Freeze the saved version of an existing post. The outbox binds it to the original branch and path. */
-    internal fun sendEdit(id: String, delete: Boolean = false): SendOutcome {
-        val site = sites.load() ?: return SendOutcome.NoSite
-        val branch = site.branch ?: site.resolvedBranch ?: return SendOutcome.NoSite
-        if (site.author == null) return SendOutcome.NoAuthor
-        val unconnected = sites.unconnectedLinks(site) ?: return SendOutcome.WriteFailed
-        if (!scheduler.afterSend(Outbox.UNDO_WINDOW)) return SendOutcome.NotScheduled
-        val taken = if (delete) emptySet() else postCache(site).knownPaths().toSet()
-        val queued = outbox.queueEdit(id, clock(), Destination(site.repository, branch), delete, taken, unconnected, site.children)
-        return afterQueue(id, queued)
+    internal fun sendEdit(id: String): SendOutcome = changing { site, destination, unconnected ->
+        val taken = postCache(site).knownPaths().toSet()
+        afterQueue(id, outbox.queueEdit(id, clock(), destination, used = taken, unconnected = unconnected,
+            children = site.children))
     }
 
-    internal fun deletePost(revision: String): SendOutcome {
+    /** What every change to an existing post needs. Nothing is queued unless a run is confirmed. */
+    private inline fun changing(queue: (Site, Destination, unconnected: List<String>) -> SendOutcome): SendOutcome {
         val site = sites.load() ?: return SendOutcome.NoSite
-        val branch = site.branch ?: site.resolvedBranch ?: return SendOutcome.NoSite
+        val destination = site.destination ?: return SendOutcome.NoSite
         if (site.author == null) return SendOutcome.NoAuthor
         val unconnected = sites.unconnectedLinks(site) ?: return SendOutcome.WriteFailed
         if (!scheduler.afterSend(Outbox.UNDO_WINDOW)) return SendOutcome.NotScheduled
-        val destination = Destination(site.repository, branch)
+        return queue(site, destination, unconnected)
+    }
+
+    internal fun deletePost(revision: String): SendOutcome = changing { site, destination, unconnected ->
         val time = clock()
         val sent = synchronized(outbox) {
             when (val queued = outbox.queueDelete(revision, time, destination, unconnected, site.children)) {
@@ -168,8 +167,7 @@ class OutboxActions(
     }
 
     internal fun retryAfterRepair(repair: FolderRepair, saved: Site? = sites.load()): Boolean = alone(repair.id) {
-        if (saved == null || saved.repository != repair.destination.address ||
-            (saved.branch ?: saved.resolvedBranch) != repair.destination.branch) return@alone false
+        if (saved?.destination != repair.destination) return@alone false
         scheduled { sites.load() == saved && outbox.retry(repair, saved.children) }
     }
 
@@ -182,9 +180,9 @@ class OutboxActions(
             // Reserve the site before asking for a run so that run cannot take the permit first.
             val saved = sites.allowPhotos(request, login, schedule = { scheduler.afterSend(Duration.ZERO) }) confirm@{ commit ->
                 val site = sites.load() ?: return@confirm false
-                val branch = site.branch ?: site.resolvedBranch ?: return@confirm false
+                val destination = site.destination ?: return@confirm false
                 synchronized(outbox) {
-                    outbox.approvePhoto(id, expected, Destination(site.repository, branch), commit)
+                    outbox.approvePhoto(id, expected, destination, commit)
                         .also { if (it) ready = outbox.retry(id, expected) }
                 }
             }
@@ -200,16 +198,10 @@ class OutboxActions(
         alone(id) { scheduled { outbox.overwrite(id, expected) } }
 
     internal fun keepAsNew(id: String, expected: Attention.Stale, shared: (Site) -> Map<String, TreeEntry>,
-        fetch: (Site, TreeEntry) -> ByteArray?): SendOutcome {
-        val site = sites.load() ?: return SendOutcome.NoSite
-        val branch = site.branch ?: site.resolvedBranch ?: return SendOutcome.NoSite
-        if (site.author == null) return SendOutcome.NoAuthor
-        val unconnected = sites.unconnectedLinks(site) ?: return SendOutcome.WriteFailed
-        if (!scheduler.afterSend(Outbox.UNDO_WINDOW)) return SendOutcome.NotScheduled
+        fetch: (Site, TreeEntry) -> ByteArray?): SendOutcome = changing { site, destination, unconnected ->
         val paths = postCache(site).knownPaths().toSet()
-        val result = outbox.keepAsNew(id, expected, clock(), Destination(site.repository, branch), paths, { shared(site) },
-            unconnected, site.children) { fetch(site, it) }
-        return afterQueue(id, result)
+        afterQueue(id, outbox.keepAsNew(id, expected, clock(), destination, paths, { shared(site) },
+            unconnected, site.children) { fetch(site, it) })
     }
 
     internal fun dropMine(id: String, expected: Attention.Stale): Boolean =

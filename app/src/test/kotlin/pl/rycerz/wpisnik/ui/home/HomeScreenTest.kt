@@ -95,6 +95,7 @@ import pl.rycerz.wpisnik.core.git.HostKeyOffer
 import pl.rycerz.wpisnik.core.git.LfsProblem
 import pl.rycerz.wpisnik.core.post.DraftPhoto
 import pl.rycerz.wpisnik.core.post.PostDraft
+import pl.rycerz.wpisnik.core.post.PostLinkFacts
 import pl.rycerz.wpisnik.data.LocalPhotoRef
 import pl.rycerz.wpisnik.data.PhotoRequest
 import pl.rycerz.wpisnik.data.PostMeta
@@ -199,7 +200,8 @@ class HomeLandscapeTest {
 class HomeScreenTest {
     @get:Rule val rule = createComposeRule()
     private fun meta(path: String, title: String, date: String, lang: String, photos: Int, draft: Boolean = false, text: String = title) =
-        PostMeta(path, "0".repeat(40), title, text, Instant.parse(date).toEpochMilli(), lang, listOf(lang), photos, draft)
+        PostMeta(path, "0".repeat(40), title, text, Instant.parse(date).toEpochMilli(), lang, listOf(lang), photos, draft,
+            link = PostLinkFacts(date))
     private val titledText = "The tyre gave up outside a village with one shop and no garage. The shop sold bread, nails and patches."
     private val draftText = "Written between two tunnels, with the window open and the tea going cold."
     private val fogRest = "We waited an hour with tea from the flask, then the road simply appeared."
@@ -304,7 +306,9 @@ class HomeScreenTest {
         var searching by mutableStateOf(false)
         val note = timeline.posts[0].copy(path = "travel/coast/index.md", title = "Bread from the new oven...")
         val nested = timeline.posts[1].copy(path = "travel/coast/sea.md")
-        val automatic = timeline.posts[2].copy(title = null, text = "Szarlotka... Zapach w całym domu.")
+        // Written half an hour after midnight. In UTC it is still the day before.
+        val automatic = timeline.posts[2].copy(title = null, text = "Szarlotka... Zapach w całym domu.",
+            date = Instant.parse("2026-11-12T23:30:00Z").toEpochMilli(), link = PostLinkFacts("2026-11-13T00:30:00+01:00"))
         val state = timeline.copy(posts = listOf(note, nested, automatic))
         rule.setContent {
             WpisnikTheme { Screen(state.copy(searching = searching), folders = listOf("travel", "travel/coast", "kitchen")) }

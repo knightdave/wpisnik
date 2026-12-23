@@ -22,7 +22,7 @@ internal fun SiteStore.childDir(site: Site, child: ChildRepository): File =
 internal fun SiteStore.mapping(site: Site, folder: String): Submodule {
     check(childFolders)
     val dir = repoDir(generationDir(site))
-    Publishers.localTip(dir, site.address, site.branch, checkNotNull(site.branch ?: site.resolvedBranch))
+    Publishers.localTip(dir, site.address, site.branch, checkNotNull(site.activeBranch))
     return Publishers.localSubmodule(dir, site.address, site.branch, folder)
         ?: throw ChildChanged()
 }
@@ -42,7 +42,7 @@ internal class SiteTree(val branch: String, val commit: String, val entries: Lis
 /** Keep the virtual paths used in posts, images and reservations in one namespace. */
 internal fun SiteStore.siteTree(site: Site): SiteTree {
     val parent = Publishers.localTree(repoDir(generationDir(site)), site.address, site.branch)
-    val expected = site.branch ?: site.resolvedBranch
+    val expected = site.activeBranch
     if (expected != null && parent.branch != expected) throw PostChanged()
     if (site.children.isEmpty()) return SiteTree(parent.branch, parent.commit, parent.entries)
     // Connected links are directories in the writer's view. Keeping them as files blocks every child path.
@@ -67,7 +67,7 @@ internal fun SiteStore.unconnectedLinks(site: Site): List<String>? = try {
         val dir = repoDir(generation)
         if (site.children.isEmpty() && !File(dir, "config").exists()) return@readGeneration emptyList()
         val parent = Publishers.localTree(dir, site.address, site.branch)
-        if (parent.branch != (site.branch ?: site.resolvedBranch)) throw PostChanged()
+        if (parent.branch != site.activeBranch) throw PostChanged()
         val blocked = parent.entries.filter { it.mode == 0xe000 }.mapTo(linkedSetOf()) { it.path }
         for (child in site.children) {
             // A moved pin or a damaged child blocks its own paths. Other repositories remain usable.

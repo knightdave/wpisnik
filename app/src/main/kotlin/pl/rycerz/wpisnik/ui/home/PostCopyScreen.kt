@@ -107,8 +107,7 @@ private class ReadCopy(private val app: AppContainer, val id: String) : ViewMode
                 folders.isEmpty() -> failure = R.string.copy_bad_folder
                 else -> {
                     val original = post.draft.folder.takeIf {
-                        it in folders && post.destination.address == site.repository &&
-                            post.destination.branch == (site.branch ?: site.resolvedBranch)
+                        it in folders && post.destination == site.destination
                     }
                     question = RescueQuestion(shown, site, folders, original)
                 }

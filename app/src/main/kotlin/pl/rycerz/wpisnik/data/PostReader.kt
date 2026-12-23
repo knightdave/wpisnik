@@ -49,8 +49,7 @@ internal class PostReader(
     }
 
     fun photo(site: Site, revision: Revision, path: String): ByteArray? {
-        val destination = revision.destination
-        if (destination.address != site.repository || destination.branch != (site.branch ?: site.resolvedBranch)) return null
+        if (revision.destination != site.destination) return null
         val image = revision.images.singleOrNull { it.path == path } ?: return null
         return image(site, image)
     }
@@ -68,7 +67,7 @@ internal class PostReader(
     /** Recovery works from this site's object store alone, even if its credentials are gone. */
     fun cachedImage(destination: Destination, entry: TreeEntry): ByteArray? {
         val site = sites.load() ?: return null
-        if (site.repository != destination.address || (site.branch ?: site.resolvedBranch) != destination.branch) return null
+        if (site.destination != destination) return null
         return cached(site, entry, PhotoImport.MAX_PHOTO)
     }
 

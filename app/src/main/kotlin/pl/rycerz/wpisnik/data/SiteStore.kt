@@ -31,6 +31,7 @@ import java.security.SecureRandom
 import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.locks.ReentrantReadWriteLock
+import pl.rycerz.wpisnik.outbox.Destination
 
 const val SITE_DIR = "sites/main"
 
@@ -53,9 +54,15 @@ data class Site(
     /** Names the repository in posts and edits saved on the phone. Connect to [address]; compare with this. */
     val repository: String get() = movedFrom ?: address
 
+    /** The requested branch, else the one found when the site was connected. */
+    val activeBranch: String? get() = branch ?: resolvedBranch
+
+    /** Where posts on this phone go. Null until the branch is known. */
+    val destination: Destination? get() = activeBranch?.let { Destination(repository, it) }
+
     /** Keep the branch the posts go to. The new server can have another default. */
     fun movedTo(url: String): Site = if (url == address) this else
-        copy(address = url, movedFrom = repository.takeIf { it != url }, branch = branch ?: resolvedBranch)
+        copy(address = url, movedFrom = repository.takeIf { it != url }, branch = activeBranch)
 }
 
 /** The address to show for saved work: where its repository is now, if it belongs to this site. */
@@ -360,13 +367,13 @@ class SiteStore internal constructor(
     internal fun savedTip(site: Site): String {
         check(load() == site)
         return Publishers.localTip(repoDir(generationDir(site)), site.address, site.branch,
-            checkNotNull(site.branch ?: site.resolvedBranch))
+            checkNotNull(site.activeBranch))
     }
 
     /** Recheck after the last user has closed the old cache. Settings can change without the permit. */
     internal fun adoptDownload(original: Site, ready: ConnectOutcome.Ready, active: () -> Boolean): Boolean {
         val expected = ready.replacesTip ?: return false
-        if (ready.address.url != original.address || ready.branch != (original.branch ?: original.resolvedBranch) ||
+        if (ready.address.url != original.address || ready.branch != original.activeBranch ||
             ready.credentialId != original.credentialId || ready.generation == original.generation) return false
         return withPermit {
             val same = try {
@@ -393,7 +400,7 @@ class SiteStore internal constructor(
     ): Boolean = withPermit {
         if (dir.parentFile != generations || dir.name == original.generation) return@withPermit false
         if (revision != expected || savedTip(original) != tip) return@withPermit false
-        val branch = checkNotNull(original.branch ?: original.resolvedBranch)
+        val branch = checkNotNull(original.activeBranch)
         if (Publishers.localTip(repoDir(dir), original.address, original.branch, branch) != tip) return@withPermit false
         synchronized(this) {
             if (revision != expected || !stillStaged(dir, original)) return@synchronized false

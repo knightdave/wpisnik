@@ -82,12 +82,11 @@ import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import java.time.Instant
 import java.time.LocalDate
-import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import pl.rycerz.wpisnik.R
 import pl.rycerz.wpisnik.core.post.DraftPhoto
+import pl.rycerz.wpisnik.core.post.PostDate
 import pl.rycerz.wpisnik.core.site.PostFiles
 import pl.rycerz.wpisnik.data.PostMeta
 import pl.rycerz.wpisnik.ui.composer.PhotoPreview
@@ -331,7 +330,7 @@ fun HomeScreen(
                             if (index > 0) {
                                 HorizontalDivider(Modifier.testTag("site-rule"), color = colors.outlineVariant)
                             }
-                            val date = post.date?.let { Instant.ofEpochMilli(it).atOffset(ZoneOffset.UTC).toLocalDate() }
+                            val date = post.link?.date?.let(PostDate::localDate) // the day the author wrote, as in the public address
                             val dateLabel = date?.format(if (date.year == today.year) shortDate else longDate)
                             val working = post.deleteKey() in state.working
                             val visit = if (post.draft || !post.downloaded || working) null

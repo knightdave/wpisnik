@@ -538,7 +538,8 @@ class OutboxSender(
                         FolderProblem(pair.affected?.path, FolderProblem.Cause.Destination)
                     else pair.affected?.let { FolderProblem(it.path) }
                     if (e is IllegalArgumentException || e is CredentialsUnreadable) {
-                        hold(claim, if (e is CredentialsUnreadable) Attention.KeyUnreadable else Attention.OtherDestination,
+                        hold(claim, if (e is CredentialsUnreadable) unreadable(pair.affected?.address ?: site.address)
+                            else Attention.OtherDestination,
                             clearMark = false)
                         return null
                     }
@@ -554,6 +555,10 @@ class OutboxSender(
                 }
             }
         }
+
+        /** A saved password is asked for again. A saved key needs its own explanation. */
+        private fun unreadable(address: String): Attention =
+            if (RemoteAddress.parse(address)?.kind == RemoteAddress.Kind.HTTPS) Attention.SignInRefused else Attention.KeyUnreadable
 
         /** Hold claims for another address before opening either repository. */
         private fun sameAddress(claims: List<Claim>, site: Site): List<Claim> = claims.filter { claim ->
@@ -584,9 +589,7 @@ class OutboxSender(
                 remote { sites.openParent(site, auth(site), hostKeys, open) }
             } catch (failure: RemoteFailure) {
                 if (failure.error is CredentialsUnreadable) {
-                    val https = RemoteAddress.parse(site.address)?.kind == RemoteAddress.Kind.HTTPS
-                    val reason = if (https) Attention.SignInRefused else Attention.KeyUnreadable
-                    for (claim in claims) hold(claim, reason, clearMark = false, site = site)
+                    for (claim in claims) hold(claim, unreadable(site.address), clearMark = false, site = site)
                     return Connected.Ended(finish())
                 }
                 if (failure.error is SiteStore.StaleGeneration) {

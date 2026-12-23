@@ -57,6 +57,7 @@ import pl.rycerz.wpisnik.photos.ImportedPhoto
 import java.io.File
 import java.time.OffsetDateTime
 import javax.crypto.KeyGenerator
+import kotlinx.serialization.json.Json
 
 /** The sender against a real repository over SSH, set up and adopted as the app does it. */
 class OutboxSenderGitTest {
@@ -271,6 +272,19 @@ class OutboxSenderGitTest {
         assertEquals(SendRun.Finished, app.sender.run())
         assertEquals(NeedsAttention(Attention.ReadOnly), app.state(provider))
         assertEquals("writing", app.outbox.items.value.single { it.id == provider }.queued!!.folders!!.problem?.root)
+    }
+
+    @Test fun aFolderPasswordThatCannotBeReadIsNotCalledAKey() {
+        val app = App()
+        app.selectFolder()
+        val https = "https://git.example.org/ola/writing.git"
+        server.commitDirect("site", ".gitmodules", "[submodule \"writing\"]\n path = writing\n url = $https\n".encodeToByteArray())
+        // The store refuses a folder whose access it cannot read, so write the record as a damaged phone would have it.
+        site = site.copy(children = site.children.map { it.copy(address = https, declaredUrl = https, fingerprint = null) })
+        File(siteDir, "site.json").writeText(Json.encodeToString(site))
+        val id = app.queueInFolder("Fog")
+        assertEquals(SendRun.Finished, app.sender.run())
+        assertEquals(NeedsAttention(Attention.SignInRefused), app.state(id))
     }
 
     @Test fun aNewFolderPostUsesTheNextFreeNameBeforeItsFirstPush() {
