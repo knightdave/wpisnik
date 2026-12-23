@@ -82,7 +82,7 @@ Check the exit status and final `tag-release:` line. If a push failed or its rep
 
 The release job runs for eligible pushes to the public Wpisnik repository and requires the same run's secret-free `check` job. Before invoking the commit's guard, the workflow confirms the commit is in the history of `refs/remotes/origin/main`. A normal release requires an annotated tag named exactly `vX.Y.Z` pointing directly to that commit, and a valid signature from its `release/allowed-signers`. The guard hands the signed tag object ID to the publisher separately from the commit ID.
 
-Only the GitHub Actions signing step receives the signing credentials. It decodes the keystore in a private temporary directory and removes it on exit, with an additional cleanup step. The workflow checks the signed APK's bundled notices, permissions and certificate before acquiring the publish lock. A certificate mismatch requires owner investigation. Preserve the trusted certificate pin.
+The release APK is built once, unsigned, by the `app-apk` shard, which also checks its bundled notices and permissions. The release job downloads that file from the same run, confirms its version and commit, signs it with `apksigner` and runs no Gradle. Only its signing step receives the signing credentials. It decodes the keystore in a private temporary directory and removes it on exit, with an additional cleanup step. The workflow then checks the signed APK's permissions and certificate before acquiring the publish lock. A certificate mismatch requires owner investigation. Preserve the trusted certificate pin.
 
 ## Publishing
 
