@@ -234,6 +234,10 @@ class AddSiteScreenTest {
         for (label in listOf("Kopiuj", "Udostępnij", "Połącz", "Więcej opcji")) rule.target(label).assertTarget48()
         rule.assertTextsWhole()
     }
+    @Test fun sshKeyCardDark() = rule.shot("addsite-ssh-dark", dark = true) { Screen(base) }
+    // At 3 s the spinner is drawn as a ring, not as the first frame of its animation.
+    @Test fun reading() = rule.shot("addsite-reading", atMillis = 3000) { Screen(base.copy(busy = SetupStage.READING)) }
+    @Test fun noConnection() = rule.shot("addsite-no-connection") { Screen(base.copy(outcome = ConnectOutcome.NoConnection)) }
     @Test fun movedToAnotherRepository() {
         val address = "git@git.example.net:ola/blog.git"
         var state by mutableStateOf(base.copy(address = address, parsed = RemoteAddress.parse(address), repair = true,

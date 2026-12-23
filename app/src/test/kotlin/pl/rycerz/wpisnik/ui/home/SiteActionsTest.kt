@@ -35,6 +35,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import pl.rycerz.wpisnik.R
+import pl.rycerz.wpisnik.core.post.PostDate
 import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.core.post.PostLinkFacts
 import pl.rycerz.wpisnik.data.PostMeta
@@ -63,7 +64,7 @@ class SiteActionsTest {
     private val title = "Weather at the pier"
     private val address = "https://blog.example.org/notes/weather/"
     private val post = PostMeta("posts/weather.md", "1".repeat(40), title, "Low tide just before six.",
-        whenWritten.toInstant().toEpochMilli(), "en", emptyList(), 0, false, link = PostLinkFacts(whenWritten.toString()))
+        whenWritten.toInstant().toEpochMilli(), "en", emptyList(), 0, false, link = PostLinkFacts(PostDate.format(whenWritten, "iso-offset")))
     private val home = HomeState("blog.example.org", listOf(post))
     private val calls = mutableListOf<String>()
     private var visible by mutableStateOf(true)

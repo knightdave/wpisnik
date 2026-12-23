@@ -1120,11 +1120,15 @@ class OutboxSenderGitTest {
             val tree = publisher.list()
             outbox.revisions.capture(target, profile, tree.single { it.path == rain }, source, tree)!!
         }
+        if (delete) {
+            assertEquals(QueueResult.Queued(rain), outbox.queueDelete(key, sentAt, target, children = site.children))
+            return outbox.items.value.single { it.queued?.path == rain }.id
+        }
         val original = outbox.revisions.open(key)!!.post.initial
         val draft = original.draft.copy(text = original.draft.text.replace("square", "pier") + extra)
         val edit = original.copy(draft = draft, strip = if (remove) emptyList() else original.strip)
         val id = outbox.saveEdit(null, key, edit)!!
-        assertEquals(QueueResult.Queued(rain), outbox.queueEdit(id, sentAt, target, delete, children = site.children))
+        assertEquals(QueueResult.Queued(rain), outbox.queueEdit(id, sentAt, target, children = site.children))
         return id
     }
 
