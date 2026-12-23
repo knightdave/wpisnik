@@ -451,7 +451,7 @@ class AddSiteScreenTest {
         rule.assertDialogTitleWhole("Trust this server?")
         rule.onNodeWithTag("dialog-scroll-cue", useUnmergedTree = true).assertDoesNotExist()
         val exportsTags = SemanticsMatcher.expectValue(SemanticsPropertiesAndroid.TestTagsAsResourceId, true)
-        rule.onNode(hasTestTag("fingerprint") and hasAnyAncestor(exportsTags), useUnmergedTree = true).assertExists()
+        rule.onNode(hasTestTag("fingerprint") and hasText("SHA256:", substring = true) and hasAnyAncestor(exportsTags), useUnmergedTree = true).assertExists()
         inDialog("Copy").assertTarget48().performClick()
         inDialog("Trust").assertTarget48().performClick()
         assertEquals(listOf("copy:${offer.fingerprint}", "trust:${offer.fingerprint}#1"), calls)

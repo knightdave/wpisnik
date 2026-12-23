@@ -224,13 +224,13 @@ internal fun RadioRow(
     }
 }
 
-/** Fingerprints or an address to compare, in one block (D.15). */
+/** Fingerprints or an address to compare, in one block (D.15). [line] is for each text, such as a tag that names it. */
 @Composable
-internal fun CodeBlock(vararg lines: String, modifier: Modifier = Modifier) {
+internal fun CodeBlock(vararg lines: String, modifier: Modifier = Modifier, line: Modifier = Modifier) {
     val colors = MaterialTheme.colorScheme
     Surface(modifier.fillMaxWidth(), MaterialTheme.shapes.medium, colors.surfaceContainerHigh, colors.onSurface) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (line in lines) Text(line, style = PostType.codeSmall)
+            for (text in lines) Text(text, line, style = PostType.codeSmall)
         }
     }
 }

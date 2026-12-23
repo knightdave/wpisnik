@@ -34,7 +34,7 @@ fun TrustDialog(
             color = colors.onSurfaceVariant,
             style = MaterialTheme.typography.bodyMedium,
         )
-        CodeBlock(offer.fingerprint, modifier = Modifier.testTag("fingerprint"))
+        CodeBlock(offer.fingerprint, line = Modifier.testTag("fingerprint"))
         DialogButtons {
             DialogButton(R.string.setup_copy, { onCopy(offer.fingerprint) })
             Spacer(Modifier.weight(1f))
