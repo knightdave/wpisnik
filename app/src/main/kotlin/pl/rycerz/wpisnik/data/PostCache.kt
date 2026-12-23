@@ -144,7 +144,10 @@ class PostCache(private var file: File, private val keepPreview: (DraftPhoto) ->
 
     fun posts(): List<PostMeta> = snapshot().posts
 
-    /** Each path with the date in its folder's own date field, newest first. [PostMeta.link] can hold another field's date. */
+    /**
+     * Each downloaded post with the date in its folder's own date field, newest first. [PostMeta.link] can hold another
+     * field's date. A post without this field keeps its place with an empty text.
+     */
     internal fun dates(profile: SiteProfile): List<Pair<String, String>> {
         val saved = snapshot()
         val keys = profile.folders.filter { it.listed }
@@ -152,7 +155,7 @@ class PostCache(private var file: File, private val keepPreview: (DraftPhoto) ->
         val folders = keys.keys.toList()
         return saved.posts.mapNotNull { post ->
             val key = keys[PostFiles.owner(post.path, folders)] ?: return@mapNotNull null
-            saved.facts[post.blobId]?.values?.get(key)?.scalar?.let { post.path to it }
+            saved.facts[post.blobId]?.takeIf { it.downloaded }?.let { post.path to it.values[key]?.scalar.orEmpty() }
         }
     }
 

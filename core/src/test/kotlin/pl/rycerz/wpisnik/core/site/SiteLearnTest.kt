@@ -137,8 +137,8 @@ class SiteLearnTest {
             }
         val dates = listOf("a/new.md" to "25 May 2026", "a/old.md" to timed, "a/days/x.md" to "2 Apr 2026", "a/days/y.md" to "soon",
             "english/x.md" to timed, "native/x.md" to timed, "toml/x.md" to jekyll, "chosen/x.md" to timed) +
-            // Setup reads 20 posts. An older one must not change what it learned. An unlisted folder's posts are its parent's.
-            List(20) { "busy/$it.md" to "2026-01-02" } + ("busy/old.md" to timed) + ("a/hidden/index.md" to timed)
+            // Setup reads 20 posts, dated in this field or not. An older one must not change what it learned. An unlisted folder's posts are its parent's.
+            List(20) { "busy/$it.md" to if (it < 12) "2026-01-02" else "" } + ("busy/old.md" to timed) + ("a/hidden/index.md" to timed)
         var reads = 0
         val counted = object : AbstractList<Pair<String, String>>() {
             override val size get() = dates.size

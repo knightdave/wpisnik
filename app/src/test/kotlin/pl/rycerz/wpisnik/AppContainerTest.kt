@@ -196,6 +196,8 @@ class AppContainerTest {
             c.onAppOpened()
         }
         openWithADateIn("date")
+        assertEquals("It still counts as one of the newest posts", listOf("src/content/post/bay.md" to ""),
+            c.postCache(saved).dates(saved.profile))
         assertEquals("New posts write publishDate, which has no time yet", saved, c.siteStore.load())
         openWithADateIn("publishDate")
         assertEquals(saved.copy(profile = workedExample), c.siteStore.load())
