@@ -197,6 +197,8 @@ refused() {
 fresh
 git -C "$w" tag -s inner "$main_sha" -m inner
 git -C "$w" -c advice.nestedTag=false tag -s v0.1.0 inner -m nested
+check "tag-release refuses a padded number" "$(st tagrel 0.1.08 "$main_sha" "$good_fpr" "$tmp/ledger")" 1
+check "  for its form" "$(said 'version 0.1.08 is not X.Y.Z')" 1
 check "tag-release refuses a nested release tag" "$(st tagrel 0.1.0 "$main_sha" "$good_fpr" "$tmp/ledger")" 1
 check "nested tag never pushed" "$(origin_tag)" none
 fresh; echo "no candidate yet" > "$tmp/ledger"
