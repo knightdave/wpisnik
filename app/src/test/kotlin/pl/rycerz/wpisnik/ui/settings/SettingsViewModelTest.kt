@@ -54,7 +54,7 @@ class SettingsViewModelTest {
     private val a = HostKeyOffer("git.example.org", 22, "ssh-ed25519", "SHA256:" + "A".repeat(43))
     private val b = a.copy(fingerprint = "SHA256:" + "B".repeat(43))
     private val sites by lazy {
-        SiteStore(tmp.root, {}, childFolders = true).also {
+        SiteStore(tmp.root, {}).also {
             assertTrue(it.save(Site("git@git.example.org:ola/blog.git", "main", workedExample)))
         }
     }

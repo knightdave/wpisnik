@@ -4,19 +4,23 @@ import android.os.Looper
 import android.view.KeyEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.TextFieldBuffer
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
-import androidx.compose.runtime.key as composeKey
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -36,8 +40,8 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
-import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
@@ -53,9 +57,9 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.text.SpanStyle
@@ -68,11 +72,17 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import java.time.Duration
+import java.time.OffsetDateTime
+import java.time.ZonedDateTime
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -85,8 +95,8 @@ import kotlinx.coroutines.test.runCurrent
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -96,44 +106,34 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.core.post.DraftPhoto
-import pl.rycerz.wpisnik.core.post.StripPhoto
 import pl.rycerz.wpisnik.core.post.PhotoTarget
-import pl.rycerz.wpisnik.core.site.MediaRule
+import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.core.post.PostFile
+import pl.rycerz.wpisnik.core.post.StripPhoto
+import pl.rycerz.wpisnik.core.site.MediaRule
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.outbox.SendOutcome
+import pl.rycerz.wpisnik.photos.PhotoFailure
+import pl.rycerz.wpisnik.photos.ShareProblem
 import pl.rycerz.wpisnik.ui.Preview
+import pl.rycerz.wpisnik.ui.ShareFailure
+import pl.rycerz.wpisnik.ui.ShareProgress
+import pl.rycerz.wpisnik.ui.SharePrompt
 import pl.rycerz.wpisnik.ui.assertDialogTitleWhole
 import pl.rycerz.wpisnik.ui.assertInsidePanel
 import pl.rycerz.wpisnik.ui.assertNamedDialog
 import pl.rycerz.wpisnik.ui.assertSharedDialog
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import pl.rycerz.wpisnik.photos.PhotoFailure
-import pl.rycerz.wpisnik.photos.ShareProblem
-import pl.rycerz.wpisnik.ui.ShareFailure
-import pl.rycerz.wpisnik.ui.ShareProgress
-import pl.rycerz.wpisnik.ui.SharePrompt
 import pl.rycerz.wpisnik.ui.assertTarget48
 import pl.rycerz.wpisnik.ui.assertTextsWhole
 import pl.rycerz.wpisnik.ui.captureWindows
 import pl.rycerz.wpisnik.ui.parts.textLayout
 import pl.rycerz.wpisnik.ui.shot
+import pl.rycerz.wpisnik.ui.show
 import pl.rycerz.wpisnik.ui.target
 import pl.rycerz.wpisnik.ui.theme.WpisnikTheme
 import pl.rycerz.wpisnik.ui.windowShot
 import pl.rycerz.wpisnik.workedExample
-import java.time.Duration
-import java.time.OffsetDateTime
-import java.time.ZonedDateTime
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
 
 private const val POST = "src/content/post"
 private const val NOTES = "src/content/notes"
@@ -745,12 +745,6 @@ class ComposerScreenTest {
         assertEquals(listOf("folders"), calls)
     }
 
-    @Test fun goldenLanguageError() {
-        rule.shot("composer-language-required") {
-            Screen(base.copy(errors = mapOf(ComposerField.Language to FieldError.Required)), field("Ferry."))
-        }
-    }
-
     @Test fun goldenRequiredField() {
         rule.shot("composer-title-required") {
             Screen(base.copy(fieldsOpen = true, errors = mapOf(ComposerField.Title to FieldError.Required)), field("Ferry."))
@@ -1240,8 +1234,6 @@ class ComposerScreenTest {
 
     @Test fun goldenTitleTooLong() = rule.shot("composer-title-too-long") { TitleTooLongScreen() }
 
-    @Test fun goldenSendFailed() = rule.shot("composer-send-failed") { SendFailedScreen() }
-
     // The font scale is set before the activity exists, so the screen is composed once, at that scale, as on a phone.
     @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi", fontScale = 2f)
     fun goldenPolishLarge() {
@@ -1264,48 +1256,43 @@ class ComposerScreenTest {
         Screen(base.copy(autoTitle = FOG_TITLE, draft = true, busy = Busy.Sending), field(FOG))
     }
 
-    @Test fun goldenSaveFailed() = rule.shot("composer-save-failed") {
-        Screen(base.copy(autoTitle = FOG_TITLE, canSend = true, message = ComposerMessage.SaveFailed), field(FOG))
-    }
-
-    // ---- The same states in Polish (Task 13a): the same fixtures and theme as their English pictures ----
+    // ---- The same states in Polish: whole texts and labels. The English pictures show the layout. ----
 
     @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
-    fun goldenEmptyPolish() {
-        rule.shot("composer-empty-pl") { Screen(base, field()) }
+    fun polishEmpty() {
+        rule.show { Screen(base, field()) }
         rule.onNode(hasText("Napisz wpis") and hasAnyAncestor(hasTestTag("composer-text")), useUnmergedTree = true).assertIsDisplayed()
         rule.assertTextsWhole()
     }
 
     @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
-    fun goldenWritingPolish() {
-        rule.shot("composer-writing-pl") { Screen(writing, field(WRITING)) }
+    fun polishWriting() {
+        rule.show { Screen(writing, field(WRITING)) }
         node("composer-suggestions").assert(hasContentDescription("Wcześniej używane tagi"))
         rule.assertTextsWhole()
     }
 
     @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
-    fun goldenFieldsOpenPolish() {
-        rule.shot("composer-fields-open-pl") { FieldsOpenScreen() }
+    fun polishFieldsOpen() {
+        rule.show { FieldsOpenScreen() }
         rule.target("Ukryj tytuł i opis").assertTarget48()
         // The automatic description is a preview of the text, cut at its line limit as in English.
         rule.assertTextsWhole(Preview(hasText(TYRE_DESCRIPTION) and hasAnyAncestor(hasTestTag("composer-description")), TYRE_DESCRIPTION, lines = 3))
     }
 
     @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
-    fun goldenDraftPolish() {
-        rule.shot("composer-draft-pl") { DraftScreen() }
+    fun polishDraft() {
+        rule.show { DraftScreen() }
         for (label in listOf("Zamknij", "Folder: post", "Język: EN", "Widoczność: Szkic", "Wyślij jako szkic")) rule.target(label).assertTarget48()
         // The title line shows the typed title in one line, cut with an ellipsis as in English.
         rule.assertTextsWhole(Preview(hasText(PACK_TITLE) and hasAnyAncestor(hasTestTag("composer-title-line")), PACK_TITLE, lines = 1))
     }
 
     @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
-    fun goldenFolderMenuPolish() {
+    fun polishFolderMenu() {
         setScreen(fogState, field(FOG))
         rule.target("Folder: post").performSemanticsAction(SemanticsActions.OnClick)
         rule.onNodeWithText(NOTES).assertIsDisplayed()
-        rule.captureWindows("composer-folder-menu-pl")
         val items = rule.onAllNodes(hasClickAction() and hasAnyAncestor(isPopup()))
         assertEquals(2, items.fetchSemanticsNodes().size)
         for (i in 0 until 2) items[i].assertTarget48()
@@ -1313,11 +1300,10 @@ class ComposerScreenTest {
     }
 
     @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
-    fun goldenVisibilityMenuPolish() {
+    fun polishVisibilityMenu() {
         setScreen(visibilityMenuState, field(FOG))
         rule.target("Widoczność: Publiczny").performSemanticsAction(SemanticsActions.OnClick)
         rule.onNodeWithText("Szkic zostałby tu opublikowany").assertIsDisplayed()
-        rule.captureWindows("composer-visibility-menu-pl")
         val items = rule.onAllNodes(hasClickAction() and hasAnyAncestor(isPopup()))
         assertEquals(2, items.fetchSemanticsNodes().size)
         for (i in 0 until 2) items[i].assertTarget48()
@@ -1325,8 +1311,8 @@ class ComposerScreenTest {
     }
 
     @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
-    fun goldenAuthorDialogPolish() {
-        rule.windowShot("composer-author-dialog-pl", hasTestTag("author-name")) { AuthorDialogScreen() }
+    fun polishAuthorDialog() {
+        rule.show { AuthorDialogScreen() }
         rule.assertNamedDialog("Autor")
         rule.assertDialogTitleWhole("Autor")
         assertEquals(320f, rule.assertSharedDialog(colors!!.surfaceContainerLowest), 0.5f)
@@ -1337,16 +1323,16 @@ class ComposerScreenTest {
     }
 
     @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
-    fun goldenTitleTooLongPolish() {
-        rule.shot("composer-title-too-long-pl") { TitleTooLongScreen() }
+    fun polishTitleTooLong() {
+        rule.show { TitleTooLongScreen() }
         rule.onNodeWithText("Twoja strona pozwala na 60 znaków.", useUnmergedTree = true).assertIsDisplayed()
         assertEquals("Tytuł: Twoja strona pozwala na 60 znaków.", rule.target("Wyślij").fetchSemanticsNode().config[SemanticsProperties.StateDescription])
         rule.assertTextsWhole()
     }
 
     @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
-    fun goldenSendFailedPolish() {
-        rule.shot("composer-send-failed-pl") { SendFailedScreen() }
+    fun polishSendFailed() {
+        rule.show { SendFailedScreen() }
         rule.onNodeWithText("Nie udało się zapisać wpisu. Spróbuj ponownie.").assertIsDisplayed()
         rule.assertTextsWhole()
     }

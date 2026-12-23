@@ -4,6 +4,7 @@ import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import pl.rycerz.wpisnik.core.git.TreeEntry
+import pl.rycerz.wpisnik.core.git.isObjectId
 import pl.rycerz.wpisnik.core.post.PostEdit
 import pl.rycerz.wpisnik.core.post.PostPhotos
 import pl.rycerz.wpisnik.core.post.PostUpdate
@@ -78,6 +79,4 @@ internal fun Revision.change(edit: PostEdit, delete: Boolean, used: Set<String>)
     return change to update
 }
 
-private val blob = Regex("[0-9a-f]{40}")
-private fun TreeEntry.isRegularSource() = (mode == 0x81a4 || mode == 0x81ed) &&
-    blob.matches(blobId) && isSafePath(path)
+private fun TreeEntry.isRegularSource() = isFile && isObjectId(blobId) && isSafePath(path)

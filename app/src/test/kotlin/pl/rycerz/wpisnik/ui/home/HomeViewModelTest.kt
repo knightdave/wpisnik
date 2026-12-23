@@ -7,18 +7,18 @@ import java.nio.file.Path
 import java.time.OffsetDateTime
 import java.util.Collections
 import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.Delay
-import kotlinx.coroutines.InternalCoroutinesApi
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.InternalCoroutinesApi
 import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -36,27 +36,26 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
-import org.junit.Assert.assertTrue
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
-import pl.rycerz.wpisnik.core.git.Change
+import pl.rycerz.wpisnik.FileSite
+import pl.rycerz.wpisnik.R
+import pl.rycerz.wpisnik.RecordingScheduler
 import pl.rycerz.wpisnik.core.git.Auth
-import pl.rycerz.wpisnik.core.git.CheckResult
 import pl.rycerz.wpisnik.core.git.GitError
 import pl.rycerz.wpisnik.core.git.HostKeyOffer
 import pl.rycerz.wpisnik.core.git.Identity
 import pl.rycerz.wpisnik.core.git.LfsProblem
 import pl.rycerz.wpisnik.core.git.LfsTarget
-import pl.rycerz.wpisnik.core.git.PublishResult
 import pl.rycerz.wpisnik.core.git.Publisher
 import pl.rycerz.wpisnik.core.git.Publishers
 import pl.rycerz.wpisnik.core.git.RemoteSpec
 import pl.rycerz.wpisnik.core.git.SyncProgress
 import pl.rycerz.wpisnik.core.git.SyncResult
-import pl.rycerz.wpisnik.core.git.TreeEntry
 import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.core.post.PostFile
 import pl.rycerz.wpisnik.core.site.SiteProfile
@@ -68,8 +67,6 @@ import pl.rycerz.wpisnik.data.RebuildWork
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteStore
 import pl.rycerz.wpisnik.data.trustForTest
-import pl.rycerz.wpisnik.R
-import pl.rycerz.wpisnik.RecordingScheduler
 import pl.rycerz.wpisnik.outbox.Attention
 import pl.rycerz.wpisnik.outbox.Destination
 import pl.rycerz.wpisnik.outbox.DiskFiles
@@ -77,8 +74,8 @@ import pl.rycerz.wpisnik.outbox.FolderProblem
 import pl.rycerz.wpisnik.outbox.Outbox
 import pl.rycerz.wpisnik.outbox.OutboxActions
 import pl.rycerz.wpisnik.outbox.OutboxFiles
-import pl.rycerz.wpisnik.outbox.QueueResult
 import pl.rycerz.wpisnik.outbox.OutboxState
+import pl.rycerz.wpisnik.outbox.QueueResult
 import pl.rycerz.wpisnik.ui.composer.AuthorAsk
 import pl.rycerz.wpisnik.ui.composer.TestIo
 import pl.rycerz.wpisnik.ui.parts.ChipKind
@@ -88,24 +85,16 @@ import pl.rycerz.wpisnik.workedExample
 class HomeViewModelTest {
     @get:Rule val tmp = TemporaryFolder()
     private class Fake(
-        var files: Map<String, String>,
+        override var files: Map<String, String>,
         var syncError: GitError? = null,
         val onSync: (Fake) -> Unit = {},
-    ) : Publisher {
+    ) : FileSite() {
         override fun sync(allowFullTip: Boolean, progress: (SyncProgress) -> Unit): SyncResult {
             syncError?.let { throw it }
             onSync(this)
             return SyncResult("t", true)
         }
 
-        override fun list(prefix: String) = files.filterKeys { it.startsWith(prefix) }.map { (path, text) ->
-            TreeEntry(path, Publishers.blobId(text.encodeToByteArray()), 0x81A4)
-        }
-
-        override fun read(path: String) = files[path]?.encodeToByteArray()
-        override fun check(): CheckResult = error("unexpected call: check")
-        override fun fetch(paths: List<String>): Map<String, ByteArray> = error("unexpected call: fetch")
-        override fun publish(changes: List<Change>, author: Identity): PublishResult = error("unexpected call: publish")
         var closed = false
         override fun close() { closed = true }
     }

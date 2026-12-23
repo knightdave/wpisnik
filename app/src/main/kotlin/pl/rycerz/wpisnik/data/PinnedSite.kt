@@ -7,6 +7,7 @@ import pl.rycerz.wpisnik.core.git.Publisher
 import pl.rycerz.wpisnik.core.git.Publishers
 import pl.rycerz.wpisnik.core.git.Submodule
 import pl.rycerz.wpisnik.core.git.TreeEntry
+import pl.rycerz.wpisnik.core.git.links
 import pl.rycerz.wpisnik.core.git.localBlob
 import pl.rycerz.wpisnik.core.git.localSubmodule
 import pl.rycerz.wpisnik.core.git.localTip
@@ -20,9 +21,8 @@ internal fun SiteStore.childDir(site: Site, child: ChildRepository): File =
 
 /** The caller holds the lease or a short generation read lock. No network or credential reads. */
 internal fun SiteStore.mapping(site: Site, folder: String): Submodule {
-    check(childFolders)
     val dir = repoDir(generationDir(site))
-    Publishers.localTip(dir, site.address, site.branch, checkNotNull(site.branch ?: site.resolvedBranch))
+    Publishers.localTip(dir, site.address, site.branch, checkNotNull(site.activeBranch))
     return Publishers.localSubmodule(dir, site.address, site.branch, folder)
         ?: throw ChildChanged()
 }
@@ -37,12 +37,19 @@ internal fun SiteStore.revalidate(site: Site, child: ChildRepository, tip: Strin
     }
 }
 
+/** The files of one connected folder at the saved pin, with paths inside that folder. */
+internal fun SiteStore.childTree(site: Site, child: ChildRepository): List<TreeEntry> {
+    val tree = Publishers.localTree(childDir(site, child), child.address, child.requestedBranch, child.pin)
+    if (tree.branch != child.branch) throw ChildChanged()
+    return tree.entries
+}
+
 internal class SiteTree(val branch: String, val commit: String, val entries: List<TreeEntry>)
 
 /** Keep the virtual paths used in posts, images and reservations in one namespace. */
 internal fun SiteStore.siteTree(site: Site): SiteTree {
     val parent = Publishers.localTree(repoDir(generationDir(site)), site.address, site.branch)
-    val expected = site.branch ?: site.resolvedBranch
+    val expected = site.activeBranch
     if (expected != null && parent.branch != expected) throw PostChanged()
     if (site.children.isEmpty()) return SiteTree(parent.branch, parent.commit, parent.entries)
     // Connected links are directories in the writer's view. Keeping them as files blocks every child path.
@@ -50,9 +57,7 @@ internal fun SiteStore.siteTree(site: Site): SiteTree {
     val entries = parent.entries.filterNotTo(mutableListOf()) { it.path in roots }
     for (child in site.children) {
         revalidate(site, child, parent.commit)
-        val local = Publishers.localTree(childDir(site, child), child.address, child.requestedBranch, child.pin)
-        if (local.branch != child.branch) throw ChildChanged()
-        local.entries.mapTo(entries) { it.copy(path = "${child.path}/${it.path}") }
+        childTree(site, child).mapTo(entries) { it.copy(path = "${child.path}/${it.path}") }
     }
     return SiteTree(parent.branch, parent.commit, entries.sortedBy { it.path })
 }
@@ -67,21 +72,20 @@ internal fun SiteStore.unconnectedLinks(site: Site): List<String>? = try {
         val dir = repoDir(generation)
         if (site.children.isEmpty() && !File(dir, "config").exists()) return@readGeneration emptyList()
         val parent = Publishers.localTree(dir, site.address, site.branch)
-        if (parent.branch != (site.branch ?: site.resolvedBranch)) throw PostChanged()
-        val blocked = parent.entries.filter { it.mode == 0xe000 }.mapTo(linkedSetOf()) { it.path }
+        if (parent.branch != site.activeBranch) throw PostChanged()
+        val blocked = parent.entries.links().toMutableSet()
         for (child in site.children) {
             // A moved pin or a damaged child blocks its own paths. Other repositories remain usable.
             val local = try {
                 revalidate(site, child, parent.commit)
-                Publishers.localTree(childDir(site, child), child.address, child.requestedBranch, child.pin)
-                    .takeIf { it.branch == child.branch }
+                childTree(site, child)
             } catch (_: Exception) {
                 null
             }
             if (local == null) blocked.add(child.path)
             else {
                 blocked.remove(child.path)
-                for (file in local.entries) if (file.mode == 0xe000) blocked.add("${child.path}/${file.path}")
+                local.links().mapTo(blocked) { "${child.path}/$it" }
             }
         }
         blocked.toList()
@@ -98,7 +102,7 @@ internal fun SiteStore.canChoose(
     if (site.children.isEmpty() && !File(dir, "config").exists()) return true
     return try {
         val parent = Publishers.localTree(dir, site.address, site.branch)
-        val links = parent.entries.filter { it.mode == 0xe000 }.map { it.path }
+        val links = parent.entries.links()
         if (links.any { root ->
                 paths.any { it == root || it.startsWith("$root/") } && site.children.none { it.path == root }
             }) return false
@@ -106,11 +110,9 @@ internal fun SiteStore.canChoose(
             val owned = paths.filter(child::contains)
             if (owned.isEmpty()) continue
             if (!savingDraft) revalidate(site, child, parent.commit)
-            val tree = Publishers.localTree(childDir(site, child), child.address, child.requestedBranch, child.pin)
-            if (tree.branch != child.branch) return savingDraft
-            if (tree.entries.any { file ->
-                    file.mode == 0xe000 && owned.any { path ->
-                        val nested = child.path + "/" + file.path
+            if (childTree(site, child).links().any { link ->
+                    owned.any { path ->
+                        val nested = "${child.path}/$link"
                         path == nested || path.startsWith("$nested/")
                     }
                 }) return false
@@ -152,7 +154,7 @@ internal class PinnedSite(
         val child = site.childFor(path) ?: return parent.read(path)
         view()
         val entry = byPath[path] ?: return null
-        if (entry.mode != 0x81a4 && entry.mode != 0x81ed) return null
+        if (!entry.isFile) return null
         return store.childBlob(site, child, entry, 1 shl 20) ?: throw GitError.NotLocal(path)
     }
 }

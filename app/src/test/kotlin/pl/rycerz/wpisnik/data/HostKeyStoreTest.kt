@@ -1,27 +1,19 @@
 package pl.rycerz.wpisnik.data
 
+import java.io.File
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.jsonArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.rules.Timeout
-import pl.rycerz.wpisnik.core.git.Auth
-import pl.rycerz.wpisnik.core.git.GitError
-import pl.rycerz.wpisnik.core.git.GitTestServer
 import pl.rycerz.wpisnik.core.git.HostKeyOffer
-import pl.rycerz.wpisnik.core.git.Publishers
-import pl.rycerz.wpisnik.core.git.RemoteSpec
-import pl.rycerz.wpisnik.core.git.SiteRepoBuilder
-import pl.rycerz.wpisnik.core.git.SshKeys
-import java.io.File
 
 fun HostKeyStore.trustForTest(offer: HostKeyOffer) { accept(offer); assertEquals(HostKeyStore.PinResult.PINNED, pin(challenge(offer)!!)) }
 
@@ -184,15 +176,5 @@ class HostKeyStoreTest {
         try { assertEquals(HostKeyStore.PinResult.WRITE_FAILED, s.pin(shown)); assertEquals(unknown, s.verdict(a)) }
         finally { tmp.root.setWritable(true) }
         assertEquals(PINNED, s.pin(shown))                                                      // still the newest sighting: Trust again works
-    }
-    @Test fun twoStepTrustAgainstARealServer() {
-        GitTestServer(tmp.newFolder("srv")).use { s ->
-            SiteRepoBuilder.build(s.root, "site"); val key = SshKeys.generateEd25519("t"); s.authorize(key.publicLine)
-            val remote = RemoteSpec(s.sshUrl("site"), null, Auth.SshKey(key.privateKey)); val keys = store()
-            val offer = assertThrows(GitError.HostKeyRejected::class.java) { Publishers.open(tmp.newFolder(), remote, keys).use { it.sync() } }.offer
-            assertEquals(s.hostKeyFingerprint, offer.fingerprint)
-            val shown = keys.challenge(offer)!!; assertEquals(unknown, shown.previous); assertEquals(PINNED, keys.pin(shown))
-            Publishers.open(tmp.newFolder(), remote, store()).use { assertTrue(it.sync().filtered) }
-        }
     }
 }

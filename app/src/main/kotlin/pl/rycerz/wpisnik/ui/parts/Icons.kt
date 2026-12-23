@@ -37,6 +37,8 @@ object WpisnikIcons {
     )
     val Send: ImageVector = outline("Send", "M21 3L10.5 13.5M21 3l-6.5 18-4-7.5L3 9.5z")
     val Folder: ImageVector = outline("Folder", "M3 7.5a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z")
+    val Back: ImageVector = outline("Back", "M20 12H4M11 5l-7 7 7 7", autoMirror = true)
+    val ChevronRight: ImageVector = outline("Chevron right", "M9 6l6 6-6 6", autoMirror = true)
     val ChevronDown: ImageVector = outline("Chevron down", "M6 9l6 6 6-6")
 
     /** The chevron down turned half a turn, as the mockups draw it. */
@@ -75,8 +77,8 @@ object WpisnikIcons {
     )
 }
 
-private fun outline(name: String, path: String): ImageVector =
-    ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f).addPath(
+internal fun outline(name: String, path: String, autoMirror: Boolean = false): ImageVector =
+    ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f, autoMirror = autoMirror).addPath(
         pathData = PathParser().parsePathString(path).toNodes(),
         stroke = SolidColor(Color.Black),
         strokeLineWidth = 1.8f,

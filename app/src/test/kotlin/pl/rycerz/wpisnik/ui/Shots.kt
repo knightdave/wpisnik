@@ -33,6 +33,25 @@ private fun options(changeThreshold: Float = DEFAULT_CHANGE_THRESHOLD) =
 private fun GoldenTheme(dark: Boolean, content: @Composable () -> Unit) = WpisnikTheme(dark = dark, dynamicColor = false, content = content)
 
 /**
+ * Shows [content] as its picture would, and runs [then] while it stands. Without a picture it is for checks of texts and
+ * labels. With [atMillis] above zero the clock is manual until [then] has run, so an endless animation stands still.
+ */
+fun ComposeContentTestRule.show(
+    dark: Boolean = false, atMillis: Long = 0, then: () -> Unit = {}, content: @Composable () -> Unit,
+) {
+    val autoAdvance = mainClock.autoAdvance
+    if (atMillis > 0) mainClock.autoAdvance = false
+    try {
+        setContent { GoldenTheme(dark) { Box(Modifier.testTag(GOLDEN)) { content() } } }
+        if (atMillis > 0) mainClock.advanceTimeBy(atMillis)
+        waitForIdle()
+        then()
+    } finally {
+        mainClock.autoAdvance = autoAdvance // later assertions of the same test wait for frames as usual
+    }
+}
+
+/**
  * Captures [content] alone. The rule owns the activity, the composition and the clock: frames run until idle and a frame
  * is drawn before the capture, so a golden never shows content that has not been composed or drawn yet.
  * With [atMillis] above zero the clock is manual from the start and is advanced by that time before the capture, so an
@@ -41,22 +60,16 @@ private fun GoldenTheme(dark: Boolean, content: @Composable () -> Unit) = Wpisni
 fun ComposeContentTestRule.shot(
     name: String, dark: Boolean = false, atMillis: Long = 0,
     changeThreshold: Float = DEFAULT_CHANGE_THRESHOLD, content: @Composable () -> Unit,
-) {
-    val autoAdvance = mainClock.autoAdvance
-    if (atMillis > 0) mainClock.autoAdvance = false
-    try {
-        setContent { GoldenTheme(dark) { Box(Modifier.testTag(GOLDEN)) { content() } } }
-        if (atMillis > 0) mainClock.advanceTimeBy(atMillis)
-        waitForIdle()
-        // Roborazzi's own view capture sometimes read nothing Compose had drawn (a page-colored golden, in long runs);
-        // Compose's capture waits for a drawn frame, so the golden is that bitmap.
-        val image = onNodeWithTag(GOLDEN).captureToImage().asAndroidBitmap()
-        checkDrawn(image, name)
-        image.captureRoboImage("src/test/screenshots/$name.png", options(changeThreshold))
-    } finally {
-        mainClock.autoAdvance = autoAdvance // later assertions of the same test wait for frames as usual
-    }
-}
+) = show(dark, atMillis, then = {
+    // Roborazzi's own view capture sometimes read nothing Compose had drawn (a page-colored golden, in long runs);
+    // Compose's capture waits for a drawn frame, so the golden is that bitmap.
+    val image = onNodeWithTag(GOLDEN).captureToImage().asAndroidBitmap()
+    checkDrawn(image, name)
+    image.captureRoboImage("src/test/screenshots/$name.png", options(changeThreshold))
+}, content = content)
+
+/** Waits until the screen has a node that matches, for screens an activity opens by itself. */
+fun ComposeTestRule.waitFor(matcher: SemanticsMatcher) = waitUntil(10_000) { onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty() }
 
 // A solid window has no UI. Fail before Roborazzi can save that frame as a reference.
 internal fun checkDrawn(image: android.graphics.Bitmap, name: String) {

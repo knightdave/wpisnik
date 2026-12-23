@@ -67,13 +67,12 @@ internal class SourceImages(private val post: String, private val media: MediaRu
         }
         if (relative.split('/').any { it.isEmpty() || it == "." || it == ".." || it.equals(".git", true) })
             return null
-        if (relative.substringAfterLast('.', "").lowercase() !in extensions) return null
+        if (!PostPhotos.isPhoto(relative)) return null
         return PostFiles.join(if (beside) post.substringBeforeLast('/', "") else media.folder, relative)
     }
 
     private companion object {
         val parser = Parser.builder().includeSourceSpans(IncludeSourceSpans.BLOCKS).build()
-        val extensions = setOf("jpg", "jpeg", "webp", "png", "gif", "avif", "heic", "heif", "apng")
         val encodedSlash = Regex("%2[fF]")
     }
 }

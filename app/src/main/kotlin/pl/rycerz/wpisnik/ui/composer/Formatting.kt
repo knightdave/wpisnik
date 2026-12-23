@@ -48,8 +48,6 @@ private fun String.selectedLines(range: TextRange): TextRange {
     return TextRange(lineStart(range.min), lineEnd(end))
 }
 
-internal fun PostAnalysis.marked(kind: Format, selection: TextRange): Boolean = markState(kind, selection) == true
-
 /** Null if the selection has no safe target, otherwise whether tapping would remove a mark. */
 internal fun PostAnalysis.markState(kind: Format, selection: TextRange): Boolean? {
     if (selection.max > text.length) return null

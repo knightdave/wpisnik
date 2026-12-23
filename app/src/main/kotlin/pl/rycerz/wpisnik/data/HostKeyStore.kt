@@ -147,14 +147,10 @@ private inline fun <reified T> readRecords(file: File): List<T>? = try {
     null
 } catch (_: SerializationException) {
     null
-} catch (_: SecurityException) {
-    null
 }
 
 private inline fun <reified T> writeRecords(file: File, records: List<T>): Boolean = try {
     atomicWrite(file, Json.encodeToString(records).encodeToByteArray(throwOnInvalidSequence = true))
 } catch (_: IOException) {
-    false
-} catch (_: SecurityException) {
     false
 }

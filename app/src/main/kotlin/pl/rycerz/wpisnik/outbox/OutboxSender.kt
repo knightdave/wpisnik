@@ -11,6 +11,7 @@ import pl.rycerz.wpisnik.core.git.LfsFailure
 import pl.rycerz.wpisnik.core.git.LfsProblem
 import pl.rycerz.wpisnik.core.git.PhotoWrite
 import pl.rycerz.wpisnik.core.git.Preparation
+import pl.rycerz.wpisnik.core.git.REGULAR_FILE
 import pl.rycerz.wpisnik.core.git.planPhotos
 import pl.rycerz.wpisnik.core.git.uploadedPhotoBlob
 import pl.rycerz.wpisnik.core.git.PublishResult
@@ -303,9 +304,7 @@ class OutboxSender(
                     stopPhoto(item.claim, Attention.PhotoUpload(e.problem))
                     null
                 } catch (e: GitError) {
-                    val denied = needsLocalAccess() && RemoteAddress.parse(site.address)?.failedLocally(e) == true
-                    if (denied) hold(item.claim, Attention.PhotoUpload(LfsProblem.LocalNetwork), clearMark = false)
-                    else when (val outcome = outcomeOf(failed(e), site)) {
+                    when (val outcome = outcomeOf(failed(e), site)) {
                         is Outcome.Hold -> hold(item.claim, outcome.reason, clearMark = false)
                         Outcome.Count -> countOrDefer(item.claim)
                         Outcome.Release -> defer(item.claim)
@@ -538,7 +537,8 @@ class OutboxSender(
                         FolderProblem(pair.affected?.path, FolderProblem.Cause.Destination)
                     else pair.affected?.let { FolderProblem(it.path) }
                     if (e is IllegalArgumentException || e is CredentialsUnreadable) {
-                        hold(claim, if (e is CredentialsUnreadable) Attention.KeyUnreadable else Attention.OtherDestination,
+                        hold(claim, if (e is CredentialsUnreadable) unreadable(pair.affected?.address ?: site.address)
+                            else Attention.OtherDestination,
                             clearMark = false)
                         return null
                     }
@@ -554,6 +554,10 @@ class OutboxSender(
                 }
             }
         }
+
+        /** A saved password is asked for again. A saved key needs its own explanation. */
+        private fun unreadable(address: String): Attention =
+            if (RemoteAddress.parse(address)?.kind == RemoteAddress.Kind.HTTPS) Attention.SignInRefused else Attention.KeyUnreadable
 
         /** Hold claims for another address before opening either repository. */
         private fun sameAddress(claims: List<Claim>, site: Site): List<Claim> = claims.filter { claim ->
@@ -584,9 +588,7 @@ class OutboxSender(
                 remote { sites.openParent(site, auth(site), hostKeys, open) }
             } catch (failure: RemoteFailure) {
                 if (failure.error is CredentialsUnreadable) {
-                    val https = RemoteAddress.parse(site.address)?.kind == RemoteAddress.Kind.HTTPS
-                    val reason = if (https) Attention.SignInRefused else Attention.KeyUnreadable
-                    for (claim in claims) hold(claim, reason, clearMark = false, site = site)
+                    for (claim in claims) hold(claim, unreadable(site.address), clearMark = false, site = site)
                     return Connected.Ended(finish())
                 }
                 if (failure.error is SiteStore.StaleGeneration) {
@@ -974,7 +976,7 @@ internal class Snapshot(val tip: String, val tree: Map<String, TreeEntry>) {
             if (!isFree(claim)) return stale(claim.path)
         } else if (tree[claim.path] != change.expected) return stale(claim.path)
         for (image in change.retained) if (tree[image.path] != image) return stale(image.path)
-        for (path in change.required) if (path !in added && tree[path]?.mode != REGULAR_FILE) return stale(path)
+        for (path in change.required) if (path !in added && tree[path]?.isRegular != true) return stale(path)
         return null
     }
 
@@ -989,7 +991,7 @@ internal class Snapshot(val tip: String, val tree: Map<String, TreeEntry>) {
         if (claim.absent.any { path ->
                 path in tree || paths.any { it.startsWith("$path/") }
             }) return false
-        if (change.retained.any { tree[it.path] != it } || change.required.any { tree[it]?.mode != REGULAR_FILE }) return false
+        if (change.retained.any { tree[it.path] != it } || change.required.any { tree[it]?.isRegular != true }) return false
         return claim.files.withIndex().all { (i, file) ->
             val mode = if (file.photo == null && !change.asNew) change.expected.mode else REGULAR_FILE
             tree[file.path]?.let { it.blobId == (outputs?.get(i) ?: file.blob) && it.mode == mode } == true
@@ -1041,7 +1043,7 @@ internal class Snapshot(val tip: String, val tree: Map<String, TreeEntry>) {
     }
 
     fun matches(file: FileRecord, blob: String = file.blob): Boolean =
-        tree[file.path]?.let { it.blobId == blob && it.mode == REGULAR_FILE } == true
+        tree[file.path]?.let { it.blobId == blob && it.isRegular } == true
 
     /** Nothing in the tree takes the item's own path: no entry at it, no file above it, nothing below it. */
     fun isFree(claim: Claim): Boolean = PostFile.freePath(claim.layout, claim.path, tree.keys) == claim.path
@@ -1166,7 +1168,6 @@ private fun serverText(message: String): String = buildString {
     }
 }
 
-private const val REGULAR_FILE = 0x81A4          // 100644 in octal, as git stores a regular file
 private const val MAX_FAILURES = 5
 private const val MAX_RENAMES = 3
 private const val MAX_MOVES = 3

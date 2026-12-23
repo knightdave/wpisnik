@@ -5,8 +5,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -14,23 +12,16 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -39,34 +30,28 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import java.util.Locale
 import pl.rycerz.wpisnik.R
 import pl.rycerz.wpisnik.core.git.RemoteAddress
 import pl.rycerz.wpisnik.data.HostKeyStore
 import pl.rycerz.wpisnik.data.PHOTO_SIZES
 import pl.rycerz.wpisnik.data.PhotoAccess
 import pl.rycerz.wpisnik.ui.parts.AuthorDialog
-import pl.rycerz.wpisnik.ui.parts.BarTitle
+import pl.rycerz.wpisnik.ui.parts.BackBar
+import pl.rycerz.wpisnik.ui.parts.DialogButton
+import pl.rycerz.wpisnik.ui.parts.DialogButtons
 import pl.rycerz.wpisnik.ui.parts.GroupLabel
 import pl.rycerz.wpisnik.ui.parts.GroupRule
+import pl.rycerz.wpisnik.ui.parts.RadioRow
 import pl.rycerz.wpisnik.ui.parts.WpisnikDialog
+import pl.rycerz.wpisnik.ui.parts.WpisnikIcons
 import pl.rycerz.wpisnik.ui.parts.WpisnikMenu
-import pl.rycerz.wpisnik.ui.theme.AppBarHeight
 import pl.rycerz.wpisnik.ui.theme.PostType
-import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     state: SettingsState,
@@ -81,7 +66,6 @@ fun SettingsScreen(
     onSaveAuthor: (Long, String, String) -> Unit,
     onToggleDynamicColor: () -> Unit,
     onPhotoSize: (Int) -> Unit,
-    keyDialogOpen: Boolean = false,
     onForgetPhotos: (PhotoAccess, String?) -> Unit = { _, _ -> },
     onSavedCopies: (() -> Unit)? = null,
 ) {
@@ -91,25 +75,14 @@ fun SettingsScreen(
     var dialog by rememberSaveable { mutableStateOf<SettingsDialog?>(null) }
     val isSsh = state.connection == RemoteAddress.Kind.SSH
     var keyDialog by rememberSaveable(state.connection, stateSaver = KeyDialogSnapshot.Saver) {
-        mutableStateOf(if (keyDialogOpen) state.keyDialogSnapshot() else null)
+        mutableStateOf(null)
     }
     val colors = MaterialTheme.colorScheme
 
     Scaffold(
         modifier = Modifier.fillMaxSize().imePadding(),
         containerColor = colors.background,
-        topBar = {
-            TopAppBar(
-                title = { BarTitle(stringResource(R.string.setup_settings)) },
-                navigationIcon = {
-                    IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-                        Icon(BackIcon, stringResource(R.string.setup_back))
-                    }
-                },
-                expandedHeight = AppBarHeight,
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.background),
-            )
-        },
+        topBar = { BackBar(stringResource(R.string.setup_settings), onBack) },
     ) { padding ->
         Column(
             Modifier.fillMaxSize()
@@ -124,7 +97,7 @@ fun SettingsScreen(
                     title = state.siteName,
                     detail = state.siteDetail(),
                     modifier = Modifier.clickable(role = Role.Button) { siteMenuOpen = true },
-                    trailing = { Icon(ChevronIcon, contentDescription = null, tint = colors.onSurfaceVariant) },
+                    trailing = { Icon(WpisnikIcons.ChevronRight, contentDescription = null, tint = colors.onSurfaceVariant) },
                 )
                 WpisnikMenu(expanded = siteMenuOpen, onDismiss = { siteMenuOpen = false }) {
                     DropdownMenuItem(
@@ -171,7 +144,7 @@ fun SettingsScreen(
                     title = stringResource(R.string.settings_key_changed),
                     detail = if (state.trustFailed) stringResource(R.string.settings_trust_failed) else null,
                     modifier = Modifier.clickable(role = Role.Button) { keyDialog = state.keyDialogSnapshot() },
-                    trailing = { Icon(ChevronIcon, contentDescription = null, tint = colors.onSurfaceVariant) },
+                    trailing = { Icon(WpisnikIcons.ChevronRight, contentDescription = null, tint = colors.onSurfaceVariant) },
                     error = true,
                 )
             }
@@ -183,7 +156,7 @@ fun SettingsScreen(
                     title = stringResource(R.string.copies_title),
                     detail = stringResource(R.string.copies_detail),
                     modifier = Modifier.clickable(role = Role.Button, onClick = onSavedCopies),
-                    trailing = { Icon(ChevronIcon, contentDescription = null, tint = colors.onSurfaceVariant) },
+                    trailing = { Icon(WpisnikIcons.ChevronRight, contentDescription = null, tint = colors.onSurfaceVariant) },
                 )
             }
             GroupRule()
@@ -241,18 +214,15 @@ fun SettingsScreen(
     current?.takeIf { it.revision == forgetting }?.let { access ->
         val title = if (path == null) stringResource(R.string.home_lfs_forget_ask, state.siteName)
             else stringResource(R.string.settings_forget_folder_ask)
-        WpisnikDialog({ forgetting = null }) {
-            SettingsDialogPane(title) {
-                Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
-                Text((listOfNotNull(path) + access.origins()).joinToString("\n"), style = PostType.codeSmall)
-                Text(stringResource(if (path == null) R.string.home_lfs_forget_help else R.string.settings_forget_folder_help))
-                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    SettingsDialogButton(R.string.setup_cancel, { forgetting = null })
-                    SettingsDialogButton(R.string.home_lfs_forget, {
-                        forgetting = null
-                        onForgetPhotos(access, path)
-                    })
-                }
+        WpisnikDialog(title, { forgetting = null }) {
+            Text((listOfNotNull(path) + access.origins()).joinToString("\n"), style = PostType.codeSmall)
+            Text(stringResource(if (path == null) R.string.home_lfs_forget_help else R.string.settings_forget_folder_help))
+            DialogButtons {
+                DialogButton(R.string.setup_cancel, { forgetting = null })
+                DialogButton(R.string.home_lfs_forget, {
+                    forgetting = null
+                    onForgetPhotos(access, path)
+                })
             }
         }
     }
@@ -383,7 +353,6 @@ private fun photoSizeLabel(px: Int): String = stringResource(
     },
 )
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun <T> ChoiceDialog(
     @StringRes title: Int,
@@ -394,42 +363,17 @@ private fun <T> ChoiceDialog(
     onChoose: (T) -> Unit,
 ) {
     val name = stringResource(title)
-    WpisnikDialog(onDismiss) {
-        SettingsDialogPane(name) {
-            Text(name, modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
-            Column(Modifier.selectableGroup()) {
-                for (choice in choices) {
-                    val checked = choice == selected
-                    Row(
-                        Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                            .selectable(selected = checked, role = Role.RadioButton, onClick = {
-                                onChoose(choice)
-                                onDismiss()
-                            }),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        RadioButton(selected = checked, onClick = null)
-                        Text(label(choice), color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodyLarge)
-                    }
+    WpisnikDialog(name, onDismiss) {
+        Column(Modifier.selectableGroup()) {
+            for (choice in choices) {
+                RadioRow(label(choice), selected = choice == selected) {
+                    onChoose(choice)
+                    onDismiss()
                 }
             }
-            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                SettingsDialogButton(R.string.setup_cancel, onDismiss)
-            }
+        }
+        DialogButtons {
+            DialogButton(R.string.setup_cancel, onDismiss)
         }
     }
 }
-
-internal val BackIcon = settingsIcon("Back", "M19,12 H5 M11,6 L5,12 L11,18")
-private val ChevronIcon = settingsIcon("Chevron", "M9,6 L15,12 L9,18")
-
-private fun settingsIcon(name: String, path: String): ImageVector =
-    ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f, autoMirror = true)
-        .addPath(
-            pathData = PathParser().parsePathString(path).toNodes(),
-            stroke = SolidColor(Color.Black),
-            strokeLineWidth = 2f,
-            strokeLineCap = StrokeCap.Round,
-            strokeLineJoin = StrokeJoin.Round,
-        ).build()

@@ -35,7 +35,7 @@ fun Publisher.planPhotos(
 }
 
 internal fun Publisher.readPolicy(entry: TreeEntry, limit: Int, beforeFetch: () -> Unit): ByteArray {
-    validLfs(regularMode(entry.mode))
+    validLfs(entry.isFile)
     val bytes = readLocal(entry, limit) ?: run {
         beforeFetch()
         fetchBlob(entry, limit) ?: throw LfsFailure(LfsProblem.Invalid)

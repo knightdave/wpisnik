@@ -1,7 +1,5 @@
 package pl.rycerz.wpisnik.core.git
 
-import java.security.MessageDigest
-
 /** Only newly uploaded content needs encoding. Keep the original bytes of a copied pointer. */
 @ConsistentCopyVisibility
 internal data class LfsPointer private constructor(val oid: String, val size: Long) {
@@ -16,7 +14,7 @@ internal data class LfsPointer private constructor(val oid: String, val size: Lo
         /** Null means the blob passes through as it is, including the empty file. */
         fun forUpload(content: ByteArray): LfsPointer? {
             if (content.isEmpty() || parse(content) != null) return null
-            val oid = MessageDigest.getInstance("SHA-256").digest(content).toHexString()
+            val oid = sha256(content)
             return LfsPointer(oid, content.size.toLong())
         }
 

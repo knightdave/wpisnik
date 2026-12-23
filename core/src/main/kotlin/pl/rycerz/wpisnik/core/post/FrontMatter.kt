@@ -65,11 +65,6 @@ class FrontMatter private constructor(
         }
     }
 
-    fun without(key: String): FrontMatter {
-        val field = editableField(key) ?: return this
-        return splice(field.start, field.end, retainedTomlTrivia(field))
-    }
-
     private fun editableField(key: String): Field? {
         require(key !in aliasedFields) { "Editing this field would change a YAML alias in another field" }
         return fields[key]

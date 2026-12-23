@@ -2,10 +2,8 @@ package pl.rycerz.wpisnik.ui.home
 
 import android.os.SystemClock
 import android.view.ViewConfiguration
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -28,18 +26,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import pl.rycerz.wpisnik.R
 import pl.rycerz.wpisnik.data.PostMeta
 import pl.rycerz.wpisnik.data.headline
 import pl.rycerz.wpisnik.outbox.Attention
+import pl.rycerz.wpisnik.ui.parts.DestructiveButton
 import pl.rycerz.wpisnik.ui.parts.DialogButton
+import pl.rycerz.wpisnik.ui.parts.DialogButtons
 import pl.rycerz.wpisnik.ui.parts.WpisnikDialog
 import pl.rycerz.wpisnik.ui.parts.WpisnikIcons
 import pl.rycerz.wpisnik.ui.parts.WpisnikMenu
+import pl.rycerz.wpisnik.ui.parts.outline
 
 internal fun PostMeta.name() = headline().ifBlank { path.substringAfterLast('/') }
 
@@ -51,8 +50,8 @@ internal fun OnPhoneRow.question(): List<String>? {
     return listOf(id, conflict.path, conflict.actualBlobId.orEmpty(), conflict.actualMode.toString(), deleting.toString())
 }
 
-private val external = homeIcon("Open on site", "M14 4h6v6M20 4l-9 9M10 5H5v14h14v-5")
-private val bin = homeIcon("Delete", "M3 6h18M10 10v7m4-7v7M8 6V3h8v3M5 6l1 15h12l1-15")
+private val external = outline("Open on site", "M14 4h6v6M20 4l-9 9M10 5H5v14h14v-5")
+private val bin = outline("Delete", "M3 6h18M10 10v7m4-7v7M8 6V3h8v3M5 6l1 15h12l1-15")
 
 @Composable
 internal fun PostMenu(
@@ -109,26 +108,17 @@ internal fun SiteLink(visit: () -> Unit) {
 
 @Composable
 private fun SiteQuestion(title: String, message: String, dismiss: () -> Unit, actions: @Composable () -> Unit) {
-    WpisnikDialog(dismiss) {
-        Column(Modifier.semantics { paneTitle = title }, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(title, modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
-            Text(message, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
-            actions()
-        }
+    WpisnikDialog(title, dismiss) {
+        Text(message, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+        actions()
     }
-}
-
-@Composable
-private fun DestructiveButton(label: Int, click: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    MaterialTheme(colorScheme = colors.copy(primary = colors.error)) { DialogButton(label, click) }
 }
 
 @Composable
 internal fun ReservedQuestion(path: String, close: () -> Unit, read: () -> Unit) {
     SiteQuestion(stringResource(R.string.copy_reserved), stringResource(R.string.copy_reserved_help), close) {
         Text(path, style = MaterialTheme.typography.bodyMedium, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        DialogButtons {
             DialogButton(R.string.new_post_close, close)
             DialogButton(R.string.copy_open, read)
         }
@@ -138,7 +128,7 @@ internal fun ReservedQuestion(path: String, close: () -> Unit, read: () -> Unit)
 @Composable
 internal fun DeleteQuestion(post: PostMeta, cancel: () -> Unit, confirm: () -> Unit) {
     SiteQuestion(stringResource(R.string.home_delete_title), stringResource(R.string.home_delete_text, post.name()), cancel) {
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        DialogButtons {
             DialogButton(R.string.setup_cancel, cancel)
             DestructiveButton(R.string.home_delete, confirm)
         }
@@ -148,7 +138,7 @@ internal fun DeleteQuestion(post: PostMeta, cancel: () -> Unit, confirm: () -> U
 @Composable
 internal fun EditScheduledQuestion(keep: () -> Unit, edit: () -> Unit) {
     SiteQuestion(stringResource(R.string.home_edit_scheduled), stringResource(R.string.home_edit_scheduled_help), keep) {
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        DialogButtons {
             DialogButton(R.string.home_keep_scheduled, keep)
             DialogButton(R.string.home_remove_time_edit, edit)
         }
@@ -159,7 +149,7 @@ internal fun EditScheduledQuestion(keep: () -> Unit, edit: () -> Unit) {
 internal fun CopyQuestion(close: () -> Unit, offline: Boolean, edit: () -> Unit) {
     val help = if (offline) R.string.home_copy_offline else R.string.home_copy_help
     SiteQuestion(stringResource(R.string.home_conflict_copy), stringResource(help), close) {
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        DialogButtons {
             DialogButton(R.string.new_post_close, close)
             DialogButton(R.string.home_edit, edit)
         }

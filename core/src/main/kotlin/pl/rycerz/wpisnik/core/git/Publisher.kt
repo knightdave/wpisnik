@@ -2,7 +2,9 @@ package pl.rycerz.wpisnik.core.git
 
 import kotlinx.serialization.Serializable
 import org.eclipse.jgit.lib.Constants
+import org.eclipse.jgit.lib.FileMode
 import org.eclipse.jgit.lib.ObjectInserter
+import java.security.MessageDigest
 
 /** How to reach one repository. */
 data class RemoteSpec(val url: String, val branch: String?, val auth: Auth)   // branch null: the remote's HEAD
@@ -20,7 +22,23 @@ data class HostKeyOffer(val host: String, val port: Int, val keyType: String, va
 @Serializable
 data class Identity(val name: String, val email: String)
 @Serializable
-data class TreeEntry(val path: String, val blobId: String, val mode: Int)     // mode as git stores it, 0o160000 is a submodule link
+data class TreeEntry(val path: String, val blobId: String, val mode: Int) {   // mode as git stores it
+    /** An ordinary file. An executable one is only [isFile]. */
+    val isRegular get() = mode == REGULAR_FILE
+    val isFile get() = regularMode(mode)
+    /** A link to another repository, a submodule. */
+    val isLink get() = mode == FileMode.GITLINK.bits
+}
+const val REGULAR_FILE = 0x81a4                                              // 100644 in octal
+
+fun List<TreeEntry>.links(): List<String> = filter { it.isLink }.map { it.path }
+
+private val objectId = Regex("[0-9a-f]{40}")
+private val sha256Hex = Regex("[0-9a-f]{64}")
+fun isObjectId(id: String) = objectId.matches(id)
+fun isSha256(hash: String) = sha256Hex.matches(hash)
+fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).toHexString()
+
 class MissingRemoteBranch internal constructor() : java.io.IOException("Requested branch is unavailable")
 
 data class CheckResult(val headBranch: String, val branches: List<String>, val canPush: Boolean, val filterSupported: Boolean)

@@ -2,7 +2,6 @@ package pl.rycerz.wpisnik.core.post
 
 import kotlinx.serialization.Serializable
 import org.eclipse.jgit.dircache.DirCacheEntry
-import org.eclipse.jgit.lib.FileMode
 import pl.rycerz.wpisnik.core.git.Publishers
 import pl.rycerz.wpisnik.core.git.TreeEntry
 import pl.rycerz.wpisnik.core.site.Folder
@@ -154,7 +153,7 @@ class OpenedPost private constructor(
 
     companion object {
         fun open(profile: SiteProfile, entry: TreeEntry, bytes: ByteArray): OpenedPost {
-            require(entry.mode == FileMode.REGULAR_FILE.bits || entry.mode == FileMode.EXECUTABLE_FILE.bits)
+            require(entry.isFile)
             require(Publishers.blobId(bytes) == entry.blobId)
             require(entry.path.hasPairedSurrogates() && entry.path.none { it.isISOControl() || it == '\\' })
             DirCacheEntry(entry.path)

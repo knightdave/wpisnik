@@ -44,8 +44,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -55,20 +53,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -82,12 +74,16 @@ import pl.rycerz.wpisnik.core.git.RemoteAddress
 import pl.rycerz.wpisnik.data.ConnectOutcome
 import pl.rycerz.wpisnik.data.HostKeyStore
 import pl.rycerz.wpisnik.data.SetupStage
-import pl.rycerz.wpisnik.ui.parts.BarTitle
+import pl.rycerz.wpisnik.ui.parts.BackBar
 import pl.rycerz.wpisnik.ui.parts.DialogButton
+import pl.rycerz.wpisnik.ui.parts.DialogButtons
 import pl.rycerz.wpisnik.ui.parts.Mark
 import pl.rycerz.wpisnik.ui.parts.WpisnikDialog
+import pl.rycerz.wpisnik.ui.parts.WpisnikIcons
 import pl.rycerz.wpisnik.ui.parts.WpisnikMenu
-import pl.rycerz.wpisnik.ui.theme.AppBarHeight
+import pl.rycerz.wpisnik.ui.parts.keyBefore
+import pl.rycerz.wpisnik.ui.parts.keyNow
+import pl.rycerz.wpisnik.ui.parts.outline
 import pl.rycerz.wpisnik.ui.theme.PostType
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -118,25 +114,12 @@ fun AddSiteScreen(
         containerColor = colors.background,
         contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
-            TopAppBar(
-                title = {
-                    BarTitle(stringResource(when {
-                        state.folder != null -> R.string.child_setup
-                        state.reuseAccess -> R.string.setup_refresh_files
-                        state.repair -> R.string.settings_sign_in
-                        else -> R.string.setup_add_site
-                    }))
-                },
-                navigationIcon = {
-                    if (onBack != null) {
-                        IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-                            Icon(BackIcon, stringResource(R.string.setup_back))
-                        }
-                    }
-                },
-                expandedHeight = AppBarHeight,
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.background),
-            )
+            BackBar(stringResource(when {
+                state.folder != null -> R.string.child_setup
+                state.reuseAccess -> R.string.setup_refresh_files
+                state.repair -> R.string.settings_sign_in
+                else -> R.string.setup_add_site
+            }), onBack)
         },
         bottomBar = {
             Row(
@@ -245,19 +228,16 @@ fun AddSiteScreen(
     val outcome = state.outcome
     if (outcome is ConnectOutcome.FolderKey) {
         val title = stringResource(R.string.child_key_title)
-        WpisnikDialog(onCancelTrust) {
-            Column(Modifier.semantics { paneTitle = title }, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
-                Text(outcome.request.module.path + "\n" + outcome.request.remote.url, style = PostType.codeSmall)
-                Text(stringResource(R.string.child_key_description))
-                Text(stringResource(R.string.child_key_saved), style = MaterialTheme.typography.labelLarge)
-                Text(outcome.saved, style = PostType.codeSmall)
-                Text(stringResource(R.string.child_key_current), style = MaterialTheme.typography.labelLarge)
-                Text(outcome.challenge.offered.fingerprint, style = PostType.codeSmall)
-                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    DialogButton(R.string.setup_cancel, onCancelTrust)
-                    DialogButton(R.string.child_key_reconnect, { onTrust(outcome.challenge) })
-                }
+        WpisnikDialog(title, onCancelTrust) {
+            Text(outcome.request.module.path + "\n" + outcome.request.remote.url, style = PostType.codeSmall)
+            Text(stringResource(R.string.child_key_description))
+            Text(stringResource(R.string.child_key_saved), style = MaterialTheme.typography.labelLarge)
+            Text(outcome.saved, style = PostType.codeSmall)
+            Text(stringResource(R.string.child_key_current), style = MaterialTheme.typography.labelLarge)
+            Text(outcome.challenge.offered.fingerprint, style = PostType.codeSmall)
+            DialogButtons {
+                DialogButton(R.string.setup_cancel, onCancelTrust)
+                DialogButton(R.string.child_key_reconnect, { onTrust(outcome.challenge) })
             }
         }
     }
@@ -269,7 +249,6 @@ fun AddSiteScreen(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DownloadDialog(active: Download, approve: () -> Unit, cancel: () -> Unit, repository: String?) {
     val bytes = active.received
@@ -278,21 +257,18 @@ private fun DownloadDialog(active: Download, approve: () -> Unit, cancel: () -> 
         repository != null -> R.string.child_download
         else -> R.string.setup_download_title
     })
-    WpisnikDialog(cancel, dismissOnClickOutside = bytes == null) {
-        Column(Modifier.semantics { paneTitle = title }, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
-            if (repository != null) Text(repository, style = PostType.codeSmall)
-            if (bytes == null) {
-                Text(stringResource(R.string.setup_download_cost), style = MaterialTheme.typography.bodyMedium)
-                Text(checkNotNull(active.branch), style = PostType.codeSmall)
-            } else {
-                Text(stringResource(R.string.setup_received, bytes), style = MaterialTheme.typography.bodyMedium)
-                LinearProgressIndicator(Modifier.fillMaxWidth())
-            }
-            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                DialogButton(R.string.setup_cancel, cancel)
-                if (bytes == null) DialogButton(R.string.setup_continue, approve)
-            }
+    WpisnikDialog(title, cancel, dismissOnClickOutside = bytes == null) {
+        if (repository != null) Text(repository, style = PostType.codeSmall)
+        if (bytes == null) {
+            Text(stringResource(R.string.setup_download_cost), style = MaterialTheme.typography.bodyMedium)
+            Text(checkNotNull(active.branch), style = PostType.codeSmall)
+        } else {
+            Text(stringResource(R.string.setup_received, bytes), style = MaterialTheme.typography.bodyMedium)
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+        }
+        DialogButtons {
+            DialogButton(R.string.setup_cancel, cancel)
+            if (bytes == null) DialogButton(R.string.setup_continue, approve)
         }
     }
 }
@@ -428,7 +404,7 @@ private fun KeyMenu(onImportKey: (() -> Unit)?) {
     var expanded by remember { mutableStateOf(false) }
     Box {
         IconButton(onClick = { expanded = true }, modifier = Modifier.size(48.dp)) {
-            Icon(MoreIcon, stringResource(R.string.setup_more_options), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(WpisnikIcons.More, stringResource(R.string.setup_more_options), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         WpisnikMenu(expanded = expanded, onDismiss = { expanded = false }) {
             DropdownMenuItem(
@@ -478,7 +454,6 @@ private fun SetupOutcome(
         ConnectOutcome.ReadOnly -> NoticeText(stringResource(if (ssh) R.string.setup_read_only else R.string.setup_https_read_only))
         ConnectOutcome.NoConnection -> NoticeText(stringResource(R.string.setup_no_connection, host))
         ConnectOutcome.SecureConnectionFailed -> NoticeText(stringResource(R.string.setup_https_failed), error = true)
-        ConnectOutcome.NoFilter -> NoticeText(stringResource(R.string.setup_no_filter))
         ConnectOutcome.MissingBranch -> NoticeText(
             stringResource(if (folder) R.string.child_no_branch else R.string.setup_no_branch), error = true)
         ConnectOutcome.OtherRepository -> NoticeText(stringResource(R.string.setup_other_repository), error = true)
@@ -503,7 +478,7 @@ private fun SetupNotice(error: Boolean = false, content: @Composable () -> Unit)
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Icon(
-                if (error) WarningIcon else InfoIcon,
+                if (error) WpisnikIcons.Problem else InfoIcon,
                 contentDescription = null,
                 tint = if (error) colors.error else colors.onSurfaceVariant,
                 modifier = Modifier.size(20.dp),
@@ -539,13 +514,9 @@ private fun KeyChangedOutcome(
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         OutcomeText(stringResource(R.string.setup_key_changed), error = true)
-        val fingerprintStyle = PostType.codeSmall
-        Text(
-            outcome.pinned?.let { stringResource(R.string.setup_key_before, it.fingerprint) } ?: stringResource(R.string.setup_key_before_unreadable),
-            color = colors.error,
-            style = fingerprintStyle,
-        )
-        Text(stringResource(R.string.setup_key_now, outcome.offered.fingerprint), color = colors.error, style = fingerprintStyle)
+        for (key in listOf(keyBefore(outcome.pinned), keyNow(outcome.offered))) {
+            Text(key, color = colors.error, style = PostType.codeSmall)
+        }
         if (repair) {
             Text(stringResource(R.string.setup_check_in_settings), color = colors.error, style = MaterialTheme.typography.bodyMedium)
             TextButton(onClick = onOpenSettings, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
@@ -559,25 +530,12 @@ private fun KeyChangedOutcome(
     }
 }
 
-// The mockups' outline icons. Text labels name the paired Copy and Share icons.
-private fun setupIcon(name: String, path: String, autoMirror: Boolean = false): ImageVector =
-    ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f, autoMirror = autoMirror).addPath(
-        pathData = PathParser().parsePathString(path).toNodes(),
-        stroke = SolidColor(Color.Black),
-        strokeLineWidth = 1.8f,
-        strokeLineCap = StrokeCap.Round,
-        strokeLineJoin = StrokeJoin.Round,
-    ).build()
-
-private val BackIcon = setupIcon("Back", "M20 12H4M11 5l-7 7 7 7", autoMirror = true)
-private val MoreIcon = setupIcon("More", "M12 5.2v.6M12 11.7v.6M12 18.2v.6")
-private val CopyIcon = setupIcon("Copy", "M8 16H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v3M10 8h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2z")
-private val ShareIcon = setupIcon(
+private val CopyIcon = outline("Copy", "M8 16H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v3M10 8h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2z")
+private val ShareIcon = outline(
     "Share",
     "M20.5 5.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0Z " +
         "M8.5 12a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0Z " +
         "M20.5 18.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0Z " +
         "M8.2 10.8l7.6-4.1M8.2 13.2l7.6 4.1",
 )
-private val InfoIcon = setupIcon("Info", "M21 12a9 9 0 1 0-18 0 9 9 0 1 0 18 0M12 11v5.5m0-8.8v.2")
-private val WarningIcon = setupIcon("Warning", "M21 12a9 9 0 1 0-18 0 9 9 0 1 0 18 0M12 7.5V13M12 16.3v.2")
+private val InfoIcon = outline("Info", "M21 12a9 9 0 1 0-18 0 9 9 0 1 0 18 0M12 11v5.5m0-8.8v.2")

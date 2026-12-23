@@ -2,13 +2,11 @@ package pl.rycerz.wpisnik.core.site
 
 import java.time.Instant
 import java.util.TreeSet
-import org.commonmark.node.AbstractVisitor
-import org.commonmark.node.Image
-import org.commonmark.parser.Parser
 import pl.rycerz.wpisnik.core.git.GitError
 import pl.rycerz.wpisnik.core.git.TreeEntry
 import pl.rycerz.wpisnik.core.post.FrontMatter
 import pl.rycerz.wpisnik.core.post.PostDate
+import pl.rycerz.wpisnik.core.post.PostPhotos
 import pl.rycerz.wpisnik.core.post.yamlPlainSafe
 import pl.rycerz.wpisnik.core.post.yamlPlainString
 
@@ -31,7 +29,6 @@ object SiteLearn {
     private val publishedRule = DraftRule("published", "false", "true")
     private val tomlBareDateFormats = setOf("date", "iso-z", "iso-millis-z", "iso-offset")
     private val newestFirst = compareByDescending<ReadPost> { it.date }.thenBy { it.path }
-    private val markdown = Parser.builder().build()
     private val urlScheme = Regex("""^[A-Za-z][A-Za-z0-9+.-]*:""")
     private val shardName = Regex("""[0-9A-Fa-f]{64}\.[^.]+""")
 
@@ -342,7 +339,7 @@ object SiteLearn {
         // first vote comes from the newest post, then path order and body order.
         val evidence = sample.distinctBy { it.path }.sortedWith(newestFirst).flatMap { post ->
             val directory = post.path.substringBeforeLast('/', "")
-            imageDestinations(post.body.orEmpty()).mapNotNull { url ->
+            PostPhotos.images(post.body.orEmpty()).mapNotNull { url ->
                 if (url.startsWith("//") || urlScheme.containsMatchIn(url) || url.any { it in "?#\\" }) {
                     return@mapNotNull null
                 }
@@ -363,14 +360,6 @@ object SiteLearn {
             }
         }
         return majority(evidence) ?: if (bundle && preset.bundleMedia) besidePost else preset.media ?: MediaRule("", "", "slug-n")
-    }
-
-    private fun imageDestinations(body: String): List<String> = buildList {
-        markdown.parse(body).accept(object : AbstractVisitor() {
-            override fun visit(image: Image) {
-                add(image.destination)
-            }
-        })
     }
 
     private fun atLeastHalf(count: Int, total: Int): Boolean = total > 0 && count >= total - count

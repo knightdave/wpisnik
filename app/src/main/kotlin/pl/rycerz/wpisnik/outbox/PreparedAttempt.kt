@@ -3,9 +3,10 @@ package pl.rycerz.wpisnik.outbox
 import kotlinx.serialization.Serializable
 import pl.rycerz.wpisnik.core.git.Identity
 import pl.rycerz.wpisnik.core.git.PreparedCommit
+import pl.rycerz.wpisnik.core.git.REGULAR_FILE
 import pl.rycerz.wpisnik.core.git.TreeEntry
-import java.security.MessageDigest
 import java.time.format.DateTimeFormatter.ISO_OFFSET_DATE_TIME
+import pl.rycerz.wpisnik.core.git.isObjectId
 
 /**
  * The queue already stores the ordered paths, raw blobs, date, message and removal candidates.
@@ -25,22 +26,15 @@ internal data class PreparedAttempt(
 
     fun matches(mark: Attempt, destination: Destination, date: String, message: String, files: List<FileRecord>,
         change: PostChange?): Boolean {
-        if (!objectId.matches(parent) || !objectId.matches(commit) || blobs.size != files.size ||
-            written ushr files.size != 0 || !blobs.all(objectId::matches)) return false
+        if (!isObjectId(parent) || !isObjectId(commit) || blobs.size != files.size ||
+            written ushr files.size != 0 || !blobs.all(::isObjectId)) return false
         if (files.isNotEmpty() && (blobs[0] != mark.blob || written and 1 == 0)) return false
         return checksum == digest(mark, destination, date, message, files, change)
     }
 
-    /** Stable, length-prefixed UTF-8 fields. No dependence on serialization defaults. */
     fun digest(mark: Attempt, destination: Destination, date: String, message: String,
-        files: List<FileRecord>, change: PostChange?): String {
-        val hash = MessageDigest.getInstance("SHA-256")
-        fun field(s: String) {
-            val bytes = s.encodeToByteArray()
-            hash.update(bytes.size.toString().encodeToByteArray())
-            hash.update(0)
-            hash.update(bytes)
-        }
+        files: List<FileRecord>, change: PostChange?): String = digest {
+        fun field(text: String) = field(text.encodeToByteArray())
         field("push-v4")
         field(destination.address)
         field(destination.branch)
@@ -62,14 +56,11 @@ internal data class PreparedAttempt(
             field(file.mode(change).toString())
             field(blobs[index])
         }
-        return hash.digest().toHexString()
     }
 }
 
-private val objectId = Regex("[0-9a-f]{40}")
-
 private fun FileRecord.mode(change: PostChange?): Int =
-    if (photo == null && change != null && !change.asNew) change.expected.mode else 0x81a4
+    if (photo == null && change != null && !change.asNew) change.expected.mode else REGULAR_FILE
 
 internal fun Claim.bind(mark: Attempt, outputs: List<String>, prepared: PreparedCommit): Attempt {
     check(prepared.message == message && prepared.time == sentAt && outputs.size == files.size)

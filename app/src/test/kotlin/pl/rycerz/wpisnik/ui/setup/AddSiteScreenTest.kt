@@ -237,10 +237,7 @@ class AddSiteScreenTest {
     @Test fun sshKeyCardDark() = rule.shot("addsite-ssh-dark", dark = true) { Screen(base) }
     // At 3 s the spinner is drawn as a ring, not as the first frame of its animation.
     @Test fun reading() = rule.shot("addsite-reading", atMillis = 3000) { Screen(base.copy(busy = SetupStage.READING)) }
-    @Test fun keyNotKnown() = rule.shot("addsite-key-not-known") { Screen(base.copy(outcome = ConnectOutcome.KeyNotOnServer)) }
-    @Test fun readOnly() = rule.shot("addsite-read-only") { Screen(base.copy(outcome = ConnectOutcome.ReadOnly)) }
     @Test fun noConnection() = rule.shot("addsite-no-connection") { Screen(base.copy(outcome = ConnectOutcome.NoConnection)) }
-    @Test fun notFound() = rule.shot("addsite-not-found") { Screen(base.copy(outcome = ConnectOutcome.NotFound)) }
     @Test fun movedToAnotherRepository() {
         val address = "git@git.example.net:ola/blog.git"
         var state by mutableStateOf(base.copy(address = address, parsed = RemoteAddress.parse(address), repair = true,
@@ -252,7 +249,6 @@ class AddSiteScreenTest {
         rule.runOnIdle { state = state.copy(addressLocked = true) }
         rule.onNodeWithTag("address-field").assert(SemanticsMatcher.keyNotDefined(SemanticsActions.SetText))
     }
-    @Test fun failed() = rule.shot("addsite-failed") { Screen(base.copy(outcome = ConnectOutcome.Failed)) }
     @Test fun keyChanged() = rule.shot("addsite-key-changed") { Screen(base.copy(outcome = changed(old))) }
     @Test fun repairKeyChanged() = rule.shot("addsite-repair-key-changed") { Screen(base.copy(repair = true, outcome = changed(old))) }
     @Test fun keyUnreadable() = rule.shot("addsite-key-unreadable") { Screen(base.copy(publicKey = null, keyUnreadable = true)) }
@@ -455,7 +451,7 @@ class AddSiteScreenTest {
         rule.assertDialogTitleWhole("Trust this server?")
         rule.onNodeWithTag("dialog-scroll-cue", useUnmergedTree = true).assertDoesNotExist()
         val exportsTags = SemanticsMatcher.expectValue(SemanticsPropertiesAndroid.TestTagsAsResourceId, true)
-        rule.onNode(hasTestTag("fingerprint") and hasAnyAncestor(exportsTags), useUnmergedTree = true).assertExists()
+        rule.onNode(hasTestTag("fingerprint") and hasText("SHA256:", substring = true) and hasAnyAncestor(exportsTags), useUnmergedTree = true).assertExists()
         inDialog("Copy").assertTarget48().performClick()
         inDialog("Trust").assertTarget48().performClick()
         assertEquals(listOf("copy:${offer.fingerprint}", "trust:${offer.fingerprint}#1"), calls)
@@ -475,6 +471,25 @@ class AddSiteScreenTest {
         inDialog("Cancel").assertTarget48().performClick()
         rule.onNodeWithText("Trust this server?").assertDoesNotExist()
         assertEquals(listOf("cancel"), calls)
+    }
+
+    @Test fun everyFailureSaysWhatHappened() {
+        var state by mutableStateOf(base)
+        rule.setContent { WpisnikTheme { Screen(state) } }
+        fun says(sentence: String, next: AddSiteState) {
+            rule.runOnIdle { state = next }
+            rule.onNode(hasTestTag("outcome") and hasText(sentence)).assertIsDisplayed()
+        }
+        for ((outcome, sentence) in listOf(
+            ConnectOutcome.KeyNotOnServer to "The server does not know this key yet. Add it there, then connect again.",
+            ConnectOutcome.ReadOnly to "This key can read the site but not publish to it.",
+            ConnectOutcome.NoConnection to "Could not reach git.example.org. Check the address and your connection.",
+            ConnectOutcome.NotFound to "There is no repository at this address.",
+            ConnectOutcome.MissingBranch to "This address does not have the branch your site uses.",
+            ConnectOutcome.Failed to "Something went wrong. Try again.",
+        )) says(sentence, base.copy(outcome = outcome))
+        says("You can read the site. To publish, use an account or access token with permission to write.",
+            signIn(false).copy(outcome = ConnectOutcome.ReadOnly))
     }
 
     @Test fun redirectedNamesAtMostTheHost() {
@@ -519,7 +534,7 @@ class AddSiteScreenTest {
     }
 
     @Test fun reconnectShowsTheFoldersOwnKeyEvenWhenTheSiteTrustsItsReplacement() {
-        val store = SiteStore(RuntimeEnvironment.getApplication().cacheDir.resolve("site"), {}, childFolders = true)
+        val store = SiteStore(RuntimeEnvironment.getApplication().cacheDir.resolve("site"), {})
         val site = selectedFolder(store)
         val module = store.mapping(site, "writing")
         val remote = module.destination()

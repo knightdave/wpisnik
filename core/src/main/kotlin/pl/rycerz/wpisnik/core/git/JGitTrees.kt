@@ -60,7 +60,7 @@ private fun parentPaths(path: String): Sequence<String> = sequence {
     }
 }
 
-internal fun regularMode(mode: Int) = mode == FileMode.REGULAR_FILE.bits || mode == FileMode.EXECUTABLE_FILE.bits
+fun regularMode(mode: Int) = mode == FileMode.REGULAR_FILE.bits || mode == FileMode.EXECUTABLE_FILE.bits
 
 internal fun validateWritePaths(change: Change) {
     require(change.expectedModes.all { (path, mode) -> change.expect[path] != null && regularMode(mode) })
