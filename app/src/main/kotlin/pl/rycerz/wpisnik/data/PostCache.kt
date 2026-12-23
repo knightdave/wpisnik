@@ -189,7 +189,7 @@ class PostCache(private var file: File, private val keepPreview: (DraftPhoto) ->
         val local = previous.posts.mapNotNull { post ->
             post.thumbnail?.let { (post.path to post.blobId) to it }
         }.toMap() + delivered
-        val present = tree.asSequence().filter { it.mode == 0x81A4 }.associateBy { it.path }
+        val present = tree.asSequence().filter { it.isRegular }.associateBy { it.path }
         val entries = folders.asSequence()
             .flatMap { PostFiles.of(tree, it.path).asSequence() }
             .distinctBy { it.path }

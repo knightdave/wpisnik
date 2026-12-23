@@ -8,6 +8,7 @@ import pl.rycerz.wpisnik.core.git.GitTransfer
 import pl.rycerz.wpisnik.core.git.Publisher
 import pl.rycerz.wpisnik.core.git.Publishers
 import pl.rycerz.wpisnik.core.git.RemoteAddress
+import pl.rycerz.wpisnik.core.git.links
 import pl.rycerz.wpisnik.core.git.localTree
 import pl.rycerz.wpisnik.core.site.PostFiles
 import pl.rycerz.wpisnik.core.site.Presets
@@ -78,10 +79,13 @@ internal fun ChildRequest.readPin(
     }
     val counts = profile.folders.associate { it.path to PostFiles.of(files, it.path).size }
     val folders = sortedSetOf(child.path)
-    for (file in files) {
-        var path = file.path.substringBeforeLast('/')
-        while (path != child.path && folders.add(path)) path = path.substringBeforeLast('/')
-    }
+    for (file in files) folders.addFolders(file.path, child.path)
     return ConnectOutcome.Ready(remote, bound.branch, profile, counts, folders.toList(), dir.name,
-        child = child, links = files.filter { it.mode == 0xe000 }.map { it.path })
+        child = child, links = files.links())
+}
+
+/** Every folder on the way from [file] up to [root], up to the first one already here. */
+internal fun MutableSet<String>.addFolders(file: String, root: String) {
+    var folder = file.substringBeforeLast('/')
+    while (folder != root && add(folder)) folder = folder.substringBeforeLast('/')
 }

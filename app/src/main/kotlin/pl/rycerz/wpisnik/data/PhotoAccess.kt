@@ -5,8 +5,8 @@ import pl.rycerz.wpisnik.core.git.LfsFailure
 import pl.rycerz.wpisnik.core.git.LfsProblem
 import pl.rycerz.wpisnik.core.git.LfsTarget
 import java.net.URI
-import java.security.MessageDigest
 import java.util.UUID
+import pl.rycerz.wpisnik.core.git.sha256
 
 /** Safe to keep with a stopped post. Never copy a service path, an action URL or a grant. */
 @Serializable
@@ -47,7 +47,7 @@ data class PhotoAccess(
 
 internal fun Site.endpointId(endpoint: String, connection: String): String {
     val scope = listOf(connection, address, activeBranch.orEmpty(), endpoint).joinToString("\u0000")
-    return MessageDigest.getInstance("SHA-256").digest(scope.encodeToByteArray()).toHexString()
+    return sha256(scope.encodeToByteArray())
 }
 
 /** Called under the publisher lease. Null actions means discovery, before any batch request. */

@@ -12,6 +12,8 @@ import pl.rycerz.wpisnik.core.git.GitError
 import pl.rycerz.wpisnik.core.git.LfsProblem
 import pl.rycerz.wpisnik.core.git.Publishers
 import pl.rycerz.wpisnik.core.git.TreeEntry
+import pl.rycerz.wpisnik.core.git.isObjectId
+import pl.rycerz.wpisnik.core.git.sha256
 import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.core.post.PostEdit
 import pl.rycerz.wpisnik.core.post.PostFile
@@ -465,7 +467,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
             val relative = relocated(entry, change?.original ?: return QueueResult.WriteFailed)
                 ?: return QueueResult.WriteFailed
             val target = PostFiles.join(path.substringBeforeLast('/', ""), relative)
-            val digest = MessageDigest.getInstance("SHA-256").digest(bytes).toHexString()
+            val digest = sha256(bytes)
             val old = content.putIfAbsent(entry.blobId, bytes)
             if (old != null && !old.contentEquals(bytes)) return QueueResult.WriteFailed
             entries += FileRecord(target, entry.blobId, PhotoRecord(digest, relative))
@@ -684,7 +686,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
                 if (sources.size + result.photos.size > PostPhotos.LIMIT) return QueueResult.WriteFailed
                 var remaining = DraftPhotos.MAX_TOTAL
                 for (entry in sources) {
-                    if (entry.mode != 0x81a4 || relocated(entry, editing.original) == null) return QueueResult.WriteFailed
+                    if (!entry.isRegular || relocated(entry, editing.original) == null) return QueueResult.WriteFailed
                     val bytes = fetch(entry) ?: return QueueResult.WriteFailed
                     if (bytes.size !in 1..minOf(remaining, PhotoImport.MAX_PHOTO) ||
                         Publishers.blobId(bytes) != entry.blobId) return QueueResult.WriteFailed
@@ -694,7 +696,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
             } else if (sources.isNotEmpty()) {
                 // Check the latest known tree during resolution and again at publication.
                 val current = shared()
-                if (sources.any { it.mode != 0x81a4 || current[it.path] != it }) return QueueResult.WriteFailed
+                if (sources.any { !it.isRegular || current[it.path] != it }) return QueueResult.WriteFailed
             }
             result
         } catch (_: GitError) {
@@ -937,7 +939,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
             }
             val blobId = Publishers.blobId(bytes)
             if (blobId != file.blob) return null
-            if (file.photo != null && MessageDigest.getInstance("SHA-256").digest(bytes).toHexString() != file.photo.sha256) {
+            if (file.photo != null && sha256(bytes) != file.photo.sha256) {
                 return null
             }
             Payload(file.path, bytes, blobId)
@@ -958,13 +960,13 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
 
     /** Read only the original bytes. A file at the right path alone proves nothing. */
     internal fun localPhoto(id: String, blob: String, sha256: String? = null): ByteArray? {
-        if (!idPattern.matches(id) || !blobPattern.matches(blob)) return null
+        if (!idPattern.matches(id) || !isObjectId(blob)) return null
         return try {
             if ((payloadAttributes(id, blob)?.size() ?: return null) !in 1..PhotoImport.MAX_PHOTO.toLong()) return null
             val bytes = files.read(payloadDir(id).resolve(blob))
             bytes.takeIf {
                 Publishers.blobId(it) == blob && (sha256 == null ||
-                    MessageDigest.getInstance("SHA-256").digest(it).toHexString() == sha256)
+                    sha256(it) == sha256)
             }
         } catch (_: IOException) {
             null
@@ -1605,7 +1607,6 @@ private const val MAX_PATH_UNITS = 2048
 private const val MAX_RENDERED_UNITS = MAX_PATH_UNITS / 2
 private val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
 private val idPattern = Regex("[0-9a-f]{16}")
-private val blobPattern = Regex("[0-9a-f]{40}")
 private val idRandom = SecureRandom()
 
 private fun randomId(): String = ByteArray(8).also(idRandom::nextBytes).toHexString()
@@ -1659,7 +1660,7 @@ private fun OutboxRecord.isReadable(): Boolean {
         if ((!guarded && version != EDIT_VERSION) || !editing.valid() || draft.awaitingSetup ||
             editing.strip.size + draft.photos.size > PostPhotos.LIMIT) return false
     }
-    if (draft.photos.size > PostPhotos.LIMIT || draft.photos.any { !DraftPhotos.valid(it) }) return false
+    if (draft.photos.size > PostPhotos.LIMIT || draft.photos.any { !PostPhotos.valid(it) }) return false
     val q = queued ?: return attention == null
     if (attention is Attention.PhotoUpload && attention.request != null) {
         if (!attention.request.valid() || attention.problem != LfsProblem.Consent &&
@@ -1688,7 +1689,7 @@ private fun OutboxRecord.isReadable(): Boolean {
         if (photo.beside && entry.path != PostFiles.join(q.path.substringBeforeLast('/', ""), photo.url)) return false
     }
     if (copies.isNotEmpty()) return false
-    if (q.files.any { !blobPattern.matches(it.blob) }) return false
+    if (q.files.any { !isObjectId(it.blob) }) return false
     if (q.targets.any { !isSafePath(it.root) || it.binding.length != 64 } ||
         q.targets.distinctBy { it.root }.size != q.targets.size) return false
     if (q.folderProblem?.root != null && q.targets.none { it.root == q.folderProblem.root }) return false
@@ -1769,7 +1770,7 @@ private fun Attempt.fits(queued: QueuedRecord): Boolean {
         if (change == null || removals.any { it !in change.removals.indices } ||
             removals.zipWithNext().any { (a, b) -> a >= b }) return false
     }
-    return blobPattern.matches(base) && path == queued.path &&
+    return isObjectId(base) && path == queued.path &&
         blob == (queued.files.firstOrNull()?.blob ?: change?.original?.blobId) &&
         manifest == manifest(queued.files, change, removals, queued.dueAt).let { if (prepared == null) it else "v4:" + it.orEmpty() } &&
         (prepared == null || prepared.matches(this, queued.destination, queued.sentAt, queued.message, queued.files, change))

@@ -2,7 +2,6 @@ package pl.rycerz.wpisnik.core.git
 
 import org.eclipse.jgit.errors.ConfigInvalidException
 import org.eclipse.jgit.lib.Config
-import org.eclipse.jgit.lib.FileMode
 import org.eclipse.jgit.lib.Repository
 import java.nio.charset.CharacterCodingException
 
@@ -48,7 +47,7 @@ class Submodule internal constructor(
     fun childPath(folder: String, entries: List<TreeEntry>): String {
         require(validPath(folder) && under(folder, path))
         val inside = folder.removePrefix(path).removePrefix("/")
-        if (entries.any { it.mode == FileMode.GITLINK.bits && under(inside, it.path) }) throw NestedSubmodule()
+        if (entries.any { it.isLink && under(inside, it.path) }) throw NestedSubmodule()
         return inside
     }
 }
@@ -81,10 +80,10 @@ internal fun selectedSubmodule(
     val links = entries.filter { under(folder, it.path) }
     if (links.isEmpty()) return null
     val link = requireNotNull(links.singleOrNull())
-    require(link.mode == FileMode.GITLINK.bits && validId(link.blobId))
+    require(link.isLink && validId(link.blobId))
     require(validId(parentTip) && validBranch(parentBranch))
     val file = requireNotNull(entries.singleOrNull { it.path == MODULES })
-    require(regularMode(file.mode))
+    require(file.isFile)
     val bytes = requireNotNull(read(file, MAX_CONFIG))
     require(bytes.size <= MAX_CONFIG && Publishers.blobId(bytes) == file.blobId)
     val (address, declared) = mapping(bytes, link.path)
@@ -94,7 +93,7 @@ internal fun selectedSubmodule(
         resolveChild(parentUrl, address), branch)
 }
 
-private fun validId(id: String) = id.length == 40 && id.all { it in '0'..'9' || it in 'a'..'f' } && id.any { it != '0' }
+private fun validId(id: String) = isObjectId(id) && id.any { it != '0' }
 
 // Git accepts assignments beside the header, but Config ignores them. A lost
 // branch here would silently change which branch receives the next post.

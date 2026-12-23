@@ -11,6 +11,7 @@ import pl.rycerz.wpisnik.core.git.Publishers
 import pl.rycerz.wpisnik.core.git.RemoteAddress
 import pl.rycerz.wpisnik.core.git.RemoteSpec
 import pl.rycerz.wpisnik.core.git.TreeEntry
+import pl.rycerz.wpisnik.core.git.links
 import pl.rycerz.wpisnik.core.git.localTree
 import pl.rycerz.wpisnik.core.site.PostFiles
 import pl.rycerz.wpisnik.core.site.SiteDetect
@@ -208,10 +209,9 @@ open class SiteSetup(
                     val entries = publisher.list("")
                     val preset = SiteDetect.detect(entries.mapTo(mutableSetOf()) { it.path })
                     val profile = SiteLearn.learn(preset, entries, publisher::read)
-                    val counts = profile.folders.associate { it.path to PostFiles.of(entries, it.path).size }
-                    val links = entries.filter { it.mode == 0xe000 }.map { it.path }
-                    return ConnectOutcome.Ready(address, effective, profile, counts, mediaDirs(entries), dir.name,
-                        links = links)
+                    val scan = scanFolders(entries, profile)
+                    return ConnectOutcome.Ready(address, effective, profile, scan.counts, scan.mediaDirs, dir.name,
+                        links = scan.links)
                 }
 
                 fun connect(): ConnectOutcome {
@@ -426,6 +426,17 @@ private class LeasedPublisher(
 
 internal fun repoDir(generation: File): File = File(generation, "repo")
 
+/** What "Where posts go" needs from the local repository: post counts per folder and the photo folder choices. */
+internal data class FolderScan(val counts: Map<String, Int>, val mediaDirs: List<String>, val links: List<String> = emptyList())
+
+/** Overlapping folders each count their own files. */
+internal fun scanFolders(entries: List<TreeEntry>, profile: SiteProfile) = FolderScan(
+    counts = profile.folders.associate { it.path to PostFiles.of(entries, it.path).size },
+    mediaDirs = mediaDirs(entries),
+    links = entries.links(),
+)
+
+/** Every directory directly under public/ or static/ that appears in the tree. */
 private fun mediaDirs(entries: List<TreeEntry>): List<String> = entries.asSequence().mapNotNull { entry ->
     val parts = entry.path.split('/', limit = 3)
     if (parts.size == 3 && (parts[0] == "public" || parts[0] == "static")) "${parts[0]}/${parts[1]}" else null

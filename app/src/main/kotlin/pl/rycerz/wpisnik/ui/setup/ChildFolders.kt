@@ -3,9 +3,12 @@ package pl.rycerz.wpisnik.ui.setup
 import pl.rycerz.wpisnik.core.git.Publishers
 import pl.rycerz.wpisnik.core.git.localTree
 import pl.rycerz.wpisnik.core.site.SiteProfile
+import pl.rycerz.wpisnik.data.FolderScan
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteStore
+import pl.rycerz.wpisnik.data.addFolders
 import pl.rycerz.wpisnik.data.childDir
+import pl.rycerz.wpisnik.data.childTree
 import pl.rycerz.wpisnik.data.destinations
 import pl.rycerz.wpisnik.data.repoDir
 import pl.rycerz.wpisnik.data.revalidate
@@ -56,18 +59,16 @@ internal fun SiteStore.folderRepositories(site: Site, scan: FolderScan): FolderR
     val roots = readGeneration(site) { dir ->
         val paths = if (site.children.isEmpty() && scan.links.isNotEmpty()) scan.links else {
             runCatching { Publishers.localTree(repoDir(dir), site.address, site.branch).entries }
-                .getOrNull()?.filter { it.mode == 0xe000 }?.map { it.path }.orEmpty()
+                .getOrNull()?.filter { it.isLink }?.map { it.path }.orEmpty()
         }
         for (child in site.children) {
             directories.add(child.path)
             try {
                 revalidate(site, child)
-                val tree = Publishers.localTree(childDir(site, child), child.address, child.requestedBranch, child.pin)
-                for (file in tree.entries) {
+                for (file in childTree(site, child)) {
                     val path = child.path + "/" + file.path
-                    if (file.mode == 0xe000) nested.add(path)
-                    var folder = path.substringBeforeLast('/')
-                    while (folder != child.path && directories.add(folder)) folder = folder.substringBeforeLast('/')
+                    if (file.isLink) nested.add(path)
+                    directories.addFolders(path, child.path)
                 }
             } catch (_: Exception) {
                 stale.add(child.path)

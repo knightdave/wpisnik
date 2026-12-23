@@ -68,6 +68,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import pl.rycerz.wpisnik.AppContainer
+import pl.rycerz.wpisnik.data.FolderScan
+import pl.rycerz.wpisnik.data.scanFolders
 import pl.rycerz.wpisnik.ui.parts.WpisnikIcons
 import pl.rycerz.wpisnik.WpisnikApp
 import pl.rycerz.wpisnik.R
@@ -124,14 +126,12 @@ import pl.rycerz.wpisnik.ui.setup.AheadQuestion
 import pl.rycerz.wpisnik.ui.setup.ChildAccess
 import pl.rycerz.wpisnik.ui.setup.FolderCheck
 import pl.rycerz.wpisnik.ui.setup.FolderRepositories
-import pl.rycerz.wpisnik.ui.setup.FolderScan
 import pl.rycerz.wpisnik.ui.setup.folderRepositories
 import pl.rycerz.wpisnik.ui.setup.FoldersScreen
 import pl.rycerz.wpisnik.ui.setup.FoldersViewModel
 import pl.rycerz.wpisnik.ui.setup.KeyImportDialog
 import pl.rycerz.wpisnik.ui.setup.generatorName
 import pl.rycerz.wpisnik.ui.setup.mediaChoices
-import pl.rycerz.wpisnik.ui.setup.scanFolders
 import java.time.OffsetDateTime
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -843,7 +843,7 @@ private class FoldersEntry(
     private fun fromStore(): FoldersStart? {
         val site = container.siteStore.load() ?: return null
         val scan = try {
-            container.openPublisher()?.use { scanFolders(it, site.profile) }
+            container.openPublisher()?.use { scanFolders(it.list(""), site.profile) }
         } catch (_: Exception) {
             // No key, an unreadable key or a damaged local repository: the rows show no counts.
             null

@@ -4,6 +4,7 @@ import androidx.annotation.StringRes
 import pl.rycerz.wpisnik.R
 import pl.rycerz.wpisnik.core.git.LfsProblem
 import pl.rycerz.wpisnik.core.git.RemoteAddress
+import pl.rycerz.wpisnik.core.git.regularMode
 import pl.rycerz.wpisnik.core.post.DraftPhoto
 import pl.rycerz.wpisnik.core.post.PostPhotos
 import pl.rycerz.wpisnik.outbox.Attention
@@ -227,7 +228,7 @@ private fun rowOf(item: OutboxItem, online: Boolean, address: String?, hasMismat
                     )
                 }
                 val overwrite = !deleting && item.queued?.copying == false && stale.path == item.queued.path &&
-                    stale.actualBlobId != null && (stale.actualMode == 0x81a4 || stale.actualMode == 0x81ed)
+                    stale.actualBlobId != null && stale.actualMode?.let(::regularMode) == true
                 return base.copy(chip = ChipKind.Failed, chipLabel = R.string.home_changed_site, reason = stale,
                     action = RowAction.Resolve, canOverwrite = overwrite, phoneOnlyDiscard = true)
             }
