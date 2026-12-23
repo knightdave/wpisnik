@@ -292,13 +292,20 @@ class PostCacheTest {
         assertEquals(1, publisher.reads)
 
         // A snapshot from before the separate preview has only the searchable rendering.
+        publisher.files["src/content/notes/tide.md"] = post("Low tide at six", "2026-01-02", body = source)
+        val both = cache.update(publisher, profile)
         val old = disk.readText().replace(",\"preview\":\"${row.text}\"", "")
         assertFalse(old.contains("\"preview\":"))
         disk.writeText(old)
         val restored = PostCache(disk)
-        assertEquals(first, restored.update(publisher, profile).single())
-        assertEquals(first, restored.update(publisher, profile).single())
-        assertEquals(2, publisher.reads)
+        val partial = object : Publisher by publisher {
+            override fun read(path: String): ByteArray? = null
+        }
+        assertTrue(restored.update(partial, profile).all { it.downloaded && it.text.contains("beach.jpg") })
+        assertEquals(both, restored.update(publisher, profile))
+        assertEquals(both, PostCache(disk).update(publisher, profile))
+        assertEquals(both, restored.search("gulls beach.jpg hours"))
+        assertEquals(4, publisher.reads)
     }
 
     @Test fun nullReadStaysUnavailableAcrossRestartAndRename() {

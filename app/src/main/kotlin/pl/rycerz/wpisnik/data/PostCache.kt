@@ -181,23 +181,22 @@ class PostCache(private var file: File, private val keepPreview: (DraftPhoto) ->
         val rows = mutableListOf<PostMeta>()
         for (entry in entries) {
             val owner = checkNotNull(PostFiles.owner(entry.path, folderPaths))
-            val blob = facts.getOrPut(entry.blobId) {
+            var blob = facts.getOrPut(entry.blobId) {
                 // A concurrent sync changed this path. Keep the last complete projection.
                 readFacts(publisher, entry) ?: return previous.posts
             }
-            val key = entry.path to entry.blobId
-            val preview = local[key]?.takeIf { blob.photos > 0 && present[it.path] == it.blob }
-            val folder = foldersByPath.getValue(owner)
-            var row = blob.project(entry, folder)
-            // Older caches have only the search rendering. Regenerate a missing headline from the
-            // local blob on refresh, but keep the saved words if a partial checkout lacks that blob.
-            if (blob.downloaded && blob.preview == null && row.title.isNullOrBlank()) {
+            // Older caches have only the search rendering. Build a preview once from the local
+            // blob on refresh, keeping the saved words if a partial checkout lacks that blob.
+            if (blob.downloaded && blob.preview == null) {
                 val localBlob = readFacts(publisher, entry)
                 if (localBlob != null && localBlob.downloaded) {
                     facts[entry.blobId] = localBlob
-                    row = localBlob.project(entry, folder)
+                    blob = localBlob
                 }
             }
+            val key = entry.path to entry.blobId
+            val preview = local[key]?.takeIf { blob.photos > 0 && present[it.path] == it.blob }
+            val row = blob.project(entry, foldersByPath.getValue(owner))
             rows += if (preview == null) row else row.copy(thumbnail = preview)
         }
         // A missing tracking ref makes list() return empty, even when the last readable revision had posts.
