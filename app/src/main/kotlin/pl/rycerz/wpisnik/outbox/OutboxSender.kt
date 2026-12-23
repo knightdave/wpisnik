@@ -557,7 +557,7 @@ class OutboxSender(
 
         /** Hold claims for another address before opening either repository. */
         private fun sameAddress(claims: List<Claim>, site: Site): List<Claim> = claims.filter { claim ->
-            val same = claim.destination.address == site.address
+            val same = claim.destination.address == site.repository
             if (!same) hold(claim, Attention.OtherDestination, clearMark = false)
             same
         }

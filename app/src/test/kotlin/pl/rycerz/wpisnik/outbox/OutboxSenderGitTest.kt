@@ -1500,6 +1500,25 @@ class OutboxSenderGitTest {
         assertTrue(app.cache(site).posts().map { it.path }.containsAll(listOf(rain, fog)))
     }
 
+    @Test fun aPostQueuedBeforeTheRepositoryMovedGoesToTheNewAddress() {
+        val app = App()
+        app.queue("Rain over the old bridge", rain)
+        now += 5 * second
+        assertTrue(repo.dir.copyRecursively(File(server.root, "moved.git")))
+        val ready = SiteSetup(app.sites, keys()).move(site, RemoteAddress.parse(server.sshUrl("moved"))!!, auth(), null) {}
+            as ConnectOutcome.Ready
+        val before = main()
+        assertTrue(app.sites.update { it.movedTo(ready.address.url).copy(generation = ready.generation) })
+
+        assertEquals(SendRun.Finished, app.sender.run())
+        assertEquals(before, main())
+        assertEquals("post: Rain over the old bridge", server.git("moved", "log", "-1", "--format=%s"))
+        assertEquals(emptyList<OutboxItem>(), app.outbox.items.value)
+        // Home marks the row as sent by comparing with this.
+        val moved = checkNotNull(app.sites.load())
+        assertEquals(listOf(Destination(moved.repository, "main")), app.outbox.sent.value.map { it.destination })
+    }
+
     @Test fun deathAfterThePushPublishesOnce() {
         val first = App(dying)
         val id = first.queue("Rain over the old bridge", rain)

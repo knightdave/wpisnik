@@ -128,7 +128,7 @@ fun SettingsScreen(
                 )
                 WpisnikMenu(expanded = siteMenuOpen, onDismiss = { siteMenuOpen = false }) {
                     DropdownMenuItem(
-                        text = { Text(stringResource(if (isSsh) R.string.settings_sign_in else R.string.setup_sign_in)) },
+                        text = { Text(stringResource(R.string.settings_sign_in)) },
                         onClick = {
                             siteMenuOpen = false
                             onSignIn()

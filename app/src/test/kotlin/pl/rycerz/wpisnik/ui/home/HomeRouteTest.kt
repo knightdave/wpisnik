@@ -170,7 +170,7 @@ class HomeRouteTest {
             val adopted = c.siteStore.load()!!.generation
             assertNotSame(originalHome, scenario.nav().topOwner)
 
-            // This is the route opened by Settings' Sign-in and key item.
+            // This is the route opened by Settings' Address and sign-in item.
             scenario.onActivity { ViewModelProvider(it)[NavHolder::class.java].nav!!.go(Route.Repair) }
             waitFor(hasTestTag("public-key"))
             assertTrue(c.siteDir.setWritable(false))

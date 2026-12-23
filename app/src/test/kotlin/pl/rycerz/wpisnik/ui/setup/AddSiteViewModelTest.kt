@@ -292,7 +292,11 @@ class AddSiteViewModelTest {
         val remote = module.destination()
         val folder = ChildRepository("writing", module.url, module.branch, remote.url, "main", "main",
             module.pin, module.pin, "saved", "secret", change.pinned!!.fingerprint)
-        val child = ChildRequest(parent.copy(children = listOf(folder)), module, remote, useSiteAccess = true)
+        val site = parent.copy(children = listOf(folder))
+        val locked = vm(keys, { error("no connection") }, access, site = site)
+        locked.onAddress(address)
+        assertEquals("The folder's sign-in belongs to this address", site.address, locked.state.value.address)
+        val child = ChildRequest(site, module, remote, useSiteAccess = true)
         val reconnect = AddSiteViewModel(access, keys, {
             SiteSetup(store, keys) { _, _, trust ->
                 if (!trust.accept(offer)) throw GitError.HostKeyRejected(offer)
@@ -412,7 +416,10 @@ class AddSiteViewModelTest {
             advanceUntilIdle()
             assertTrue(model.state.value.repair)
             model.onAddress(address)
-            assertEquals(site.address, model.state.value.address)
+            assertTrue(model.state.value.moving)
+            // Back at the saved address this is an ordinary sign-in again.
+            model.onAddress(site.address)
+            assertFalse(model.state.value.moving)
 
             model.connect()
             advanceUntilIdle()

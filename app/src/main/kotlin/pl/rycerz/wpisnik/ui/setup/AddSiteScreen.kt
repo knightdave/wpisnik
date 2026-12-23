@@ -123,7 +123,7 @@ fun AddSiteScreen(
                     BarTitle(stringResource(when {
                         state.folder != null -> R.string.child_setup
                         state.reuseAccess -> R.string.setup_refresh_files
-                        state.repair -> R.string.setup_sign_in
+                        state.repair -> R.string.settings_sign_in
                         else -> R.string.setup_add_site
                     }))
                 },
@@ -192,15 +192,19 @@ fun AddSiteScreen(
                 }
                 OutlinedTextField(
                     value = state.address,
-                    onValueChange = onAddress,
+                    onValueChange = { onAddress(it.replace("\n", "")) }, // A long saved address wraps, so Enter could add a line.
                     modifier = Modifier.fillMaxWidth().testTag("address-field"),
                     label = { Text(stringResource(R.string.setup_repository_address)) },
                     singleLine = !state.repair && state.folder == null,
-                    readOnly = state.repair || state.folder != null,
+                    readOnly = state.addressLocked || state.folder != null,
                     textStyle = PostType.code,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = ImeAction.Done),
                     // While the field is empty too, not only after an address that does not parse.
-                    supportingText = if (state.parsed == null) ({ Text(stringResource(R.string.setup_clone_hint)) }) else null,
+                    supportingText = when {
+                        state.parsed == null -> R.string.setup_clone_hint
+                        state.moving -> R.string.setup_moved_help
+                        else -> null
+                    }?.let { { Text(stringResource(it)) } },
                 )
             }
             state.signIn?.let { fields ->
@@ -214,7 +218,7 @@ fun AddSiteScreen(
                 else -> null
             } else null
             if (note != null) NoticeText(stringResource(note))
-            else SetupOutcome(state.outcome, state.parsed?.host.orEmpty(), state.repair, isSsh, onTrust, onOpenSettings)
+            else SetupOutcome(state.outcome, state.parsed?.host.orEmpty(), state.repair && !state.moving, isSsh, onTrust, onOpenSettings)
             if (state.canRepairAccess) {
                 TextButton(onClick = onSignIn, modifier = Modifier.sizeIn(minHeight = 48.dp)) {
                     Text(stringResource(when {
@@ -475,6 +479,7 @@ private fun SetupOutcome(
         ConnectOutcome.SecureConnectionFailed -> NoticeText(stringResource(R.string.setup_https_failed), error = true)
         ConnectOutcome.NoFilter -> NoticeText(stringResource(R.string.setup_no_filter))
         ConnectOutcome.MissingBranch -> NoticeText(stringResource(R.string.child_no_branch), error = true)
+        ConnectOutcome.OtherRepository -> NoticeText(stringResource(R.string.setup_other_repository), error = true)
         ConnectOutcome.PinUnavailable -> NoticeText(stringResource(R.string.child_pin_unavailable), error = true)
         ConnectOutcome.SignInUnreadable -> NoticeText(stringResource(R.string.setup_sign_in_unreadable), error = true)
         ConnectOutcome.SignInRefused -> NoticeText(stringResource(R.string.setup_sign_in_refused), error = true)

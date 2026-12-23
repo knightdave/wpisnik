@@ -696,6 +696,45 @@ class SiteSetupTest {
         assertEquals("main", pinned.branch)
     }
 
+    @Test fun aMovedSiteNeedsTheSameFilesAndKeepsItsKey() {
+        pinServer()
+        val aes = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        val access = CredentialStore(tmp.newFolder("credentials")) { aes }
+        val store = SiteStore(File(tmp.root, "site"), {}, credentials = access)
+        val setup = SiteSetup(store, keys)
+        val first = setup.connectWithKey(ssh(), auth, null) {} as ConnectOutcome.Ready
+        val saved = site(first).copy(credentialId = first.credentialId)
+        assertTrue(store.create(saved))
+        for (name in listOf("moved", "other")) {
+            assertTrue(File(server.root, "site.git").copyRecursively(File(server.root, "$name.git")))
+        }
+
+        // Another repository, although it shares one file with the site.
+        val env = mapOf("GIT_INDEX_FILE" to tmp.root.resolve("other-index").absolutePath)
+        fun index(vararg args: String) = GitProcess.text(server.root.resolve("other.git"), *args, env = env)
+        index("read-tree", "--empty")
+        index("update-index", "--add", "--cacheinfo", "100644," + index("rev-parse", "main:docs/at-limit.md") + ",docs/at-limit.md")
+        index("update-ref", "refs/heads/main", index("commit-tree", index("write-tree"), "-m", "Other"))
+        assertEquals(ConnectOutcome.OtherRepository, setup.move(saved, ssh("other"), auth, null) {})
+        assertEquals(saved, store.load())
+        assertEquals(listOf(saved.generation), gens())
+
+        // Someone else's newer post does not make it another repository.
+        server.commitDirect("moved", "src/content/post/newer.md", "Newer".encodeToByteArray())
+        val ready = setup.move(saved, ssh("moved"), auth, null) {} as ConnectOutcome.Ready
+        assertNotEquals("A saved key belongs to one address", saved.credentialId, ready.credentialId)
+        val moved = saved.movedTo(ready.address.url).copy(generation = ready.generation, credentialId = ready.credentialId)
+        assertTrue(store.update { moved })
+        assertEquals(moved, store.load())
+        assertEquals(listOf(ready.generation), gens())
+        assertArrayEquals(key.privateKey, (access.auth(moved) as Auth.SshKey).privateKey)
+        store.open(moved, access.auth(moved), keys).use { assertTrue(it.list("src/content/post/newer.md").isNotEmpty()) }
+
+        assertEquals(saved.address, moved.repository)
+        assertEquals(saved.address, moved.movedTo(ssh("other").url).repository)
+        assertEquals(saved.address to null, moved.movedTo(saved.address).let { it.address to it.movedFrom })
+    }
+
     @Test fun unexpectedErrorsCarryNoMessage() {
         for (error in listOf(
             IllegalStateException("SENTINEL-detail"), GitError.Unexpected(IOException("receive-pack probe: SENTINEL exit=1")),

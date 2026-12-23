@@ -11,6 +11,7 @@ import pl.rycerz.wpisnik.core.git.Publishers
 import pl.rycerz.wpisnik.core.git.RemoteAddress
 import pl.rycerz.wpisnik.core.git.RemoteSpec
 import pl.rycerz.wpisnik.core.git.TreeEntry
+import pl.rycerz.wpisnik.core.git.localTree
 import pl.rycerz.wpisnik.core.site.PostFiles
 import pl.rycerz.wpisnik.core.site.SiteDetect
 import pl.rycerz.wpisnik.core.site.SiteLearn
@@ -59,6 +60,7 @@ sealed interface ConnectOutcome {
     data object SecureConnectionFailed : ConnectOutcome
     data object NoFilter : ConnectOutcome
     data object MissingBranch : ConnectOutcome
+    data object OtherRepository : ConnectOutcome
     data object PinUnavailable : ConnectOutcome
     data class Redirected(val host: String?) : ConnectOutcome
     data object Failed : ConnectOutcome
@@ -132,6 +134,12 @@ open class SiteSetup(
         stage: (SetupStage) -> Unit,
     ): ConnectOutcome = attempt(address, key, branch, download, stage, saveAccess = true)
 
+    /** The same repository at a new address. A sign-in saved for the old address gets a copy bound to the new one. */
+    internal open fun move(
+        original: Site, address: RemoteAddress, auth: Auth, download: SetupDownload?, stage: (SetupStage) -> Unit,
+    ): ConnectOutcome = attempt(address, auth, original.branch, download, stage,
+        saveAccess = auth is Auth.Password || original.credentialId != null, moved = original)
+
     /** This repair keeps the existing credential, requested branch and site settings. */
     internal fun rebuild(
         original: Site, auth: Auth, download: SetupDownload, stage: (SetupStage) -> Unit,
@@ -151,6 +159,7 @@ open class SiteSetup(
         rebuild: Site? = null,
         child: ChildRequest? = null,
         confirmed: ConnectOutcome.FolderKey? = null,
+        moved: Site? = null,
     ): ConnectOutcome {
         if ((auth is Auth.Password) != (address.kind == RemoteAddress.Kind.HTTPS)) return ConnectOutcome.Failed
         if (confirmed != null && confirmed.request !== child) return ConnectOutcome.Failed
@@ -245,6 +254,13 @@ open class SiteSetup(
                 try {
                     val ready = connect()
                     if (ready !is ConnectOutcome.Ready) return ready
+                    if (moved != null) {
+                        // Only the newest commit is on the phone, so compare files. A moved repository keeps most of
+                        // them even after newer commits. One opened by mistake does not.
+                        val before = Publishers.localTree(repoDir(sites.generationDir(moved)), moved.address, moved.branch).entries
+                        val now = Publishers.localTree(repoDir(dir), address.url, branch).entries.toHashSet()
+                        if (before.count { it in now } * 2 < before.size) return ConnectOutcome.OtherRepository
+                    }
                     download?.transfer?.ensureActive()
                     val answer = when {
                         child != null -> {

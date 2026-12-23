@@ -120,7 +120,7 @@ class HomeViewModel(
     siteName: String,
     private val actions: OutboxActions,
     private val online: StateFlow<Boolean>,
-    private val destination: Destination?, // the site's address and branch; null: no row is marked Sent
+    private val destination: Destination?, // the site's repository and branch; null: no row is marked Sent
     // Hands the site's author to the application's settings queue and returns its answer to wait for. Called on the
     // main thread, in the Save handler, so the write takes its place in the queue at the tap.
     private val saveAuthor: (Identity) -> Deferred<Boolean>,
@@ -130,6 +130,7 @@ class HomeViewModel(
     private val needsLocalAccess: () -> Boolean = { false },
     private val recover: () -> Unit = {},
     private val prepareRebuild: (SyncResult) -> RebuildWork? = { null },
+    private val address: String? = destination?.address, // where the site connects, after a move not its destination
 ) : ViewModel() {
     internal val localAccess = LocalAccess(needsLocalAccess)
     private val mutableState = MutableStateFlow(HomeState(siteName, emptyList()))
@@ -213,7 +214,7 @@ class HomeViewModel(
     }
 
     fun userRefresh() {
-        if (!localAccess.before(destination?.address?.let(RemoteAddress::parse), ::afterGrant)) {
+        if (!localAccess.before(address?.let(RemoteAddress::parse), ::afterGrant)) {
             refreshRequests.trySend(true)
         }
     }
@@ -836,14 +837,13 @@ class HomeViewModel(
                     throw cancelled
                 } catch (error: GitError) {
                     if (userRequested && needsLocalAccess()) {
-                        localFailure = destination?.address?.let(RemoteAddress::parse)?.failedLocally(error) == true
+                        localFailure = address?.let(RemoteAddress::parse)?.failedLocally(error) == true
                     }
                     problemFor(error)
                 } catch (_: ChildChanged) {
                     HomeProblem.CheckFolder
                 } catch (_: CredentialsUnreadable) {
-                    val address = destination?.address?.let(RemoteAddress::parse)
-                    if (address?.kind == RemoteAddress.Kind.HTTPS) HomeProblem.SignInRefused else HomeProblem.KeyUnreadable
+                    if (address?.let(RemoteAddress::parse)?.kind == RemoteAddress.Kind.HTTPS) HomeProblem.SignInRefused else HomeProblem.KeyUnreadable
                 } catch (_: Throwable) {
                     HomeProblem.Failed
                 }

@@ -25,7 +25,8 @@ internal fun OutboxActions.retryAccess(destination: Destination) {
         val item = items.value.firstOrNull { it.id == id } ?: return@eachCured
         if (item.queued?.destination == destination && when (reason) {
                 Attention.KeyNotOnServer, Attention.SignInRefused, Attention.ReadOnly, is Attention.KeyChanged,
-                Attention.ServerNotTrusted, Attention.KeyUnreadable, Attention.NotFound, Attention.NoFilter -> true
+                Attention.ServerNotTrusted, Attention.KeyUnreadable, Attention.NotFound, Attention.NoFilter,
+                is Attention.Redirected -> true
                 else -> false
             }) retry(id, reason)
     }

@@ -478,7 +478,7 @@ class SettingsRouteTest {
             waitFor(hasTestTag("route-Home"))
             openSettings()
             click("blog")
-            rule.target("Sign-in and key").performClick()
+            rule.target("Address and sign-in").performClick()
             waitFor(hasTestTag("public-key"))
             rule.target("Connect").performClick()
             waitFor(hasText("The server's key changed."))

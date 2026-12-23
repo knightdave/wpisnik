@@ -64,6 +64,8 @@ data class AddSiteState(
     val address: String = "",
     val parsed: RemoteAddress? = null,
     val repair: Boolean = false,
+    val savedAddress: String? = null,
+    val addressLocked: Boolean = false,
     val reuseAccess: Boolean = false,
     val folder: String? = null,
     val branch: String? = null,
@@ -76,6 +78,9 @@ data class AddSiteState(
     val outcome: ConnectOutcome? = null,
     val signIn: SiteSignIn? = if (!reuseAccess && parsed?.kind == RemoteAddress.Kind.HTTPS) SiteSignIn() else null,
 ) {
+    /** The writer typed a new address for a connected site. */
+    val moving: Boolean get() = savedAddress != null && parsed != null && parsed.url != savedAddress
+
     val canConnect: Boolean get() = busy == null && keyPrompt == null && (reuseAccess || when (parsed?.kind) {
         RemoteAddress.Kind.HTTPS -> signIn?.complete == true
         RemoteAddress.Kind.SSH -> publicKey != null
@@ -119,6 +124,9 @@ class AddSiteViewModel(
             folder = child?.module?.path,
             branch = child?.branch,
             repair = repairSite != null,
+            savedAddress = repairSite?.address,
+            // A connected folder's own address and sign-in depend on its site's address.
+            addressLocked = child != null || reuseAccess || repairSite?.children.orEmpty().isNotEmpty(),
             reuseAccess = reuseAccess,
             usesImportedKey = repairSite?.credentialId != null &&
                 RemoteAddress.parse(repairSite.address)?.kind == RemoteAddress.Kind.SSH,
@@ -126,6 +134,7 @@ class AddSiteViewModel(
     )
     val state: StateFlow<AddSiteState> = _state.asStateFlow()
 
+    private val keySite = repairSite?.takeIf { RemoteAddress.parse(it.address)?.kind == RemoteAddress.Kind.SSH }
     private var request = 0L
     private var attempt: Job? = null
     private var keyOperation: Job? = null
@@ -150,7 +159,7 @@ class AddSiteViewModel(
 
     fun onAddress(text: String) {
         val current = _state.value
-        if (child != null || current.repair || text == current.address) return
+        if (current.addressLocked || text == current.address) return
         val parsed = RemoteAddress.parse(text)
         val ssh = parsed?.kind == RemoteAddress.Kind.SSH
         request++
@@ -182,7 +191,7 @@ class AddSiteViewModel(
 
     fun newKey() {
         if (!_state.value.keyUnreadable || _state.value.keyPrompt != null) return
-        if (repairSite?.credentialId == null) loadKey(replace = true)
+        if (keySite?.credentialId == null) loadKey(replace = true)
     }
 
     fun retryKey() {
@@ -204,7 +213,7 @@ class AddSiteViewModel(
             val result = withContext(io) {
                 try {
                     val key = when {
-                        repairSite?.credentialId != null -> (credentials.sshKey(repairSite) as? CredentialStore.KeyRead.Present)
+                        keySite?.credentialId != null -> (credentials.sshKey(keySite) as? CredentialStore.KeyRead.Present)
                             ?.key ?: throw CredentialsUnreadable()
                         replace -> credentials.newSshKey()
                         else -> credentials.ensureSshKey()
@@ -246,7 +255,7 @@ class AddSiteViewModel(
 
     fun trust(shown: HostKeyStore.Challenge) {
         val current = _state.value
-        if (current.repair && shown.previous != HostKeyStore.Verdict.Unknown) return
+        if (current.repair && !current.moving && shown.previous != HostKeyStore.Verdict.Unknown) return
         val offered = when (val outcome = current.outcome) {
             is ConnectOutcome.TrustNeeded -> outcome.challenge
             is ConnectOutcome.FolderKey -> outcome.challenge
@@ -367,11 +376,13 @@ class AddSiteViewModel(
                         auth.erase()
                     }
                 }
+                current.moving && (password != null || imported != null) -> Attempt.Answer(setup().move(
+                    checkNotNull(repairSite), address, password ?: Auth.SshKey(checkNotNull(imported)), transfer, report))
                 password != null -> Attempt.Answer(setup().connect(address, password, repairSite?.branch, transfer, report))
                 imported != null -> Attempt.Answer(
                     setup().connectWithKey(address, Auth.SshKey(imported), repairSite?.branch, transfer, report),
                 )
-                else -> connectWithShownKey(address, checkNotNull(current.publicKey), transfer, report)
+                else -> connectWithShownKey(address, checkNotNull(current.publicKey), current.moving, transfer, report)
             }
         }
         ensureActive()
@@ -410,13 +421,15 @@ class AddSiteViewModel(
     }
 
     private fun connectWithShownKey(
-        address: RemoteAddress, line: String, transfer: SetupDownload, stage: (SetupStage) -> Unit,
+        address: RemoteAddress, line: String, moving: Boolean, transfer: SetupDownload, stage: (SetupStage) -> Unit,
     ): Attempt {
-        val read = credentials.sshKey(repairSite) as? CredentialStore.KeyRead.Present ?: return Attempt.KeyUnreadable
+        val read = credentials.sshKey(keySite) as? CredentialStore.KeyRead.Present ?: return Attempt.KeyUnreadable
         val key = read.key
         return try {
             // Do not authenticate with a silently replaced identity. Show it and wait for Connect.
             if (key.publicLine != line) Attempt.DifferentClientKey(key.publicLine)
+            else if (moving) Attempt.Answer(
+                setup().move(checkNotNull(repairSite), address, Auth.SshKey(key.privateKey), transfer, stage))
             else {
                 val answer = setup().connect(address, Auth.SshKey(key.privateKey), repairSite?.branch, transfer, stage)
                 val savedId = repairSite?.credentialId

@@ -48,7 +48,13 @@ data class Site(
     @EncodeDefault(EncodeDefault.Mode.NEVER) val rebuiltBytes: Long? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val children: List<ChildRepository> = emptyList(),
     @EncodeDefault(EncodeDefault.Mode.NEVER) val folderPhotos: Map<String, PhotoAccess> = emptyMap(),
-)
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val movedFrom: String? = null, // The first address, once the repository has moved.
+) {
+    /** Names the repository in posts and edits saved on the phone. Connect to [address]; compare with this. */
+    val repository: String get() = movedFrom ?: address
+
+    fun movedTo(url: String): Site = if (url == address) this else copy(address = url, movedFrom = repository.takeIf { it != url })
+}
 
 /**
  * Share one store per site among concurrent callers. One user of the site's repository at a time: [open] holds the store's one
