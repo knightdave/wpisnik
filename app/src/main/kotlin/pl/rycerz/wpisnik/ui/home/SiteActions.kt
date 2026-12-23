@@ -34,13 +34,14 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import pl.rycerz.wpisnik.R
 import pl.rycerz.wpisnik.data.PostMeta
+import pl.rycerz.wpisnik.data.headline
 import pl.rycerz.wpisnik.outbox.Attention
 import pl.rycerz.wpisnik.ui.parts.DialogButton
 import pl.rycerz.wpisnik.ui.parts.WpisnikDialog
 import pl.rycerz.wpisnik.ui.parts.WpisnikIcons
 import pl.rycerz.wpisnik.ui.parts.WpisnikMenu
 
-internal fun PostMeta.name() = title?.takeIf { it.isNotBlank() } ?: path.substringAfterLast('/')
+internal fun PostMeta.name() = headline().ifBlank { path.substringAfterLast('/') }
 
 // A saved question must not silently apply to a newer version, even after rotation.
 internal fun PostMeta.question() = listOf(path, blobId)

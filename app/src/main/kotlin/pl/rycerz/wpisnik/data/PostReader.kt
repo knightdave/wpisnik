@@ -58,6 +58,13 @@ internal class PostReader(
     fun image(site: Site, entry: TreeEntry): ByteArray? =
         if (entry.mode == 0x81a4) withRepair(site) { read(it, entry, PhotoImport.MAX_PHOTO) } else null
 
+    fun localImage(site: Site, entry: TreeEntry): ByteArray? =
+        if (entry.mode == 0x81a4) withRepair(site) { cached(it, entry, PhotoImport.MAX_PHOTO) } else null
+
+    fun whileCurrent(site: Site, save: () -> Unit) = withRepair(site) { current ->
+        sites.readGeneration(current) { save() }
+    }
+
     /** Recovery works from this site's object store alone, even if its credentials are gone. */
     fun cachedImage(destination: Destination, entry: TreeEntry): ByteArray? {
         val site = sites.load() ?: return null

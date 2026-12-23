@@ -26,6 +26,7 @@ import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteSetup
 import pl.rycerz.wpisnik.data.SiteStore
 import pl.rycerz.wpisnik.data.keystoreKey as androidKeystoreKey
+import pl.rycerz.wpisnik.data.localHost
 import pl.rycerz.wpisnik.data.open
 import pl.rycerz.wpisnik.outbox.Outbox
 import pl.rycerz.wpisnik.outbox.OutboxActions
@@ -72,13 +73,26 @@ open class AppContainer internal constructor(
 
     /** Whether the phone has a default network. Made on first use, which registers a callback: read it first off the main thread. */
     val online: StateFlow<Boolean> by lazy { createOnline() }
+    private val unmetered = MutableStateFlow(false)
+    internal val previewNetwork = unmetered.asStateFlow()
+
+    internal fun canLoadPreview(address: String): Boolean {
+        val host = RemoteAddress.parse(address)?.host ?: return false
+        return previewNetwork.value && (!context.needsLocalAccess() || !localHost(host))
+    }
 
     init {
         siteStore.sweep()
         photoInputs.sweep()
         photoInputs.prunePreviews {
             siteStore.load()?.let { site ->
-                postCache(site).posts().mapNotNullTo(HashSet()) { it.thumbnail?.sha256 }
+                buildSet {
+                    for (post in postCache(site).posts()) {
+                        post.thumbnail?.let { add(it.sha256) }
+                        post.cover?.let { add(it.blobId) }
+                        post.images.forEach { add(it.blobId) }
+                    }
+                }
             }.orEmpty()
         }
     }
@@ -126,6 +140,7 @@ open class AppContainer internal constructor(
                 synchronized(lock) {
                     heard = true
                     if (current == network) return
+                    unmetered.value = false
                     current = network
                     validated = null
                     online.value = true
@@ -140,6 +155,7 @@ open class AppContainer internal constructor(
                 val usable = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
                 val recovered = synchronized(lock) {
                     if (network != current) return
+                    unmetered.value = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
                     val restored = validated == false && usable
                     validated = usable
                     restored
@@ -152,6 +168,7 @@ open class AppContainer internal constructor(
                 if (current == network) {
                     current = null
                     online.value = false
+                    unmetered.value = false
                 }
             }
         })
