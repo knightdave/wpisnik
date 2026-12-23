@@ -43,7 +43,9 @@ In **Add your site**, paste the SSH or HTTPS clone address from your Git server.
 
 Wpisnik keeps the saved sign-in or private key encrypted on this phone. It uses a key's passphrase once and discards it. Keep your own copy of an imported key.
 
-To update your sign-in details, tap your site in **Settings**. Choose **Sign-in** for HTTPS or **Sign-in and key** for SSH.
+To update your sign-in details, tap your site in **Settings** and choose **Address and sign-in**.
+
+If your repository moved, edit its address there and tap **Connect**. Wpisnik checks that the new address has the same branch and most of the same posts before it switches. Your settings stay, and posts waiting on your phone go to the new address. You cannot change the address of a site with connected folders yet.
 
 On Android 17 or newer, Wpisnik may ask for permission to access nearby devices when you connect to a site on your local network. If access is off, tap **Open app settings**, allow access and connect again.
 

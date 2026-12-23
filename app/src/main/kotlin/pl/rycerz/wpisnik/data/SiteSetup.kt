@@ -11,6 +11,7 @@ import pl.rycerz.wpisnik.core.git.Publishers
 import pl.rycerz.wpisnik.core.git.RemoteAddress
 import pl.rycerz.wpisnik.core.git.RemoteSpec
 import pl.rycerz.wpisnik.core.git.TreeEntry
+import pl.rycerz.wpisnik.core.git.localTree
 import pl.rycerz.wpisnik.core.site.PostFiles
 import pl.rycerz.wpisnik.core.site.SiteDetect
 import pl.rycerz.wpisnik.core.site.SiteLearn
@@ -59,6 +60,7 @@ sealed interface ConnectOutcome {
     data object SecureConnectionFailed : ConnectOutcome
     data object NoFilter : ConnectOutcome
     data object MissingBranch : ConnectOutcome
+    data object OtherRepository : ConnectOutcome
     data object PinUnavailable : ConnectOutcome
     data class Redirected(val host: String?) : ConnectOutcome
     data object Failed : ConnectOutcome
@@ -132,6 +134,13 @@ open class SiteSetup(
         stage: (SetupStage) -> Unit,
     ): ConnectOutcome = attempt(address, key, branch, download, stage, saveAccess = true)
 
+    /** The same repository and branch at a new address. [keep] saves this sign-in for it. A slot belongs to one address. */
+    internal open fun move(
+        original: Site, address: RemoteAddress, auth: Auth, keep: Boolean, download: SetupDownload?,
+        stage: (SetupStage) -> Unit,
+    ): ConnectOutcome = attempt(address, auth, original.branch ?: original.resolvedBranch, download, stage,
+        saveAccess = keep, moved = original)
+
     /** This repair keeps the existing credential, requested branch and site settings. */
     internal fun rebuild(
         original: Site, auth: Auth, download: SetupDownload, stage: (SetupStage) -> Unit,
@@ -151,6 +160,7 @@ open class SiteSetup(
         rebuild: Site? = null,
         child: ChildRequest? = null,
         confirmed: ConnectOutcome.FolderKey? = null,
+        moved: Site? = null,
     ): ConnectOutcome {
         if ((auth is Auth.Password) != (address.kind == RemoteAddress.Kind.HTTPS)) return ConnectOutcome.Failed
         if (confirmed != null && confirmed.request !== child) return ConnectOutcome.Failed
@@ -245,6 +255,15 @@ open class SiteSetup(
                 try {
                     val ready = connect()
                     if (ready !is ConnectOutcome.Ready) return ready
+                    if (moved != null) {
+                        // Only the newest commit is on the phone, so compare names. A moved repository keeps most posts
+                        // even after newer commits. Another blog has its own, even one made from the same template.
+                        val old = sites.generationDir(moved)
+                        val known = PostCache(File(old, "post-cache.json")).posts().map { it.path }
+                            .ifEmpty { Publishers.localTree(repoDir(old), moved.address, moved.branch).entries.map { it.path } }
+                        val now = Publishers.localTree(repoDir(dir), address.url, branch).entries.mapTo(HashSet()) { it.path }
+                        if (known.count { it in now } * 2 < known.size) return ConnectOutcome.OtherRepository
+                    }
                     download?.transfer?.ensureActive()
                     val answer = when {
                         child != null -> {
@@ -269,7 +288,7 @@ open class SiteSetup(
                 lease.release()
             }
         } catch (error: GitError) {
-            if (child != null && error.cause is MissingRemoteBranch) return ConnectOutcome.MissingBranch
+            if ((child != null || branch != null) && error.cause is MissingRemoteBranch) return ConnectOutcome.MissingBranch
             if (error is GitError.NoConnection) download?.onConnectionFailure?.invoke(error)
             runCatching { outcomeFor(error, address.kind, trust) }.getOrDefault(ConnectOutcome.Failed)
         } catch (_: Throwable) {

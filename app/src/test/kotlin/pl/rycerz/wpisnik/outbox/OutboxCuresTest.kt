@@ -76,8 +76,14 @@ class OutboxCuresTest {
         actions.retryAccess(destination)
         val access = setOf(Attention.KeyNotOnServer, Attention.SignInRefused, Attention.ReadOnly, Attention.NoFilter,
             Attention.KeyChanged("git.example.org", 22), Attention.ServerNotTrusted, Attention.NotFound, Attention.KeyUnreadable)
-        assertEquals(stored.filter { it.second in access }.map { it.first }.toSet(),
-            actions.items.value.filter { it.id in ids.take(reasons.size) && it.state == OutboxState.Waiting(null) }.map { it.id }.toSet())
+        fun woken() = actions.items.value.filter { it.id in ids.take(reasons.size) && it.state == OutboxState.Waiting(null) }
+            .map { it.id }.toSet()
+        val cured = stored.filter { it.second in access }.map { it.first }.toSet()
+        assertEquals(cured, woken())
+        // At a new address the old server's own answers no longer count either.
+        actions.retryAccess(destination, moved = true)
+        assertEquals(cured + stored.filter { (_, it) -> it is Attention.Redirected || it is Attention.PushRefused || it == Attention.Failed }
+            .map { it.first }, woken())
 
         val retries = scheduler.calls.size
         actions.retryDownload(destination)

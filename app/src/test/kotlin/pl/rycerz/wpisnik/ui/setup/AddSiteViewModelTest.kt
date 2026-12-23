@@ -178,6 +178,45 @@ class AddSiteViewModelTest {
         }
     }
 
+    @Test fun movingWithAnImportedKeySavesItForTheNewAddress() = runTest {
+        GitTestServer(tmp.newFolder("srv")).use { server ->
+            SiteRepoBuilder.build(server.root, "site")
+            val credentials = newCredentials()
+            val keys = keys()
+            keys.trustForTest(HostKeyOffer("127.0.0.1", server.sshPort, "ssh-ed25519", server.hostKeyFingerprint))
+            server.authorize(credentials.ensureSshKey().publicLine)
+            val records = SiteStore(File(tmp.root, "site"), {}, credentials = credentials)
+            val setup = SiteSetup(records, keys)
+            val first = setup.connect(RemoteAddress.parse(server.sshUrl("site"))!!,
+                Auth.SshKey(credentials.ensureSshKey().privateKey)) as ConnectOutcome.Ready
+            val saved = Site(first.address.url, null, first.profile, resolvedBranch = first.branch, generation = first.generation)
+            assertTrue(records.create(saved))
+            assertTrue(File(server.root, "site.git").copyRecursively(File(server.root, "moved.git")))
+            val own = SshKeys.generateEd25519("own")
+            server.authorize(own.publicLine)
+
+            var answer: ConnectOutcome.Ready? = null
+            val model = vm(keys, { setup }, credentials, site = saved, repaired = { ready, _ ->
+                answer = ready
+                records.update { it.movedTo(ready.address.url).copy(generation = ready.generation, credentialId = ready.credentialId) }
+            })
+            model.onAddress(server.sshUrl("moved"))
+            advanceUntilIdle()
+            model.importKey()
+            model.keyImport.choosePaste()
+            model.keyImport.paste(own.privateKey.decodeToString())
+            model.keyImport.readPaste()
+            advanceUntilIdle()
+            model.keyImport.confirm(model.state.value.keyPrompt as KeyPrompt.Confirm)
+            model.connect()
+            advanceUntilIdle()
+            assertNull(model.state.value.outcome)
+            assertNotNull(answer?.credentialId)
+            val kept = credentials.sshKey(records.load()) as CredentialStore.KeyRead.Present
+            assertEquals(SshKeys.fingerprint(own.publicLine), SshKeys.fingerprint(kept.key.publicLine))
+        }
+    }
+
     @Test fun keyFilesAndPasteHaveOneLimitAndAnOldChoiceCannotReplaceTheKey() = runTest {
         val model = vm(keys(), { error("no connection during import") }, io = StandardTestDispatcher(testScheduler))
         model.onAddress(address)
@@ -292,7 +331,11 @@ class AddSiteViewModelTest {
         val remote = module.destination()
         val folder = ChildRepository("writing", module.url, module.branch, remote.url, "main", "main",
             module.pin, module.pin, "saved", "secret", change.pinned!!.fingerprint)
-        val child = ChildRequest(parent.copy(children = listOf(folder)), module, remote, useSiteAccess = true)
+        val site = parent.copy(children = listOf(folder))
+        val locked = vm(keys, { error("no connection") }, access, site = site)
+        locked.onAddress(address)
+        assertEquals("The folder's sign-in belongs to this address", site.address, locked.state.value.address)
+        val child = ChildRequest(site, module, remote, useSiteAccess = true)
         val reconnect = AddSiteViewModel(access, keys, {
             SiteSetup(store, keys) { _, _, trust ->
                 if (!trust.accept(offer)) throw GitError.HostKeyRejected(offer)
@@ -412,7 +455,10 @@ class AddSiteViewModelTest {
             advanceUntilIdle()
             assertTrue(model.state.value.repair)
             model.onAddress(address)
-            assertEquals(site.address, model.state.value.address)
+            assertTrue(model.state.value.moving)
+            // Back at the saved address this is an ordinary sign-in again.
+            model.onAddress(site.address)
+            assertFalse(model.state.value.moving)
 
             model.connect()
             advanceUntilIdle()

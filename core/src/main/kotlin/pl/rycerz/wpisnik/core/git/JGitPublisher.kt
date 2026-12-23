@@ -369,7 +369,12 @@ internal class JGitPublisher(
         // Once sync has resolved HEAD, a different default cannot replace the saved branch.
         val expected = storedBranch() ?: remote.branch
         if (expected != null && expected !in branches) throw GitError.Unexpected(MissingRemoteBranch())
-        val head = headBranch(refs)
+        val head = try {
+            headBranch(refs)
+        } catch (error: GitError) {
+            // A new bare repository can name a branch nobody pushed. That only matters when it has to be followed.
+            expected ?: throw error
+        }
         val filterSupported = try {
             sync(allowFullTip = false, progress = {}, advertisedHead = head, transfer = transfer)
             true

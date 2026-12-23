@@ -19,13 +19,17 @@ internal fun OutboxActions.retryDownload(destination: Destination, row: String? 
     }
 }
 
-/** A successful sign-in repair also downloaded the site, with approval if the server required it. */
-internal fun OutboxActions.retryAccess(destination: Destination) {
+/**
+ * A successful sign-in repair also downloaded the site, with approval if the server required it. Once the site has [moved],
+ * nothing the old server answered counts any more.
+ */
+internal fun OutboxActions.retryAccess(destination: Destination, moved: Boolean = false) {
     eachCured { id, reason ->
         val item = items.value.firstOrNull { it.id == id } ?: return@eachCured
         if (item.queued?.destination == destination && when (reason) {
                 Attention.KeyNotOnServer, Attention.SignInRefused, Attention.ReadOnly, is Attention.KeyChanged,
                 Attention.ServerNotTrusted, Attention.KeyUnreadable, Attention.NotFound, Attention.NoFilter -> true
+                is Attention.Redirected, is Attention.PushRefused, Attention.Failed -> moved
                 else -> false
             }) retry(id, reason)
     }

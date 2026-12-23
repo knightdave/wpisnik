@@ -85,7 +85,7 @@ class SiteLearnTest {
 
     @Test fun stringOnlyTomlDatesUseTheWinningFormatsOwnQuotes() {
         val dates = listOf("'1 January 2026'", "'1 February 2026'", "'1 March 2026'",
-            "\"2025-01-01\"", "\"2025-01-02\"", "\"2025-02-02T03:04:05Z\"", "\"2025-02-03T03:04:05Z\"")
+            "\"2025-01-01\"", "\"2025-01-02\"", "\"2 Feb 2025\"", "\"3 Feb 2025\"")
         val posts = dates.mapIndexed { i, date -> "content/blog/p$i.md" to "+++\ntitle = 'Post'\ndate = $date\n+++\n" }
         val folder = learn(FixtureTree.of("config.toml" to "", "templates/index.html" to "", *posts.toTypedArray())).folder("content/blog")
         assertEquals("single d-mmmm-yyyy", folder.template.single { it.kind == "date" }.style)
@@ -106,11 +106,55 @@ class SiteLearnTest {
             "d-mmm-yyyy" to listOf("'1 Jan 2026'", "\"1 Dec 2025\""),
             "ymd-hms-offset" to listOf("'2026-01-01 03:04:05 +0000'", "\"2025-12-01 03:04:05 +0000\""),
         )) {
-            val dates = listOf("2026-01-03T03:04:05+00:00", "2026-01-02") + older
+            val dates = listOf("2026-01-02") + older
             val posts = dates.mapIndexed { i, date -> "content/blog/p$i.md" to "+++\ntitle = 'Post'\ndate = $date\n+++\n" }
             val folder = learn(FixtureTree.of("config.toml" to "", "templates/index.html" to "", *posts.toTypedArray())).folder("content/blog")
             assertEquals(Field("date", "date", "single $format"), folder.template.single { it.kind == "date" })
         }
+    }
+
+    @Test fun oneTimedPostKeepsTheTimeInNewPosts() {
+        fun style(vararg dates: String) = learn(FixtureTree.of("astro.config.mjs" to "", *dates.mapIndexed { i, date ->
+            "src/content/blog/p$i.md" to "---\ntitle: Post\npubDate: $date\n---\n"
+        }.toTypedArray())).folder("src/content/blog").template.single { it.kind == "date" }.style
+
+        assertEquals("double iso-millis-z", style("25 May 2026", "\"4 May 2026\"", "30 January 2026", "2026-01-02",
+            "\"2024-07-12T22:17:09.476Z\""))
+        assertEquals("plain d-mmm-yyyy", style("25 May 2026", "4 May 2026", "\"30 January 2026\""))
+    }
+
+    @Test fun aSavedProfileGainsTheTimeOnlyWhereItsOwnPostsHaveOne() {
+        fun folder(path: String, style: String, format: String = "yaml") = learn(FixtureTree.of("a.md" to post("A", "2026-01-02")))
+            .folder("").copy(path = path, format = format, template = listOf(Field("title", "title", "plain"), Field("date", "date", style)))
+        val timed = "2024-07-12T22:17:09.476Z"
+        val jekyll = "2024-07-12 22:17:09 +0200"
+        val saved = SiteProfile("plain", listOf(folder("a", "double d-mmm-yyyy"), folder("a/days", "double d-mmm-yyyy"),
+            folder("english", "plain d-mmmm-yyyy"), folder("native", "plain date"), folder("toml", "plain date", "toml"),
+            folder("chosen", "single iso-offset"), folder("busy", "plain date"), folder("a/hidden", "plain date").copy(listed = false)),
+            "a", MediaRule("", "", "slug-n"), null, null).let { profile ->
+                // The second date is always a day. Only the first one is known from the posts on the phone.
+                profile.copy(folders = profile.folders.map { it.copy(template = it.template + Field("publishDate", "date", "plain date")) })
+            }
+        val dates = listOf("a/new.md" to "25 May 2026", "a/old.md" to timed, "a/days/x.md" to "2 Apr 2026", "a/days/y.md" to "soon",
+            "english/x.md" to timed, "native/x.md" to timed, "toml/x.md" to jekyll, "chosen/x.md" to timed) +
+            // Setup reads 20 posts, dated in this field or not. An older one must not change what it learned. An unlisted folder's posts are its parent's.
+            List(20) { "busy/$it.md" to if (it < 12) "2026-01-02" else "" } + ("busy/old.md" to timed) + ("a/hidden/index.md" to timed)
+        var reads = 0
+        val counted = object : AbstractList<Pair<String, String>>() {
+            override val size get() = dates.size
+            override fun get(index: Int): Pair<String, String> {
+                reads++
+                return dates[index]
+            }
+        }
+
+        val upgraded = SiteLearn.withPostTimes(saved, counted)
+        assertEquals("Read each date once, not once per folder", dates.size, reads)
+        assertEquals(listOf("double iso-millis-z", "double d-mmm-yyyy", "double iso-millis-z", "plain iso-millis-z",
+            "double ymd-hms-offset", "single iso-offset", "plain date", "plain date"), upgraded.folders.map { it.template[1].style })
+        for (other in listOf(0, 2)) assertEquals(saved.folders.map { it.template[other] }, upgraded.folders.map { it.template[other] })
+        assertEquals(upgraded, SiteLearn.withPostTimes(upgraded, dates))
+        assertEquals(saved, SiteLearn.withPostTimes(saved, emptyList()))
     }
 
     @Test fun plainDiscoveryDoesNotScanTheTreeOncePerMediaDirectory() {

@@ -115,6 +115,7 @@ import pl.rycerz.wpisnik.ui.home.RowAction
 import pl.rycerz.wpisnik.ui.home.deleteKey
 import pl.rycerz.wpisnik.ui.home.UndoOffer
 import pl.rycerz.wpisnik.ui.settings.SavedCopiesScreen
+import pl.rycerz.wpisnik.ui.settings.currentSite
 import pl.rycerz.wpisnik.ui.settings.SettingsScreen
 import pl.rycerz.wpisnik.ui.settings.SettingsViewModel
 import pl.rycerz.wpisnik.ui.setup.AddSiteScreen
@@ -320,7 +321,7 @@ fun AppNav(container: AppContainer) {
                             Route.Settings -> SettingsRoute(container, nav, owner)
                             Route.SavedCopies -> {
                                 val copies by container.outbox.posts.collectAsState()
-                                SavedCopiesScreen(copies.values.filter { it.savedAt != null },
+                                SavedCopiesScreen(copies.values.filter { it.savedAt != null }, container.currentSite(),
                                     onBack = { if (nav.isTop(owner)) nav.back() },
                                     onRead = { if (nav.isTop(owner)) nav.go(Route.ReadPost(it)) })
                             }
@@ -377,7 +378,8 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
             online = online,
             needsLocalAccess = app::needsLocalAccess,
             recover = app::checkOutbox,
-            destination = (site.branch ?: site.resolvedBranch)?.let { Destination(site.address, it) },
+            destination = (site.branch ?: site.resolvedBranch)?.let { Destination(site.repository, it) },
+            address = site.address,
             saveAuthor = container::saveAuthor,
         )
     }
@@ -424,12 +426,12 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
     fun download(row: String? = null) {
         val branch = site.branch ?: site.resolvedBranch
         if (branch == null) model.message(R.string.setup_failed)
-        else nav.go(Route.Download(generation(), Destination(site.address, branch), row))
+        else nav.go(Route.Download(generation(), Destination(site.repository, branch), row))
     }
     val savePhoto = rememberSavePhoto(container.outbox)
     val opener = viewModel { OpenPost(container) }
     val copies by container.outbox.posts.collectAsState()
-    val destination = (site.branch ?: site.resolvedBranch)?.let { Destination(site.address, it) }
+    val destination = (site.branch ?: site.resolvedBranch)?.let { Destination(site.repository, it) }
     var reservedPath by rememberSaveable(destination) { mutableStateOf<String?>(null) }
 
     fun reserved(path: String): Boolean {
@@ -665,12 +667,12 @@ private fun SetupRoute(
             when {
                 site == null && nav.isTop(owner) -> nav.replaceAll(Route.AddSite)
                 access != null && (site?.generation != access.generation ||
-                    site.address != access.issue.destination.address ||
+                    site.repository != access.issue.destination.address ||
                     (site.branch ?: site.resolvedBranch) != access.issue.destination.branch) -> {
                     if (nav.isTop(owner)) nav.replaceAll(Route.Home)
                 }
                 download != null && (site?.generation != download.generation ||
-                    site.address != download.destination.address ||
+                    site.repository != download.destination.address ||
                     (site.branch ?: site.resolvedBranch) != download.destination.branch) -> {
                     if (nav.isTop(owner)) nav.replaceAll(Route.Home)
                 }
@@ -708,16 +710,17 @@ private fun SetupRoute(
                         container.siteStore.adoptDownload(checkNotNull(repairSite), ready) { isActive }
                     } else container.siteStore.update {
                         // The store lock can outlive a Back press. Recheck at the adoption boundary.
-                        if (isActive && it.generation == base && it.address == ready.address.url &&
+                        if (isActive && it.generation == base && it.address == repairSite?.address &&
                             it.branch == repairSite?.branch && it.credentialId == repairSite?.credentialId) {
-                            it.copy(generation = ready.generation, resolvedBranch = ready.branch, credentialId = ready.credentialId)
+                            it.movedTo(ready.address.url)
+                                .copy(generation = ready.generation, resolvedBranch = ready.branch, credentialId = ready.credentialId)
                         } else null
                     }
                     // Only retry the cause this repair can clear.
                     // Handed to the process as soon as the adoption is stored (not in the transform, which can run twice),
                     // so a Back that clears this entry before the return cannot lose it.
                     if (stored) process.launch {
-                        val destination = Destination(ready.address.url, ready.branch)
+                        val destination = Destination(checkNotNull(repairSite).repository, ready.branch)
                         if (access != null) {
                             val saved = container.siteStore.load() ?: return@launch
                             if (saved.generation != ready.generation) return@launch
@@ -726,7 +729,7 @@ private fun SetupRoute(
                         // A site repair also covers ordinary posts at this destination.
                         // Other folder posts still need their own confirmation.
                         if (reuseSite) container.outboxActions.retryDownload(destination, download?.row)
-                        else container.outboxActions.retryAccess(destination)
+                        else container.outboxActions.retryAccess(destination, moved = ready.address.url != repairSite.address)
                     }
                     stored
                 }
@@ -798,7 +801,7 @@ private class FoldersEntry(
     private var inspected = false
 
     fun inspectOnce(issue: FolderRepair, site: Site) {
-        if (inspected || issue.root == null || site.address != issue.destination.address ||
+        if (inspected || issue.root == null || site.repository != issue.destination.address ||
             (site.branch ?: site.resolvedBranch) != issue.destination.branch) return
         inspected = true
         inspect(issue.root, media = false, nested = false)

@@ -98,6 +98,7 @@ import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.data.LocalPhotoRef
 import pl.rycerz.wpisnik.data.PhotoRequest
 import pl.rycerz.wpisnik.data.PostMeta
+import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.outbox.Attention
 import pl.rycerz.wpisnik.outbox.CopyContent
 import pl.rycerz.wpisnik.outbox.CopyPhoto
@@ -124,11 +125,13 @@ import pl.rycerz.wpisnik.ui.composer.PhotoPreview
 import pl.rycerz.wpisnik.ui.composer.TestPhoto
 import pl.rycerz.wpisnik.ui.parts.ChipKind
 import pl.rycerz.wpisnik.ui.parts.textLayout
+import pl.rycerz.wpisnik.ui.settings.addressLines
 import pl.rycerz.wpisnik.ui.shot
 import pl.rycerz.wpisnik.ui.target
 import pl.rycerz.wpisnik.ui.theme.PostType
 import pl.rycerz.wpisnik.ui.theme.WpisnikTheme
 import pl.rycerz.wpisnik.ui.theme.wpisnikColors
+import pl.rycerz.wpisnik.workedExample
 
 @Composable
 private fun Screen(
@@ -2044,6 +2047,9 @@ class HomeScreenTest {
             PostCopyScreen(content.post, content, false, false, null, {}) {}
         }
         rule.target("Zachowaj kopię").performScrollTo().assertIsDisplayed().assertTarget48()
+        val site = Site("https://blog.example.net/site.git", "main", workedExample, movedFrom = content.post.destination.address)
+        assertEquals("blog.example.net", content.post.addressLines(site).lines().first())
+        assertEquals("blog.example.org", content.post.addressLines(site.copy(movedFrom = null)).lines().first())
     }
 
     @Test fun goldenPairPending() {
