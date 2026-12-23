@@ -138,9 +138,18 @@ class SiteLearnTest {
         val dates = listOf("a/new.md" to "25 May 2026", "a/old.md" to timed, "a/days/x.md" to "2 Apr 2026", "a/days/y.md" to "soon",
             "english/x.md" to timed, "native/x.md" to timed, "toml/x.md" to jekyll, "chosen/x.md" to timed) +
             // Setup reads 20 posts. An older one must not change what it learned. An unlisted folder's posts are its parent's.
-            List(20) { "busy/$it.md" to "2026-01-02" } + ("busy/old.md" to timed)
+            List(20) { "busy/$it.md" to "2026-01-02" } + ("busy/old.md" to timed) + ("a/hidden/index.md" to timed)
+        var reads = 0
+        val counted = object : AbstractList<Pair<String, String>>() {
+            override val size get() = dates.size
+            override fun get(index: Int): Pair<String, String> {
+                reads++
+                return dates[index]
+            }
+        }
 
-        val upgraded = SiteLearn.withPostTimes(saved, dates)
+        val upgraded = SiteLearn.withPostTimes(saved, counted)
+        assertEquals("Read each date once, not once per folder", dates.size, reads)
         assertEquals(listOf("double iso-millis-z", "double d-mmm-yyyy", "double iso-millis-z", "plain iso-millis-z",
             "double ymd-hms-offset", "single iso-offset", "plain date", "plain date"), upgraded.folders.map { it.template[1].style })
         for (other in listOf(0, 2)) assertEquals(saved.folders.map { it.template[other] }, upgraded.folders.map { it.template[other] })

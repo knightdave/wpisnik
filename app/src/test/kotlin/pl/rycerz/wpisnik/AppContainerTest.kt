@@ -185,14 +185,19 @@ class AppContainerTest {
         c.onAppOpened()
         assertEquals(saved, c.siteStore.load())
 
-        val blob = "---\ntitle: Bay\npublishDate: \"2024-07-12T22:17:09.476Z\"\n---\n\nWater\n".toByteArray()
-        val publisher = object : Publisher by OfflinePublisher {
-            override fun list(prefix: String) = listOf(TreeEntry("src/content/post/bay.md", Publishers.blobId(blob), 0x81a4))
-                .filter { it.path.startsWith(prefix) }
-            override fun read(path: String) = blob
+        fun openWithADateIn(key: String) {
+            val blob = "---\ntitle: Bay\n$key: \"2024-07-12T22:17:09.476Z\"\n---\n\nWater\n".toByteArray()
+            val publisher = object : Publisher by OfflinePublisher {
+                override fun list(prefix: String) = listOf(TreeEntry("src/content/post/bay.md", Publishers.blobId(blob), 0x81a4))
+                    .filter { it.path.startsWith(prefix) }
+                override fun read(path: String) = blob
+            }
+            c.postCache(saved).update(publisher, saved.profile)
+            c.onAppOpened()
         }
-        c.postCache(saved).update(publisher, saved.profile)
-        c.onAppOpened()
+        openWithADateIn("date")
+        assertEquals("New posts write publishDate, which has no time yet", saved, c.siteStore.load())
+        openWithADateIn("publishDate")
         assertEquals(saved.copy(profile = workedExample), c.siteStore.load())
     }
 

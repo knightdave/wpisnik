@@ -202,8 +202,7 @@ open class AppContainer internal constructor(
     private fun addPostTimes() {
         val site = siteStore.load() ?: return
         // Read outside the site lock: a cold cache waits for a running refresh.
-        val dates = postCache(site).posts().mapNotNull { post -> post.link?.date?.let { post.path to it } }
-        val profile = SiteLearn.withPostTimes(site.profile, dates)
+        val profile = SiteLearn.withPostTimes(site.profile, postCache(site).dates(site.profile))
         if (profile != site.profile) siteStore.update { if (it == site) it.copy(profile = profile) else null }
     }
 
