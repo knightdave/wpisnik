@@ -73,6 +73,8 @@ internal class AppDriver(private val device: UiDevice) {
     fun hasDesc(description: String) = nodes().any { it.contentDescription?.toString() == description }
     fun openPhone() {
         tapResource("nav-phone")
+        // Android drops a tap while a closing dialog still covers the page. A second tap here is harmless.
+        if (!await(3_000) { hasText("On this phone") }) tapResource("nav-phone")
         waitText("On this phone")
     }
 
