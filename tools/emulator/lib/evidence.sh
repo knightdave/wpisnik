@@ -451,7 +451,7 @@ bundle_ok() (
 
     for step in "${steps[@]}"; do
         # Every named check of a phase must have been reported.
-        phase_count=$(scan_scenario_names "$step" | wc -w)
+        phase_count=$(scan_scenario_names "$step" | wc -w) || : # not every step has names
         case $step in
             release-*) required+=(release-mapping.txt) ;;
             scenario-install)

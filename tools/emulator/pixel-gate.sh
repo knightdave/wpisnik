@@ -84,8 +84,7 @@ pixel_prepare() {
     cp -- "$debug" "$release" "$APKS/" && cp -- "$mapping" "$APKS/release-mapping.txt" &&
         cp -- "$mapping" "$OUT/release-mapping.txt" || return 2
     local version id check variant
-    version=$(sed -n 's/^buildTools = "\([0-9.]*\)"$/\1/p' "$CHECKOUT/gradle/libs.versions.toml") &&
-        [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 2
+    version=$(_gate_catalog_version buildTools) || return 2
     [[ -n ${ANDROID_HOME-} ]] || { printf '%s\n' 'Android SDK location is missing'; return 2; }
     check=$ANDROID_HOME/build-tools/$version/aapt2
     for variant in debug release; do

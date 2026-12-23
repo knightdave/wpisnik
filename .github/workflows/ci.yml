@@ -46,14 +46,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # These are the only files the tests read. Without a base to compare, as for a new tag, run them.
+      # These are the only files the tests read. A push always runs them: its base may be a commit that failed.
       - name: Look for changed inputs
         id: inputs
         env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           changed=true
-          if git fetch --quiet --depth 1 origin "$BASE" &&
+          if [[ -n "$BASE" ]] && git fetch --quiet --depth 1 origin "$BASE" &&
             git diff --quiet "$BASE" HEAD -- tools/emulator gradle devicetest/src .github/workflows/ci.yml; then
             changed=false
           fi
