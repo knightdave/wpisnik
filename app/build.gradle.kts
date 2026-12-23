@@ -23,25 +23,6 @@ android {
         versionName = System.getenv("WPISNIK_VERSION_NAME") ?: "dev"
     }
 
-    // Release signing needs all four variables; with none set the release APK is unsigned.
-    val signingVars = listOf("WPISNIK_KEYSTORE_FILE", "WPISNIK_KEYSTORE_PASSWORD", "WPISNIK_KEY_ALIAS", "WPISNIK_KEY_PASSWORD")
-    val signingEnv = signingVars.associateWith { System.getenv(it)?.takeIf(String::isNotEmpty) }
-    val missingSigning = signingEnv.filterValues { it == null }.keys
-    if (missingSigning.isNotEmpty() && missingSigning.size < signingVars.size) {
-        throw GradleException("Release signing is partly configured. Missing or empty: ${missingSigning.joinToString()}")
-    }
-    val signRelease = missingSigning.isEmpty()
-    signingConfigs {
-        if (signRelease) {
-            create("release") {
-                storeFile = file(signingEnv.getValue("WPISNIK_KEYSTORE_FILE")!!)
-                storePassword = signingEnv["WPISNIK_KEYSTORE_PASSWORD"]
-                keyAlias = signingEnv["WPISNIK_KEY_ALIAS"]
-                keyPassword = signingEnv["WPISNIK_KEY_PASSWORD"]
-            }
-        }
-    }
-
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21
         targetCompatibility = JavaVersion.VERSION_21
@@ -52,7 +33,6 @@ android {
         release {
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
-            if (signRelease) signingConfig = signingConfigs.getByName("release")
         }
     }
     // Third-party license texts ship verbatim from the repository's licenses/ directory.
