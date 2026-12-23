@@ -5,9 +5,6 @@ if (( $# < 1 || $# > 2 )); then
     echo "usage: $0 <build-tools dir> [android|app-apk|app-lint|app-outbox|app-screens|app-screens-home|core-read|core-rest]" >&2
     exit 2
 fi
-# Keep local checks unsigned even when invoked from a signing shell.
-unset KEYSTORE_BASE64 WPISNIK_KEYSTORE_BASE64 WPISNIK_KEYSTORE_FILE WPISNIK_KEY_ALIAS \
-    WPISNIK_KEYSTORE_PASSWORD WPISNIK_KEY_PASSWORD
 bt=$1
 case $bt in /*) ;; *) bt=$PWD/$bt ;; esac
 cd "$(dirname "$0")/.."
@@ -48,6 +45,10 @@ if [[ ${2-all} == all ]]; then
     esac
 fi
 if [[ ${2-all} == all || ${2-all} == app-apk ]]; then
+    # Gradle finds the commit in a fresh checkout only: not in a linked worktree or after git packed the branch.
+    if [[ ${GITHUB_ACTIONS-} == true ]]; then
+        scripts/check-built-apk.sh "$bt/aapt2" "$release_apk" "${WPISNIK_VERSION_CODE:-1}" "${WPISNIK_VERSION_NAME:-dev}" "$(git rev-parse HEAD)"
+    fi
     bash scripts/notices-test.sh --apk "$release_apk"
     bash scripts/check-apk-permissions.sh "$bt/aapt2" "$debug_apk"
     bash scripts/check-apk-permissions.sh "$bt/aapt2" "$release_apk"
