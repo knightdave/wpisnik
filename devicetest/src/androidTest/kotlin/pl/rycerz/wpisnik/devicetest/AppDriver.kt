@@ -4,6 +4,7 @@ import android.graphics.Rect
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.util.Log
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.UiDevice
@@ -74,7 +75,10 @@ internal class AppDriver(private val device: UiDevice) {
     fun openPhone() {
         tapResource("nav-phone")
         // Android drops a tap while a closing dialog still covers the page. A second tap here is harmless.
-        if (!await(3_000) { hasText("On this phone") }) tapResource("nav-phone")
+        if (!await(3_000) { hasText("On this phone") }) {
+            Log.i("AppDriver", "The page did not open. Tapping On phone again.")
+            tapResource("nav-phone")
+        }
         waitText("On this phone")
     }
 
