@@ -199,13 +199,14 @@ class HomeScreenTest {
         PostMeta(path, "0".repeat(40), title, text, Instant.parse(date).toEpochMilli(), lang, listOf(lang), photos, draft)
     private val titledText = "The tyre gave up outside a village with one shop and no garage. The shop sold bread, nails and patches."
     private val draftText = "Written between two tunnels, with the window open and the tea going cold."
-    private val fogText = "Fog on the pass this morning. We waited an hour with tea from the flask, then the road simply appeared."
+    private val fogRest = "We waited an hour with tea from the flask, then the road simply appeared."
+    private val fogText = "Fog on the pass this morning. $fogRest"
 
     /** A titled post (a title of its own and one line of its text). */
     private val titled = meta("p/7.md", "Three days on the coast road, one flat tyre", "2026-11-13T12:00:00Z", "en", 2, text = titledText)
 
-    /** A note whose title is only its first sentence: the row shows the text. */
-    private val fog = meta("p/8.md", "Fog on the pass this morning.", "2026-11-12T12:00:00Z", "en", 0, text = fogText)
+    /** A published title taken from the first sentence, without its final period. */
+    private val fog = meta("p/8.md", "Fog on the pass this morning", "2026-11-12T12:00:00Z", "en", 0, text = fogText)
     private val posts = listOf(
         meta("p/1.md", "Bread from the new oven came out flat and still good", "2026-11-14T10:00:00Z", "en", 3),
         titled,
@@ -298,16 +299,18 @@ class HomeScreenTest {
 
     @Test fun searchSpansFoldersAndClosingItRestoresTheFilteredTimeline() {
         var searching by mutableStateOf(false)
-        val note = timeline.posts[0].copy(path = "travel/coast/index.md")
+        val note = timeline.posts[0].copy(path = "travel/coast/index.md", title = "Bread from the new oven...")
         val nested = timeline.posts[1].copy(path = "travel/coast/sea.md")
-        val untitled = timeline.posts[2].copy(title = null)
-        val state = timeline.copy(posts = listOf(note, nested, untitled))
+        val automatic = timeline.posts[2].copy(title = null, text = "Szarlotka... Zapach w całym domu.")
+        val state = timeline.copy(posts = listOf(note, nested, automatic))
         rule.setContent {
             WpisnikTheme { Screen(state.copy(searching = searching), folders = listOf("travel", "travel/coast", "kitchen")) }
         }
         rule.onNodeWithText("K", useUnmergedTree = true).assertDoesNotExist()
         rule.onNodeWithText("kitchen", useUnmergedTree = true).assertDoesNotExist()
         rule.onNodeWithText("13 Nov  ·  kitchen  ·  PL", useUnmergedTree = true).assertIsDisplayed()
+        rule.onNodeWithText("Bread from the new oven...", useUnmergedTree = true).assertIsDisplayed()
+        rule.onNodeWithText("Szarlotka", useUnmergedTree = true).assertIsDisplayed()
         rule.onNodeWithText(state.siteName).performClick()
         rule.onNodeWithText("travel/coast").performClick()
         rule.onNodeWithText(state.siteName).assertIsDisplayed()
@@ -318,6 +321,8 @@ class HomeScreenTest {
         searching = true
         rule.onAllNodesWithTag("post-row").assertCountEquals(3)
         rule.onNodeWithText("coast  ·  14 Nov  ·  EN", useUnmergedTree = true).assertIsDisplayed()
+        rule.onNodeWithText("Bread from the new oven...", useUnmergedTree = true).assertIsDisplayed()
+        rule.onNodeWithText("Szarlotka", useUnmergedTree = true).assertIsDisplayed()
         rule.onAllNodesWithTag("post-actions").assertCountEquals(0)
         assertEquals(dp(56f), bounds("home-thumbnail").width, 0.5f)
         searching = false
@@ -600,6 +605,8 @@ class HomeScreenTest {
         s = home.copy(posts = listOf(titled.copy(text = " \n "), fog))
         rule.onNodeWithText(checkNotNull(titled.title)).assertIsDisplayed()
         rule.onNodeWithText(fogText).assertIsDisplayed()
+        rule.onNodeWithText(checkNotNull(fog.title), useUnmergedTree = true).assertIsDisplayed()
+        rule.onNodeWithText(fogRest, useUnmergedTree = true).assertIsDisplayed()
         rule.onAllNodesWithTag("post-excerpt", useUnmergedTree = true).assertCountEquals(0)
     }
 
@@ -720,21 +727,21 @@ class HomeScreenTest {
         val plain = fog.copy(path = "p/plain.md", title = null, text = "Powrót nad jezioro", date = null, language = null)
         rule.setContent { WpisnikTheme { Screen(home.copy(posts = listOf(fog, titled, draft, missing, plain))) } }
         val kinds = listOf(
-            listOf(fogText, "12 lis  ·  EN"),
+            listOf(checkNotNull(fog.title), fogRest, "12 lis  ·  EN"),
             listOf(checkNotNull(titled.title), "13 lis  ·  EN", "2", titledText),
             listOf(checkNotNull(draft.title), "Szkic na stronie", "12 lis  ·  EN", draftText),
             listOf("long-walk.md", "Nie pobrano"),
             listOf(plain.text),
         )
         for (texts in kinds) {
-            rule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(texts.first()))
+            rule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(texts.first(), substring = true))
             rule.waitForIdle()
             val row = rule.onAllNodesWithTag("site-row", useUnmergedTree = true).fetchSemanticsNodes()
                 .single { r -> r.descendants().any { it.says(texts.first()) } }
             val inset = with(row.layoutInfo.density) { 16.dp.toPx() }
             val laid = row.descendants().filter { SemanticsActions.GetTextLayoutResult in it.config }
             if (texts.first() == plain.text) {
-                val menu = rule.onNode(hasTestTag("post-menu") and hasContentDescription("plain.md", substring = true))
+                val menu = rule.onNode(hasTestTag("post-menu") and hasContentDescription(plain.text, substring = true))
                     .fetchSemanticsNode()
                 val body = laid.single { it.says(plain.text) }
                 assertTrue(body.positionInRoot.x + body.size.width <= menu.positionInRoot.x)
@@ -1881,7 +1888,7 @@ class HomeScreenTest {
 
     @Test fun aNoteStaysInPlaceWhileItsPhotoLoads() {
         val image = CompletableDeferred<ImageBitmap>()
-        val original = timeline.posts.first()
+        val original = timeline.posts.first().copy(title = "Bread", text = "Bread. A new batch.")
         val ref = checkNotNull(original.thumbnail)
         var post by mutableStateOf(original)
         val load: suspend (DraftPhoto) -> ImageBitmap? = { if (it.sha256 == ref.sha256) image.await() else null }
@@ -2210,7 +2217,7 @@ class HomeScreenTest {
             }
         }
         for (text in listOf(titledText, draftText)) preview(text, 3, "post-excerpt")
-        preview(fogText, 6, "post-note")
+        preview(fogRest, 6, "post-note")
         for (text in listOf(tent, ferry, valley, bay, ferryNote)) preview(text, 2, "outbox-row")
         preview(hook, 3)
         // assertUndoClear verifies the actions. Only the scrolling post text can pass behind the snackbar.
