@@ -91,10 +91,12 @@ import pl.rycerz.wpisnik.ui.composer.ComposerScreen
 import pl.rycerz.wpisnik.ui.composer.ComposerViewModel
 import pl.rycerz.wpisnik.ui.composer.HandlePhotoResult
 import pl.rycerz.wpisnik.ui.composer.HomePhoto
+import pl.rycerz.wpisnik.ui.composer.HomePostPhoto
 import pl.rycerz.wpisnik.ui.composer.LocalPhoto
 import pl.rycerz.wpisnik.ui.composer.PhotoActions
 import pl.rycerz.wpisnik.ui.composer.PhotoPicker
 import pl.rycerz.wpisnik.ui.composer.PhotoRequestState
+import pl.rycerz.wpisnik.ui.composer.cardPreview
 import pl.rycerz.wpisnik.ui.composer.RemoveTimeQuestion
 import pl.rycerz.wpisnik.ui.composer.EditorEntry
 import pl.rycerz.wpisnik.ui.composer.OpenNotice
@@ -380,9 +382,15 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
         )
     }
     LocalAccessPrompt(model.localAccess)
+    var started by remember { mutableStateOf(false) }
+    val unmetered by container.previewNetwork.collectAsState()
     LifecycleStartEffect(model) {
+        started = true
         model.setHomeActive(true)
-        onStopOrDispose { model.setHomeActive(false) }
+        onStopOrDispose {
+            started = false
+            model.setHomeActive(false)
+        }
     }
     // The clock may have run while no timer could fire.
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) { model.onResume() }
@@ -574,6 +582,13 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
             onAuthorDismiss = model::dismissAuthor,
             onUndo = undo,
             preview = { photo, modifier -> HomePhoto(container.photoInputs::homePreview, photo, modifier) },
+            postPreview = { post, modifier, visible ->
+                key(generation()) {
+                    HomePostPhoto(post, modifier, started && visible && unmetered) { download ->
+                        container.cardPreview(site, post, download)
+                    }
+                }
+            },
             postNotice = {
                 if (opener.notice == null) {
                     ActionMessage(state, edit = { id, expected ->

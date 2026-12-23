@@ -30,6 +30,10 @@ data class PreparedPhoto(
 }
 
 object PostPhotos {
+    /** A literal image inside this site's media layout, resolved by the same rules as the editor. */
+    fun localImagePath(post: String, media: MediaRule, url: String): String? =
+        SourceImages(post, media).localPath(url)
+
     const val LIMIT = 10
     private val digest = Regex("[0-9a-f]{64}")
     private val numbered = Regex("[a-z0-9]+(?:-[a-z0-9]+)*-[1-9][0-9]{0,5}")

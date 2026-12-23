@@ -118,6 +118,9 @@ fun HomeScreen(
     onAuthorDismiss: (editId: Long) -> Unit, // the author dialog's Cancel, Back or a tap outside
     onUndo: (UndoOffer) -> Unit, // the snackbar's Undo, with the offer it was shown for
     preview: PhotoPreview = { _, _ -> },
+    postPreview: @Composable (PostMeta, Modifier, Boolean) -> Unit = { post, modifier, _ ->
+        post.thumbnail?.let { preview(it.photo(), modifier) }
+    },
     onPost: (PostMeta) -> Unit = {},
     address: (PostMeta) -> String? = { null },
     onVisit: (String) -> Unit = {},
@@ -336,7 +339,13 @@ fun HomeScreen(
                             Box(Modifier.fillMaxWidth()) {
                                 val owner = PostFiles.owner(post.path, listedFolders)
                                 PostRow(
-                                    post, dateLabel, post.path in state.sentPaths, refreshSemantics, preview, onPost, visit, working,
+                                    post, dateLabel, post.path in state.sentPaths, refreshSemantics, { row, modifier ->
+                                        // LazyColumn can compose a row before it enters the viewport.
+                                        val visible by remember(shown, row.path) {
+                                            derivedStateOf { shown.layoutInfo.visibleItemsInfo.any { it.key == "post:${row.path}" } }
+                                        }
+                                        postPreview(row, modifier, visible)
+                                    }, onPost, visit, working,
                                     owner, showFolder = listedFolders.size > 1 && (folder == null || state.searching),
                                     compact = state.searching,
                                 )

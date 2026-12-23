@@ -18,9 +18,14 @@ import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import pl.rycerz.wpisnik.core.git.TreeEntry
 import pl.rycerz.wpisnik.core.post.DraftPhoto
 import pl.rycerz.wpisnik.core.post.PostPhotos
+import pl.rycerz.wpisnik.data.PostMeta
 import pl.rycerz.wpisnik.data.atomicWrite
 import pl.rycerz.wpisnik.outbox.DraftPhotos
 
@@ -137,13 +142,15 @@ internal class PhotoInputs(
     }
 
     private val previews = File(context.cacheDir, "post-previews")
+    private val postImages = Mutex()
+    private val objectName = Regex("[0-9a-f]{40}")
 
     /** Cached previews belong only to the current listing. Never touch full draft photos here. */
     fun prunePreviews(retain: () -> Set<String>) {
         if (!Files.isDirectory(previews.toPath(), NOFOLLOW_LINKS)) return
         val cached = previews.listFiles()?.takeIf { it.isNotEmpty() } ?: return
         val keep = retain()
-        val name = Regex("[0-9a-f]{64}(\\.tmp)?")
+        val name = Regex("[0-9a-f]{40}([0-9a-f]{24})?(\\.tmp)?")
         for (file in cached) {
             if (file.name !in keep && name.matches(file.name) && Files.isRegularFile(file.toPath(), NOFOLLOW_LINKS)) {
                 file.delete()
@@ -162,8 +169,7 @@ internal class PhotoInputs(
             if (Files.isRegularFile(target.toPath(), NOFOLLOW_LINKS)) return
             val image = decode(files.read(photo) ?: return, 192) ?: return
             try {
-                val output = ByteArrayOutputStream()
-                if (image.compress(Bitmap.CompressFormat.PNG, 100, output)) atomicWrite(target, output.toByteArray())
+                savePreview(target, image)
             } finally {
                 image.recycle()
             }
@@ -174,8 +180,17 @@ internal class PhotoInputs(
 
     suspend fun homePreview(photo: DraftPhoto): ImageBitmap? = withContext(Dispatchers.IO) {
         if (!DraftPhotos.valid(photo)) return@withContext null
-        val target = File(previews, photo.sha256).toPath()
-        val cached = try {
+        (cachedPreview(photo.sha256) ?: files.read(photo)?.let { decode(it, 192) })?.asImageBitmap()
+    }
+
+    private fun savePreview(target: File, image: Bitmap) {
+        val output = ByteArrayOutputStream()
+        if (image.compress(Bitmap.CompressFormat.PNG, 100, output)) atomicWrite(target, output.toByteArray())
+    }
+
+    private fun cachedPreview(name: String): Bitmap? {
+        val target = File(previews, name).toPath()
+        return try {
             if (Files.isDirectory(previews.toPath(), NOFOLLOW_LINKS) && Files.isRegularFile(target, NOFOLLOW_LINKS) &&
                 Files.size(target) in 1..262144L) {
                 Files.newInputStream(target, NOFOLLOW_LINKS).use { decode(it.readBytes(), 192) }
@@ -185,7 +200,34 @@ internal class PhotoInputs(
         } catch (_: SecurityException) {
             null
         }
-        (cached ?: files.read(photo)?.let { decode(it, 192) })?.asImageBitmap()
+    }
+
+    /** One bounded decode at a time. Never use a path from the post as a cache file name. */
+    suspend fun postPreview(
+        post: PostMeta,
+        read: (TreeEntry) -> ByteArray?,
+        whileCurrent: (() -> Unit) -> Unit,
+    ): ImageBitmap? = withContext(Dispatchers.IO) {
+        postImages.withLock {
+            fun picture(entry: TreeEntry): ImageBitmap? {
+                ensureActive()
+                if (entry.mode != 0x81A4 || !objectName.matches(entry.blobId)) return null
+                cachedPreview(entry.blobId)?.let { return it.asImageBitmap() }
+                val bytes = read(entry) ?: return null
+                ensureActive()
+                val bitmap = decode(bytes, 192) ?: return null
+                whileCurrent {
+                    previews.mkdirs()
+                    if (Files.isDirectory(previews.toPath(), NOFOLLOW_LINKS)) {
+                        savePreview(File(previews, entry.blobId), bitmap)
+                    }
+                }
+                return bitmap.asImageBitmap()
+            }
+            post.cover?.let(::picture)
+                ?: post.thumbnail?.let { homePreview(it.photo()) }
+                ?: post.images.firstNotNullOfOrNull(::picture)
+        }
     }
 
     suspend fun thumbnail(photo: DraftPhoto, edge: Int): ImageBitmap? = withContext(Dispatchers.IO) {

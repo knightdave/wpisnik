@@ -8,6 +8,7 @@ import androidx.activity.result.contract.ActivityResultContracts.PickMultipleVis
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
 import androidx.activity.result.contract.ActivityResultContracts.TakePicture
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -22,10 +23,12 @@ import java.time.OffsetDateTime
 import java.util.UUID
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import pl.rycerz.wpisnik.core.post.DraftPhoto
 import pl.rycerz.wpisnik.core.post.PostPhotos
+import pl.rycerz.wpisnik.data.PostMeta
 import pl.rycerz.wpisnik.photos.PhotoInputs
 import pl.rycerz.wpisnik.ui.parts.WpisnikIcons
 
@@ -123,6 +126,24 @@ internal fun HandlePhotoResult(model: ComposerViewModel, state: ComposerState, p
                 else -> null
             }
         }
+    }
+}
+
+@Composable
+internal fun HomePostPhoto(
+    post: PostMeta, modifier: Modifier, download: Boolean, load: suspend (Boolean) -> ImageBitmap?,
+) {
+    key(post.blobId, post.thumbnail, post.cover, post.images) {
+        val image by produceState<ImageBitmap?>(null, download) {
+            // Never delay an existing preview, and let a quick scroll cancel a pending download.
+            if (value == null) value = load(false)
+            // A cached body photo can stand in for a cover until it becomes available.
+            if (download && (value == null || post.cover != null)) {
+                delay(300)
+                value = load(true) ?: value
+            }
+        }
+        image?.let { Image(it, null, modifier.background(MaterialTheme.colorScheme.surface), contentScale = ContentScale.Crop) }
     }
 }
 

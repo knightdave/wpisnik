@@ -119,7 +119,7 @@ import pl.rycerz.wpisnik.ui.assertTarget48
 import pl.rycerz.wpisnik.ui.assertTextsWhole
 import pl.rycerz.wpisnik.ui.captureWindows
 import pl.rycerz.wpisnik.ui.composer.AuthorAsk
-import pl.rycerz.wpisnik.ui.composer.HomePhoto
+import pl.rycerz.wpisnik.ui.composer.HomePostPhoto
 import pl.rycerz.wpisnik.ui.composer.PhotoPreview
 import pl.rycerz.wpisnik.ui.composer.TestPhoto
 import pl.rycerz.wpisnik.ui.parts.ChipKind
@@ -307,6 +307,7 @@ class HomeScreenTest {
             WpisnikTheme { Screen(state.copy(searching = searching), folders = listOf("travel", "travel/coast", "kitchen")) }
         }
         rule.onNodeWithText("K", useUnmergedTree = true).assertDoesNotExist()
+        rule.onNodeWithText("S", useUnmergedTree = true).assertIsDisplayed()
         rule.onNodeWithText("kitchen", useUnmergedTree = true).assertDoesNotExist()
         rule.onNodeWithText("13 Nov  ·  kitchen  ·  PL", useUnmergedTree = true).assertIsDisplayed()
         rule.onNodeWithText("Bread from the new oven...", useUnmergedTree = true).assertIsDisplayed()
@@ -1891,18 +1892,35 @@ class HomeScreenTest {
         val original = timeline.posts.first().copy(title = "Bread", text = "Bread. A new batch.")
         val ref = checkNotNull(original.thumbnail)
         var post by mutableStateOf(original)
-        val load: suspend (DraftPhoto) -> ImageBitmap? = { if (it.sha256 == ref.sha256) image.await() else null }
+        var online by mutableStateOf(false)
+        val downloads = mutableListOf<String>()
         rule.setContent {
-            WpisnikTheme { Screen(home.copy(posts = listOf(post)), preview = { photo, modifier -> HomePhoto(load, photo, modifier) }) }
+            WpisnikTheme {
+                Screen(home.copy(posts = listOf(post)), preview = { photo, modifier ->
+                    HomePostPhoto(post, modifier, online) { download ->
+                        if (download) downloads.add(photo.sha256)
+                        if (photo.sha256 == ref.sha256) image.await() else null
+                    }
+                })
+            }
         }
         val loading = bounds("post-note")
         rule.runOnIdle { image.complete(ImageBitmap(32, 32)) }
         rule.onNodeWithTag("home-thumbnail", useUnmergedTree = true).assertIsDisplayed()
         assertEquals(loading, bounds("post-note"))
-        // A missing file leaves no permanent gap or stale photo.
+        // A missing file leaves the headline initial in the same slot.
         rule.runOnIdle { post = original.copy(thumbnail = ref.copy(sha256 = "3".repeat(64))) }
         rule.onNodeWithTag("home-thumbnail", useUnmergedTree = true).assertDoesNotExist()
-        assertTrue(bounds("post-note").top < loading.top)
+        rule.onNodeWithText("B", useUnmergedTree = true).assertIsDisplayed()
+        assertEquals(loading, bounds("post-note"))
+        // A local preview is useful immediately. A separate cover still takes priority when connected.
+        rule.runOnIdle { post = original.copy(cover = pl.rycerz.wpisnik.core.git.TreeEntry("cover.jpg", "c".repeat(40), 0x81a4)) }
+        rule.onNodeWithTag("home-thumbnail", useUnmergedTree = true).assertIsDisplayed()
+        assertTrue(downloads.isEmpty())
+        rule.runOnIdle { online = true }
+        rule.waitForIdle()
+        rule.mainClock.advanceTimeBy(500)
+        rule.runOnIdle { assertEquals(listOf(ref.sha256), downloads) }
     }
 
     @Test fun goldenPhotoPreviewsDark() {

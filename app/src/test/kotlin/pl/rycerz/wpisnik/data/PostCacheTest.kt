@@ -105,6 +105,34 @@ class PostCacheTest {
         assertNull(row.copy(downloaded = false).publicAddress(setup))
     }
 
+    @Test fun aCoverPrecedesTheFirstUsableInlinePhotosFromTheCurrentTree() {
+        val source = "src/content/notes/trip.md"
+        val body = """
+            ![](https://example.org/outside.jpg) ![](/media/../bad.jpg) ![](/media/missing.jpg)
+            ![](/media/link.jpg) ![](/media/first.HEIC) ![](/media/next.jpg) ![](/media/last.png)
+        """.trimIndent()
+        val paths = mutableMapOf(source to post("Trip", "2026-01-02", "cover: /media/main.jpg\n", body))
+        for (name in listOf("link.jpg", "first.HEIC", "next.jpg", "last.png", "main.jpg")) paths["public/media/$name"] = name
+        val files = FakePublisher(paths)
+        val sourceTree = object : Publisher by files {
+            override fun list(prefix: String) = files.list(prefix).map {
+                if (it.path.endsWith("link.jpg")) it.copy(mode = 0xa000) else it
+            }
+        }
+        val disk = File(tmp.root, "post-images.json")
+        val cache = PostCache(disk)
+        val row = cache.update(sourceTree, profile).single()
+        assertEquals("public/media/main.jpg", row.cover?.path)
+        assertEquals(listOf("first.HEIC", "next.jpg", "last.png"), row.images.map { it.path.substringAfterLast('/') })
+        assertEquals(row, PostCache(disk).posts().single())
+        paths.remove("public/media/main.jpg")
+        paths["public/media/first.HEIC"] = "new image"
+        val changed = cache.update(sourceTree, profile).single()
+        assertNull(changed.cover)
+        assertEquals(Publishers.blobId("new image".toByteArray()), changed.images.first().blobId)
+        assertEquals(1, files.reads)
+    }
+
     @Test fun onlyTheDeliveredPostAndImagePairKeepsAPreviewAfterRestart() {
         val disk = File(tmp.root, "local.json")
         val path = "src/content/post/a.md"

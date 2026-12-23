@@ -22,6 +22,7 @@ import pl.rycerz.wpisnik.core.post.FrontMatter
 import pl.rycerz.wpisnik.core.post.PostDate
 import pl.rycerz.wpisnik.core.post.PostLinkFacts
 import pl.rycerz.wpisnik.core.post.PostLinks
+import pl.rycerz.wpisnik.core.post.PostPhotos
 import pl.rycerz.wpisnik.core.post.PostRules
 import pl.rycerz.wpisnik.core.site.Folder
 import pl.rycerz.wpisnik.core.site.PostFiles
@@ -54,6 +55,8 @@ data class PostMeta(
     val downloaded: Boolean = true,
     val thumbnail: LocalPhotoRef? = null,
     val link: PostLinkFacts? = null,
+    val cover: TreeEntry? = null,
+    val images: List<TreeEntry> = emptyList(),
 ) {
     fun publicAddress(profile: SiteProfile): String? =
         link?.takeIf { downloaded }?.let { PostLinks.address(profile, path, it, draft) }
@@ -171,10 +174,7 @@ class PostCache(private var file: File, private val keepPreview: (DraftPhoto) ->
         val local = previous.posts.mapNotNull { post ->
             post.thumbnail?.let { (post.path to post.blobId) to it }
         }.toMap() + delivered
-        val mediaPaths = local.values.mapTo(HashSet()) { it.path }
-        val present = if (mediaPaths.isEmpty()) emptyMap() else tree.asSequence()
-            .filter { it.path in mediaPaths && it.mode == 0x81A4 }
-            .associate { it.path to it.blobId }
+        val present = tree.asSequence().filter { it.mode == 0x81A4 }.associateBy { it.path }
         val entries = folders.asSequence()
             .flatMap { PostFiles.of(tree, it.path).asSequence() }
             .distinctBy { it.path }
@@ -187,7 +187,7 @@ class PostCache(private var file: File, private val keepPreview: (DraftPhoto) ->
             }
             // Older caches have only the search rendering. Build a preview once from the local
             // blob on refresh, keeping the saved words if a partial checkout lacks that blob.
-            if (blob.downloaded && blob.preview == null) {
+            if (blob.downloaded && (blob.preview == null || (blob.photos > 0 && blob.imageUrls == null))) {
                 val localBlob = readFacts(publisher, entry)
                 if (localBlob != null && localBlob.downloaded) {
                     facts[entry.blobId] = localBlob
@@ -195,8 +195,8 @@ class PostCache(private var file: File, private val keepPreview: (DraftPhoto) ->
                 }
             }
             val key = entry.path to entry.blobId
-            val preview = local[key]?.takeIf { blob.photos > 0 && present[it.path] == it.blob }
-            val row = blob.project(entry, foldersByPath.getValue(owner))
+            val preview = local[key]?.takeIf { blob.photos > 0 && present[it.path]?.blobId == it.blob }
+            val row = blob.project(entry, foldersByPath.getValue(owner), profile, present)
             rows += if (preview == null) row else row.copy(thumbnail = preview)
         }
         // A missing tracking ref makes list() return empty, even when the last readable revision had posts.
@@ -291,8 +291,9 @@ private data class BlobFacts(
     val frontMatterRead: Boolean,
     val downloaded: Boolean,
     val preview: String? = null,
+    val imageUrls: List<String>? = null,
 ) {
-    fun project(entry: TreeEntry, folder: Folder): PostMeta {
+    fun project(entry: TreeEntry, folder: Folder, profile: SiteProfile, present: Map<String, TreeEntry>): PostMeta {
         if (!downloaded) {
             return PostMeta(entry.path, entry.blobId, entry.path.substringAfterLast('/'), "", null, null,
                 emptyList(), 0, draft = false, downloaded = false)
@@ -310,7 +311,11 @@ private data class BlobFacts(
         // Snapshots from before public links already store all front matter values. Reproject
         // them with the current folder settings without downloading the post again.
         val link = if (frontMatterRead) values.linkFacts(folder) else null
+        fun image(url: String): TreeEntry? = PostPhotos.localImagePath(entry.path, profile.media, url)?.let(present::get)
+        val cover = coverFields.firstNotNullOfOrNull { key -> values[key]?.scalar?.let(::image) }
         return PostMeta(
+            cover = cover,
+            images = imageUrls.orEmpty().asSequence().mapNotNull(::image).filter { it != cover }.distinct().take(3).toList(),
             link = link,
             path = entry.path,
             blobId = entry.blobId,
@@ -327,6 +332,7 @@ private data class BlobFacts(
     }
 }
 
+private val coverFields = listOf("cover", "coverImage", "coverImage.src", "image", "featured_image", "heroImage", "thumbnail")
 private val markdown = Parser.builder().build()
 private val plainText = TextContentRenderer.builder().build()
 private val previewText = TextContentRenderer.builder().nodeRendererFactory { context ->
@@ -355,6 +361,7 @@ private fun readFacts(publisher: Publisher, entry: TreeEntry): BlobFacts? {
     val values = parsed?.frontMatter?.values().orEmpty()
     val body = markdown.parse(parsed?.body ?: decoded ?: bytes.decodeToString())
     var photos = 0
+    val imageUrls = linkedSetOf<String>()
     var linked = false
     body.accept(object : AbstractVisitor() {
         override fun visit(link: Link) {
@@ -364,11 +371,14 @@ private fun readFacts(publisher: Publisher, entry: TreeEntry): BlobFacts? {
 
         override fun visit(image: Image) {
             photos++
+            // The profile can change. Keep a bounded set of destinations and resolve against each new tree.
+            if (imageUrls.size < PostPhotos.LIMIT && image.destination.length <= 2048) imageUrls.add(image.destination)
             visitChildren(image)
         }
     })
     val text = plainText.render(body).trim()
     // Keep only enough prose for the longest row plus a character to detect truncation.
     val prose = if (linked || photos > 0) previewText.render(body).trim() else text
-    return BlobFacts(values, text, photos, parsed != null, downloaded = true, preview = prose.cut(TIMELINE_TEXT_LIMIT + 2))
+    return BlobFacts(values, text, photos, parsed != null, downloaded = true, preview = prose.cut(TIMELINE_TEXT_LIMIT + 2),
+        imageUrls = if (photos == 0) null else imageUrls.toList())
 }
