@@ -130,14 +130,20 @@ class SiteLearnTest {
         val jekyll = "2024-07-12 22:17:09 +0200"
         val saved = SiteProfile("plain", listOf(folder("a", "double d-mmm-yyyy"), folder("a/days", "double d-mmm-yyyy"),
             folder("english", "plain d-mmmm-yyyy"), folder("native", "plain date"), folder("toml", "plain date", "toml"),
-            folder("chosen", "single iso-offset")), "a", MediaRule("", "", "slug-n"), null, null)
+            folder("chosen", "single iso-offset"), folder("busy", "plain date"), folder("a/hidden", "plain date").copy(listed = false)),
+            "a", MediaRule("", "", "slug-n"), null, null).let { profile ->
+                // The second date is always a day. Only the first one is known from the posts on the phone.
+                profile.copy(folders = profile.folders.map { it.copy(template = it.template + Field("publishDate", "date", "plain date")) })
+            }
         val dates = listOf("a/new.md" to "25 May 2026", "a/old.md" to timed, "a/days/x.md" to "2 Apr 2026", "a/days/y.md" to "soon",
-            "english/x.md" to timed, "native/x.md" to timed, "toml/x.md" to jekyll, "chosen/x.md" to timed)
+            "english/x.md" to timed, "native/x.md" to timed, "toml/x.md" to jekyll, "chosen/x.md" to timed) +
+            // Setup reads 20 posts. An older one must not change what it learned. An unlisted folder's posts are its parent's.
+            List(20) { "busy/$it.md" to "2026-01-02" } + ("busy/old.md" to timed)
 
         val upgraded = SiteLearn.withPostTimes(saved, dates)
         assertEquals(listOf("double iso-millis-z", "double d-mmm-yyyy", "double iso-millis-z", "plain iso-millis-z",
-            "double ymd-hms-offset", "single iso-offset"), upgraded.folders.map { it.template[1].style })
-        assertEquals(saved.folders.map { it.template[0] }, upgraded.folders.map { it.template[0] })
+            "double ymd-hms-offset", "single iso-offset", "plain date", "plain date"), upgraded.folders.map { it.template[1].style })
+        for (other in listOf(0, 2)) assertEquals(saved.folders.map { it.template[other] }, upgraded.folders.map { it.template[other] })
         assertEquals(upgraded, SiteLearn.withPostTimes(upgraded, dates))
         assertEquals(saved, SiteLearn.withPostTimes(saved, emptyList()))
     }

@@ -44,15 +44,17 @@ object SiteLearn {
 
     /**
      * Upgrade a profile saved when the most common date format won, even over posts with a time.
-     * [dates] pairs each post's path with the date written in it, newest first.
+     * [dates] pairs each post's path with its first date as written, newest first. Like [learn], read only the newest.
      */
     fun withPostTimes(profile: SiteProfile, dates: List<Pair<String, String>>): SiteProfile {
         val listed = profile.folders.filter { it.listed }.map { it.path }
+        val byFolder = dates.groupBy({ PostFiles.owner(it.first, listed) }, { it.second })
         return profile.copy(folders = profile.folders.map { folder ->
+            val dated = folder.template.firstOrNull { it.kind == "date" }
             folder.copy(template = folder.template.map { field ->
-                if (field.kind != "date" || PostDate.hasTime(field.style.substringAfter(' '))) return@map field
-                val timed = majority(dates.filter { (path, _) -> PostFiles.owner(path, listed) == folder.path }
-                    .mapNotNull { (_, date) -> PostDate.parse(date)?.format }.filter(PostDate::hasTime)) ?: return@map field
+                if (field !== dated || PostDate.hasTime(field.style.substringAfter(' '))) return@map field
+                val timed = majority(byFolder[folder.path].orEmpty().take(SAMPLE_SIZE)
+                    .mapNotNull { PostDate.parse(it)?.format }.filter(PostDate::hasTime)) ?: return@map field
                 val (quote, dayOnly) = field.style.split(' ')
                 // An English date is text even without quotes, and TOML has no bare form for every format. Keep it text.
                 val text = dayOnly != "date" || folder.format == "toml" && timed !in tomlBareDateFormats
