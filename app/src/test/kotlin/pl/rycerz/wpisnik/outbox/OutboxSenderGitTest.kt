@@ -1505,7 +1505,7 @@ class OutboxSenderGitTest {
         app.queue("Rain over the old bridge", rain)
         now += 5 * second
         assertTrue(repo.dir.copyRecursively(File(server.root, "moved.git")))
-        val ready = SiteSetup(app.sites, keys()).move(site, RemoteAddress.parse(server.sshUrl("moved"))!!, auth(), null) {}
+        val ready = SiteSetup(app.sites, keys()).move(site, RemoteAddress.parse(server.sshUrl("moved"))!!, auth(), keep = false, null) {}
             as ConnectOutcome.Ready
         val before = main()
         assertTrue(app.sites.update { it.movedTo(ready.address.url).copy(generation = ready.generation) })

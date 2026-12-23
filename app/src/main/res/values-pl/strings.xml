@@ -309,6 +309,7 @@
     <string name="setup_no_connection">Nie udało się połączyć z %1$s. Sprawdź adres i połączenie.</string>
     <string name="setup_moved_help">Jeśli to samo repozytorium, ustawienia zostaną, a wpisy czekające w telefonie trafią pod nowy adres.</string>
     <string name="setup_other_repository">Pod tym adresem jest inne repozytorium. Twoja strona się nie zmieniła.</string>
+    <string name="setup_no_branch">Pod tym adresem nie ma gałęzi, której używa Twoja strona.</string>
     <string name="setup_not_found">Pod tym adresem nie ma repozytorium.</string>
     <string name="setup_refresh_files">Odśwież pliki strony</string>
     <string name="setup_download_title">Pobrać wszystkie pliki?</string>

@@ -53,6 +53,7 @@ import pl.rycerz.wpisnik.ui.parts.DialogButton
 import pl.rycerz.wpisnik.ui.parts.WpisnikDialog
 import pl.rycerz.wpisnik.ui.settings.CopyPage
 import pl.rycerz.wpisnik.ui.settings.addressLines
+import pl.rycerz.wpisnik.ui.settings.currentSite
 import pl.rycerz.wpisnik.ui.settings.whenSaved
 import pl.rycerz.wpisnik.ui.theme.PostType
 
@@ -159,7 +160,7 @@ internal fun PostCopyRoute(app: AppContainer, id: String, back: () -> Unit, fini
         if (post.waiting) withContext(Dispatchers.IO) { app.online.collect { value = it } }
     }
     PostCopyScreen(post, model.content?.takeIf { it.post == post }, online, model.busy, model.failure,
-        onBack = { if (!model.busy) back() }, onAsk = model::ask)
+        site = app.currentSite(), onBack = { if (!model.busy) back() }, onAsk = model::ask)
     model.question?.takeIf { it.content.post == post }?.let { shown ->
         RescueDialog(shown, { model.question = null }, { model.question = shown.copy(selected = it) }) { model.confirm(shown) }
     }
@@ -168,7 +169,7 @@ internal fun PostCopyRoute(app: AppContainer, id: String, back: () -> Unit, fini
 @Composable
 internal fun PostCopyScreen(
     post: SavedPost, content: CopyContent?, online: Boolean, busy: Boolean, failure: Int?,
-    onBack: () -> Unit, onAsk: (CopyContent) -> Unit,
+    onBack: () -> Unit, site: Site? = null, onAsk: (CopyContent) -> Unit,
 ) {
     val saved = post.savedAt != null
     val colors = MaterialTheme.colorScheme
@@ -191,7 +192,7 @@ internal fun PostCopyScreen(
             }))
             SelectionContainer {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text((listOf(post.addressLines()) + post.roots).joinToString("\n"), style = PostType.codeSmall)
+                    Text((listOf(post.addressLines(site)) + post.roots).joinToString("\n"), style = PostType.codeSmall)
                     Text(post.draft.title?.takeIf { it.isNotBlank() } ?: post.title,
                         Modifier.semantics { heading() }, style = PostType.title)
                     post.draft.description?.takeIf { it.isNotBlank() }?.let {

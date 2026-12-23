@@ -218,7 +218,7 @@ fun AddSiteScreen(
                 else -> null
             } else null
             if (note != null) NoticeText(stringResource(note))
-            else SetupOutcome(state.outcome, state.parsed?.host.orEmpty(), state.repair && !state.moving, isSsh, onTrust, onOpenSettings)
+            else SetupOutcome(state.outcome, state.parsed?.host.orEmpty(), state.repair && !state.moving, isSsh, state.folder != null, onTrust, onOpenSettings)
             if (state.canRepairAccess) {
                 TextButton(onClick = onSignIn, modifier = Modifier.sizeIn(minHeight = 48.dp)) {
                     Text(stringResource(when {
@@ -465,6 +465,7 @@ private fun SetupOutcome(
     host: String,
     repair: Boolean,
     ssh: Boolean,
+    folder: Boolean,
     onTrust: (HostKeyStore.Challenge) -> Unit,
     onOpenSettings: () -> Unit,
 ) {
@@ -478,7 +479,8 @@ private fun SetupOutcome(
         ConnectOutcome.NoConnection -> NoticeText(stringResource(R.string.setup_no_connection, host))
         ConnectOutcome.SecureConnectionFailed -> NoticeText(stringResource(R.string.setup_https_failed), error = true)
         ConnectOutcome.NoFilter -> NoticeText(stringResource(R.string.setup_no_filter))
-        ConnectOutcome.MissingBranch -> NoticeText(stringResource(R.string.child_no_branch), error = true)
+        ConnectOutcome.MissingBranch -> NoticeText(
+            stringResource(if (folder) R.string.child_no_branch else R.string.setup_no_branch), error = true)
         ConnectOutcome.OtherRepository -> NoticeText(stringResource(R.string.setup_other_repository), error = true)
         ConnectOutcome.PinUnavailable -> NoticeText(stringResource(R.string.child_pin_unavailable), error = true)
         ConnectOutcome.SignInUnreadable -> NoticeText(stringResource(R.string.setup_sign_in_unreadable), error = true)

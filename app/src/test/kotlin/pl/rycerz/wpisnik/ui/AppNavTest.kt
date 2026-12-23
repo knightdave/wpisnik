@@ -749,14 +749,15 @@ class AppNavTest {
         val c = app.container
         val site = Site(ready.address.url, null, workedExample, Identity("Ola", "ola@example.org"), "main")
         assertTrue(c.siteStore.save(site))
-        val post = stopped("Fog on the pass this morning.", Attention.NotFound)
+        val post = stopped("Fog on the pass this morning.", Attention.PushRefused("This repository has moved"))
         val address = "git@git.example.net:ola/blog.git"
         val generation = c.siteStore.newGeneration().name
         app.setupFactory = { cc ->
             object : SiteSetup(cc.siteStore, cc.hostKeys) {
-                override fun move(original: Site, address: RemoteAddress, auth: Auth, download: SetupDownload?,
+                override fun move(original: Site, address: RemoteAddress, auth: Auth, keep: Boolean, download: SetupDownload?,
                     stage: (SetupStage) -> Unit): ConnectOutcome {
                     assertEquals(site, original)
+                    assertFalse("The phone's key stays shared", keep)
                     return ready.copy(address = address, generation = generation)
                 }
             }
@@ -772,7 +773,7 @@ class AppNavTest {
             awaitRoute("Home")
             rule.waitUntil(10_000) { stateOf(post) is OutboxState.Waiting }
             app.awaitProcessWork()
-            assertEquals(site.copy(address = address, movedFrom = site.address, generation = generation), c.siteStore.load())
+            assertEquals(site.copy(address = address, movedFrom = site.address, branch = "main", generation = generation), c.siteStore.load())
         }
     }
 

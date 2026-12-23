@@ -60,13 +60,13 @@ data class OnPhoneRow(
  */
 fun onPhoneRows(items: List<OutboxItem>, online: Boolean, problem: HomeProblem?,
     hasMismatch: (host: String, port: Int) -> Boolean, elapsedNow: Long,
-    wallNow: Long = System.currentTimeMillis(), repaired: (FolderRepair) -> Boolean = { false }): List<OnPhoneRow> {
+    wallNow: Long = System.currentTimeMillis(), address: String? = null, repaired: (FolderRepair) -> Boolean = { false }): List<OnPhoneRow> {
     val ordered = items.sortedWith(
         compareBy<OutboxItem> { it.state !is OutboxState.NeedsAttention }.thenByDescending { it.seq },
     )
     val spoken = HashSet<Cause>()
     return ordered.map { item ->
-        val base = rowOf(item, online, hasMismatch, elapsedNow, wallNow)
+        val base = rowOf(item, online, address ?: item.queued?.destination?.address, hasMismatch, elapsedNow, wallNow)
         val row = if (item.queued?.folders != null) base.withFolders(item, online) else base
         if ((item.state as? OutboxState.Waiting)?.behindFolder == true && row.chip != ChipKind.Scheduled)
             return@map row.copy(chip = ChipKind.Waiting,
@@ -167,7 +167,7 @@ private fun OnPhoneRow.withFolders(item: OutboxItem, online: Boolean): OnPhoneRo
 /** Rows with an equal reason and equal words are one cause. */
 private data class Cause(val reason: Attention, val sentence: UiText?, val server: String?, val action: RowAction?)
 
-private fun rowOf(item: OutboxItem, online: Boolean, hasMismatch: (String, Int) -> Boolean, elapsedNow: Long,
+private fun rowOf(item: OutboxItem, online: Boolean, address: String?, hasMismatch: (String, Int) -> Boolean, elapsedNow: Long,
     wallNow: Long): OnPhoneRow {
     val draft = item.draft
     val photos = PostPhotos.referenced(draft)
@@ -231,7 +231,7 @@ private fun rowOf(item: OutboxItem, online: Boolean, hasMismatch: (String, Int) 
                 return base.copy(chip = ChipKind.Failed, chipLabel = R.string.home_changed_site, reason = stale,
                     action = RowAction.Resolve, canOverwrite = overwrite, phoneOnlyDiscard = true)
             }
-            val reason = reasonOf(state.reason, item.queued?.destination?.address, hasMismatch)
+            val reason = reasonOf(state.reason, address, hasMismatch)
             val locked = attempted || state.reason is Attention.Uncertain ||
                 (state.reason as? Attention.Stale)?.missingFromPost == true
             val advice = when {

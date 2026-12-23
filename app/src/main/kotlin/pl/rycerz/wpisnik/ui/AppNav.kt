@@ -115,6 +115,7 @@ import pl.rycerz.wpisnik.ui.home.RowAction
 import pl.rycerz.wpisnik.ui.home.deleteKey
 import pl.rycerz.wpisnik.ui.home.UndoOffer
 import pl.rycerz.wpisnik.ui.settings.SavedCopiesScreen
+import pl.rycerz.wpisnik.ui.settings.currentSite
 import pl.rycerz.wpisnik.ui.settings.SettingsScreen
 import pl.rycerz.wpisnik.ui.settings.SettingsViewModel
 import pl.rycerz.wpisnik.ui.setup.AddSiteScreen
@@ -320,7 +321,7 @@ fun AppNav(container: AppContainer) {
                             Route.Settings -> SettingsRoute(container, nav, owner)
                             Route.SavedCopies -> {
                                 val copies by container.outbox.posts.collectAsState()
-                                SavedCopiesScreen(copies.values.filter { it.savedAt != null },
+                                SavedCopiesScreen(copies.values.filter { it.savedAt != null }, container.currentSite(),
                                     onBack = { if (nav.isTop(owner)) nav.back() },
                                     onRead = { if (nav.isTop(owner)) nav.go(Route.ReadPost(it)) })
                             }
@@ -728,7 +729,7 @@ private fun SetupRoute(
                         // A site repair also covers ordinary posts at this destination.
                         // Other folder posts still need their own confirmation.
                         if (reuseSite) container.outboxActions.retryDownload(destination, download?.row)
-                        else container.outboxActions.retryAccess(destination)
+                        else container.outboxActions.retryAccess(destination, moved = ready.address.url != repairSite.address)
                     }
                     stored
                 }

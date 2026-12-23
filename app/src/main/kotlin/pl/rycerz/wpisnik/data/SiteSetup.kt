@@ -134,11 +134,12 @@ open class SiteSetup(
         stage: (SetupStage) -> Unit,
     ): ConnectOutcome = attempt(address, key, branch, download, stage, saveAccess = true)
 
-    /** The same repository at a new address. A sign-in saved for the old address gets a copy bound to the new one. */
+    /** The same repository and branch at a new address. [keep] saves this sign-in for it. A slot belongs to one address. */
     internal open fun move(
-        original: Site, address: RemoteAddress, auth: Auth, download: SetupDownload?, stage: (SetupStage) -> Unit,
-    ): ConnectOutcome = attempt(address, auth, original.branch, download, stage,
-        saveAccess = auth is Auth.Password || original.credentialId != null, moved = original)
+        original: Site, address: RemoteAddress, auth: Auth, keep: Boolean, download: SetupDownload?,
+        stage: (SetupStage) -> Unit,
+    ): ConnectOutcome = attempt(address, auth, original.branch ?: original.resolvedBranch, download, stage,
+        saveAccess = keep, moved = original)
 
     /** This repair keeps the existing credential, requested branch and site settings. */
     internal fun rebuild(
@@ -255,11 +256,13 @@ open class SiteSetup(
                     val ready = connect()
                     if (ready !is ConnectOutcome.Ready) return ready
                     if (moved != null) {
-                        // Only the newest commit is on the phone, so compare files. A moved repository keeps most of
-                        // them even after newer commits. One opened by mistake does not.
-                        val before = Publishers.localTree(repoDir(sites.generationDir(moved)), moved.address, moved.branch).entries
-                        val now = Publishers.localTree(repoDir(dir), address.url, branch).entries.toHashSet()
-                        if (before.count { it in now } * 2 < before.size) return ConnectOutcome.OtherRepository
+                        // Only the newest commit is on the phone, so compare names. A moved repository keeps most posts
+                        // even after newer commits. Another blog has its own, even one made from the same template.
+                        val old = sites.generationDir(moved)
+                        val known = PostCache(File(old, "post-cache.json")).posts().map { it.path }
+                            .ifEmpty { Publishers.localTree(repoDir(old), moved.address, moved.branch).entries.map { it.path } }
+                        val now = Publishers.localTree(repoDir(dir), address.url, branch).entries.mapTo(HashSet()) { it.path }
+                        if (known.count { it in now } * 2 < known.size) return ConnectOutcome.OtherRepository
                     }
                     download?.transfer?.ensureActive()
                     val answer = when {
@@ -285,7 +288,7 @@ open class SiteSetup(
                 lease.release()
             }
         } catch (error: GitError) {
-            if (child != null && error.cause is MissingRemoteBranch) return ConnectOutcome.MissingBranch
+            if ((child != null || moved != null) && error.cause is MissingRemoteBranch) return ConnectOutcome.MissingBranch
             if (error is GitError.NoConnection) download?.onConnectionFailure?.invoke(error)
             runCatching { outcomeFor(error, address.kind, trust) }.getOrDefault(ConnectOutcome.Failed)
         } catch (_: Throwable) {

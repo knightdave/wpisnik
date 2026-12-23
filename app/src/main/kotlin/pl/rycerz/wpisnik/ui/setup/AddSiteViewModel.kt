@@ -377,7 +377,8 @@ class AddSiteViewModel(
                     }
                 }
                 current.moving && (password != null || imported != null) -> Attempt.Answer(setup().move(
-                    checkNotNull(repairSite), address, password ?: Auth.SshKey(checkNotNull(imported)), transfer, report))
+                    checkNotNull(repairSite), address, password ?: Auth.SshKey(checkNotNull(imported)),
+                    keep = true, transfer, report))
                 password != null -> Attempt.Answer(setup().connect(address, password, repairSite?.branch, transfer, report))
                 imported != null -> Attempt.Answer(
                     setup().connectWithKey(address, Auth.SshKey(imported), repairSite?.branch, transfer, report),
@@ -429,7 +430,8 @@ class AddSiteViewModel(
             // Do not authenticate with a silently replaced identity. Show it and wait for Connect.
             if (key.publicLine != line) Attempt.DifferentClientKey(key.publicLine)
             else if (moving) Attempt.Answer(
-                setup().move(checkNotNull(repairSite), address, Auth.SshKey(key.privateKey), transfer, stage))
+                setup().move(checkNotNull(repairSite), address, Auth.SshKey(key.privateKey), keep = repairSite.credentialId != null,
+                    transfer, stage))
             else {
                 val answer = setup().connect(address, Auth.SshKey(key.privateKey), repairSite?.branch, transfer, stage)
                 val savedId = repairSite?.credentialId

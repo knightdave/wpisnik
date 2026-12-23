@@ -264,7 +264,7 @@ class HomeViewModel(
             val mismatch = { host: String, port: Int -> hostKeys.mismatch(host, port) != null }
             val marked = sentHere(inputs.sent, wall)
             val offered = offeredItem(inputs.items, elapsed)
-            val rows = onPhoneRows(inputs.items, inputs.online, inputs.problem, mismatch, elapsed, wall,
+            val rows = onPhoneRows(inputs.items, inputs.online, inputs.problem, mismatch, elapsed, wall, address,
                 actions.repairedAccess())
             val due = rows.mapNotNull { it.dueAt?.toInstant()?.toEpochMilli() }.filter { it > wall }.minOrNull()
             Projection(
