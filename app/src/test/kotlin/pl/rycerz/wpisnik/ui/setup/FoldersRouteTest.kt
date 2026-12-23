@@ -23,6 +23,9 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -44,6 +47,7 @@ import org.robolectric.annotation.Config
 import pl.rycerz.wpisnik.MainActivity
 import pl.rycerz.wpisnik.OfflinePublisher
 import pl.rycerz.wpisnik.TestWpisnikApp
+import pl.rycerz.wpisnik.blockedIn
 import pl.rycerz.wpisnik.core.git.Identity
 import pl.rycerz.wpisnik.core.git.Publisher
 import pl.rycerz.wpisnik.core.git.RemoteAddress
@@ -56,10 +60,8 @@ import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteStore
 import pl.rycerz.wpisnik.ui.NavHolder
 import pl.rycerz.wpisnik.ui.Route
+import pl.rycerz.wpisnik.ui.waitFor
 import pl.rycerz.wpisnik.workedExample
-import java.util.concurrent.CompletableFuture
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class) @Config(sdk = [37], application = TestWpisnikApp::class)
 class FoldersRouteTest {
@@ -70,7 +72,6 @@ class FoldersRouteTest {
         mapOf("src/content/post" to 6, "src/content/pleroma" to 4, "src/content/tag" to 2), listOf("public/media"), "0123456789abcdef")
 
     // Done and the Settings scan write and read on IO, outside the compose clock: wait for what they lead to.
-    private fun waitFor(matcher: SemanticsMatcher) = rule.waitUntil(10_000) { rule.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty() }
     private fun go(scenario: ActivityScenario<MainActivity>, route: Route) =
         scenario.onActivity { (it as ComponentActivity).let { a -> ViewModelProvider(a)[NavHolder::class.java].nav!!.go(route) } }
     private fun done() = rule.onNode(hasText("Done") and hasClickAction()).performClick()
@@ -80,19 +81,19 @@ class FoldersRouteTest {
         val parent = selectedFolder(store)
         val public = app.container.credentials.ensureSshKey().publicLine
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            waitFor(hasTestTag("route-AddSite"))
+            rule.waitFor(hasTestTag("route-AddSite"))
             go(scenario, Route.Folders(ready.copy(generation = parent.generation, links = listOf("writing"))))
-            waitFor(hasText("New posts go to"))
+            rule.waitFor(hasText("New posts go to"))
             rule.onNodeWithText("New posts go to").performClick()
             rule.onNodeWithText("Connect repository").performScrollTo().performClick()
-            waitFor(hasText("Use a different key"))
+            rule.waitFor(hasText("Use a different key"))
             rule.onNodeWithText("Use a different key").performScrollTo().performClick()
-            waitFor(hasText("Copy"))
+            rule.waitFor(hasText("Copy"))
             val shown = rule.onAllNodes(hasText("ssh-ed25519 ", substring = true)).fetchSemanticsNodes()
             assertTrue(shown.isNotEmpty())
             rule.onNodeWithText(public).assertDoesNotExist()
             scenario.onActivity { assertTrue(nav(it).back()) }
-            waitFor(hasTestTag("route-Folders"))
+            rule.waitFor(hasTestTag("route-Folders"))
             assertNull(store.load())
             assertEquals(public, app.container.credentials.ensureSshKey().publicLine)
         }
@@ -100,10 +101,10 @@ class FoldersRouteTest {
 
     @Test fun doneFromSetupAdoptsTheConnectedSiteAndGoesHome() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            waitFor(hasTestTag("route-AddSite")); go(scenario, Route.Folders(ready))
-            waitFor(hasText("src/content/post, 6 posts"))
+            rule.waitFor(hasTestTag("route-AddSite")); go(scenario, Route.Folders(ready))
+            rule.waitFor(hasText("src/content/post, 6 posts"))
             rule.onNodeWithText("src/content/tag").performScrollTo().performClick()
-            done(); waitFor(hasTestTag("route-Home"))
+            done(); rule.waitFor(hasTestTag("route-Home"))
             val site = app.container.siteStore.load()!!
             assertEquals(Site(ready.address.url, null, workedExample.copy(folders = workedExample.folders.map { it.copy(listed = true) }),
                 resolvedBranch = "main", generation = "0123456789abcdef"), site)
@@ -117,9 +118,9 @@ class FoldersRouteTest {
 
     private fun backAfterAdoption(toolbar: Boolean) {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            waitFor(hasTestTag("route-AddSite"))
+            rule.waitFor(hasTestTag("route-AddSite"))
             go(scenario, Route.Folders(ready))
-            waitFor(hasText("New posts go to"))
+            rule.waitFor(hasText("New posts go to"))
             val store = app.container.siteStore
             val persisted = CountDownLatch(1)
             val release = CountDownLatch(1)
@@ -138,7 +139,7 @@ class FoldersRouteTest {
                 release.countDown()
                 observer.cancel()
             }
-            waitFor(hasTestTag("route-Home"))
+            rule.waitFor(hasTestTag("route-Home"))
             scenario.onActivity { assertFalse(nav(it).canGoBack) }
             assertEquals(ready.generation, SiteStore(app.container.siteDir).load()?.generation)
         }
@@ -149,14 +150,14 @@ class FoldersRouteTest {
         val site = Site(address, "main", workedExample.copy(media = media))
         assertTrue(app.container.siteStore.save(site))
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            waitFor(hasTestTag("route-Home"))
+            rule.waitFor(hasTestTag("route-Home"))
             go(scenario, Route.Settings)
             go(scenario, Route.Folders())
-            waitFor(hasText("/img"))
+            rule.waitFor(hasText("/img"))
             rule.onNode(hasText("Photos go to") and hasClickAction()).performClick()
             rule.onNode(hasText("OK") and hasClickAction()).performClick()
             done()
-            waitFor(hasTestTag("route-Settings"))
+            rule.waitFor(hasTestTag("route-Settings"))
             assertEquals(media, SiteStore(app.container.siteDir).load()!!.profile.media)
         }
     }
@@ -164,9 +165,9 @@ class FoldersRouteTest {
     @Test @Config(qualifiers = "en")
     fun changingLocaleRebuildsThePreviewAndKeepsUnsavedEdits() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            waitFor(hasTestTag("route-AddSite"))
+            rule.waitFor(hasTestTag("route-AddSite"))
             go(scenario, Route.Folders(ready.copy(counts = ready.counts + (workedExample.defaultFolder to 0))))
-            waitFor(hasText("No posts in this folder yet. The preview uses the Astro defaults."))
+            rule.waitFor(hasText("No posts in this folder yet. The preview uses the Astro defaults."))
             val draftSwitch = rule.onAllNodes(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch))[0]
             draftSwitch.performScrollTo().performClick()
             rule.onNodeWithTag("preview-draft").assertTextEquals("draft: true")
@@ -175,7 +176,7 @@ class FoldersRouteTest {
             scenario.onActivity { owner = nav(it).topOwner }
             RuntimeEnvironment.setQualifiers("+pl")
             scenario.recreate()
-            waitFor(hasTestTag("route-Folders"))
+            rule.waitFor(hasTestTag("route-Folders"))
             scenario.onActivity { assertSame(owner, nav(it).topOwner) }
             rule.onNodeWithTag("preview-draft").assertTextEquals("draft: true")
             rule.onNodeWithText("W tym folderze nie ma jeszcze wpisów. Podgląd używa ustawień domyślnych: Astro.").assertExists()
@@ -194,11 +195,11 @@ class FoldersRouteTest {
         val ready = ConnectOutcome.Ready(RemoteAddress.parse("git@git.example.org:ola/blog.git")!!, "main", workedExample,
             mapOf("src/content/post" to 6, "src/content/pleroma" to 4, "src/content/tag" to 2), listOf("public/media"), "0123456789abcdef")
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            waitFor(hasTestTag("route-AddSite"))                                    // the container loads on IO before the stack exists
+            rule.waitFor(hasTestTag("route-AddSite"))                                    // the container loads on IO before the stack exists
             scenario.onActivity { (it as ComponentActivity).let { a -> ViewModelProvider(a)[NavHolder::class.java].nav!!.go(Route.Folders(ready)) } }
             rule.onAllNodes(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch))[0].performScrollTo().assertIsOff().performClick()   // src/content/post
             rule.onNodeWithTag("preview-draft").assertTextEquals("draft: true")
-            rule.onNode(hasText("Done") and hasClickAction()).performClick(); waitFor(hasTestTag("route-Home")); rule.onNodeWithTag("route-Home").assertExists()
+            rule.onNode(hasText("Done") and hasClickAction()).performClick(); rule.waitFor(hasTestTag("route-Home")); rule.onNodeWithTag("route-Home").assertExists()
             val post = app.container.siteStore.load()!!.profile.folder("src/content/post")
             assertTrue(post.draftSwitch); assertEquals(DraftRule("draft", "true", "false"), post.draft)
             assertNull(app.container.siteStore.load()!!.profile.folder("src/content/pleroma").draft)
@@ -208,8 +209,8 @@ class FoldersRouteTest {
     // R4-5 from the route: a site adopted meanwhile is never replaced, and Done stays on the screen
     @Test fun aLateDoneFromSetupKeepsTheSiteAdoptedMeanwhile() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            waitFor(hasTestTag("route-AddSite")); go(scenario, Route.Folders(ready))
-            waitFor(hasText("src/content/post, 6 posts"))
+            rule.waitFor(hasTestTag("route-AddSite")); go(scenario, Route.Folders(ready))
+            rule.waitFor(hasText("src/content/post, 6 posts"))
             val first = Site("git@git.example.org:ola/other.git", null, workedExample, resolvedBranch = "main", generation = "fedcba9876543210")
             assertTrue(app.container.siteStore.create(first))
             done()
@@ -225,15 +226,15 @@ class FoldersRouteTest {
         assertTrue(app.container.siteStore.save(Site(address, "main", workedExample, author = author)))
         app.publisherFactory = { tree("src/content/post/a.md", "src/content/post/b/index.md", "src/content/tag/t.md", "public/images/x.png", "static/uploads/y.png") }
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            waitFor(hasTestTag("route-Home")); go(scenario, Route.Settings); go(scenario, Route.Folders())
-            waitFor(hasText("src/content/post, 2 posts"))                                  // counted from the local repository
+            rule.waitFor(hasTestTag("route-Home")); go(scenario, Route.Settings); go(scenario, Route.Folders())
+            rule.waitFor(hasText("src/content/post, 2 posts"))                                  // counted from the local repository
             rule.onNodeWithText("1 file").assertExists()                                    // src/content/tag
             rule.onNode(hasText("Photos go to") and hasClickAction()).performClick()
             rule.onAllNodes(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton)).assertCountEquals(4)   // three folders, Another folder
             rule.onNode(hasText("public/images") and hasClickAction()).assertExists()
             rule.onNodeWithText("static/uploads").performClick(); rule.onNode(hasText("OK") and hasClickAction()).performClick()
             rule.onNodeWithText("/uploads").assertExists()
-            done(); waitFor(hasTestTag("route-Settings"))
+            done(); rule.waitFor(hasTestTag("route-Settings"))
             val stored = app.container.siteStore.load()!!
             assertEquals(author, stored.author); assertEquals("0", stored.generation); assertEquals("main", stored.branch)
             assertEquals("static/uploads", stored.profile.media.folder); assertEquals("/uploads", stored.profile.media.urlPrefix)
@@ -245,12 +246,12 @@ class FoldersRouteTest {
         assertTrue(app.container.siteStore.save(Site(address, "main", workedExample)))
         app.publisherFactory = { throw CredentialsUnreadable() }
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            waitFor(hasTestTag("route-Home")); go(scenario, Route.Folders())
-            waitFor(hasText("New posts go to"))
+            rule.waitFor(hasTestTag("route-Home")); go(scenario, Route.Folders())
+            rule.waitFor(hasText("New posts go to"))
             rule.onNode(hasText("New posts go to") and hasText("src/content/post")).assertExists()   // the path, without a count
             rule.onNodeWithText("4 posts").assertDoesNotExist()
             rule.onNode(hasContentDescription("Back") and hasClickAction()).performClick()
-            waitFor(hasTestTag("route-Home"))
+            rule.waitFor(hasTestTag("route-Home"))
             assertEquals(Site(address, "main", workedExample), app.container.siteStore.load())
         }
     }
@@ -258,8 +259,8 @@ class FoldersRouteTest {
     // Back while Done waits for the store's lock: the closed entry adopts nothing, and the write never ran on Main.
     @Test fun backWhileSetupDoneWaitsForTheStoreAdoptsNothing() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            waitFor(hasTestTag("route-AddSite")); go(scenario, Route.Folders(ready))
-            waitFor(hasText("src/content/post, 6 posts"))
+            rule.waitFor(hasTestTag("route-AddSite")); go(scenario, Route.Folders(ready))
+            rule.waitFor(hasText("src/content/post, 6 posts"))
             whileTheStoreIsLocked(writer = "adopt") {
                 rule.onNodeWithText("Done").assertIsNotEnabled()
                 rule.onNodeWithText("New posts go to").assertIsNotEnabled()
@@ -269,7 +270,7 @@ class FoldersRouteTest {
                 rule.onAllNodes(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch))[0].assertIsNotEnabled()
                 scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
             }
-            waitFor(hasTestTag("route-AddSite"))
+            rule.waitFor(hasTestTag("route-AddSite"))
             assertNull(app.container.siteStore.load())
         }
     }
@@ -278,11 +279,11 @@ class FoldersRouteTest {
         val site = Site(address, "main", workedExample)
         assertTrue(app.container.siteStore.save(site))
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            waitFor(hasTestTag("route-Home")); go(scenario, Route.Folders())
-            waitFor(hasText("New posts go to"))
+            rule.waitFor(hasTestTag("route-Home")); go(scenario, Route.Folders())
+            rule.waitFor(hasText("New posts go to"))
             rule.onNodeWithText("src/content/tag").performScrollTo().performClick()
             whileTheStoreIsLocked(writer = "update") { scenario.onActivity { assertTrue(nav(it).back()) } }
-            waitFor(hasTestTag("route-Home"))
+            rule.waitFor(hasTestTag("route-Home"))
             assertEquals(site, app.container.siteStore.load())
         }
     }
@@ -294,14 +295,11 @@ class FoldersRouteTest {
         val store = app.container.siteStore
         val locked = CountDownLatch(1); val release = CountDownLatch(1)
         val holder = CompletableFuture.runAsync { synchronized(store) { locked.countDown(); check(release.await(20, TimeUnit.SECONDS)) } }
-        fun waiting() = Thread.getAllStackTraces().entries.firstOrNull { (thread, trace) ->
-            thread.state == Thread.State.BLOCKED && trace.any { it.className.endsWith(".FoldersEntry") && it.methodName == writer }
-        }?.key
         try {
             assertTrue(locked.await(10, TimeUnit.SECONDS))
             done()
             var blocked: Thread? = null
-            rule.waitUntil(10_000) { shadowOf(Looper.getMainLooper()).idle(); blocked = waiting(); blocked != null }
+            rule.waitUntil(10_000) { shadowOf(Looper.getMainLooper()).idle(); blocked = blockedIn("FoldersEntry", writer); blocked != null }
             assertNotSame("Done must not block Main on the store", Looper.getMainLooper().thread, blocked)
             then()
         } finally {

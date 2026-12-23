@@ -159,7 +159,7 @@ class FoldersScreenTest {
     }
 
     private fun consent(name: String, address: String = "../writing.git") {
-        val store = SiteStore(RuntimeEnvironment.getApplication().cacheDir.resolve("site"), {}, childFolders = true)
+        val store = SiteStore(RuntimeEnvironment.getApplication().cacheDir.resolve("site"), {})
         val site = selectedFolder(store, address)
         val module = store.mapping(site, "writing")
         var accepted: ChildRequest? = null
@@ -248,7 +248,7 @@ class FoldersScreenTest {
         val path = "writing/posts"
         val linked = emptyPlain.copy(defaultFolder = path, folders = listOf(emptyPlain.folders.single().copy(path = path)), media = workedExample.media)
         s = state(linked, mapOf(path to 0), FolderRepositories(roots = listOf("writing")))
-        rule.onNodeWithText("$path\nThis folder belongs to a separate repository. This version of Wpisnik cannot use it.").assertExists()
+        rule.onNodeWithText("$path\nConnect this folder or choose another one before saving.").assertExists()
         rule.target("Done").assertIsNotEnabled()
         s = state(emptyPlain, mapOf("posts" to 0)); rule.target("Done").assertIsNotEnabled().performClick(); assertEquals(1, done)
         rule.onNodeWithText("Address on the site").assertDoesNotExist()                      // no address row while the folder is not known

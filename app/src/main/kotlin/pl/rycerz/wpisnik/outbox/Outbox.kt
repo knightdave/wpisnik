@@ -7,11 +7,12 @@ import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import pl.rycerz.wpisnik.core.git.GitError
 import pl.rycerz.wpisnik.core.git.LfsProblem
 import pl.rycerz.wpisnik.core.git.Publishers
 import pl.rycerz.wpisnik.core.git.TreeEntry
+import pl.rycerz.wpisnik.core.git.isObjectId
+import pl.rycerz.wpisnik.core.git.sha256
 import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.core.post.PostEdit
 import pl.rycerz.wpisnik.core.post.PostFile
@@ -26,17 +27,12 @@ import pl.rycerz.wpisnik.data.atomicWrite
 import pl.rycerz.wpisnik.photos.PhotoImport
 import java.io.File
 import java.io.IOException
-import java.nio.channels.FileChannel
-import java.nio.file.DirectoryIteratorException
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.NoSuchFileException
 import java.nio.file.Path
-import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributes
 import java.security.SecureRandom
-import java.security.MessageDigest
-import java.time.DateTimeException
 import java.time.Duration
 import java.time.Instant
 import java.time.OffsetDateTime
@@ -465,7 +461,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
             val relative = relocated(entry, change?.original ?: return QueueResult.WriteFailed)
                 ?: return QueueResult.WriteFailed
             val target = PostFiles.join(path.substringBeforeLast('/', ""), relative)
-            val digest = MessageDigest.getInstance("SHA-256").digest(bytes).toHexString()
+            val digest = sha256(bytes)
             val old = content.putIfAbsent(entry.blobId, bytes)
             if (old != null && !old.contentEquals(bytes)) return QueueResult.WriteFailed
             entries += FileRecord(target, entry.blobId, PhotoRecord(digest, relative))
@@ -485,13 +481,13 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         }
         val record = current.copy(version = version,
             seq = nextSeq(except = id), draft = draft, queued = queued, attention = null)
-        val bytes = encode(record, NEW_RECORD_LIMIT) ?: return QueueResult.WriteFailed
+        val bytes = encodeRecord(record, NEW_RECORD_LIMIT) ?: return QueueResult.WriteFailed
         if (change != null && queued.targets.isEmpty()) {
             // Reserve enough room for every possible removal plus a later refusal.
             val all = change.removals.mapTo(hashSetOf()) { it.path }
             val largest = claimOf(record, 0).attemptOn("0".repeat(40), all)
             val marked = record.copy(queued = queued.copy(attempt = largest))
-            if (encode(marked, MAX_RECORD_BYTES - RECORD_HEADROOM_BYTES / 2) == null) return QueueResult.WriteFailed
+            if (encodeRecord(marked, MAX_RECORD_BYTES - RECORD_HEADROOM_BYTES / 2) == null) return QueueResult.WriteFailed
         }
         val payloadDir = payloadDir(id)
         var madeDir = false
@@ -521,8 +517,6 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
             expired = ready && scheduled && !canSchedule(sentAt)
             ready && !expired && files.write(recordFile(id), bytes)
         } catch (_: IOException) {
-            false
-        } catch (_: SecurityException) {
             false
         }
         if (!stored) {
@@ -611,8 +605,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         val failed = records[repair.id]?.queued?.folderProblem?.generation ?: return false
         val current = if (repair.root == null) site.generation
             else site.children.find { it.path == repair.root }?.generation ?: return false
-        return current != failed && site.repository == repair.destination.address &&
-            (site.branch ?: site.resolvedBranch) == repair.destination.branch && matches(repair, site.children)
+        return current != failed && site.destination == repair.destination && matches(repair, site.children)
     }
 
     @Synchronized
@@ -685,7 +678,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
                 if (sources.size + result.photos.size > PostPhotos.LIMIT) return QueueResult.WriteFailed
                 var remaining = DraftPhotos.MAX_TOTAL
                 for (entry in sources) {
-                    if (entry.mode != 0x81a4 || relocated(entry, editing.original) == null) return QueueResult.WriteFailed
+                    if (!entry.isRegular || relocated(entry, editing.original) == null) return QueueResult.WriteFailed
                     val bytes = fetch(entry) ?: return QueueResult.WriteFailed
                     if (bytes.size !in 1..minOf(remaining, PhotoImport.MAX_PHOTO) ||
                         Publishers.blobId(bytes) != entry.blobId) return QueueResult.WriteFailed
@@ -695,7 +688,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
             } else if (sources.isNotEmpty()) {
                 // Check the latest known tree during resolution and again at publication.
                 val current = shared()
-                if (sources.any { it.mode != 0x81a4 || current[it.path] != it }) return QueueResult.WriteFailed
+                if (sources.any { !it.isRegular || current[it.path] != it }) return QueueResult.WriteFailed
             }
             result
         } catch (_: GitError) {
@@ -938,7 +931,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
             }
             val blobId = Publishers.blobId(bytes)
             if (blobId != file.blob) return null
-            if (file.photo != null && MessageDigest.getInstance("SHA-256").digest(bytes).toHexString() != file.photo.sha256) {
+            if (file.photo != null && sha256(bytes) != file.photo.sha256) {
                 return null
             }
             Payload(file.path, bytes, blobId)
@@ -959,17 +952,15 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
 
     /** Read only the original bytes. A file at the right path alone proves nothing. */
     internal fun localPhoto(id: String, blob: String, sha256: String? = null): ByteArray? {
-        if (!idPattern.matches(id) || !blobPattern.matches(blob)) return null
+        if (!idPattern.matches(id) || !isObjectId(blob)) return null
         return try {
             if ((payloadAttributes(id, blob)?.size() ?: return null) !in 1..PhotoImport.MAX_PHOTO.toLong()) return null
             val bytes = files.read(payloadDir(id).resolve(blob))
             bytes.takeIf {
                 Publishers.blobId(it) == blob && (sha256 == null ||
-                    MessageDigest.getInstance("SHA-256").digest(it).toHexString() == sha256)
+                    sha256(it) == sha256)
             }
         } catch (_: IOException) {
-            null
-        } catch (_: SecurityException) {
             null
         }
     }
@@ -991,8 +982,6 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
             val present = regular == true && localPhoto(record.id, entry.blobId) != null
             (present || files.write(target.toFile(), bytes)) && files.sync(directory.toFile())
         } catch (_: IOException) {
-            false
-        } catch (_: SecurityException) {
             false
         }
     }
@@ -1242,12 +1231,10 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     }
 
     private fun writeRecord(record: OutboxRecord, limit: Long = MAX_RECORD_BYTES): Boolean {
-        val bytes = encode(record, limit) ?: return false
+        val bytes = encodeRecord(record, limit) ?: return false
         return try {
             files.write(recordFile(record.id), bytes)
         } catch (_: IOException) {
-            false
-        } catch (_: SecurityException) {
             false
         }
     }
@@ -1356,11 +1343,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
     }
 
     // Unlike !exists, notExists is false when existence cannot be determined.
-    private fun isAbsent(name: String): Boolean = try {
-        Files.notExists(dir.toPath().resolve(name), NOFOLLOW_LINKS)
-    } catch (_: SecurityException) {
-        false
-    }
+    private fun isAbsent(name: String): Boolean = Files.notExists(dir.toPath().resolve(name), NOFOLLOW_LINKS)
 
     /**
      * Reads every entry of [dir] named like a record, of any type, then removes stage files, payload folders (named
@@ -1375,8 +1358,6 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
             Files.createDirectories(root)
             files.list(root)
         } catch (_: IOException) {
-            return false
-        } catch (_: SecurityException) {
             return false
         }
         val names = entries.mapTo(HashSet()) { it.fileName.toString() }
@@ -1396,8 +1377,6 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
             try {
                 contents[name] = files.list(entry)
             } catch (_: IOException) {
-                complete = false
-            } catch (_: SecurityException) {
                 complete = false
             }
         }
@@ -1437,7 +1416,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         val attributes = attributesOf(path)
         val entries = if (attributes == null || !attributes.isRegularFile || attributes.size() > MAX_RECORD_BYTES) null
         else files.read(path).takeIf { it.size <= MAX_RECORD_BYTES }
-            ?.let { json.decodeFromString<List<SentEntry>>(it.decodeToString(throwOnInvalidSequence = true)) }
+            ?.let { recordJson.decodeFromString<List<SentEntry>>(it.decodeToString(throwOnInvalidSequence = true)) }
         if (entries == null || encodeHistory(entries) == null) emptyList() else kept(entries, wallClock())
     } catch (_: Exception) {
         emptyList()
@@ -1494,8 +1473,6 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
                 files.list(path)
             } catch (_: IOException) {
                 return false
-            } catch (_: SecurityException) {
-                return false
             }
             var all = true
             for (child in children) if (!deleteTree(child)) all = false
@@ -1510,7 +1487,7 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         if (attributes == null || !attributes.isRegularFile || attributes.size() > MAX_ARCHIVE_BYTES) null
         else files.read(path).takeIf { it.size <= MAX_ARCHIVE_BYTES }
             ?.let { bytes ->
-                json.decodeFromString<OutboxRecord>(bytes.decodeToString(throwOnInvalidSequence = true))
+                recordJson.decodeFromString<OutboxRecord>(bytes.decodeToString(throwOnInvalidSequence = true))
                     .takeIf { bytes.size <= MAX_RECORD_BYTES || it.version == ARCHIVE_VERSION }
             }
             ?.takeIf { it.id == fileId && it.isReadable() }
@@ -1518,313 +1495,28 @@ class Outbox internal constructor(private val dir: File, private val clock: () -
         null
     } catch (_: IllegalArgumentException) {
         null
-    } catch (_: SecurityException) {
-        null
     }
 }
 
-@Serializable
-private data class OutboxRecord(
-    val version: Int,
-    val id: String,
-    val seq: Long,
-    val draft: PostDraft,
-    val queued: QueuedRecord?,
-    val attention: Attention?,
-    @OptIn(ExperimentalSerializationApi::class)
-    @EncodeDefault(EncodeDefault.Mode.NEVER) val editing: Editing? = null,
-    @OptIn(ExperimentalSerializationApi::class)
-    @EncodeDefault(EncodeDefault.Mode.NEVER) val archive: Archive? = null,
-) {
-    @kotlinx.serialization.Transient val token: Any = Any()
-}
-
-@Serializable
-private data class QueuedRecord(
-    val title: String,
-    val layout: PostFile.Layout,
-    val renderedPath: String,
-    val path: String,
-    val sentAt: String,
-    val message: String,
-    val destination: Destination,
-    val draftRule: DraftRule?,
-    val files: List<FileRecord>,
-    val attempt: Attempt?,
-    val failures: Int,
-    @OptIn(ExperimentalSerializationApi::class)
-    @EncodeDefault(EncodeDefault.Mode.NEVER) val change: PostChange? = null,
-    @OptIn(ExperimentalSerializationApi::class)
-    @EncodeDefault(EncodeDefault.Mode.NEVER) val dueAt: String? = null,
-    @OptIn(ExperimentalSerializationApi::class)
-    @EncodeDefault(EncodeDefault.Mode.NEVER) val targets: List<RepositoryTarget> = emptyList(),
-    @OptIn(ExperimentalSerializationApi::class)
-    @EncodeDefault(EncodeDefault.Mode.NEVER) val folderProblem: FolderProblem? = null,
-)
-
-@Serializable
-internal data class FileRecord(val path: String, val blob: String,
-    @OptIn(ExperimentalSerializationApi::class)
-    @EncodeDefault(EncodeDefault.Mode.NEVER) val photo: PhotoRecord? = null)
-
-@Serializable
-internal data class PhotoRecord(val sha256: String, val url: String) {
-    val beside: Boolean get() = !url.startsWith('/')
-}
-
-private const val VERSION = 1
-private const val EDIT_VERSION = 2
-// Earlier readers ignore unknown fields. Only a new version stops them sending a scheduled post immediately.
-private const val SCHEDULED_VERSION = 3
-// A reader that ignores new fields must never substitute raw media or lose a chosen time.
-private const val GUARDED_VERSION = 4
-private const val GUARDED_SCHEDULED_VERSION = 5
-private const val PAIR_VERSION = 6
-private const val PAIR_SCHEDULED_VERSION = 7
-private const val ARCHIVE_VERSION = 8
-private fun guardedVersion(queue: QueuedRecord) = when {
-    queue.targets.isNotEmpty() -> if (queue.dueAt == null) PAIR_VERSION else PAIR_SCHEDULED_VERSION
-    queue.dueAt == null -> GUARDED_VERSION
-    else -> GUARDED_SCHEDULED_VERSION
-}
 private const val RECORD = ".json"
 private const val STAGE = ".tmp"
 /** The sent history: not a record, though it ends in [RECORD]. */
 private const val HISTORY = "sent.json"
 private const val HISTORY_AGE_MILLIS = 24L * 60 * 60 * 1000
 private const val MAX_DRAWS = 32
-private const val MAX_RECORD_BYTES = 1L shl 20
-// An archive can also list locally retained photos even when the last live update filled the record.
-private const val MAX_ARCHIVE_BYTES = 2 * MAX_RECORD_BYTES
-/** Room a record keeps when it is created or queued, so that every later transition still fits. */
-// Enough: a path copy is at most 6 KiB, so the mark, an attention with a path or a 12 KiB refusal, and a rename fit together.
-private const val RECORD_HEADROOM_BYTES = 64L * 1024
-private const val NEW_RECORD_LIMIT = MAX_RECORD_BYTES - RECORD_HEADROOM_BYTES
-/** The longest path, file path or mark path a record may hold, in UTF-16 units. */
-private const val MAX_PATH_UNITS = 2048
-/** The longest rendered path or folder a record may hold: a name allocated from it stays far below [MAX_PATH_UNITS]. */
-private const val MAX_RENDERED_UNITS = MAX_PATH_UNITS / 2
-private val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
-private val idPattern = Regex("[0-9a-f]{16}")
-private val blobPattern = Regex("[0-9a-f]{40}")
 private val idRandom = SecureRandom()
 
 private fun randomId(): String = ByteArray(8).also(idRandom::nextBytes).toHexString()
 
 /** The bytes of a history, encoded strictly like a record; null when it is not valid text (a lone surrogate). */
 private fun encodeHistory(entries: List<SentEntry>): ByteArray? = try {
-    json.encodeToString(entries).encodeToByteArray(throwOnInvalidSequence = true)
+    recordJson.encodeToString(entries).encodeToByteArray(throwOnInvalidSequence = true)
 } catch (_: CharacterCodingException) {
     null
 }
-
-private fun parseSentAt(text: String): OffsetDateTime = OffsetDateTime.parse(text, ISO_OFFSET_DATE_TIME)
-
-/**
- * The bytes of [record], or null when it would not read back (it breaks rule 3 or is not valid text) or is longer than
- * [limit]: 1 MiB, or [NEW_RECORD_LIMIT] when it is created or queued.
- */
-private fun encode(record: OutboxRecord, limit: Long): ByteArray? {
-    if (!record.isReadable()) return null
-    val bytes = try {
-        json.encodeToString(record).encodeToByteArray(throwOnInvalidSequence = true)
-    } catch (_: IOException) {
-        return null
-    }
-    return bytes.takeIf { it.size <= limit }
-}
-
-/**
- * Rule 3, with the repository root allowed as layout folder (an empty `layout.folder`). `renderedPath` and
- * `layout.folder` are at most [MAX_RENDERED_UNITS] units; `path`, `files[].path` and `attempt.path` at most
- * [MAX_PATH_UNITS]. A draft has no attention; an attempt mark names a 40 hex base and the item's path and first blob.
- */
-private fun OutboxRecord.isReadable(): Boolean {
-    if (!idPattern.matches(id) || seq < 1) return false
-    val scheduled = queued?.dueAt != null
-    if (archive != null || version == ARCHIVE_VERSION) {
-        val receipt = queued?.attempt?.pair ?: return false
-        val originals = queued.change?.let { it.retained + it.removals + it.copied }.orEmpty()
-            .mapTo(hashSetOf()) { it.blobId }
-        if (version != ARCHIVE_VERSION || archive == null || archive.blobs.any { !originals.remove(it) } ||
-            archive != Archive.create(id, receipt, archive.at, archive.blobs)) return false
-    }
-    val guarded = queued != null && (version == guardedVersion(queued) || archive != null)
-    if (!guarded && (queued?.attempt?.prepared != null || !queued?.targets.isNullOrEmpty())) return false
-    if (scheduled) {
-        if ((!guarded && version != SCHEDULED_VERSION) || editing != null || draft.draft || draft.awaitingSetup ||
-            queued.draftRule != null || queued.dueAt != queued.sentAt) return false
-    } else if (editing == null) {
-        if (!guarded && version != VERSION) return false
-    } else {
-        if ((!guarded && version != EDIT_VERSION) || !editing.valid() || draft.awaitingSetup ||
-            editing.strip.size + draft.photos.size > PostPhotos.LIMIT) return false
-    }
-    if (draft.photos.size > PostPhotos.LIMIT || draft.photos.any { !DraftPhotos.valid(it) }) return false
-    val q = queued ?: return attention == null
-    if (attention is Attention.PhotoUpload && attention.request != null) {
-        if (!attention.request.valid() || attention.problem != LfsProblem.Consent &&
-            (attention.problem != LfsProblem.Access || attention.request.origin != attention.request.service)) return false
-    }
-    if (editing == null) {
-        if (q.change != null) return false
-    } else {
-        val change = q.change ?: return false
-        if (editing.destination != q.destination || editing.original != change.original ||
-            !change.asNew && (q.path != editing.original.path || q.path != q.renderedPath) || !change.valid(q.files)) return false
-    }
-    if (q.change?.delete != true &&
-        (q.files.size !in 1..PostPhotos.LIMIT + 1 || q.files[0].path != q.path || q.files[0].photo != null)) return false
-    if (q.files.map { it.path }.distinct().size != q.files.size) return false
-    val copies = q.change?.copied.orEmpty().toMutableList()
-    for (entry in q.files.drop(1)) {
-        val photo = entry.photo ?: return false
-        val copied = copies.firstOrNull {
-            it.blobId == entry.blob && relocated(it, requireNotNull(q.change).original) == photo.url
-        }
-        if (copied != null) {
-            if (!photo.beside) return false
-            copies.remove(copied)
-        } else if (draft.photos.none { it.sha256 == photo.sha256 } || photo.beside && '/' in photo.url) return false
-        if (photo.beside && entry.path != PostFiles.join(q.path.substringBeforeLast('/', ""), photo.url)) return false
-    }
-    if (copies.isNotEmpty()) return false
-    if (q.files.any { !blobPattern.matches(it.blob) }) return false
-    if (q.targets.any { !isSafePath(it.root) || it.binding.length != 64 } ||
-        q.targets.distinctBy { it.root }.size != q.targets.size) return false
-    if (q.folderProblem?.root != null && q.targets.none { it.root == q.folderProblem.root }) return false
-    if (q.attempt != null && !q.attempt.fits(q)) return false
-    val paths = listOf(q.path, q.renderedPath) + q.files.map { it.path }
-    if (!paths.all(::isSafePath) || (q.layout.folder.isNotEmpty() && !isSafePath(q.layout.folder))) return false
-    if (editing == null && (q.renderedPath.length > MAX_RENDERED_UNITS || q.layout.folder.length > MAX_RENDERED_UNITS))
-        return false
-    return try {
-        val date = parseSentAt(q.sentAt)
-        !scheduled || date.year in 1..9999 && ISO_OFFSET_DATE_TIME.format(date) == q.dueAt
-    } catch (_: DateTimeException) {
-        false
-    }
-}
-
-internal fun relocated(image: TreeEntry, original: TreeEntry): String? {
-    val directory = PostFiles.prefix(original.path.substringBeforeLast('/', ""))
-    if (!image.path.startsWith(directory)) return null
-    return image.path.removePrefix(directory).takeIf { isSafePath(it) }
-}
-
-// The files are ordered and safe paths cannot contain NUL. Keep the legacy mark for a text-only post.
-private fun manifest(files: List<FileRecord>, change: PostChange?, removals: List<Int>, dueAt: String?): String? {
-    if (files.size == 1 && change == null && dueAt == null) return null
-    val digest = MessageDigest.getInstance("SHA-256")
-    if (dueAt != null) {
-        digest.update("scheduled-v3\u0000$dueAt\u0000".encodeToByteArray())
-    }
-    if (change != null) {
-        // The edit-v2 wire format must survive added fields and serializer changes.
-        // NUL-terminated UTF-8 fields, decimal counts, modes and indices. Keep the legacy files below.
-        fun field(value: String) {
-            digest.update(value.encodeToByteArray())
-            digest.update(0)
-        }
-        fun identity(entry: TreeEntry) {
-            field(entry.path)
-            field(entry.blobId)
-            field(entry.mode.toString())
-        }
-        field("edit-v2")
-        field(if (change.delete) "delete" else "update")
-        identity(change.original)
-        if (change.asNew) {
-            field("copy")
-            field(change.copied.size.toString())
-            change.copied.forEach(::identity)
-        }
-        change.overwrite?.let {
-            field("overwrite")
-            identity(it)
-        }
-        field(change.retained.size.toString())
-        change.retained.forEach(::identity)
-        field(change.removals.size.toString())
-        change.removals.forEach(::identity)
-        field(change.required.size.toString())
-        change.required.forEach(::field)
-        field(removals.size.toString())
-        removals.forEach { field(it.toString()) }
-        field(files.size.toString())
-    }
-    for (file in files) {
-        digest.update(file.path.encodeToByteArray())
-        digest.update(0)
-        digest.update(file.blob.encodeToByteArray())
-    }
-    return digest.digest().toHexString()
-}
-
-private fun Attempt.fits(queued: QueuedRecord): Boolean {
-    val change = queued.change
-    if ((pair != null) != queued.targets.isNotEmpty()) return false
-    if (pair != null && (prepared != null || removals.isNotEmpty() ||
-            !pair.matches(this, queued.destination, queued.sentAt, queued.message, queued.targets, queued.files))) return false
-    if (removals.isNotEmpty()) {
-        if (change == null || removals.any { it !in change.removals.indices } ||
-            removals.zipWithNext().any { (a, b) -> a >= b }) return false
-    }
-    return blobPattern.matches(base) && path == queued.path &&
-        blob == (queued.files.firstOrNull()?.blob ?: change?.original?.blobId) &&
-        manifest == manifest(queued.files, change, removals, queued.dueAt).let { if (prepared == null) it else "v4:" + it.orEmpty() } &&
-        (prepared == null || prepared.matches(this, queued.destination, queued.sentAt, queued.message, queued.files, change))
-}
-
-/** At most [MAX_PATH_UNITS] units, relative, without empty, "." or ".." segments, backslashes or control characters. */
-internal fun isSafePath(path: String): Boolean = path.length <= MAX_PATH_UNITS &&
-    path.none { it == '\\' || it.isISOControl() } && path.split('/').none { it.isEmpty() || it == "." || it == ".." }
 
 private fun attributesOf(path: Path): BasicFileAttributes? = try {
     Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
 } catch (_: NoSuchFileException) {
     null
-}
-
-/** The store's file operations; tests replace them to fail at exact points. */
-internal interface OutboxFiles {
-    /** The entries of [dir]; IOException when it cannot be listed. */
-    fun list(dir: Path): List<Path>
-    fun read(file: Path): ByteArray
-    /** [atomicWrite]: stage, sync, then the final rename. False leaves [file] as it was. */
-    fun write(file: File, bytes: ByteArray): Boolean
-    /** Deletes one file or empty directory; true when it is gone. */
-    fun delete(path: Path): Boolean
-    /** Makes the entries of [dir] (renames and deletions) durable; false when that failed. */
-    fun sync(dir: File): Boolean
-}
-
-internal object DiskFiles : OutboxFiles {
-    override fun list(dir: Path): List<Path> = try {
-        Files.newDirectoryStream(dir).use { it.toList() }
-    } catch (e: DirectoryIteratorException) {
-        throw e.cause ?: IOException(e)
-    }
-
-    override fun read(file: Path): ByteArray = Files.readAllBytes(file)
-
-    override fun write(file: File, bytes: ByteArray): Boolean = atomicWrite(file, bytes)
-
-    override fun delete(path: Path): Boolean = try {
-        Files.deleteIfExists(path)
-        true
-    } catch (_: IOException) {
-        false
-    } catch (_: SecurityException) {
-        false
-    }
-
-    override fun sync(dir: File): Boolean = try {
-        FileChannel.open(dir.toPath(), StandardOpenOption.READ).use { it.force(true) }
-        true
-    } catch (_: IOException) {
-        false
-    } catch (_: SecurityException) {
-        false
-    }
 }

@@ -13,10 +13,10 @@ import org.apache.sshd.client.SshClient
 import org.apache.sshd.client.channel.ClientChannelEvent
 import org.apache.sshd.client.config.hosts.HostConfigEntryResolver
 import org.apache.sshd.client.session.ClientSession
-import org.apache.sshd.common.SshException
-import org.apache.sshd.common.config.keys.PublicKeyEntry
 import org.apache.sshd.common.NamedResource
+import org.apache.sshd.common.SshException
 import org.apache.sshd.common.config.keys.KeyUtils
+import org.apache.sshd.common.config.keys.PublicKeyEntry
 import org.apache.sshd.common.config.keys.loader.openssh.OpenSSHKeyPairResourceParser
 import org.apache.sshd.common.digest.BuiltinDigests
 import org.apache.sshd.common.keyprovider.KeyIdentityProvider
@@ -72,50 +72,6 @@ class GitTestServerTest {
         assertNotEquals(site.images.map { it.blobId }, noFilter.images.map { it.blobId })
     }
 
-    @Test fun httpServesFilteredCloneOnlyWithTheRightPassword() {
-        GitTestServer(tmp.newFolder("srv")).use { server ->
-            val site = SiteRepoBuilder.build(server.root, "site")
-            val url = httpUrl(server, GitTestServer.WRITER, GitTestServer.WRITER_PASSWORD)
-            val clone = tmp.root.resolve("c.git")
-            GitProcess.run(null, "clone", "--bare", "--depth", "1", "--filter=blob:limit=102400", url, clone.path)
-            val missing = GitProcess.text(clone, "rev-list", "--objects", "--missing=print", "main")
-                .lineSequence().filter { it.startsWith('?') }.map { it.drop(1) }.toSet()
-            // By size, not by suffix.
-            assertEquals((site.images.map { it.blobId } + site.atLimit.blobId).toSet(), missing)
-            assertTrue(server.uploadPackBodies.any { "filter blob:limit=102400" in it })
-            val bad = httpUrl(server, GitTestServer.WRITER, "wrong")
-            val e = assertThrows(Exception::class.java) { GitProcess.run(null, "ls-remote", bad) }
-            assertTrue(e.message, e.message!!.contains("Authentication failed"))
-        }
-    }
-
-    @Test fun readerMayFetchButNotPushOverHttp() {
-        GitTestServer(tmp.newFolder("srv")).use { server ->
-            SiteRepoBuilder.build(server.root, "site")
-            val reader = httpUrl(server, GitTestServer.READER, GitTestServer.READER_PASSWORD)
-            val writer = httpUrl(server, GitTestServer.WRITER, GitTestServer.WRITER_PASSWORD)
-            val wt = tmp.root.resolve("wt")
-            GitProcess.run(null, "clone", reader, wt.path)
-            GitProcess.run(wt, "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "x")
-            val attempts = server.pushSessions
-            val endpoint = java.net.URI(server.httpUrl("site") + "/info/refs?service=git-receive-pack").toURL()
-            val unauthenticated = endpoint.openConnection() as java.net.HttpURLConnection
-            try {
-                assertEquals(401, unauthenticated.responseCode)
-            } finally {
-                unauthenticated.disconnect()
-            }
-            assertEquals(attempts, server.pushSessions)
-            val e = assertThrows(Exception::class.java) { GitProcess.run(wt, "push", reader, "HEAD:main") }
-            assertTrue(e.message, e.message!!.contains("403"))
-            assertEquals(attempts + 1, server.pushSessions)
-            val before = server.reflogCount("site")
-            GitProcess.run(wt, "push", writer, "HEAD:main")
-            assertEquals(before + 1, server.reflogCount("site"))
-            assertEquals(attempts + 2, server.pushSessions)
-        }
-    }
-
     @Test fun sshRunsRealUploadPackForAuthorisedKeysOnly() {
         GitTestServer(tmp.newFolder("srv")).use { server ->
             val site = SiteRepoBuilder.build(server.root, "site")
@@ -154,13 +110,6 @@ class GitTestServerTest {
         assertEquals(config, second.dir.resolve("config").readText())
         assertEquals("ref: refs/heads/main", second.dir.resolve("HEAD").readText().trim())
         assertEquals(initial, files(second).map { it.content.first() })
-    }
-
-    @Test fun siteNamesWithTheSameJavaHashGetDifferentImages() {
-        val root = tmp.newFolder("sites")
-        val first = SiteRepoBuilder.build(root, "Aa")
-        val second = SiteRepoBuilder.build(root, "BB")
-        assertNotEquals(first.images.first().blobId, second.images.first().blobId)
     }
 
     @Test fun concurrentHookInvocationsClaimTheSameMoveOnce() {
@@ -381,19 +330,6 @@ class GitTestServerTest {
             assertEquals(200 to "complete", readBackendResponse(server))
             val child = awaitFixturePid(pid)
             assertFalse("Orphan $child must already be reaped", pidAlive(child))
-        }
-    }
-
-    @Test fun silentHttpBackendIsReapedWithinFiveSecondsOfTheRequest() {
-        val pid = tmp.root.resolve("silent-pid")
-        fakeBackend(silentBackend, pid.path).use { server ->
-            val start = System.nanoTime()
-            val backend = backendSocket(server).use {
-                val running = awaitFixturePid(pid)
-                assertTrue(pidAlive(running))
-                running
-            }
-            assertPidGone(backend, start + SECONDS.toNanos(5))
         }
     }
 

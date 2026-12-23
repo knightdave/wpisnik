@@ -6,10 +6,12 @@ import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption.READ
-import java.security.MessageDigest
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import pl.rycerz.wpisnik.core.git.TreeEntry
+import pl.rycerz.wpisnik.core.git.isObjectId
+import pl.rycerz.wpisnik.core.git.isSha256
+import pl.rycerz.wpisnik.core.git.sha256
 import pl.rycerz.wpisnik.core.post.OpenedPost
 import pl.rycerz.wpisnik.core.site.SiteProfile
 
@@ -36,8 +38,6 @@ internal class RevisionStore(private val dir: Path, private val files: OutboxFil
         block()
     } catch (_: IOException) {
         null
-    } catch (_: SecurityException) {
-        null
     } catch (_: IllegalArgumentException) {
         null
     }
@@ -54,7 +54,7 @@ internal class RevisionStore(private val dir: Path, private val files: OutboxFil
         val snapshot = Snapshot(1, destination, profile, entry, bytes.decodeToString(throwOnInvalidSequence = true), images)
         val encoded = Json.encodeToString(snapshot).encodeToByteArray(throwOnInvalidSequence = true)
         require(encoded.size <= MAX_BASE_BYTES)
-        val id = digest(encoded)
+        val id = sha256(encoded)
         if (Files.notExists(dir, NOFOLLOW_LINKS)) Files.createDirectory(dir)
         if (!Files.isDirectory(dir, NOFOLLOW_LINKS)) return null
         val path = dir.resolve(id)
@@ -81,7 +81,7 @@ internal class RevisionStore(private val dir: Path, private val files: OutboxFil
             if (channel.read(ByteBuffer.allocate(1)) != -1) return null
             buffer.array()
         }
-        if (digest(bytes) != id) return null
+        if (sha256(bytes) != id) return null
         val saved = Json.decodeFromString<Snapshot>(bytes.decodeToString(throwOnInvalidSequence = true))
         require(saved.version == 1 && saved.destination.address.isNotBlank() && saved.destination.branch.isNotBlank())
         val post = OpenedPost.open(saved.profile, saved.entry, saved.original.encodeToByteArray(throwOnInvalidSequence = true))
@@ -102,15 +102,11 @@ internal class RevisionStore(private val dir: Path, private val files: OutboxFil
         }
     }
 
-    private fun TreeEntry.regular() = mode in listOf(0x81a4, 0x81ed) && objectId.matches(blobId)
-
-    private fun digest(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).toHexString()
+    private fun TreeEntry.regular() = isFile && isObjectId(blobId)
 
     companion object {
         // Allow for JSON escaping and the profile around a source that fits the one MiB draft limit.
         private const val MAX_BASE_BYTES = 8 shl 20
-        private val hash = Regex("[0-9a-f]{64}")
-        private val objectId = Regex("[0-9a-f]{40}")
-        fun validId(id: String) = hash.matches(id)
+        fun validId(id: String) = isSha256(id)
     }
 }

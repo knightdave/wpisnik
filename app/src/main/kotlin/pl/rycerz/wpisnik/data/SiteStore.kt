@@ -31,6 +31,7 @@ import java.security.SecureRandom
 import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.locks.ReentrantReadWriteLock
+import pl.rycerz.wpisnik.outbox.Destination
 
 const val SITE_DIR = "sites/main"
 
@@ -53,9 +54,15 @@ data class Site(
     /** Names the repository in posts and edits saved on the phone. Connect to [address]; compare with this. */
     val repository: String get() = movedFrom ?: address
 
+    /** The requested branch, else the one found when the site was connected. */
+    val activeBranch: String? get() = branch ?: resolvedBranch
+
+    /** Where posts on this phone go. Null until the branch is known. */
+    val destination: Destination? get() = activeBranch?.let { Destination(repository, it) }
+
     /** Keep the branch the posts go to. The new server can have another default. */
     fun movedTo(url: String): Site = if (url == address) this else
-        copy(address = url, movedFrom = repository.takeIf { it != url }, branch = branch ?: resolvedBranch)
+        copy(address = url, movedFrom = repository.takeIf { it != url }, branch = activeBranch)
 }
 
 /** The address to show for saved work: where its repository is now, if it belongs to this site. */
@@ -73,7 +80,6 @@ class SiteStore internal constructor(
     // How the record's bytes are read. Tests make a read fail here.
     private val readRecord: (Path) -> ByteArray = Files::readAllBytes,
     private val credentials: CredentialStore? = null,
-    internal val childFolders: Boolean = false,
 ) {
     constructor(dir: File) : this(dir, {})
 
@@ -108,7 +114,7 @@ class SiteStore internal constructor(
 
     private fun Site.validChildren(): Boolean {
         if (children.isEmpty()) return folderPhotos.isEmpty()
-        if (!childFolders || children.map { it.path }.distinct().size != children.size) return false
+        if (children.map { it.path }.distinct().size != children.size) return false
         val slots = mutableSetOf(credentialId, photoAccess?.credentialId)
         if (folderPhotos.any { (path, access) ->
                 children.none { it.path == path && it.generation == access.connection } ||
@@ -139,8 +145,6 @@ class SiteStore internal constructor(
     } catch (_: SerializationException) {
         null
     } catch (_: IOException) {
-        null
-    } catch (_: SecurityException) {
         null
     }
 
@@ -210,8 +214,6 @@ class SiteStore internal constructor(
             Files.createDirectories(dir.toPath())
             commit { atomicWrite(record, bytes) }
         } catch (_: IOException) {
-            false
-        } catch (_: SecurityException) {
             false
         }
         if (written) {
@@ -360,13 +362,13 @@ class SiteStore internal constructor(
     internal fun savedTip(site: Site): String {
         check(load() == site)
         return Publishers.localTip(repoDir(generationDir(site)), site.address, site.branch,
-            checkNotNull(site.branch ?: site.resolvedBranch))
+            checkNotNull(site.activeBranch))
     }
 
     /** Recheck after the last user has closed the old cache. Settings can change without the permit. */
     internal fun adoptDownload(original: Site, ready: ConnectOutcome.Ready, active: () -> Boolean): Boolean {
         val expected = ready.replacesTip ?: return false
-        if (ready.address.url != original.address || ready.branch != (original.branch ?: original.resolvedBranch) ||
+        if (ready.address.url != original.address || ready.branch != original.activeBranch ||
             ready.credentialId != original.credentialId || ready.generation == original.generation) return false
         return withPermit {
             val same = try {
@@ -393,7 +395,7 @@ class SiteStore internal constructor(
     ): Boolean = withPermit {
         if (dir.parentFile != generations || dir.name == original.generation) return@withPermit false
         if (revision != expected || savedTip(original) != tip) return@withPermit false
-        val branch = checkNotNull(original.branch ?: original.resolvedBranch)
+        val branch = checkNotNull(original.activeBranch)
         if (Publishers.localTip(repoDir(dir), original.address, original.branch, branch) != tip) return@withPermit false
         synchronized(this) {
             if (revision != expected || !stillStaged(dir, original)) return@synchronized false
@@ -405,7 +407,7 @@ class SiteStore internal constructor(
     /** One adoption after all folders are ready. Neither the old downloads nor their keys
      * are retired until the new set is durable and all old readers have left. */
     internal fun adoptFolders(original: Site?, next: Site, confirm: () -> Boolean): Boolean = withPermit {
-        if (!childFolders || original != null && original.generation != next.generation ||
+        if (original != null && original.generation != next.generation ||
             !next.copy(folderPhotos = next.retainedPhotoAccess(original)).validChildren())
             return@withPermit false
         val valid = try {
@@ -429,12 +431,11 @@ class SiteStore internal constructor(
     }
 
     internal fun parentAccess(request: ChildRequest): Auth {
-        check(childFolders && request.useSiteAccess)
+        check(request.useSiteAccess)
         return checkNotNull(credentials).auth(request.parent)
     }
 
     internal fun stageChild(parent: Site, child: ChildRepository, auth: Auth): ChildRepository {
-        check(childFolders)
         return checkNotNull(credentials).stageChild(parent, child, auth)
     }
 
@@ -454,7 +455,7 @@ class SiteStore internal constructor(
     }
 
     internal fun childAuth(site: Site, child: ChildRepository): Auth {
-        check(childFolders && child in site.children)
+        check(child in site.children)
         return checkNotNull(credentials).childAuth(site, child)
     }
 
@@ -529,7 +530,7 @@ class SiteStore internal constructor(
             credentials?.sweepSlots(current?.credentialId, current?.photoAccess?.credentialId, active)
         }
         if (!isGenerationRootDirectory()) return
-        val children = try { generations.listFiles() } catch (_: SecurityException) { null } ?: return
+        val children = generations.listFiles() ?: return
         for (child in children) {
             if (child.name != current?.generation && selected.none { it.generation == child.name }) deleteTree(child.toPath())
         }
@@ -638,17 +639,9 @@ class SiteStore internal constructor(
     private fun clearedSinceAllocation(generation: String): Boolean = allocatedAt[generation]?.let { it != clears } == true
 
     // Unlike !exists, notExists is false when existence cannot be determined.
-    internal fun recordIsAbsent(): Boolean = try {
-        Files.notExists(record.toPath(), NOFOLLOW_LINKS)
-    } catch (_: SecurityException) {
-        false
-    }
+    internal fun recordIsAbsent(): Boolean = Files.notExists(record.toPath(), NOFOLLOW_LINKS)
 
-    private fun isGenerationRootDirectory(): Boolean = try {
-        Files.isDirectory(generations.toPath(), NOFOLLOW_LINKS)
-    } catch (_: SecurityException) {
-        false
-    }
+    private fun isGenerationRootDirectory(): Boolean = Files.isDirectory(generations.toPath(), NOFOLLOW_LINKS)
 }
 
 private val siteJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -659,8 +652,6 @@ private fun deletePath(path: Path): Boolean = try {
     Files.deleteIfExists(path)
     true
 } catch (_: IOException) {
-    false
-} catch (_: SecurityException) {
     false
 }
 
@@ -682,7 +673,5 @@ private fun deleteTree(path: Path): Boolean = try {
     }
     true
 } catch (_: IOException) {
-    false
-} catch (_: SecurityException) {
     false
 }

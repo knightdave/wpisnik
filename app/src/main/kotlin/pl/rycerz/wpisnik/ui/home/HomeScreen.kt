@@ -8,10 +8,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -26,13 +26,11 @@ import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
-import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
@@ -58,12 +56,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -72,7 +65,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.liveRegion
@@ -82,19 +74,22 @@ import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import java.time.Instant
 import java.time.LocalDate
-import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import pl.rycerz.wpisnik.R
 import pl.rycerz.wpisnik.core.post.DraftPhoto
+import pl.rycerz.wpisnik.core.post.PostDate
 import pl.rycerz.wpisnik.core.site.PostFiles
 import pl.rycerz.wpisnik.data.PostMeta
+import pl.rycerz.wpisnik.ui.composer.AuthorQuestion
 import pl.rycerz.wpisnik.ui.composer.PhotoPreview
 import pl.rycerz.wpisnik.ui.parts.ActionLine
-import pl.rycerz.wpisnik.ui.parts.AuthorDialog
+import pl.rycerz.wpisnik.ui.parts.BusyRing
 import pl.rycerz.wpisnik.ui.parts.EmptyState
 import pl.rycerz.wpisnik.ui.parts.WpisnikIcons
+import pl.rycerz.wpisnik.ui.parts.keyBefore
+import pl.rycerz.wpisnik.ui.parts.keyNow
+import pl.rycerz.wpisnik.ui.parts.outline
 import pl.rycerz.wpisnik.ui.theme.AppBarHeight
 import pl.rycerz.wpisnik.ui.theme.PostType
 
@@ -331,7 +326,7 @@ fun HomeScreen(
                             if (index > 0) {
                                 HorizontalDivider(Modifier.testTag("site-rule"), color = colors.outlineVariant)
                             }
-                            val date = post.date?.let { Instant.ofEpochMilli(it).atOffset(ZoneOffset.UTC).toLocalDate() }
+                            val date = post.link?.date?.let(PostDate::localDate) // the day the author wrote, as in the public address
                             val dateLabel = date?.format(if (date.year == today.year) shortDate else longDate)
                             val working = post.deleteKey() in state.working
                             val visit = if (post.draft || !post.downloaded || working) null
@@ -364,16 +359,7 @@ fun HomeScreen(
     // The author a row's action Author asks for: the composer's dialog and sentence, keyed by the ask's edit id, so what was
     // typed survives a rotation and a failed save, and a new ask starts empty.
     state.author?.let { ask ->
-        AuthorDialog(
-            editKey = ask.editId,
-            initialName = "",
-            initialEmail = "",
-            saving = ask.saving,
-            failed = ask.failed,
-            sentence = stringResource(R.string.composer_author_help),
-            onDismiss = { onAuthorDismiss(ask.editId) },
-            onSave = { name, email -> onAuthorSave(ask.editId, name, email) },
-        )
+        AuthorQuestion(ask, { onAuthorDismiss(ask.editId) }) { name, email -> onAuthorSave(ask.editId, name, email) }
     }
     if (delete != null) DeleteQuestion(delete, { deleting = null }) {
         if (deleting == delete.question()) {
@@ -434,11 +420,7 @@ private fun UndoBar(offer: UndoOffer, online: Boolean, working: Boolean, onUndo:
                     // Not alpha: a node drawn fully transparent is left out by accessibility services.
                     Text(stringResource(R.string.home_undo), modifier = Modifier.drawWithContent { if (!working) drawContent() })
                     if (working) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp).testTag("home-undo-working").clearAndSetSemantics {},
-                            color = LocalContentColor.current,
-                            strokeWidth = 2.dp,
-                        )
+                        BusyRing("home-undo-working")
                     }
                 }
             }
@@ -476,7 +458,7 @@ private fun HomeBar(
         navigationIcon = {
             if (state.searching) {
                 IconButton(onClick = onCloseSearch, modifier = Modifier.size(48.dp)) {
-                    Icon(SearchBackIcon, contentDescription = stringResource(R.string.home_close_search))
+                    Icon(WpisnikIcons.Back, contentDescription = stringResource(R.string.home_close_search))
                 }
             }
         },
@@ -489,7 +471,7 @@ private fun HomeBar(
                     // The field's clear icon stays quiet, as drawn.
                     colors = IconButtonDefaults.iconButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
                 ) {
-                    Icon(HomeCloseIcon, contentDescription = stringResource(R.string.home_clear))
+                    Icon(WpisnikIcons.Close, contentDescription = stringResource(R.string.home_clear))
                 }
             } else {
                 IconButton(onClick = onSettings, modifier = Modifier.size(48.dp).testTag("nav-settings")) {
@@ -641,34 +623,17 @@ private fun ProblemBanner(problem: HomeProblem, onRefresh: () -> Unit, onSetting
                 },
             )
             if (problem is HomeProblem.KeyChanged) {
-                val style = PostType.codeSmall
                 Column(Modifier.padding(start = 28.dp, end = 4.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        problem.pinned?.let { stringResource(R.string.setup_key_before, it.fingerprint) }
-                            ?: stringResource(R.string.setup_key_before_unreadable),
-                        style = style,
-                    )
-                    Text(stringResource(R.string.setup_key_now, problem.offered.fingerprint), style = style)
+                    Text(keyBefore(problem.pinned), style = PostType.codeSmall)
+                    Text(keyNow(problem.offered), style = PostType.codeSmall)
                 }
             }
         }
     }
 }
 
-// Outline icons of the Home bar that the shared set does not have.
-internal fun homeIcon(name: String, path: String, autoMirror: Boolean = false): ImageVector =
-    ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f, autoMirror = autoMirror).addPath(
-        pathData = PathParser().parsePathString(path).toNodes(),
-        stroke = SolidColor(Color.Black),
-        strokeLineWidth = 1.8f,
-        strokeLineCap = StrokeCap.Round,
-        strokeLineJoin = StrokeJoin.Round,
-    ).build()
-
-internal val SearchIcon = homeIcon("Search", "M16 10.5a5.5 5.5 0 1 0-11 0 5.5 5.5 0 1 0 11 0M15 15l5 5")
-private val SearchBackIcon = homeIcon("Back", "M20 12H4M11 5l-7 7 7 7", autoMirror = true)
-internal val HomeCloseIcon = homeIcon("Close", "M6 6l12 12M18 6L6 18")
-private val SettingsIcon = homeIcon(
+internal val SearchIcon = outline("Search", "M16 10.5a5.5 5.5 0 1 0-11 0 5.5 5.5 0 1 0 11 0M15 15l5 5")
+private val SettingsIcon = outline(
     "Settings",
     "M15.2 12a3.2 3.2 0 1 0-6.4 0 3.2 3.2 0 1 0 6.4 0M19.4 13.5a7.6 7.6 0 0 0 0-3l2-1.5-2-3.4-2.3.9" +
         "a7.6 7.6 0 0 0-2.6-1.5L14 2.5h-4l-.5 2.5a7.6 7.6 0 0 0-2.6 1.5l-2.3-.9-2 3.4 2 1.5a7.6 7.6 0 0 0 0 3" +

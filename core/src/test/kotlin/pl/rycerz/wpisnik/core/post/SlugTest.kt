@@ -17,9 +17,9 @@ class SlugTest {
     @Test fun transliterationAndLengthBoundaries() {
         assertEquals("ll-ss-ae-oo-dd", PostRules.slug("łŁ ß æ Øø Đđ"))
         assertEquals("cafe-foo-bar", PostRules.slug("  Cafe\u0301__Foo/Bar!!!  "))
-        assertEquals("abc", PostRules.slug("abc-def", max = 3))
-        assertEquals("abc", PostRules.slug("abc-def", max = 4))
-        assertEquals("abc", PostRules.slug("abcdef", max = 3))
-        assertEquals("abc-de", PostRules.slug("abc-de", max = 6))
+        val sixty = "a".repeat(60)
+        for (cut in listOf("$sixty-def", "${sixty}def")) assertEquals(sixty, PostRules.slug(cut))
+        assertEquals("a".repeat(59), PostRules.slug("a".repeat(59) + "-def"))
+        assertEquals("a".repeat(57) + "-de", PostRules.slug("a".repeat(57) + "-de"))
     }
 }

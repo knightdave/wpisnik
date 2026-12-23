@@ -5,13 +5,12 @@ import java.nio.charset.CharacterCodingException
 import java.text.Normalizer
 import pl.rycerz.wpisnik.core.git.GitError
 import pl.rycerz.wpisnik.core.git.TreeEntry
+import pl.rycerz.wpisnik.core.post.PostPhotos
 
-private val binaryMedia = setOf("jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "avif", "apng")
 private const val MAX_FILE = 1 shl 20
 private const val MAX_SCAN = 8 shl 20
 private const val MAX_COMPARISONS = 64L shl 20
 private val bundleIndex = Regex("""_?index(?:\.[^.]+)?\.(?:md|mdx|markdown|html|rst|org|adoc)""", RegexOption.IGNORE_CASE)
-private fun String.isPhoto() = substringAfterLast('.', "").lowercase() in binaryMedia
 
 /**
  * Candidates come only from the opened source. Compare their original identities with the current
@@ -28,7 +27,7 @@ internal fun unreferencedPhotos(
     read: (TreeEntry, Int) -> ByteArray?,
 ): Set<String> {
     val possible = candidates.filterTo(linkedSetOf()) {
-        it.mode == 0x81a4 && tree[it.path] == it && it.path.isPhoto() &&
+        it.isRegular && tree[it.path] == it && PostPhotos.isPhoto(it.path) &&
             it.path !in writes && it.path !in deletes && it.path !in protected
     }
     if (possible.isEmpty()) return emptySet()
@@ -62,8 +61,8 @@ internal fun unreferencedPhotos(
     for (path in paths) {
         if (Thread.currentThread().isInterrupted) throw InterruptedException()
         val entry = tree[path]
-        if (entry != null && entry.mode != 0x81a4 && entry.mode != 0x81ed) return emptySet()
-        if (path.isPhoto()) continue
+        if (entry != null && !entry.isFile) return emptySet()
+        if (PostPhotos.isPhoto(path)) continue
         val limit = minOf(remaining, MAX_FILE)
         val data = writes[path] ?: try {
             read(entry ?: return emptySet(), limit)
@@ -90,7 +89,7 @@ private val selection = Regex(
         // A template can build the extension separately, as in '*.' + ext.
         """["'`][^"'`*\r\n]*\*\.["'`%#]|""" +
         // A mask can describe the extension itself, as in *.[jp][pn]g or *.@(jpg|png).
-        """\*\.(?:(?:${binaryMedia.joinToString("|")})\b|[a-z]*[\[{*?@+!($])|""" +
+        """\*\.(?:(?:${PostPhotos.extensions.joinToString("|")})\b|[a-z]*[\[{*?@+!($])|""" +
         """[\w.-]/\*|/\*{1,2}(?=[^\s!*]|$)""",
     RegexOption.IGNORE_CASE,
 )

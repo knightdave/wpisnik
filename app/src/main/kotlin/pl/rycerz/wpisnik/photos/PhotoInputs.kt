@@ -24,6 +24,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import pl.rycerz.wpisnik.core.git.TreeEntry
+import pl.rycerz.wpisnik.core.git.isObjectId
 import pl.rycerz.wpisnik.core.post.DraftPhoto
 import pl.rycerz.wpisnik.core.post.PostPhotos
 import pl.rycerz.wpisnik.data.PostMeta
@@ -66,8 +67,6 @@ internal class PhotoInputs(
             if (!photo.createNewFile()) return@withContext null
             FileProvider.getUriForFile(context, authority, photo)
         } catch (_: IOException) {
-            null
-        } catch (_: SecurityException) {
             null
         } catch (_: IllegalArgumentException) {
             capture(id)?.delete()
@@ -146,7 +145,6 @@ internal class PhotoInputs(
     private val localImages = Mutex()
     private val downloads = Mutex()
     private val rejected = LruCache<String, Boolean>(256)
-    private val objectName = Regex("[0-9a-f]{40}")
 
     /** Cached previews belong only to the current listing. Never touch full draft photos here. */
     fun prunePreviews(retain: () -> Set<String>) {
@@ -164,25 +162,21 @@ internal class PhotoInputs(
     /** After delivery only. The draft's full image may go away on the next cold start. */
     @Synchronized
     fun keepPreview(photo: DraftPhoto) {
+        if (!PostPhotos.valid(photo)) return
+        previews.mkdirs()
+        if (!Files.isDirectory(previews.toPath(), NOFOLLOW_LINKS)) return
+        val target = File(previews, photo.sha256)
+        if (Files.isRegularFile(target.toPath(), NOFOLLOW_LINKS)) return
+        val image = decode(files.read(photo) ?: return, 192) ?: return
         try {
-            if (!DraftPhotos.valid(photo)) return
-            previews.mkdirs()
-            if (!Files.isDirectory(previews.toPath(), NOFOLLOW_LINKS)) return
-            val target = File(previews, photo.sha256)
-            if (Files.isRegularFile(target.toPath(), NOFOLLOW_LINKS)) return
-            val image = decode(files.read(photo) ?: return, 192) ?: return
-            try {
-                savePreview(target, image)
-            } finally {
-                image.recycle()
-            }
-        } catch (_: SecurityException) {
-            // A thumbnail is optional. Failure must not affect delivery.
+            savePreview(target, image)
+        } finally {
+            image.recycle()
         }
     }
 
     suspend fun homePreview(photo: DraftPhoto): ImageBitmap? = withContext(Dispatchers.IO) {
-        if (!DraftPhotos.valid(photo)) return@withContext null
+        if (!PostPhotos.valid(photo)) return@withContext null
         (cachedPreview(photo.sha256) ?: files.read(photo)?.let { decode(it, 192) })?.asImageBitmap()
     }
 
@@ -200,8 +194,6 @@ internal class PhotoInputs(
                 Files.newInputStream(target, NOFOLLOW_LINKS).use { decode(it.readBytes(), 192) }
             } else null
         } catch (_: IOException) {
-            null
-        } catch (_: SecurityException) {
             null
         }
     }
@@ -222,7 +214,7 @@ internal class PhotoInputs(
         queue.withLock {
             fun picture(entry: TreeEntry): ImageBitmap? {
                 ensureActive()
-                if (entry.mode != 0x81A4 || !objectName.matches(entry.blobId)) return null
+                if (!entry.isRegular || !isObjectId(entry.blobId)) return null
                 if (rejected.get(entry.blobId) == true) return null
                 cachedPreview(entry.blobId)?.let { return it.asImageBitmap() }
                 val bytes = read(entry) ?: return null

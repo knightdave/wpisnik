@@ -15,15 +15,11 @@ data class LfsTarget(val repository: String, val endpoint: String, val origin: S
 }
 
 class LfsAccess(
-    approvals: Set<LfsTarget> = emptySet(),
     // Returns a fresh password. The caller clears the secret even if encoding fails.
     val credentials: (LfsTarget) -> Auth.Password? = { null },
     val deniedLocally: (host: String, port: Int, failure: Exception) -> Boolean = { _, _, _ -> false },
     // Check once at discovery (null), then with all proposed action origins before sending any bytes.
-    val approvedOrigins: (batch: LfsTarget, actions: Set<String>?) -> Set<String> = { batch, _ ->
-        approvals.filter { it.repository == batch.repository && it.endpoint == batch.endpoint }
-            .mapTo(mutableSetOf()) { it.origin }
-    },
+    val approvedOrigins: (batch: LfsTarget, actions: Set<String>?) -> Set<String>,
     val network: (host: String) -> Boolean,
 )
 

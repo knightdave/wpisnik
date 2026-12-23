@@ -30,7 +30,7 @@ data class ChildRepository internal constructor(
         module.destination(address).url == address
 
     internal fun binding(site: Site): ByteArray = listOf(
-        "wpisnik/child/v1", credentialId, generation, site.address, site.branch ?: site.resolvedBranch.orEmpty(),
+        "wpisnik/child/v1", credentialId, generation, site.address, site.activeBranch.orEmpty(),
         path, declaredUrl, declaredBranch.orEmpty(), address, requestedBranch.orEmpty(), branch, fingerprint.orEmpty(),
     ).joinToString("\u0000").encodeToByteArray(throwOnInvalidSequence = true)
 

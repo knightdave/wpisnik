@@ -4,7 +4,6 @@ import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 
 // Mockup tokens (mock/mock.css), light and dark.
 private val PaperL = Color(0xFFF1F7F7); private val PaperD = Color(0xFF0F171B)
@@ -53,10 +52,3 @@ internal val DarkPalette: ColorScheme = darkColorScheme(
     surfaceContainerLowest = SurfaceD, surfaceContainerLow = SurfaceD, surfaceContainer = SurfaceD,
     surfaceContainerHigh = FillD, surfaceContainerHighest = FillD,
 )
-
-/** The WCAG 2 contrast ratio of [a] and [b], from 1 (equal) to 21 (black on white); the order does not matter. */
-fun contrast(a: Color, b: Color): Double {
-    val la = a.luminance() + 0.05
-    val lb = b.luminance() + 0.05
-    return maxOf(la, lb).toDouble() / minOf(la, lb)
-}

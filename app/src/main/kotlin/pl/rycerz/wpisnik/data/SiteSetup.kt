@@ -11,6 +11,7 @@ import pl.rycerz.wpisnik.core.git.Publishers
 import pl.rycerz.wpisnik.core.git.RemoteAddress
 import pl.rycerz.wpisnik.core.git.RemoteSpec
 import pl.rycerz.wpisnik.core.git.TreeEntry
+import pl.rycerz.wpisnik.core.git.links
 import pl.rycerz.wpisnik.core.git.localTree
 import pl.rycerz.wpisnik.core.site.PostFiles
 import pl.rycerz.wpisnik.core.site.SiteDetect
@@ -58,7 +59,6 @@ sealed interface ConnectOutcome {
     data object NoConnection : ConnectOutcome
     data object NotFound : ConnectOutcome
     data object SecureConnectionFailed : ConnectOutcome
-    data object NoFilter : ConnectOutcome
     data object MissingBranch : ConnectOutcome
     data object OtherRepository : ConnectOutcome
     data object PinUnavailable : ConnectOutcome
@@ -121,7 +121,7 @@ open class SiteSetup(
         address: RemoteAddress,
         auth: Auth,
         branch: String? = null,
-        download: SetupDownload? = null,
+        download: SetupDownload,
         stage: (SetupStage) -> Unit = {},
     ): ConnectOutcome = attempt(address, auth, branch, download, stage, saveAccess = auth is Auth.Password)
 
@@ -130,15 +130,15 @@ open class SiteSetup(
         address: RemoteAddress,
         key: Auth.SshKey,
         branch: String?,
-        download: SetupDownload? = null,
+        download: SetupDownload,
         stage: (SetupStage) -> Unit,
     ): ConnectOutcome = attempt(address, key, branch, download, stage, saveAccess = true)
 
     /** The same repository and branch at a new address. [keep] saves this sign-in for it. A slot belongs to one address. */
     internal open fun move(
-        original: Site, address: RemoteAddress, auth: Auth, keep: Boolean, download: SetupDownload?,
+        original: Site, address: RemoteAddress, auth: Auth, keep: Boolean, download: SetupDownload,
         stage: (SetupStage) -> Unit,
-    ): ConnectOutcome = attempt(address, auth, original.branch ?: original.resolvedBranch, download, stage,
+    ): ConnectOutcome = attempt(address, auth, original.activeBranch, download, stage,
         saveAccess = keep, moved = original)
 
     /** This repair keeps the existing credential, requested branch and site settings. */
@@ -154,7 +154,7 @@ open class SiteSetup(
         address: RemoteAddress,
         auth: Auth,
         branch: String?,
-        download: SetupDownload?,
+        download: SetupDownload,
         stage: (SetupStage) -> Unit,
         saveAccess: Boolean,
         rebuild: Site? = null,
@@ -173,17 +173,17 @@ open class SiteSetup(
                     sites.checkRequest(child)
                 }
                 stage(SetupStage.CONNECTING)
-                download?.transfer?.ensureActive()
+                download.transfer.ensureActive()
                 val previousTip = rebuild?.let(sites::savedTip)
                 val dir = sites.newGeneration()
                 val remote = RemoteSpec(address.url, branch, auth)
 
                 fun read(publisher: Publisher, effective: String, checked: pl.rycerz.wpisnik.core.git.CheckResult): ConnectOutcome {
-                    download?.transfer?.ensureActive()
+                    download.transfer.ensureActive()
                     stage(SetupStage.READING)
                     if (child != null) {
                         sites.checkRequest(child)
-                        return child.readPin(publisher, checked, checkNotNull(download).transfer, dir, trust.fingerprint)
+                        return child.readPin(publisher, checked, download.transfer, dir, trust.fingerprint)
                     }
                     if (rebuild != null) {
                         val previous = PostCache(File(sites.generationDir(rebuild), "post-cache.json"))
@@ -208,28 +208,26 @@ open class SiteSetup(
                     val entries = publisher.list("")
                     val preset = SiteDetect.detect(entries.mapTo(mutableSetOf()) { it.path })
                     val profile = SiteLearn.learn(preset, entries, publisher::read)
-                    val counts = profile.folders.associate { it.path to PostFiles.of(entries, it.path).size }
-                    val links = entries.filter { it.mode == 0xe000 }.map { it.path }
-                    return ConnectOutcome.Ready(address, effective, profile, counts, mediaDirs(entries), dir.name,
-                        links = links)
+                    val scan = scanFolders(entries, profile)
+                    return ConnectOutcome.Ready(address, effective, profile, scan.counts, scan.mediaDirs, dir.name,
+                        links = scan.links)
                 }
 
                 fun connect(): ConnectOutcome {
                     val effective = open(repoDir(dir), remote, trust).use { publisher ->
-                        val first = if (download == null) publisher.check() else publisher.check(download.transfer)
+                        val first = publisher.check(download.transfer)
                         if (!first.canPush) return ConnectOutcome.ReadOnly
                         val target = branch ?: first.headBranch
-                        if (rebuild != null) check(target == (rebuild.branch ?: rebuild.resolvedBranch))
+                        if (rebuild != null) check(target == rebuild.activeBranch)
                         if (child != null && target !in first.branches) return ConnectOutcome.MissingBranch
                         if (first.filterSupported) return read(publisher, target, first)
                         val approved = child?.previous
-                        if (approved?.fullTip == true && approved.branch == target && download != null) {
+                        if (approved?.fullTip == true && approved.branch == target) {
                             publisher.sync(download.transfer, target, allowFullTip = true) { download.progress(it.receivedBytes) }
                             return read(publisher, target, first)
                         }
                         target
                     }
-                    if (download == null) return ConnectOutcome.NoFilter
                     val original = rebuild ?: sites.load()
                     lease.release()
                     download.awaitApproval(effective)
@@ -264,7 +262,7 @@ open class SiteSetup(
                         val now = Publishers.localTree(repoDir(dir), address.url, branch).entries.mapTo(HashSet()) { it.path }
                         if (known.count { it in now } * 2 < known.size) return ConnectOutcome.OtherRepository
                     }
-                    download?.transfer?.ensureActive()
+                    download.transfer.ensureActive()
                     val answer = when {
                         child != null -> {
                             sites.checkRequest(child)
@@ -274,7 +272,7 @@ open class SiteSetup(
                         saveAccess -> ready.copy(credentialId = sites.stage(address, auth))
                         else -> ready
                     }
-                    if (download != null) download.discard = { sites.discardStaged(answer) }
+                    download.discard = { sites.discardStaged(answer) }
                     // Only first setup uses the staged scan. A repair goes straight to the
                     // guarded settings update after closing the publisher.
                     if (child == null && rebuild == null && sites.recordIsAbsent()) sites.rememberPlainStage(answer)
@@ -289,7 +287,7 @@ open class SiteSetup(
             }
         } catch (error: GitError) {
             if ((child != null || branch != null) && error.cause is MissingRemoteBranch) return ConnectOutcome.MissingBranch
-            if (error is GitError.NoConnection) download?.onConnectionFailure?.invoke(error)
+            if (error is GitError.NoConnection) download.onConnectionFailure?.invoke(error)
             runCatching { outcomeFor(error, address.kind, trust) }.getOrDefault(ConnectOutcome.Failed)
         } catch (_: Throwable) {
             ConnectOutcome.Failed
@@ -304,10 +302,9 @@ open class SiteSetup(
         }
         is GitError.NoConnection -> ConnectOutcome.NoConnection
         is GitError.NoSuchRepository -> ConnectOutcome.NotFound
-        is GitError.NoFilter -> ConnectOutcome.NoFilter
         is GitError.Redirected -> ConnectOutcome.Redirected(redirectHost(error.target))
         is GitError.Unexpected -> if (error.isTlsHandshakeFailure()) ConnectOutcome.SecureConnectionFailed else ConnectOutcome.Failed
-        is GitError.NotLocal, is GitError.PushRefused -> ConnectOutcome.Failed
+        is GitError.NotLocal, is GitError.PushRefused, is GitError.NoFilter -> ConnectOutcome.Failed
     }
 }
 
@@ -391,7 +388,7 @@ private fun SiteStore.leased(
         held = lease(site)
         val publisher = open(repoDir(generationDir(site)), RemoteSpec(site.address, site.branch, auth), trust)
         val view = if (!includeFolders || site.children.isEmpty()) publisher else PinnedSite(this, site, publisher)
-        return LeasedPublisher(view, held, auth, site.branch ?: site.resolvedBranch)
+        return LeasedPublisher(view, held, auth, site.activeBranch)
     } catch (error: Throwable) {
         auth.erase()
         held?.release()
@@ -426,6 +423,17 @@ private class LeasedPublisher(
 
 internal fun repoDir(generation: File): File = File(generation, "repo")
 
+/** What "Where posts go" needs from the local repository: post counts per folder and the photo folder choices. */
+internal data class FolderScan(val counts: Map<String, Int>, val mediaDirs: List<String>, val links: List<String> = emptyList())
+
+/** Overlapping folders each count their own files. */
+internal fun scanFolders(entries: List<TreeEntry>, profile: SiteProfile) = FolderScan(
+    counts = profile.folders.associate { it.path to PostFiles.of(entries, it.path).size },
+    mediaDirs = mediaDirs(entries),
+    links = entries.links(),
+)
+
+/** Every directory directly under public/ or static/ that appears in the tree. */
 private fun mediaDirs(entries: List<TreeEntry>): List<String> = entries.asSequence().mapNotNull { entry ->
     val parts = entry.path.split('/', limit = 3)
     if (parts.size == 3 && (parts[0] == "public" || parts[0] == "static")) "${parts[0]}/${parts[1]}" else null

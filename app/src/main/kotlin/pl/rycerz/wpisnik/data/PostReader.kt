@@ -42,24 +42,23 @@ internal class PostReader(
     fun open(site: Site, path: String, blobId: String): String = withRepair(site) { current ->
         val tree = tree(current)
         val entry = tree.entries.singleOrNull { it.path == path && it.blobId == blobId } ?: throw PostChanged()
-        if (entry.mode != 0x81a4 && entry.mode != 0x81ed) throw PostChanged()
+        if (!entry.isFile) throw PostChanged()
         val bytes = read(current, entry, 1 shl 20) ?: throw IOException("Post unavailable")
         outbox.revisions.capture(Destination(current.repository, tree.branch), current.profile, entry, bytes, tree.entries)
             ?: throw IOException("Could not save the opened post")
     }
 
     fun photo(site: Site, revision: Revision, path: String): ByteArray? {
-        val destination = revision.destination
-        if (destination.address != site.repository || destination.branch != (site.branch ?: site.resolvedBranch)) return null
+        if (revision.destination != site.destination) return null
         val image = revision.images.singleOrNull { it.path == path } ?: return null
         return image(site, image)
     }
 
     fun image(site: Site, entry: TreeEntry): ByteArray? =
-        if (entry.mode == 0x81a4) withRepair(site) { read(it, entry, PhotoImport.MAX_PHOTO) } else null
+        if (entry.isRegular) withRepair(site) { read(it, entry, PhotoImport.MAX_PHOTO) } else null
 
     fun localImage(site: Site, entry: TreeEntry): ByteArray? =
-        if (entry.mode == 0x81a4) withRepair(site) { cached(it, entry, PhotoImport.MAX_PHOTO) } else null
+        if (entry.isRegular) withRepair(site) { cached(it, entry, PhotoImport.MAX_PHOTO) } else null
 
     fun whileCurrent(site: Site, save: () -> Unit) = withRepair(site) { current ->
         sites.readGeneration(current) { save() }
@@ -68,7 +67,7 @@ internal class PostReader(
     /** Recovery works from this site's object store alone, even if its credentials are gone. */
     fun cachedImage(destination: Destination, entry: TreeEntry): ByteArray? {
         val site = sites.load() ?: return null
-        if (site.repository != destination.address || (site.branch ?: site.resolvedBranch) != destination.branch) return null
+        if (site.destination != destination) return null
         return cached(site, entry, PhotoImport.MAX_PHOTO)
     }
 

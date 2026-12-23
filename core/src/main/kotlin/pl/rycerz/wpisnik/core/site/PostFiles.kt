@@ -1,6 +1,5 @@
 package pl.rycerz.wpisnik.core.site
 
-import org.eclipse.jgit.lib.FileMode
 import pl.rycerz.wpisnik.core.git.TreeEntry
 
 object PostFiles {
@@ -8,7 +7,7 @@ object PostFiles {
     fun of(entries: List<TreeEntry>, folder: String): List<TreeEntry> {
         val prefix = prefix(folder)
         return entries.asSequence()
-            .filter { it.mode == FileMode.REGULAR_FILE.bits || it.mode == FileMode.EXECUTABLE_FILE.bits }
+            .filter { it.isFile }
             .filter { includes(it.path, prefix) }
             .distinctBy { it.path }
             .sortedBy { it.path }

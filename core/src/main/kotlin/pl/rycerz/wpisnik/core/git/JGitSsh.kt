@@ -267,7 +267,6 @@ private fun drainStderr(input: InputStream, kept: ByteArrayOutputStream): Boolea
 
 private val FLUSH_PACKET = byteArrayOf(48, 48, 48, 48)
 internal const val MAX_ADVERTISEMENT = 4 * 1024 * 1024
-private val ADVERTISED_ID = Regex("[0-9a-f]{40}")
 
 // Called with the guarded stream from packetValidation, directly or after HTTP decoding.
 internal fun validateReceiveAdvertisement(input: InputStream) {
@@ -283,7 +282,7 @@ internal fun validateReceiveAdvertisement(input: InputStream) {
         if (line.startsWith("ERR ")) throw InvalidReceiveAdvertisement("err")
         if (empty || line.length < 42 || line[40] != ' ') throw InvalidReceiveAdvertisement("malformed")
         val id = line.substring(0, 40)
-        if (!ADVERTISED_ID.matches(id)) throw InvalidReceiveAdvertisement("malformed")
+        if (!isObjectId(id)) throw InvalidReceiveAdvertisement("malformed")
         val refAndCaps = line.substring(41)
         val nul = refAndCaps.indexOf('\u0000')
         if (first && (nul < 0 || nul != refAndCaps.lastIndexOf('\u0000')) || !first && nul >= 0) {

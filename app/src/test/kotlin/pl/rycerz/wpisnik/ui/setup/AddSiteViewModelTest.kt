@@ -5,6 +5,10 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import java.io.File
+import java.net.ConnectException
+import java.time.OffsetDateTime
+import javax.crypto.KeyGenerator
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -29,33 +33,30 @@ import org.junit.rules.TemporaryFolder
 import org.junit.rules.Timeout
 import pl.rycerz.wpisnik.core.git.Auth
 import pl.rycerz.wpisnik.core.git.Change
-import pl.rycerz.wpisnik.core.git.Identity
-import pl.rycerz.wpisnik.core.git.PublishResult
-import pl.rycerz.wpisnik.core.git.Publishers
 import pl.rycerz.wpisnik.core.git.GitError
 import pl.rycerz.wpisnik.core.git.GitTestServer
 import pl.rycerz.wpisnik.core.git.HostKeyOffer
+import pl.rycerz.wpisnik.core.git.Identity
+import pl.rycerz.wpisnik.core.git.PublishResult
+import pl.rycerz.wpisnik.core.git.Publishers
 import pl.rycerz.wpisnik.core.git.RemoteAddress
 import pl.rycerz.wpisnik.core.git.SiteRepoBuilder
 import pl.rycerz.wpisnik.core.git.SshKeys
+import pl.rycerz.wpisnik.data.ChildRepository
+import pl.rycerz.wpisnik.data.ChildRequest
 import pl.rycerz.wpisnik.data.ConnectOutcome
 import pl.rycerz.wpisnik.data.CredentialStore
 import pl.rycerz.wpisnik.data.HostKeyStore
-import pl.rycerz.wpisnik.data.SetupDownload
 import pl.rycerz.wpisnik.data.SetupStage
 import pl.rycerz.wpisnik.data.Site
-import pl.rycerz.wpisnik.data.ChildRepository
-import pl.rycerz.wpisnik.data.ChildRequest
-import pl.rycerz.wpisnik.data.mapping
 import pl.rycerz.wpisnik.data.SiteSetup
 import pl.rycerz.wpisnik.data.SiteStore
+import pl.rycerz.wpisnik.data.answering
+import pl.rycerz.wpisnik.data.connect
+import pl.rycerz.wpisnik.data.mapping
 import pl.rycerz.wpisnik.data.open
 import pl.rycerz.wpisnik.data.trustForTest
 import pl.rycerz.wpisnik.workedExample
-import java.io.File
-import java.net.ConnectException
-import java.time.OffsetDateTime
-import javax.crypto.KeyGenerator
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class AddSiteViewModelTest {
@@ -325,7 +326,7 @@ class AddSiteViewModelTest {
         // The global confirmation is not permission to change a connected folder's own key.
         val access = newCredentials("writing")
         access.ensureSshKey()
-        val store = SiteStore(tmp.newFolder("folder"), {}, credentials = access, childFolders = true)
+        val store = SiteStore(tmp.newFolder("folder"), {}, credentials = access)
         val parent = selectedFolder(store)
         val module = store.mapping(parent, "writing")
         val remote = module.destination()
@@ -371,15 +372,7 @@ class AddSiteViewModelTest {
         val io = StandardTestDispatcher(testScheduler)
         val ready = ConnectOutcome.Ready(RemoteAddress.parse(address)!!, "main", workedExample, emptyMap(), emptyList(), sites.newGeneration().name)
         val setup = {
-            object : SiteSetup(sites, keys) {
-                override fun connect(
-                    address: RemoteAddress,
-                    auth: Auth,
-                    branch: String?,
-                    download: SetupDownload?,
-                    stage: (SetupStage) -> Unit,
-                ) = ready
-            }
+            answering(sites, keys) { ready }
         }
         var adopted = 0
         val model = vm(keys, setup, onReady = { adopted++ }, io = io)
@@ -417,21 +410,13 @@ class AddSiteViewModelTest {
         val adopted = mutableListOf<ConnectOutcome.Ready>()
         lateinit var model: AddSiteViewModel
         model = vm(keys, {
-            object : SiteSetup(sites, keys) {
-                override fun connect(
-                    address: RemoteAddress,
-                    auth: Auth,
-                    branch: String?,
-                    download: SetupDownload?,
-                    stage: (SetupStage) -> Unit,
-                ): ConnectOutcome {
-                    if (address != first) return newest
-                    // Both test dispatchers run on this thread. Advance the UI while the old call is still on the stack.
-                    model.onAddress(second.url)
-                    model.connect()
-                    stage(SetupStage.READING)
-                    return late
-                }
+            answering(sites, keys) {
+                if (address != first) return@answering newest
+                // Both test dispatchers run on this thread. Advance the UI while the old call is still on the stack.
+                model.onAddress(second.url)
+                model.connect()
+                stage(SetupStage.READING)
+                late
             }
         }, onReady = { adopted += it }, io = io)
         model.onAddress(first.url)
@@ -497,17 +482,9 @@ class AddSiteViewModelTest {
         assertTrue(sites.save(site))
         val ready = ConnectOutcome.Ready(RemoteAddress.parse(address)!!, "resolved", workedExample, emptyMap(), emptyList(), sites.newGeneration().name)
         val setup = {
-            object : SiteSetup(sites, keys) {
-                override fun connect(
-                    address: RemoteAddress,
-                    auth: Auth,
-                    branch: String?,
-                    download: SetupDownload?,
-                    stage: (SetupStage) -> Unit,
-                ): ConnectOutcome {
-                    assertEquals(site.branch, branch)
-                    return ready
-                }
+            answering(sites, keys) {
+                assertEquals(site.branch, branch)
+                ready
             }
         }
         val model = vm(keys, setup, site = site, repaired = { _, _ -> false }, io = io)

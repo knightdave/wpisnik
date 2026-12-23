@@ -5,6 +5,7 @@ import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -120,4 +121,11 @@ class ThemeTest {
     }
 
     private data class Spec(val family: FontFamily, val size: Int, val line: Int, val weight: Int, val spacing: Float)
+}
+
+/** The WCAG 2 contrast ratio of [a] and [b], from 1 (equal) to 21 (black on white); the order does not matter. */
+private fun contrast(a: Color, b: Color): Double {
+    val la = a.luminance() + 0.05
+    val lb = b.luminance() + 0.05
+    return maxOf(la, lb).toDouble() / minOf(la, lb)
 }

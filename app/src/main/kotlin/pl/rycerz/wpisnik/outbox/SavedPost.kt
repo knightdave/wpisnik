@@ -1,7 +1,7 @@
 package pl.rycerz.wpisnik.outbox
 
-import java.security.MessageDigest
 import kotlinx.serialization.Serializable
+import pl.rycerz.wpisnik.core.git.sha256
 import pl.rycerz.wpisnik.core.post.PostDraft
 
 /** The words stay readable while a worker is checking the outcome. Only the displayed
@@ -34,9 +34,7 @@ internal data class Archive(val at: Long, val blobs: List<String>, val checksum:
     companion object {
         fun create(id: String, receipt: PairReceipt, at: Long, blobs: List<String>): Archive {
             val text = listOf("archive-v1", id, receipt.checksum, at.toString()) + blobs
-            val checksum = MessageDigest.getInstance("SHA-256")
-                .digest(text.joinToString("\u0000").encodeToByteArray()).toHexString()
-            return Archive(at, blobs.toList(), checksum)
+            return Archive(at, blobs.toList(), sha256(text.joinToString("\u0000").encodeToByteArray()))
         }
     }
 }

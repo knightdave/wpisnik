@@ -5,7 +5,6 @@ import android.graphics.ColorSpace
 import android.graphics.ImageDecoder
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
-import java.security.MessageDigest
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -14,10 +13,11 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import pl.rycerz.wpisnik.core.git.sha256
 import pl.rycerz.wpisnik.data.PHOTO_SIZES
 
 internal class ImportedPhoto(val bytes: ByteArray, val extension: String) {
-    val sha256 = MessageDigest.getInstance("SHA-256").digest(bytes).toHexString()
+    val sha256 = sha256(bytes)
 }
 
 internal object PhotoImport {

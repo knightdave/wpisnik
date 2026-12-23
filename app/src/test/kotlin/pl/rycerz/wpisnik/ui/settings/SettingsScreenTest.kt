@@ -75,7 +75,6 @@ class SettingsScreenTest {
     private fun screen(
         st: SettingsState,
         calls: MutableList<String> = mutableListOf(),
-        keyDialogOpen: Boolean = false,
     ) = @Composable {
         SettingsScreen(
             st,
@@ -90,7 +89,6 @@ class SettingsScreenTest {
             onSaveAuthor = { _, _, _ -> },
             onToggleDynamicColor = { calls += "dynamic" },
             onPhotoSize = { calls += "photo:$it" },
-            keyDialogOpen = keyDialogOpen,
             onForgetPhotos = { access, path -> calls += "forget:" + (path ?: access.revision) },
             onSavedCopies = if (st.folderPhotos.isEmpty()) null else ({ calls += "copies" }),
         )
@@ -136,8 +134,15 @@ class SettingsScreenTest {
         screen(s.copy(keyChanged = changed, keyChallenge = challenge))()
     }
 
-    @Test fun goldenKeyChangedDialog() = rule.windowShot("settings-key-changed-dialog", hasText("Trust new key")) {
-        screen(s.copy(keyChanged = changed, keyChallenge = challenge), keyDialogOpen = true)()
+    private fun openChangedKey() {
+        setLight(screen(s.copy(keyChanged = changed, keyChallenge = challenge)))
+        rule.target("The server\'s key changed").performSemanticsAction(SemanticsActions.OnClick)
+        rule.onNodeWithText("Trust new key").assertIsDisplayed()
+    }
+
+    @Test fun goldenKeyChangedDialog() {
+        openChangedKey()
+        rule.captureWindows("settings-key-changed-dialog")
     }
 
     /**
@@ -381,7 +386,7 @@ class SettingsScreenTest {
     }
     // The two fingerprints stand in one block on surfaceContainerHigh in the small monospace style (D.15).
     @Test fun keyChangedFingerprintsShareOneBlock() {
-        setLight { screen(s.copy(keyChanged = changed, keyChallenge = challenge), keyDialogOpen = true)() }
+        openChangedKey()
         val before = rule.onNodeWithText("Before: SHA256:" + "A".repeat(43))
         val now = rule.onNodeWithText("Now: SHA256:" + "B".repeat(43))
         for (line in listOf(before, now)) {

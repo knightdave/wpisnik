@@ -57,6 +57,9 @@ class JGitPublisherReadTest(transport: String) : JGitPublisherTestBase(transport
     private fun authed(x: HttpExchange) = (x.requestHeaders.getFirst("Authorization") != null).also {   // false: answered 401 offering Negotiate and Basic
         if (!it) { x.responseHeaders.add("WWW-Authenticate", "Negotiate"); x.responseHeaders.add("WWW-Authenticate", "Basic realm=\"git\""); x.sendResponseHeaders(401, -1) } }
 
+    /** For a rule that no transport changes: the HTTP run is enough. */
+    private fun once() = assumeTrue(transport == "http")
+
     @Test fun syncFetchesDepthOneWithoutLargeBlobs() {
         val dir = tmp.newFolder()
         Publishers.open(dir, remote(), trustAll).use { p ->
@@ -89,9 +92,9 @@ class JGitPublisherReadTest(transport: String) : JGitPublisherTestBase(transport
         }
     }
 
-    @Test fun filteredFetchAndCheckRejectALockedTrackingRef() = assertLockedFetchRejected(allowFullTip = false)
+    @Test fun filteredFetchAndCheckRejectALockedTrackingRef() { once(); assertLockedFetchRejected(allowFullTip = false) }
 
-    @Test fun fullTipFallbackRejectsALockedTrackingRefWithoutSavingConsent() = assertLockedFetchRejected(allowFullTip = true)
+    @Test fun fullTipFallbackRejectsALockedTrackingRefWithoutSavingConsent() { once(); assertLockedFetchRejected(allowFullTip = true) }
 
     private fun assertLockedFetchRejected(allowFullTip: Boolean) {
         val dir = tmp.newFolder()
@@ -120,9 +123,9 @@ class JGitPublisherReadTest(transport: String) : JGitPublisherTestBase(transport
         }
     }
 
-    @Test fun fullTipFallbackCompletesAnUnchangedFilteredTip() = assertFullTipAfterFilterLoss(advance = false)
+    @Test fun fullTipFallbackCompletesAnUnchangedFilteredTip() { once(); assertFullTipAfterFilterLoss(advance = false) }
 
-    @Test fun fullTipFallbackCompletesAMovedTipWithPreviouslyFilteredImages() = assertFullTipAfterFilterLoss(advance = true)
+    @Test fun fullTipFallbackCompletesAMovedTipWithPreviouslyFilteredImages() { once(); assertFullTipAfterFilterLoss(advance = true) }
 
     private fun assertFullTipAfterFilterLoss(advance: Boolean) {
         val dir = tmp.newFolder()
@@ -180,6 +183,7 @@ class JGitPublisherReadTest(transport: String) : JGitPublisherTestBase(transport
     }
 
     @Test fun fullTipFallbackRetriesAfterShallowMetadataLock() {
+        once()
         val dir = tmp.newFolder()
         Publishers.open(dir, remote(), trustAll).use { publisher ->
             val old = publisher.sync().tip
@@ -210,6 +214,7 @@ class JGitPublisherReadTest(transport: String) : JGitPublisherTestBase(transport
     }
 
     @Test fun completeCacheKeepsItsDepthBoundaryWhenFullSyncCannotInstallTheNextTip() {
+        once()
         val dir = tmp.newFolder()
         val post = site.posts.first()
         server.git("site", "config", "uploadpack.allowFilter", "false")
@@ -248,6 +253,7 @@ class JGitPublisherReadTest(transport: String) : JGitPublisherTestBase(transport
     }
 
     @Test fun failedShallowReplacementPreservesTheReopenedCache() {
+        once()
         val dir = tmp.newFolder()
         val post = site.posts.first()
         Publishers.open(dir, remote(), trustAll).use { it.sync() }
@@ -287,6 +293,7 @@ class JGitPublisherReadTest(transport: String) : JGitPublisherTestBase(transport
     }
 
     @Test fun listAndReadWorkWithoutWorkingTree() {
+        once()
         val dir = tmp.newFolder()
         Publishers.open(dir, remote(), trustAll).use { p ->
             assertEquals(emptyList<TreeEntry>(), p.list())
@@ -751,6 +758,7 @@ class JGitPublisherReadTest(transport: String) : JGitPublisherTestBase(transport
     }
 
     @Test fun retryAfterConfigLockPersistsBranchAndFullTipConsent() {
+        once()
         server.git("site", "config", "uploadpack.allowFilter", "false")
         val dir = tmp.newFolder()
         Publishers.open(dir, remote(), trustAll).use { publisher ->
@@ -775,6 +783,7 @@ class JGitPublisherReadTest(transport: String) : JGitPublisherTestBase(transport
 
     // Review finding 20: the cache survives a restart and works without the network
     @Test fun reopenedDirectoryServesTheLastSyncedTipOffline() {
+        once()
         val dir = tmp.newFolder()
         Publishers.open(dir, remote(), trustAll).use { it.sync() }
         server.close()                                                                         // the remote is gone; tearDown's close does nothing
@@ -862,6 +871,7 @@ class JGitPublisherReadTest(transport: String) : JGitPublisherTestBase(transport
     }
 
     @Test fun missingCommitAndTreeAreReportedWhenReadingTheCache() {
+        once()
         val dir = tmp.newFolder()
         Publishers.open(dir, remote(), trustAll).use { it.sync() }
         val olderCommit = server.git("site", "rev-parse", "preview")
