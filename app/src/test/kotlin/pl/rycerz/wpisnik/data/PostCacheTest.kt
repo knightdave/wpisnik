@@ -105,6 +105,34 @@ class PostCacheTest {
         assertNull(row.copy(downloaded = false).publicAddress(setup))
     }
 
+    @Test fun aCoverPrecedesTheFirstUsableInlinePhotosFromTheCurrentTree() {
+        val source = "src/content/notes/trip.md"
+        val body = """
+            ![](https://example.org/outside.jpg) ![](/media/../bad.jpg) ![](/media/missing.jpg)
+            ![](/media/link.jpg) ![](/media/first.HEIC) ![](/media/next.jpg) ![](/media/last.png)
+        """.trimIndent()
+        val paths = mutableMapOf(source to post("Trip", "2026-01-02", "cover: /media/main.jpg\n", body))
+        for (name in listOf("link.jpg", "first.HEIC", "next.jpg", "last.png", "main.jpg")) paths["public/media/$name"] = name
+        val files = FakePublisher(paths)
+        val sourceTree = object : Publisher by files {
+            override fun list(prefix: String) = files.list(prefix).map {
+                if (it.path.endsWith("link.jpg")) it.copy(mode = 0xa000) else it
+            }
+        }
+        val disk = File(tmp.root, "post-images.json")
+        val cache = PostCache(disk)
+        val row = cache.update(sourceTree, profile).single()
+        assertEquals("public/media/main.jpg", row.cover?.path)
+        assertEquals(listOf("first.HEIC", "next.jpg", "last.png"), row.images.map { it.path.substringAfterLast('/') })
+        assertEquals(row, PostCache(disk).posts().single())
+        paths.remove("public/media/main.jpg")
+        paths["public/media/first.HEIC"] = "new image"
+        val changed = cache.update(sourceTree, profile).single()
+        assertNull(changed.cover)
+        assertEquals(Publishers.blobId("new image".toByteArray()), changed.images.first().blobId)
+        assertEquals(1, files.reads)
+    }
+
     @Test fun onlyTheDeliveredPostAndImagePairKeepsAPreviewAfterRestart() {
         val disk = File(tmp.root, "local.json")
         val path = "src/content/post/a.md"
@@ -181,8 +209,12 @@ class PostCacheTest {
         assertEquals(listOf("src/content/post/b.md", "src/content/notes/n.md", "src/content/post/a.md", "src/content/post/c.mdx", "src/content/post/raw.md"), posts.map { it.path })
         val a = posts.first { it.path.endsWith("a.md") }
         assertEquals(2, a.photos); assertEquals("pl", a.language); assertEquals(listOf("spacery", "pl"), a.tags); assertFalse(a.draft)
-        val n = posts.first { it.path.endsWith("n.md") }; assertTrue(n.draft); assertEquals("Rain again, the third day in a row.", n.rowText())
+        val n = posts.first { it.path.endsWith("n.md") }; assertTrue(n.draft)
+        assertEquals("Rain again, the third day in a row, and the awning finall...", n.headline())
+        assertEquals(n.title, n.rowText())
+        assertEquals("Rain again, the third day in a row.", n.excerpt())
         val raw = posts.last(); assertNull(raw.title); assertNull(raw.date); assertEquals("No front matter here, just words.", raw.rowText())
+        assertEquals("No front matter here, just words", raw.headline())
         assertEquals("Źródło pod lasem", a.rowText())
     }
     @Test fun tomlTaxonomyTagsAndBareDateAreRead() {
@@ -269,6 +301,39 @@ class PostCacheTest {
         assertEquals(emptyList<PostMeta>(), cache.search("spacery ferry"))
         assertEquals(cache.posts(), cache.search("  "))
         assertEquals(reads, pub.reads)
+    }
+
+    @Test fun aHeadlineUsesTheWordsOfLinksAndSkipsPhotosWithoutLosingSearchResults() {
+        val disk = File(tmp.root, "links.json")
+        val path = "src/content/notes/sea.md"
+        val source = "![Gulls](/beach.jpg)\n\n[Low tide](https://example.org/hours) at six. We took a walk."
+        val publisher = FakePublisher(mutableMapOf(path to source))
+        val first = PostCache(disk).update(publisher, profile).single()
+        val cache = PostCache(disk)
+        val row = cache.posts().single()
+        assertEquals(first, row)
+        assertNull(row.title)
+        assertEquals("Low tide at six", row.headline())
+        assertEquals("We took a walk.", row.rowText().afterHeadline(row.headline()))
+        assertEquals(1, row.photos)
+        assertEquals(listOf(row), cache.search("gulls beach.jpg hours"))
+        assertEquals(1, publisher.reads)
+
+        // A snapshot from before the separate preview has only the searchable rendering.
+        publisher.files["src/content/notes/tide.md"] = post("Low tide at six", "2026-01-02", body = source)
+        val both = cache.update(publisher, profile)
+        val old = disk.readText().replace(",\"preview\":\"${row.text}\"", "")
+        assertFalse(old.contains("\"preview\":"))
+        disk.writeText(old)
+        val restored = PostCache(disk)
+        val partial = object : Publisher by publisher {
+            override fun read(path: String): ByteArray? = null
+        }
+        assertTrue(restored.update(partial, profile).all { it.downloaded && it.text.contains("beach.jpg") })
+        assertEquals(both, restored.update(publisher, profile))
+        assertEquals(both, PostCache(disk).update(publisher, profile))
+        assertEquals(both, restored.search("gulls beach.jpg hours"))
+        assertEquals(4, publisher.reads)
     }
 
     @Test fun nullReadStaysUnavailableAcrossRestartAndRename() {

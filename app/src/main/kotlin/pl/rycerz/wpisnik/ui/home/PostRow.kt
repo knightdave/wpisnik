@@ -40,18 +40,20 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import pl.rycerz.wpisnik.R
 import pl.rycerz.wpisnik.data.PostMeta
+import pl.rycerz.wpisnik.data.TIMELINE_TEXT_LIMIT
+import pl.rycerz.wpisnik.data.afterHeadline
 import pl.rycerz.wpisnik.data.excerpt
+import pl.rycerz.wpisnik.data.headline
 import pl.rycerz.wpisnik.data.isNote
 import pl.rycerz.wpisnik.data.rowText
-import pl.rycerz.wpisnik.ui.composer.PhotoPreview
 import pl.rycerz.wpisnik.ui.parts.WpisnikIcons
 import pl.rycerz.wpisnik.ui.theme.PostType
 
 @Composable
 internal fun PostRow(
-    post: PostMeta, date: String?, sent: Boolean, refreshSemantics: Modifier, preview: PhotoPreview,
+    post: PostMeta, date: String?, sent: Boolean, refreshSemantics: Modifier, preview: @Composable (PostMeta, Modifier) -> Unit,
     onPost: (PostMeta) -> Unit, visit: (() -> Unit)?, working: Boolean,
-    owner: String?, multiple: Boolean, compact: Boolean,
+    owner: String?, showFolder: Boolean, compact: Boolean,
 ) {
     val colors = MaterialTheme.colorScheme
     val note = post.downloaded && post.isNote()
@@ -61,10 +63,12 @@ internal fun PostRow(
     val line = when {
         !post.downloaded -> post.path.substringAfterLast('/')
         compact -> post.rowText()
-        else -> post.rowText(noteLimit = 512)
+        else -> post.rowText(noteLimit = TIMELINE_TEXT_LIMIT)
     }
-    val title = line.ifBlank { count.orEmpty() }
+    val headline = post.headline().ifBlank { count ?: post.path.substringAfterLast('/') }
+    val accessible = line.ifBlank { headline }
     val excerpt = post.excerpt().takeIf { post.downloaded && !note && it.isNotBlank() }
+    val body = if (note) line.afterHeadline(headline).takeIf { it.isNotBlank() } else excerpt
     val status = when {
         !post.downloaded -> stringResource(R.string.home_not_downloaded)
         post.draft -> stringResource(R.string.home_site_draft)
@@ -72,21 +76,17 @@ internal fun PostRow(
     }
     val delivered = if (sent) stringResource(R.string.home_sent) else null
     val language = post.language?.uppercase()
-    val spoken = listOfNotNull(title, excerpt, status, delivered, folder, date, language, count?.takeIf { line.isNotBlank() })
+    val spoken = listOfNotNull(accessible, excerpt, status, delivered, folder, date, language, count?.takeIf { line.isNotBlank() })
         .joinToString(", ")
     val edit = stringResource(R.string.home_edit)
     val open = { onPost(post) }
-    val photo = post.thumbnail?.photo()
-    val heading = if (note) (if (multiple) folder else date) ?: folder ?: date else title
-    val meta = listOfNotNull(
-        folder?.takeIf { multiple && (compact || !note) },
-        date?.takeUnless { note && !compact && heading == date },
-        language,
-    )
+    val hasPhoto = post.thumbnail != null || post.cover != null || post.images.isNotEmpty()
+    val visibleFolder = folder.takeIf { showFolder }
+    val meta = if (compact) listOfNotNull(visibleFolder, date, language) else listOfNotNull(date, visibleFolder, language)
     val content = Modifier.fillMaxWidth().heightIn(min = 60.dp)
         .testTag("post-row").clickable(enabled = !working, onClickLabel = edit, onClick = open)
         .then(refreshSemantics).clearAndSetSemantics {
-            text = AnnotatedString(title)
+            text = AnnotatedString(accessible)
             contentDescription = spoken
         }.padding(start = 16.dp, end = 16.dp, top = 16.dp)
     Column(Modifier.fillMaxWidth().testTag("site-row")) {
@@ -95,36 +95,38 @@ internal fun PostRow(
                 PostMetaLine(post, status, delivered, meta, Modifier.padding(end = 36.dp).heightIn(min = 20.dp))
                 Row(Modifier.fillMaxWidth().padding(top = 5.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(title, style = when {
-                            !post.downloaded -> PostType.code
-                            note -> PostType.note
-                            else -> PostType.title.copy(fontSize = 17.sp)
-                        }, maxLines = if (note) 3 else 2, overflow = TextOverflow.Ellipsis)
-                        if (excerpt != null) Text(excerpt, Modifier.testTag("post-excerpt"),
+                        Text(headline, style = if (post.downloaded) PostType.title.copy(fontSize = 17.sp) else PostType.code,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        if (body != null) Text(body, Modifier.testTag("post-excerpt"),
                             style = PostType.text.copy(fontSize = 15.sp, lineHeight = 22.sp),
                             color = colors.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
-                    if (photo != null) preview(photo, Modifier.size(56.dp).clip(RoundedCornerShape(14.dp)).testTag("home-thumbnail"))
+                    if (hasPhoto) {
+                        Box(Modifier.size(56.dp).clip(RoundedCornerShape(14.dp))) {
+                            preview(post, Modifier.fillMaxSize().testTag("home-thumbnail"))
+                        }
+                    }
                 }
             }
         } else {
             Column(content) {
-                Row(Modifier.fillMaxWidth().padding(end = 36.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (photo != null || LocalDensity.current.fontScale <= 1.3f) {
-                        val tile = Modifier.size(46.dp).clip(RoundedCornerShape(14.dp))
-                        Box(tile) {
-                            FolderMark(folder ?: post.path.substringBeforeLast('/', "").substringAfterLast('/').ifEmpty { "/" })
-                            if (photo != null) preview(photo, Modifier.size(46.dp).testTag("home-thumbnail"))
+                Row(
+                    Modifier.fillMaxWidth().padding(end = 36.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    if (hasPhoto || LocalDensity.current.fontScale <= 1.3f) {
+                        Box(Modifier.size(46.dp).clip(RoundedCornerShape(14.dp))) {
+                            HeadlineMark(headline)
+                            if (hasPhoto) preview(post, Modifier.fillMaxSize().testTag("home-thumbnail"))
                         }
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        if (heading != null) Text(heading,
+                        Text(headline,
                             style = if (post.downloaded) PostType.title else PostType.code,
                             maxLines = 2, overflow = TextOverflow.Ellipsis)
                         PostMetaLine(post, status, delivered, meta)
                     }
                 }
-                val body = if (note) title else excerpt
                 if (body != null) Text(body, Modifier.padding(top = 9.dp).testTag(if (note) "post-note" else "post-excerpt"),
                     style = PostType.text, maxLines = if (note) 6 else 3, overflow = TextOverflow.Ellipsis)
             }
@@ -168,14 +170,14 @@ private fun PostMetaLine(
     }
 }
 
-private val folderColors = listOf(
+private val tileColors = listOf(
     Color(0xffbde9de) to Color(0xff10564f), Color(0xffd5e5ff) to Color(0xff204978),
     Color(0xffe4ddfa) to Color(0xff53438a), Color(0xffffdfc3) to Color(0xff75451f),
 )
 
 @Composable
-private fun FolderMark(folder: String) {
-    val (paper, ink) = folderColors[folder.hashCode().mod(folderColors.size)]
+private fun HeadlineMark(headline: String) {
+    val (paper, ink) = tileColors[headline.hashCode().mod(tileColors.size)]
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     Box(
         Modifier.fillMaxSize().background(if (dark) paper.copy(alpha = 0.8f) else paper)
@@ -185,7 +187,9 @@ private fun FolderMark(folder: String) {
             },
         contentAlignment = Alignment.Center,
     ) {
-        Text(folder.substring(0, folder.offsetByCodePoints(0, 1)).uppercase(),
-            color = ink, fontWeight = FontWeight.Medium, fontSize = 22.sp, maxLines = 1)
+        val letter = headline.firstOrNull { it.isLetterOrDigit() }?.uppercaseChar() ?: '·'
+        val scale = LocalDensity.current.fontScale
+        Text(letter.toString(), color = ink, fontWeight = FontWeight.Medium,
+            fontSize = (22f / maxOf(1f, scale / 1.3f)).sp, maxLines = 1)
     }
 }

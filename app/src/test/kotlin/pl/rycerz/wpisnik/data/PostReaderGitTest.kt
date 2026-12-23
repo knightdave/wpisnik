@@ -89,6 +89,9 @@ class PostReaderGitTest {
         val next = SiteSetup(store, keys).connect(RemoteAddress.parse(site.address)!!, auth) as ConnectOutcome.Ready
         assertTrue(store.save(site.copy(generation = next.generation)))
         assertArrayEquals(original, reader.photo(site, revision, image))
+        var saved = false
+        reader.whileCurrent(site) { saved = true }
+        assertTrue(saved)
         assertEquals(1, requests)
         assertTrue(outbox.items.value.isEmpty())
         assertNull(revision.post.render(revision.post.initial))

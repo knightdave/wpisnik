@@ -9,7 +9,9 @@ import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import org.commonmark.node.AbstractVisitor
 import org.commonmark.node.Image
+import org.commonmark.node.Link
 import org.commonmark.parser.Parser
+import org.commonmark.renderer.text.CoreTextContentNodeRenderer
 import org.commonmark.renderer.text.TextContentRenderer
 import pl.rycerz.wpisnik.core.git.GitError
 import pl.rycerz.wpisnik.core.git.Publisher
@@ -20,6 +22,8 @@ import pl.rycerz.wpisnik.core.post.FrontMatter
 import pl.rycerz.wpisnik.core.post.PostDate
 import pl.rycerz.wpisnik.core.post.PostLinkFacts
 import pl.rycerz.wpisnik.core.post.PostLinks
+import pl.rycerz.wpisnik.core.post.PostPhotos
+import pl.rycerz.wpisnik.core.post.PostRules
 import pl.rycerz.wpisnik.core.site.Folder
 import pl.rycerz.wpisnik.core.site.PostFiles
 import pl.rycerz.wpisnik.core.site.PostKeys
@@ -51,19 +55,45 @@ data class PostMeta(
     val downloaded: Boolean = true,
     val thumbnail: LocalPhotoRef? = null,
     val link: PostLinkFacts? = null,
+    val cover: TreeEntry? = null,
+    val images: List<TreeEntry> = emptyList(),
 ) {
     fun publicAddress(profile: SiteProfile): String? =
         link?.takeIf { downloaded }?.let { PostLinks.address(profile, path, it, draft) }
 }
 
-/** A note shows its text on Home: it has no title, a cut title, or a title that is only its first sentence. */
-fun PostMeta.isNote(): Boolean = title == null || title.endsWith("...") || text.startsWith(title)
+internal const val TIMELINE_TEXT_LIMIT = 512
+
+/** Prefer the site's exact title, including one generated from the opening words. The fallback is display only. */
+fun PostMeta.headline(): String {
+    if (!downloaded) return path.substringAfterLast('/')
+    title?.takeIf { it.isNotBlank() }?.let { return it }
+    val limit = PostRules.DEFAULT_TITLE_LIMIT
+    val line = text.trimStart().take(limit + 1).takeWhile { it !in "\r\n" }
+    val sentence = line.takeWhile { it !in ".!?" }.ifEmpty { line }
+    return if (sentence.length > limit) sentence.cut(limit - 3).trimEnd() + "..." else sentence.trimEnd()
+}
+
+/** When the headline comes from the body, read the note as one continuous passage. */
+fun PostMeta.isNote(): Boolean = title.isNullOrBlank() || text.startsWith(title) ||
+    (title.length > 3 && title.endsWith("...") && text.startsWith(title.dropLast(3)))
 
 /**
- * The row's line as shown and spoken: a titled post's title, else the text cut to [noteLimit] units, ending in three dots
+ * The accessible row text: a separate title, else the text cut to [noteLimit] units, ending in three dots
  * when the cut shortened it.
  */
 fun PostMeta.rowText(noteLimit: Int = 200): String = if (isNote()) text.cut(noteLimit).marked(text) else checkNotNull(title)
+
+/** Skip an opening sentence already shown in full. Keep the whole preview if the title cuts into a word. */
+internal fun String.afterHeadline(headline: String): String {
+    if (headline.isEmpty() || !startsWith(headline)) return this
+    var end = headline.length
+    while (end < length && this[end] in ".!?…") end++
+    if (end == length) return ""
+    if (!this[end].isWhitespace()) return this
+    if (end == headline.length && headline.last() !in ".!?…" && this[end] !in "\r\n") return this
+    return substring(end).trimStart()
+}
 
 /** The first 160 units of the text, the one line under a title, ending in three dots when the cut shortened it. */
 fun PostMeta.excerpt(): String = text.cut(160).marked(text)
@@ -144,23 +174,29 @@ class PostCache(private var file: File, private val keepPreview: (DraftPhoto) ->
         val local = previous.posts.mapNotNull { post ->
             post.thumbnail?.let { (post.path to post.blobId) to it }
         }.toMap() + delivered
-        val mediaPaths = local.values.mapTo(HashSet()) { it.path }
-        val present = if (mediaPaths.isEmpty()) emptyMap() else tree.asSequence()
-            .filter { it.path in mediaPaths && it.mode == 0x81A4 }
-            .associate { it.path to it.blobId }
+        val present = tree.asSequence().filter { it.mode == 0x81A4 }.associateBy { it.path }
         val entries = folders.asSequence()
             .flatMap { PostFiles.of(tree, it.path).asSequence() }
             .distinctBy { it.path }
         val rows = mutableListOf<PostMeta>()
         for (entry in entries) {
             val owner = checkNotNull(PostFiles.owner(entry.path, folderPaths))
-            val blob = facts.getOrPut(entry.blobId) {
+            var blob = facts.getOrPut(entry.blobId) {
                 // A concurrent sync changed this path. Keep the last complete projection.
                 readFacts(publisher, entry) ?: return previous.posts
             }
+            // Older caches have only the search rendering. Build a preview once from the local
+            // blob on refresh, keeping the saved words if a partial checkout lacks that blob.
+            if (blob.downloaded && (blob.preview == null || (blob.photos > 0 && blob.imageUrls == null))) {
+                val localBlob = readFacts(publisher, entry)
+                if (localBlob != null && localBlob.downloaded) {
+                    facts[entry.blobId] = localBlob
+                    blob = localBlob
+                }
+            }
             val key = entry.path to entry.blobId
-            val preview = local[key]?.takeIf { blob.photos > 0 && present[it.path] == it.blob }
-            val row = blob.project(entry, foldersByPath.getValue(owner))
+            val preview = local[key]?.takeIf { blob.photos > 0 && present[it.path]?.blobId == it.blob }
+            val row = blob.project(entry, foldersByPath.getValue(owner), profile, present)
             rows += if (preview == null) row else row.copy(thumbnail = preview)
         }
         // A missing tracking ref makes list() return empty, even when the last readable revision had posts.
@@ -186,10 +222,12 @@ class PostCache(private var file: File, private val keepPreview: (DraftPhoto) ->
 
     fun search(query: String): List<PostMeta> {
         val words = fold(query).split(wordSeparator).map { it.removePrefix("#") }.filter { it.isNotEmpty() }
-        val posts = posts()
-        if (words.isEmpty()) return posts
-        return posts.filter { post ->
-            val searchable = fold(listOfNotNull(post.title, post.text).plus(post.tags).joinToString(" "))
+        val saved = snapshot()
+        if (words.isEmpty()) return saved.posts
+        return saved.posts.filter { post ->
+            // Search the original rendering, including image descriptions and link destinations.
+            val text = saved.facts[post.blobId]?.text ?: post.text
+            val searchable = fold(listOfNotNull(post.title, text).plus(post.tags).joinToString(" "))
             words.all { it in searchable }
         }
     }
@@ -252,8 +290,10 @@ private data class BlobFacts(
     val photos: Int,
     val frontMatterRead: Boolean,
     val downloaded: Boolean,
+    val preview: String? = null,
+    val imageUrls: List<String>? = null,
 ) {
-    fun project(entry: TreeEntry, folder: Folder): PostMeta {
+    fun project(entry: TreeEntry, folder: Folder, profile: SiteProfile, present: Map<String, TreeEntry>): PostMeta {
         if (!downloaded) {
             return PostMeta(entry.path, entry.blobId, entry.path.substringAfterLast('/'), "", null, null,
                 emptyList(), 0, draft = false, downloaded = false)
@@ -271,12 +311,16 @@ private data class BlobFacts(
         // Snapshots from before public links already store all front matter values. Reproject
         // them with the current folder settings without downloading the post again.
         val link = if (frontMatterRead) values.linkFacts(folder) else null
+        fun image(url: String): TreeEntry? = PostPhotos.localImagePath(entry.path, profile.media, url)?.let(present::get)
+        val cover = coverFields.firstNotNullOfOrNull { key -> values[key]?.scalar?.let(::image) }
         return PostMeta(
+            cover = cover,
+            images = imageUrls.orEmpty().asSequence().mapNotNull(::image).filter { it != cover }.distinct().take(3).toList(),
             link = link,
             path = entry.path,
             blobId = entry.blobId,
             title = value("title", PostKeys.TITLE)?.scalar,
-            text = text,
+            text = preview ?: text,
             date = link?.date?.let(PostDate::parse)?.instant?.let {
                 try { it.toEpochMilli() } catch (_: ArithmeticException) { null }
             },
@@ -288,8 +332,15 @@ private data class BlobFacts(
     }
 }
 
+private val coverFields = listOf("cover", "coverImage", "coverImage.src", "image", "featured_image", "heroImage", "thumbnail")
 private val markdown = Parser.builder().build()
 private val plainText = TextContentRenderer.builder().build()
+private val previewText = TextContentRenderer.builder().nodeRendererFactory { context ->
+    object : CoreTextContentNodeRenderer(context) {
+        override fun visit(image: Image) = Unit
+        override fun visit(link: Link) = visitChildren(link)
+    }
+}.build()
 private val combiningMarks = Regex("\\p{M}+")
 private val wordSeparator = Regex("[\\s\\p{Z}]+")
 
@@ -310,11 +361,24 @@ private fun readFacts(publisher: Publisher, entry: TreeEntry): BlobFacts? {
     val values = parsed?.frontMatter?.values().orEmpty()
     val body = markdown.parse(parsed?.body ?: decoded ?: bytes.decodeToString())
     var photos = 0
+    val imageUrls = linkedSetOf<String>()
+    var linked = false
     body.accept(object : AbstractVisitor() {
+        override fun visit(link: Link) {
+            linked = true
+            visitChildren(link)
+        }
+
         override fun visit(image: Image) {
             photos++
+            // The profile can change. Keep a bounded set of destinations and resolve against each new tree.
+            if (imageUrls.size < PostPhotos.LIMIT && image.destination.length <= 2048) imageUrls.add(image.destination)
             visitChildren(image)
         }
     })
-    return BlobFacts(values, plainText.render(body).trim(), photos, parsed != null, downloaded = true)
+    val text = plainText.render(body).trim()
+    // Keep only enough prose for the longest row plus a character to detect truncation.
+    val prose = if (linked || photos > 0) previewText.render(body).trim() else text
+    return BlobFacts(values, text, photos, parsed != null, downloaded = true, preview = prose.cut(TIMELINE_TEXT_LIMIT + 2),
+        imageUrls = if (photos == 0) null else imageUrls.toList())
 }

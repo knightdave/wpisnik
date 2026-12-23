@@ -4,6 +4,8 @@ Wpisnik is an Android app for reading, searching and publishing posts on a stati
 
 Browse **Home** by date or tap the site name to filter by folder. **Search** looks across all listed folders. Tap a post to edit it, or use its menu for other actions. **On phone** shows unfinished posts and queued changes, with failed sends first.
 
+Post cards use the cover or an early photo from the post. On an unmetered connection, Wpisnik can fetch a missing picture from the connected Git repository for a visible card. It keeps a small preview for offline use and never follows external image links. Home shows the headline initial while a photo loads or when none is available. At larger text sizes, cards without photos leave more space for the headline instead.
+
 Write a new post in Markdown and choose where it goes. Wpisnik saves unfinished posts on your phone. After you tap **Send**, you have five seconds to undo. If you're offline, the post waits on your phone until it can be sent.
 
 Use **Aa** to format Markdown. The marks stay visible so you can edit them directly.

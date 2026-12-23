@@ -7,7 +7,12 @@ import androidx.test.core.app.ApplicationProvider
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
@@ -17,6 +22,8 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import pl.rycerz.wpisnik.TestWpisnikApp
+import pl.rycerz.wpisnik.core.git.TreeEntry
+import pl.rycerz.wpisnik.data.PostMeta
 import pl.rycerz.wpisnik.ui.composer.PhotoRequestState
 import pl.rycerz.wpisnik.ui.composer.PickerRequest
 
@@ -140,6 +147,49 @@ class PhotoInputsTest {
         val cached = File(app.cacheDir, "post-previews/" + photo.sha256)
         assertTrue(cached.delete())
         assertNull(reopened.homePreview(photo))
+    }
+
+    @Test fun postCardUsesTheFirstReadablePhotoAndKeepsOnlyItsSmallPreview() = runBlocking {
+        val first = TreeEntry("media/a.jpg", "1".repeat(40), 0x81a4)
+        val second = TreeEntry("media/b.jpg", "2".repeat(40), 0x81a4)
+        val cover = TreeEntry("media/cover.jpg", "3".repeat(40), 0x81a4)
+        val post = PostMeta("p/trip.md", "f".repeat(40), "Trip", "Trip.", null, null, emptyList(), 2, false,
+            images = listOf(first, second))
+        val reads = mutableListOf<TreeEntry>()
+        fun read(image: TreeEntry): ByteArray {
+            reads += image
+            return if (image == first) byteArrayOf(0) else picture
+        }
+        assertEquals(32, inputs.postPreview(post, ::read) { it() }?.width)
+        assertEquals(listOf(first, second), reads)
+        val cached = File(app.cacheDir, "post-previews/" + second.blobId)
+        assertTrue(cached.isFile)
+        val started = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+        val waiting = async {
+            inputs.postPreview(post.copy(cover = cover), {
+                started.complete(Unit)
+                check(release.await(10, TimeUnit.SECONDS))
+                null
+            }, download = true) { it() }
+        }
+        try {
+            withTimeout(5_000) {
+                started.await()
+                assertNotNull(inputs.postPreview(post, { error("reread a known bad image or cached preview") }) { it() })
+            }
+        } finally {
+            release.countDown()
+        }
+        assertNotNull(waiting.await())
+        // A temporary miss must not suppress the next read.
+        reads.clear()
+        assertNotNull(inputs.postPreview(post.copy(cover = cover), ::read, download = true) { it() })
+        assertEquals(listOf(cover), reads)
+        val reopened = PhotoInputs(app, app.container.outbox.photos) { 1600 }
+        assertEquals(32, reopened.postPreview(post.copy(images = listOf(second)), { error("reread") }) { it() }?.width)
+        app.container.siteStore.clear()
+        assertFalse(cached.exists())
     }
 
     @Test fun startingWithoutACachedListingRemovesOrphanedPreviewsOnly() {
