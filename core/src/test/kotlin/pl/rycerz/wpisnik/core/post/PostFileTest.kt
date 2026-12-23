@@ -111,12 +111,12 @@ class PostFileTest {
 
     @Test fun learnedTomlDateFormatsRoundTripThroughTheWriter() {
         val samples = listOf(
-            listOf("'1 January 2026'", "'1 December 2025'") to "2 December 2026",
-            listOf("'1 Jan 2026'", "'1 Dec 2025'") to "2 Dec 2026",
-            listOf("'2026-01-01 03:04:05 +0000'", "'2025-12-01 03:04:05 +0000'") to "2026-12-02 14:05:12 +0100",
+            listOf("'1 January 2026'", "\"1 December 2025\"") to "2 December 2026",
+            listOf("'1 Jan 2026'", "\"1 Dec 2025\"") to "2 Dec 2026",
+            listOf("'2026-01-01 03:04:05 +0000'", "\"2025-12-01 03:04:05 +0000\"") to "2026-12-02 14:05:12 +0100",
         )
         for ((older, expected) in samples) {
-            val dates = listOf("2026-01-03T03:04:05+00:00", "2026-01-02") + older
+            val dates = listOf("2026-01-02") + older
             val files = dates.mapIndexed { i, date -> "content/blog/p$i.md" to "+++\ntitle = 'Post'\ndate = $date\n+++\n" }
             val tree = FixtureTree.of("config.toml" to "", "templates/index.html" to "", *files.toTypedArray())
             val folder = learn(tree).folder("content/blog")

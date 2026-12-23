@@ -22,6 +22,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
@@ -31,8 +32,13 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import pl.rycerz.wpisnik.AppContainer
 import pl.rycerz.wpisnik.R
 import pl.rycerz.wpisnik.core.git.RemoteAddress
+import pl.rycerz.wpisnik.data.Site
+import pl.rycerz.wpisnik.data.addressOf
 import pl.rycerz.wpisnik.outbox.SavedPost
 import pl.rycerz.wpisnik.ui.parts.BarTitle
 import pl.rycerz.wpisnik.ui.parts.GroupRule
@@ -62,8 +68,14 @@ internal fun CopyPage(@StringRes title: Int, back: () -> Unit, content: @Composa
     )
 }
 
-internal fun SavedPost.addressLines() = buildList {
-    RemoteAddress.parse(destination.address)?.let { add(if (savedAt == null) it.host else it.url) }
+/** Null until it is read, and when there is none. */
+@Composable
+internal fun AppContainer.currentSite(): Site? = produceState<Site?>(null, this) {
+    value = withContext(Dispatchers.IO) { siteStore.load() }
+}.value
+
+internal fun SavedPost.addressLines(site: Site?) = buildList {
+    RemoteAddress.parse(site.addressOf(destination.address))?.let { add(if (savedAt == null) it.host else it.url) }
     add(destination.branch)
     add(path)
     editing?.original?.path?.takeIf { it != path }?.let(::add)
@@ -78,7 +90,7 @@ internal fun SavedPost.whenSaved(): String {
 }
 
 @Composable
-internal fun SavedCopiesScreen(posts: List<SavedPost>, onBack: () -> Unit, onRead: (String) -> Unit) {
+internal fun SavedCopiesScreen(posts: List<SavedPost>, site: Site?, onBack: () -> Unit, onRead: (String) -> Unit) {
     CopyPage(R.string.copies_title, onBack) { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
             item {
@@ -91,7 +103,7 @@ internal fun SavedCopiesScreen(posts: List<SavedPost>, onBack: () -> Unit, onRea
                     .clickable(role = Role.Button) { onRead(post.id) }.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(post.title, style = PostType.title)
-                    Text(post.addressLines(), style = PostType.codeSmall)
+                    Text(post.addressLines(site), style = PostType.codeSmall)
                     Text(post.whenSaved(), style = MaterialTheme.typography.bodySmall)
                 }
             }

@@ -211,7 +211,7 @@ class SettingsScreenTest {
         var site by mutableStateOf(s)
         rule.setContent { WpisnikTheme { screen(site, calls)() } }
         rule.target("blog.example.org").assertTarget48().performClick()
-        rule.target("Sign-in and key").assertTarget48().performClick()
+        rule.target("Address and sign-in").assertTarget48().performClick()
         rule.target("blog.example.org").performClick()
         rule.target("Where posts go").assertTarget48().performClick()
         assertEquals(listOf("signin", "folders"), calls)
@@ -219,7 +219,7 @@ class SettingsScreenTest {
         rule.runOnIdle { site = s.copy(connection = RemoteAddress.Kind.HTTPS) }
         rule.onNodeWithText("git.example.org, HTTPS, 2 folders").assertIsDisplayed()
         rule.target("blog.example.org").performClick()
-        rule.target("Sign-in").assertTarget48().performClick()
+        rule.target("Address and sign-in").assertTarget48().performClick()
         assertEquals(listOf("signin", "folders", "signin"), calls)
     }
     @Test fun keyChangedDialogButtonsDoWhatTheySay() {

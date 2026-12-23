@@ -694,6 +694,66 @@ class SiteSetupTest {
         assertEquals(listOf(followed.generation), gens())
         val pinned = setup().connect(ssh(), auth, "main") as ConnectOutcome.Ready
         assertEquals("main", pinned.branch)
+        assertEquals(ConnectOutcome.MissingBranch, setup().connect(ssh(), auth, "renamed"))
+    }
+
+    @Test fun aMovedSiteNeedsTheSamePostsAndKeepsItsBranchAndKey() {
+        pinServer()
+        val aes = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        val access = CredentialStore(tmp.newFolder("credentials")) { aes }
+        val store = SiteStore(File(tmp.root, "site"), {}, credentials = access)
+        val setup = SiteSetup(store, keys)
+        val first = setup.connectWithKey(ssh(), auth, null) {} as ConnectOutcome.Ready
+        val saved = site(first).copy(credentialId = first.credentialId)
+        assertTrue(store.create(saved))
+        for (name in listOf("moved", "other", "old")) {
+            assertTrue(File(server.root, "site.git").copyRecursively(File(server.root, "$name.git")))
+        }
+        val posts = store.open(saved, access.auth(saved), keys).use {
+            PostCache(File(store.generationDir(saved), "post-cache.json")).update(it, saved.profile).map { post -> post.path }
+        }
+        assertTrue(posts.isNotEmpty())
+
+        // Another blog from the same template: only its posts differ.
+        val env = mapOf("GIT_INDEX_FILE" to tmp.root.resolve("other-index").absolutePath,
+            "GIT_WORK_TREE" to ".")
+        fun index(vararg args: String) = GitProcess.text(server.root.resolve("other.git"), *args, env = env)
+        index("read-tree", "main")
+        for (path in posts) {
+            index("update-index", "--add", "--cacheinfo", "100644," + index("rev-parse", "main:$path") + "," + path.replace(".md", "-other.md"))
+            index("update-index", "--force-remove", path)
+        }
+        index("update-ref", "refs/heads/main", index("commit-tree", index("write-tree"), "-m", "Other"))
+        assertTrue(posts.none { it in index("ls-tree", "-r", "--name-only", "main").lines() })
+        assertEquals(ConnectOutcome.OtherRepository, setup.move(saved, ssh("other"), auth, keep = true, null) {})
+        // The site's branch is gone, although the server still has a default one.
+        server.git("old", "symbolic-ref", "HEAD", "refs/heads/preview")
+        server.git("old", "update-ref", "-d", "refs/heads/main")
+        assertEquals(ConnectOutcome.MissingBranch, setup.move(saved, ssh("old"), auth, keep = true, null) {})
+        assertEquals(saved, store.load())
+        assertEquals(listOf(saved.generation), gens())
+
+        // A newer post, a damaged old copy and a new server whose HEAD names no branch do not stop the move.
+        server.commitDirect("moved", "src/content/post/newer.md", "Newer".encodeToByteArray())
+        server.git("moved", "symbolic-ref", "HEAD", "refs/heads/master")
+        assertTrue(File(store.generationDir(saved), "repo/config").delete())
+        val ready = setup.move(saved, ssh("moved"), auth, keep = true, null) {} as ConnectOutcome.Ready
+        assertEquals("main", ready.branch)
+        assertNotEquals("A saved key belongs to one address", saved.credentialId, ready.credentialId)
+        val moved = saved.movedTo(ready.address.url).copy(generation = ready.generation, credentialId = ready.credentialId)
+        assertTrue(store.update { moved })
+        assertEquals(moved, store.load())
+        assertEquals(listOf(ready.generation), gens())
+        assertArrayEquals(key.privateKey, (access.auth(moved) as Auth.SshKey).privateKey)
+        store.open(moved, access.auth(moved), keys).use {
+            it.sync()
+            assertTrue(it.list("src/content/post/newer.md").isNotEmpty())
+        }
+
+        assertEquals("main", moved.branch)
+        assertEquals(saved.address, moved.repository)
+        assertEquals(saved.address, moved.movedTo(ssh("other").url).repository)
+        assertEquals(saved.address to null, moved.movedTo(saved.address).let { it.address to it.movedFrom })
     }
 
     @Test fun unexpectedErrorsCarryNoMessage() {

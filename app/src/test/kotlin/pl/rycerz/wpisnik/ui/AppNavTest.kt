@@ -20,6 +20,7 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
@@ -47,6 +48,7 @@ import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.Config
 import pl.rycerz.wpisnik.MainActivity
 import pl.rycerz.wpisnik.TestWpisnikApp
+import pl.rycerz.wpisnik.core.git.Auth
 import pl.rycerz.wpisnik.core.git.Change
 import pl.rycerz.wpisnik.core.git.CheckResult
 import pl.rycerz.wpisnik.core.git.GitError
@@ -63,6 +65,8 @@ import pl.rycerz.wpisnik.core.post.PostPhotos
 import pl.rycerz.wpisnik.core.site.MediaRule
 import pl.rycerz.wpisnik.data.PostCache
 import pl.rycerz.wpisnik.data.ConnectOutcome
+import pl.rycerz.wpisnik.data.SetupDownload
+import pl.rycerz.wpisnik.data.SetupStage
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.outbox.OutboxState
 import pl.rycerz.wpisnik.ui.composer.ComposerViewModel
@@ -738,6 +742,38 @@ class AppNavTest {
             app.awaitProcessWork()
             assertEquals(OutboxState.NeedsAttention(Attention.OtherDestination), stateOf(elsewhere))
             assertEquals(listOf(Route.Home), scenario.nav().routes)
+        }
+    }
+
+    @Test fun aNewAddressKeepsTheSiteAndWakesItsStoppedPost() {
+        val c = app.container
+        val site = Site(ready.address.url, null, workedExample, Identity("Ola", "ola@example.org"), "main")
+        assertTrue(c.siteStore.save(site))
+        val post = stopped("Fog on the pass this morning.", Attention.PushRefused("This repository has moved"))
+        val address = "git@git.example.net:ola/blog.git"
+        val generation = c.siteStore.newGeneration().name
+        app.setupFactory = { cc ->
+            object : SiteSetup(cc.siteStore, cc.hostKeys) {
+                override fun move(original: Site, address: RemoteAddress, auth: Auth, keep: Boolean, download: SetupDownload?,
+                    stage: (SetupStage) -> Unit): ConnectOutcome {
+                    assertEquals(site, original)
+                    assertFalse("The phone's key stays shared", keep)
+                    return ready.copy(address = address, generation = generation)
+                }
+            }
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitRoute("Home")
+            scenario.onActivity { ViewModelProvider(it)[NavHolder::class.java].nav!!.go(Route.Repair) }
+            awaitRoute("Repair")
+            rule.waitUntil(10_000) { rule.onAllNodes(hasTestTag("public-key")).fetchSemanticsNodes().isNotEmpty() }
+            rule.onNodeWithTag("address-field").performTextReplacement(address)
+            rule.onNodeWithText("If this is the same repository", substring = true).assertExists()
+            rule.target("Connect").performClick()
+            awaitRoute("Home")
+            rule.waitUntil(10_000) { stateOf(post) is OutboxState.Waiting }
+            app.awaitProcessWork()
+            assertEquals(site.copy(address = address, movedFrom = site.address, branch = "main", generation = generation), c.siteStore.load())
         }
     }
 

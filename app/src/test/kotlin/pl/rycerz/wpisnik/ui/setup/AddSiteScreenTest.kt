@@ -27,6 +27,7 @@ import androidx.compose.ui.test.assertWidthIsEqualTo
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import org.junit.Assert.assertFalse
 import pl.rycerz.wpisnik.ui.parts.textLayout
 import androidx.compose.ui.test.SemanticsMatcher
@@ -240,6 +241,17 @@ class AddSiteScreenTest {
     @Test fun readOnly() = rule.shot("addsite-read-only") { Screen(base.copy(outcome = ConnectOutcome.ReadOnly)) }
     @Test fun noConnection() = rule.shot("addsite-no-connection") { Screen(base.copy(outcome = ConnectOutcome.NoConnection)) }
     @Test fun notFound() = rule.shot("addsite-not-found") { Screen(base.copy(outcome = ConnectOutcome.NotFound)) }
+    @Test fun movedToAnotherRepository() {
+        val address = "git@git.example.net:ola/blog.git"
+        var state by mutableStateOf(base.copy(address = address, parsed = RemoteAddress.parse(address), repair = true,
+            savedAddress = ssh, outcome = ConnectOutcome.OtherRepository))
+        val typed = mutableListOf<String>()
+        rule.shot("addsite-moved") { Screen(state, onAddress = { typed += it }) }
+        rule.onNodeWithTag("address-field").performTextReplacement("git@git.example.net:\nola/blog.git")
+        assertEquals(listOf(address), typed)
+        rule.runOnIdle { state = state.copy(addressLocked = true) }
+        rule.onNodeWithTag("address-field").assert(SemanticsMatcher.keyNotDefined(SemanticsActions.SetText))
+    }
     @Test fun failed() = rule.shot("addsite-failed") { Screen(base.copy(outcome = ConnectOutcome.Failed)) }
     @Test fun keyChanged() = rule.shot("addsite-key-changed") { Screen(base.copy(outcome = changed(old))) }
     @Test fun repairKeyChanged() = rule.shot("addsite-repair-key-changed") { Screen(base.copy(repair = true, outcome = changed(old))) }
@@ -356,8 +368,8 @@ class AddSiteScreenTest {
         RuntimeEnvironment.setFontScale(2f)
         var state by mutableStateOf(AddSiteState())
         rule.setContent { WpisnikTheme { Screen(state) } }
-        for (title in listOf("Dodaj swoją stronę", "Logowanie")) {
-            if (title == "Logowanie") rule.runOnIdle { state = base.copy(repair = true) }
+        for (title in listOf("Dodaj swoją stronę", "Adres i logowanie")) {
+            if (title == "Adres i logowanie") rule.runOnIdle { state = base.copy(repair = true) }
             val layout = rule.onNodeWithText(title).textLayout()
             assertEquals(title, 1, layout.lineCount)
             assertFalse(title, layout.isLineEllipsized(0))
@@ -477,7 +489,6 @@ class AddSiteScreenTest {
     @Test fun repairModeOffersSettingsNotTrustAndHasBack() {
         val calls = mutableListOf<String>()
         rule.setContent { WpisnikTheme { Screen(base.copy(repair = true, outcome = changed(null)), calls) } }
-        rule.onNodeWithTag("address-field").assert(SemanticsMatcher.keyNotDefined(SemanticsActions.SetText))
         rule.onNodeWithText("Before: could not be read").assertIsDisplayed()
         rule.onNodeWithText("Trust the new key").assertDoesNotExist()
         rule.target("Settings").assertTarget48().performClick()

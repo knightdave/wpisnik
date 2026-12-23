@@ -312,6 +312,9 @@ class OnPhoneTest {
                 assertEquals(R.string.home_att_https_read_only, signedIn.chipLabel)
                 assertEquals(text(R.string.setup_https_read_only), signedIn.sentence)
                 assertEquals(RowAction.Fix, signedIn.action)
+                // After a move the site can sign in another way than the address its posts were queued with.
+                val moved = onPhoneRows(listOf(item), true, null, mismatch, now, address = https.address).single()
+                assertEquals(R.string.home_att_https_read_only, moved.chipLabel)
             }
             // The row keeps the reason it was built from: Retry acts on the cause that was shown.
             assertEquals(name, case.reason, row.reason)

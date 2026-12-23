@@ -42,6 +42,8 @@ object PostDate {
     )
     val FORMATS: List<String> get() = formatters.keys.toList()
 
+    fun hasTime(format: String): Boolean = format != DATE && format != LONG_MONTH && format != SHORT_MONTH
+
     // uuuu writes a four-digit magnitude or a signed, unpadded magnitude of five to nine digits.
     private val englishDate = Regex("""[0-9]{1,2} ([a-zA-Z]+) (?:-?[0-9]{4}|[+-][1-9][0-9]{4,8})""")
 

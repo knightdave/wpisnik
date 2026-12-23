@@ -173,6 +173,36 @@ class AppContainerTest {
         assertFalse(stale.exists())
     }
 
+    @Test fun openingTheAppAddsTheTimeToADateFormatSavedEarlier() {
+        val c = container()
+        val dayOnly = workedExample.copy(folders = workedExample.folders.map { folder ->
+            if (folder.path != "src/content/post") folder else folder.copy(template = folder.template.map {
+                if (it.kind == "date") it.copy(style = "double d-mmm-yyyy") else it
+            })
+        })
+        val saved = site.copy(generation = c.siteStore.newGeneration().name, profile = dayOnly)
+        assertTrue(c.siteStore.save(saved))
+        c.onAppOpened()
+        assertEquals(saved, c.siteStore.load())
+
+        fun openWithADateIn(key: String) {
+            val blob = "---\ntitle: Bay\n$key: \"2024-07-12T22:17:09.476Z\"\n---\n\nWater\n".toByteArray()
+            val publisher = object : Publisher by OfflinePublisher {
+                override fun list(prefix: String) = listOf(TreeEntry("src/content/post/bay.md", Publishers.blobId(blob), 0x81a4))
+                    .filter { it.path.startsWith(prefix) }
+                override fun read(path: String) = blob
+            }
+            c.postCache(saved).update(publisher, saved.profile)
+            c.onAppOpened()
+        }
+        openWithADateIn("date")
+        assertEquals("It still counts as one of the newest posts", listOf("src/content/post/bay.md" to ""),
+            c.postCache(saved).dates(saved.profile))
+        assertEquals("New posts write publishDate, which has no time yet", saved, c.siteStore.load())
+        openWithADateIn("publishDate")
+        assertEquals(saved.copy(profile = workedExample), c.siteStore.load())
+    }
+
     @Test fun postCacheFollowsTheSuppliedGenerationNotTheActiveRecord() {
         val c = container()
         val keep = site.copy(generation = c.siteStore.newGeneration().name)

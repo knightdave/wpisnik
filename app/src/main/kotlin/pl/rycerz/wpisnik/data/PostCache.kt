@@ -144,6 +144,21 @@ class PostCache(private var file: File, private val keepPreview: (DraftPhoto) ->
 
     fun posts(): List<PostMeta> = snapshot().posts
 
+    /**
+     * Each downloaded post with the date in its folder's own date field, newest first. [PostMeta.link] can hold another
+     * field's date. A post without this field keeps its place with an empty text.
+     */
+    internal fun dates(profile: SiteProfile): List<Pair<String, String>> {
+        val saved = snapshot()
+        val keys = profile.folders.filter { it.listed }
+            .associate { folder -> folder.path to folder.template.firstOrNull { it.kind == "date" }?.key }
+        val folders = keys.keys.toList()
+        return saved.posts.mapNotNull { post ->
+            val key = keys[PostFiles.owner(post.path, folders)] ?: return@mapNotNull null
+            saved.facts[post.blobId]?.takeIf { it.downloaded }?.let { post.path to it.values[key]?.scalar.orEmpty() }
+        }
+    }
+
     // Choosing a photo name must not need the repository lease held by a network operation.
     // A cold cache without a listing still has its known post paths. The sender checks every
     // destination against the current tree, even when the cached listing is incomplete.
