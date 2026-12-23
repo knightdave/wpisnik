@@ -14,6 +14,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
@@ -126,18 +127,22 @@ internal fun HandlePhotoResult(model: ComposerViewModel, state: ComposerState, p
 }
 
 @Composable
-internal fun HomePhoto(inputs: PhotoInputs, photo: DraftPhoto, modifier: Modifier) {
-    key(inputs, photo.sha256) {
-        val bitmap by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null) {
-            value = inputs.homePreview(photo)
+internal fun HomePhoto(load: suspend (DraftPhoto) -> ImageBitmap?, photo: DraftPhoto, modifier: Modifier) {
+    key(load, photo.sha256) {
+        val preview by produceState<OriginalImage>(OriginalImage.Loading) {
+            value = load(photo)?.let { OriginalImage.Ready(it) } ?: OriginalImage.Unavailable
         }
-        bitmap?.let { Image(it, null, modifier, contentScale = ContentScale.Crop) }
+        when (val image = preview) {
+            OriginalImage.Loading -> Box(modifier)
+            OriginalImage.Unavailable -> Unit
+            is OriginalImage.Ready -> Image(image.bitmap, null, modifier, contentScale = ContentScale.Crop)
+        }
     }
 }
 
 @Composable
 internal fun LocalPhoto(inputs: PhotoInputs, photo: DraftPhoto, modifier: Modifier) {
-    val bitmap by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, inputs, photo.sha256) {
+    val bitmap by produceState<ImageBitmap?>(null, inputs, photo.sha256) {
         value = inputs.thumbnail(photo, 512)
     }
     val image = bitmap

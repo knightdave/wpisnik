@@ -17,6 +17,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -78,6 +79,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.OffsetDateTime
 import kotlin.math.abs
+import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -117,6 +119,8 @@ import pl.rycerz.wpisnik.ui.assertTarget48
 import pl.rycerz.wpisnik.ui.assertTextsWhole
 import pl.rycerz.wpisnik.ui.captureWindows
 import pl.rycerz.wpisnik.ui.composer.AuthorAsk
+import pl.rycerz.wpisnik.ui.composer.HomePhoto
+import pl.rycerz.wpisnik.ui.composer.PhotoPreview
 import pl.rycerz.wpisnik.ui.composer.TestPhoto
 import pl.rycerz.wpisnik.ui.parts.ChipKind
 import pl.rycerz.wpisnik.ui.parts.textLayout
@@ -129,12 +133,13 @@ import pl.rycerz.wpisnik.ui.theme.wpisnikColors
 @Composable
 private fun Screen(
     state: HomeState, calls: MutableList<String> = mutableListOf(), folders: List<String> = emptyList(),
+    preview: PhotoPreview = { photo, modifier -> TestPhoto(photo, modifier) },
     onQuery: (String) -> Unit = {},
 ) {
     HomeScreen(
         state = state,
         listedFolders = folders,
-        preview = { photo, modifier -> TestPhoto(photo, modifier) },
+        preview = preview,
         address = { if (folders.isEmpty()) null else "https://blog.example.org/post/" },
         onRefresh = { calls += "refresh" },
         onSearch = {},
@@ -712,12 +717,14 @@ class HomeScreenTest {
     fun rowsAreWholeAcrossAtLargePolishText() {
         RuntimeEnvironment.setFontScale(2f)
         val draft = posts[4]
-        rule.setContent { WpisnikTheme { Screen(home.copy(posts = listOf(fog, titled, draft, missing))) } }
+        val plain = fog.copy(path = "p/plain.md", title = null, text = "Powrót nad jezioro", date = null, language = null)
+        rule.setContent { WpisnikTheme { Screen(home.copy(posts = listOf(fog, titled, draft, missing, plain))) } }
         val kinds = listOf(
             listOf(fogText, "12 lis  ·  EN"),
             listOf(checkNotNull(titled.title), "13 lis  ·  EN", "2", titledText),
             listOf(checkNotNull(draft.title), "Szkic na stronie", "12 lis  ·  EN", draftText),
             listOf("long-walk.md", "Nie pobrano"),
+            listOf(plain.text),
         )
         for (texts in kinds) {
             rule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(texts.first()))
@@ -726,6 +733,12 @@ class HomeScreenTest {
                 .single { r -> r.descendants().any { it.says(texts.first()) } }
             val inset = with(row.layoutInfo.density) { 16.dp.toPx() }
             val laid = row.descendants().filter { SemanticsActions.GetTextLayoutResult in it.config }
+            if (texts.first() == plain.text) {
+                val menu = rule.onNode(hasTestTag("post-menu") and hasContentDescription("plain.md", substring = true))
+                    .fetchSemanticsNode()
+                val body = laid.single { it.says(plain.text) }
+                assertTrue(body.positionInRoot.x + body.size.width <= menu.positionInRoot.x)
+            }
             for (text in texts) assertTrue("${texts.first()}: \"$text\" is laid out in its row", laid.any { it.says(text) })
             for (node in laid) {
                 val layouts = mutableListOf<TextLayoutResult>()
@@ -1864,6 +1877,25 @@ class HomeScreenTest {
         val chip = rule.onNodeWithText("Waiting for connection", useUnmergedTree = true).fetchSemanticsNode()
         assertTrue(count.fetchSemanticsNode().boundsInRoot.center.y in chip.boundsInRoot.top..chip.boundsInRoot.bottom)
         rule.onNodeWithTag("post-row").assertDoesNotExist()
+    }
+
+    @Test fun aNoteStaysInPlaceWhileItsPhotoLoads() {
+        val image = CompletableDeferred<ImageBitmap>()
+        val original = timeline.posts.first()
+        val ref = checkNotNull(original.thumbnail)
+        var post by mutableStateOf(original)
+        val load: suspend (DraftPhoto) -> ImageBitmap? = { if (it.sha256 == ref.sha256) image.await() else null }
+        rule.setContent {
+            WpisnikTheme { Screen(home.copy(posts = listOf(post)), preview = { photo, modifier -> HomePhoto(load, photo, modifier) }) }
+        }
+        val loading = bounds("post-note")
+        rule.runOnIdle { image.complete(ImageBitmap(32, 32)) }
+        rule.onNodeWithTag("home-thumbnail", useUnmergedTree = true).assertIsDisplayed()
+        assertEquals(loading, bounds("post-note"))
+        // A missing file leaves no permanent gap or stale photo.
+        rule.runOnIdle { post = original.copy(thumbnail = ref.copy(sha256 = "3".repeat(64))) }
+        rule.onNodeWithTag("home-thumbnail", useUnmergedTree = true).assertDoesNotExist()
+        assertTrue(bounds("post-note").top < loading.top)
     }
 
     @Test fun goldenPhotoPreviewsDark() {

@@ -573,7 +573,7 @@ private fun HomeRoute(container: AppContainer, nav: NavState, owner: ViewModelSt
             onAuthorSave = model::saveAuthor,
             onAuthorDismiss = model::dismissAuthor,
             onUndo = undo,
-            preview = { photo, modifier -> HomePhoto(container.photoInputs, photo, modifier) },
+            preview = { photo, modifier -> HomePhoto(container.photoInputs::homePreview, photo, modifier) },
             postNotice = {
                 if (opener.notice == null) {
                     ActionMessage(state, edit = { id, expected ->
