@@ -51,11 +51,12 @@ internal enum class OpenNotice { Reading, Unavailable, Changed, Pending }
 
 /** Reuse the editor's exact object reads. A card never contacts a URL from Markdown. */
 internal suspend fun AppContainer.cardPreview(site: Site, post: PostMeta, download: Boolean): ImageBitmap? = readOrNull {
-    photoInputs.postPreview(post, read = { entry ->
+    photoInputs.postPreview(post, download = download, read = { entry ->
         readOrNull {
             val address = site.childFor(entry.path)?.address ?: site.address
             if (download && canLoadPreview(address)) {
-                postReader.image(site, entry)
+                // A completed fetch can refuse an oversized blob. Network errors throw instead.
+                postReader.image(site, entry).also { if (it == null) photoInputs.rejectPreview(entry) }
             } else {
                 postReader.localImage(site, entry)
             }

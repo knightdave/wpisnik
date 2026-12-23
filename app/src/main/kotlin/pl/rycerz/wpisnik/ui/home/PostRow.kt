@@ -101,7 +101,11 @@ internal fun PostRow(
                             style = PostType.text.copy(fontSize = 15.sp, lineHeight = 22.sp),
                             color = colors.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
-                    if (hasPhoto) preview(post, Modifier.size(56.dp).clip(RoundedCornerShape(14.dp)).testTag("home-thumbnail"))
+                    if (hasPhoto) {
+                        Box(Modifier.size(56.dp).clip(RoundedCornerShape(14.dp))) {
+                            preview(post, Modifier.fillMaxSize().testTag("home-thumbnail"))
+                        }
+                    }
                 }
             }
         } else {

@@ -1888,15 +1888,16 @@ class HomeScreenTest {
     }
 
     @Test fun aNoteStaysInPlaceWhileItsPhotoLoads() {
-        val image = CompletableDeferred<ImageBitmap>()
+        var image = CompletableDeferred<ImageBitmap>()
         val original = timeline.posts.first().copy(title = "Bread", text = "Bread. A new batch.")
         val ref = checkNotNull(original.thumbnail)
         var post by mutableStateOf(original)
         var online by mutableStateOf(false)
+        var searching by mutableStateOf(false)
         val downloads = mutableListOf<String>()
         rule.setContent {
             WpisnikTheme {
-                Screen(home.copy(posts = listOf(post)), preview = { photo, modifier ->
+                Screen(home.copy(posts = listOf(post), searching = searching), preview = { photo, modifier ->
                     HomePostPhoto(post, modifier, online) { download ->
                         if (download) downloads.add(photo.sha256)
                         if (photo.sha256 == ref.sha256) image.await() else null
@@ -1921,6 +1922,16 @@ class HomeScreenTest {
         rule.waitForIdle()
         rule.mainClock.advanceTimeBy(500)
         rule.runOnIdle { assertEquals(listOf(ref.sha256), downloads) }
+        rule.runOnIdle {
+            image = CompletableDeferred()
+            searching = true
+            online = false
+            post = original.copy(text = "Bread. " + "A new batch. ".repeat(9))
+        }
+        val compact = bounds("post-excerpt")
+        rule.runOnIdle { image.complete(ImageBitmap(32, 32)) }
+        rule.onNodeWithTag("home-thumbnail", useUnmergedTree = true).assertIsDisplayed()
+        assertEquals(compact, bounds("post-excerpt"))
     }
 
     @Test fun goldenPhotoPreviewsDark() {

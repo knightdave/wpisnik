@@ -7,7 +7,12 @@ import androidx.test.core.app.ApplicationProvider
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
@@ -159,11 +164,30 @@ class PhotoInputsTest {
         assertEquals(listOf(first, second), reads)
         val cached = File(app.cacheDir, "post-previews/" + second.blobId)
         assertTrue(cached.isFile)
+        val started = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+        val waiting = async {
+            inputs.postPreview(post.copy(cover = cover), {
+                started.complete(Unit)
+                check(release.await(10, TimeUnit.SECONDS))
+                null
+            }, download = true) { it() }
+        }
+        try {
+            withTimeout(5_000) {
+                started.await()
+                assertNotNull(inputs.postPreview(post, { error("reread a known bad image or cached preview") }) { it() })
+            }
+        } finally {
+            release.countDown()
+        }
+        assertNotNull(waiting.await())
+        // A temporary miss must not suppress the next read.
+        reads.clear()
+        assertNotNull(inputs.postPreview(post.copy(cover = cover), ::read, download = true) { it() })
+        assertEquals(listOf(cover), reads)
         val reopened = PhotoInputs(app, app.container.outbox.photos) { 1600 }
         assertEquals(32, reopened.postPreview(post.copy(images = listOf(second)), { error("reread") }) { it() }?.width)
-        reads.clear()
-        assertNotNull(reopened.postPreview(post.copy(cover = cover), ::read) { it() })
-        assertEquals(listOf(cover), reads)
         app.container.siteStore.clear()
         assertFalse(cached.exists())
     }

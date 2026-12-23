@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.net.Uri
+import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.content.FileProvider
@@ -142,7 +143,9 @@ internal class PhotoInputs(
     }
 
     private val previews = File(context.cacheDir, "post-previews")
-    private val postImages = Mutex()
+    private val localImages = Mutex()
+    private val downloads = Mutex()
+    private val rejected = LruCache<String, Boolean>(256)
     private val objectName = Regex("[0-9a-f]{40}")
 
     /** Cached previews belong only to the current listing. Never touch full draft photos here. */
@@ -183,6 +186,7 @@ internal class PhotoInputs(
         (cachedPreview(photo.sha256) ?: files.read(photo)?.let { decode(it, 192) })?.asImageBitmap()
     }
 
+    @Synchronized
     private fun savePreview(target: File, image: Bitmap) {
         val output = ByteArrayOutputStream()
         if (image.compress(Bitmap.CompressFormat.PNG, 100, output)) atomicWrite(target, output.toByteArray())
@@ -202,20 +206,32 @@ internal class PhotoInputs(
         }
     }
 
-    /** One bounded decode at a time. Never use a path from the post as a cache file name. */
+    /** A different version of the same file has a new id. Never remember a connection failure. */
+    fun rejectPreview(entry: TreeEntry) {
+        rejected.put(entry.blobId, true)
+    }
+
+    /** A slow server must not hold up the local pass on another card. */
     suspend fun postPreview(
         post: PostMeta,
         read: (TreeEntry) -> ByteArray?,
+        download: Boolean = false,
         whileCurrent: (() -> Unit) -> Unit,
     ): ImageBitmap? = withContext(Dispatchers.IO) {
-        postImages.withLock {
+        val queue = if (download) downloads else localImages
+        queue.withLock {
             fun picture(entry: TreeEntry): ImageBitmap? {
                 ensureActive()
                 if (entry.mode != 0x81A4 || !objectName.matches(entry.blobId)) return null
+                if (rejected.get(entry.blobId) == true) return null
                 cachedPreview(entry.blobId)?.let { return it.asImageBitmap() }
                 val bytes = read(entry) ?: return null
                 ensureActive()
-                val bitmap = decode(bytes, 192) ?: return null
+                val bitmap = decode(bytes, 192)
+                if (bitmap == null) {
+                    rejectPreview(entry)
+                    return null
+                }
                 whileCurrent {
                     previews.mkdirs()
                     if (Files.isDirectory(previews.toPath(), NOFOLLOW_LINKS)) {
