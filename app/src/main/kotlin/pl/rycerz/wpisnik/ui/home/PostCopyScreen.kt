@@ -3,21 +3,16 @@ package pl.rycerz.wpisnik.ui.home
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -25,14 +20,11 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
@@ -50,6 +42,8 @@ import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.outbox.CopyContent
 import pl.rycerz.wpisnik.outbox.SavedPost
 import pl.rycerz.wpisnik.ui.parts.DialogButton
+import pl.rycerz.wpisnik.ui.parts.DialogButtons
+import pl.rycerz.wpisnik.ui.parts.RadioRow
 import pl.rycerz.wpisnik.ui.parts.WpisnikDialog
 import pl.rycerz.wpisnik.ui.settings.CopyPage
 import pl.rycerz.wpisnik.ui.settings.addressLines
@@ -107,8 +101,7 @@ private class ReadCopy(private val app: AppContainer, val id: String) : ViewMode
                 folders.isEmpty() -> failure = R.string.copy_bad_folder
                 else -> {
                     val original = post.draft.folder.takeIf {
-                        it in folders && post.destination.address == site.repository &&
-                            post.destination.branch == (site.branch ?: site.resolvedBranch)
+                        it in folders && post.destination == site.destination
                     }
                     question = RescueQuestion(shown, site, folders, original)
                 }
@@ -237,8 +230,7 @@ internal fun RescueDialog(question: RescueQuestion, dismiss: () -> Unit, select:
         post.deleting -> R.string.copy_delete_ask
         else -> R.string.copy_stop_ask
     })
-    WpisnikDialog(dismiss) {
-        Text(title, Modifier.semantics { paneTitle = title; heading() }, style = MaterialTheme.typography.headlineSmall)
+    WpisnikDialog(title, dismiss) {
         if (start) {
             Text(stringResource(R.string.copy_start_help))
             val photos = question.content.photos
@@ -252,13 +244,7 @@ internal fun RescueDialog(question: RescueQuestion, dismiss: () -> Unit, select:
             Text(stringResource(R.string.copy_folder))
             Column(Modifier.selectableGroup()) {
                 for (path in question.folders) {
-                    val chosen = path == question.selected
-                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                        .selectable(chosen, role = Role.RadioButton, onClick = { select(path) }),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        RadioButton(selected = chosen, onClick = null)
-                        Text(path.ifBlank { "/" }, Modifier.padding(start = 12.dp), style = PostType.codeSmall)
-                    }
+                    RadioRow(path.ifBlank { "/" }, selected = path == question.selected, style = PostType.codeSmall) { select(path) }
                 }
             }
         } else {
@@ -267,7 +253,7 @@ internal fun RescueDialog(question: RescueQuestion, dismiss: () -> Unit, select:
             Text(post.path, style = PostType.codeSmall)
             Text(stringResource(R.string.copy_reserves))
         }
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        DialogButtons {
             DialogButton(R.string.setup_cancel, dismiss)
             DialogButton(if (start) R.string.copy_draft else R.string.copy_stop, confirm,
                 enabled = !start || question.selected != null)

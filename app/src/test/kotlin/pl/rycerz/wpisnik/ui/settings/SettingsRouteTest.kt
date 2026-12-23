@@ -1,6 +1,7 @@
 package pl.rycerz.wpisnik.ui.settings
 
 import android.os.Looper
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsEnabled
@@ -15,11 +16,14 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
-import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.text.AnnotatedString
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
+import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
@@ -27,8 +31,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import pl.rycerz.wpisnik.MainActivity
 import pl.rycerz.wpisnik.OfflinePublisher
@@ -46,11 +50,8 @@ import pl.rycerz.wpisnik.data.SiteStore
 import pl.rycerz.wpisnik.data.trustForTest
 import pl.rycerz.wpisnik.ui.NavHolder
 import pl.rycerz.wpisnik.ui.target
+import pl.rycerz.wpisnik.ui.waitFor
 import pl.rycerz.wpisnik.workedExample
-import java.io.File
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [37], application = TestWpisnikApp::class, qualifiers = "w360dp-h760dp-xhdpi")
@@ -62,15 +63,11 @@ class SettingsRouteTest {
     private val offered = pinned.copy(fingerprint = "SHA256:" + "B".repeat(43))
     private val newer = pinned.copy(fingerprint = "SHA256:" + "C".repeat(43))
 
-    private fun waitFor(matcher: SemanticsMatcher) = rule.waitUntil(10_000) {
-        rule.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty()
-    }
-
     private fun click(label: String) = rule.target(label).performScrollTo().performClick()
 
     private fun openSettings() {
         rule.target("Settings").performClick()
-        waitFor(hasText("Start with formatting on"))
+        rule.waitFor(hasText("Start with formatting on"))
     }
 
     private fun ActivityScenario<MainActivity>.back() = onActivity { it.onBackPressedDispatcher.onBackPressed() }
@@ -83,7 +80,7 @@ class SettingsRouteTest {
             reads.incrementAndGet()
         }
         ActivityScenario.launch(MainActivity::class.java).use {
-            waitFor(hasTestTag("route-Home"))
+            rule.waitFor(hasTestTag("route-Home"))
             assertTrue(reads.get() > 0)
         }
     }
@@ -104,7 +101,7 @@ class SettingsRouteTest {
 
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             try {
-                waitFor(hasTestTag("route-Home"))
+                rule.waitFor(hasTestTag("route-Home"))
                 openSettings()
                 click("Start with formatting on")
                 assertTrue("first commit did not reach storage", entered.await(10, TimeUnit.SECONDS))
@@ -116,13 +113,13 @@ class SettingsRouteTest {
                 click("Language")
                 click("Polski")
                 scenario.back()
-                waitFor(hasTestTag("route-Home"))
+                rule.waitFor(hasTestTag("route-Home"))
                 assertEquals(1, commits.get())
             } finally {
                 release.countDown()
             }
             openSettings()
-            waitFor(hasText("Small, 1280 px"))
+            rule.waitFor(hasText("Small, 1280 px"))
             assertTrue(app.container.prefs.startFormatted.value)
             assertTrue(app.container.prefs.dynamicColor.value)
             assertEquals("pl", app.container.prefs.defaultLanguage.value)
@@ -135,15 +132,15 @@ class SettingsRouteTest {
         val attempts = AtomicInteger()
         app.beforeSettingsCommit = { attempts.incrementAndGet() > 1 }
         ActivityScenario.launch(MainActivity::class.java).use {
-            waitFor(hasTestTag("route-Home"))
+            rule.waitFor(hasTestTag("route-Home"))
             openSettings()
             click("Photo size")
             click("Small, 1280 px")
-            waitFor(hasText("Could not save this setting. Try again."))
+            rule.waitFor(hasText("Could not save this setting. Try again."))
             assertEquals(2048, app.container.prefs.photoSize.value)
             click("Photo size")
             click("Small, 1280 px")
-            waitFor(hasText("Small, 1280 px"))
+            rule.waitFor(hasText("Small, 1280 px"))
             rule.onNodeWithText("Could not save this setting. Try again.").assertDoesNotExist()
             assertEquals(1280, app.container.prefs.photoSize.value)
         }
@@ -156,17 +153,17 @@ class SettingsRouteTest {
         assertTrue(blocker.parentFile!!.mkdir())
         assertTrue(blocker.createNewFile())
         ActivityScenario.launch(MainActivity::class.java).use {
-            waitFor(hasTestTag("route-Home"))
+            rule.waitFor(hasTestTag("route-Home"))
             openSettings()
             click("Author")
             rule.onNodeWithText("Name").performSemanticsAction(SemanticsActions.SetText) { it(AnnotatedString("Ola")) }
             rule.onNodeWithText("Email").performSemanticsAction(SemanticsActions.SetText) { it(AnnotatedString("ola@example.invalid")) }
             rule.target("Save").performClick()
-            waitFor(hasText("Could not save the author. Try again."))
+            rule.waitFor(hasText("Could not save the author. Try again."))
             assertEquals(null, c.siteStore.load()!!.author)
             assertTrue(blocker.delete())
             rule.target("Save").performClick()
-            waitFor(hasText("Ola"))
+            rule.waitFor(hasText("Ola"))
             assertEquals("Ola", c.siteStore.load()!!.author?.name)
         }
     }
@@ -185,7 +182,7 @@ class SettingsRouteTest {
             rule.onNodeWithText("Save").assertIsNotEnabled()
 
             scenario.recreate()
-            waitFor(hasText("Save"))
+            rule.waitFor(hasText("Save"))
             rule.onNodeWithText("Save").assertIsNotEnabled()
             rule.onNodeWithText("Ola").assertIsNotEnabled()
             rule.onNodeWithText("ola@example.invalid").assertIsNotEnabled()
@@ -193,7 +190,7 @@ class SettingsRouteTest {
             commit.release()
 
             if (blocker != null) {
-                waitFor(hasText("Could not save the author. Try again."))
+                rule.waitFor(hasText("Could not save the author. Try again."))
                 assertEquals(null, c.siteStore.load()!!.author)
                 rule.onNodeWithText("Ola").assertIsEnabled()
                 rule.onNodeWithText("ola@example.invalid").assertIsEnabled()
@@ -201,7 +198,7 @@ class SettingsRouteTest {
                 rule.target("Save").assertIsEnabled().performClick()
             }
             waitForAuthorDialogToClose()
-            waitFor(hasText("Ola"))
+            rule.waitFor(hasText("Ola"))
             assertEquals("Ola", c.siteStore.load()!!.author?.name)
             assertEquals("ola@example.invalid", c.siteStore.load()!!.author?.email)
         }
@@ -226,7 +223,7 @@ class SettingsRouteTest {
             rule.onNodeWithText("Could not save the author. Try again.").assertDoesNotExist()
             rule.target("Save").assertIsEnabled().performClick()
             waitForAuthorDialogToClose()
-            waitFor(hasText("Ada"))
+            rule.waitFor(hasText("Ada"))
             assertEquals("Ada", c.siteStore.load()!!.author?.name)
         }
     }
@@ -279,7 +276,7 @@ class SettingsRouteTest {
         assertTrue(app.container.siteStore.save(site))
         ActivityScenario.launch(MainActivity::class.java).use {
             try {
-                waitFor(hasTestTag("route-Home"))
+                rule.waitFor(hasTestTag("route-Home"))
                 openSettings()
                 rule.target(label).assertIsOff()
                 click(label)
@@ -299,7 +296,7 @@ class SettingsRouteTest {
                     rule.target(label).assertIsOff()
                     rule.onNodeWithText("Could not save this setting. Try again.").assertDoesNotExist()
                 } else {
-                    waitFor(hasText(label) and hasText("Could not save this setting. Try again."))
+                    rule.waitFor(hasText(label) and hasText("Could not save this setting. Try again."))
                     rule.target(label).assertIsOn()
                     assertTrue(read())
                 }
@@ -342,7 +339,7 @@ class SettingsRouteTest {
         app.beforeSettingsCommit = { attempts.incrementAndGet() != 1 || first.block() }
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             try {
-                waitFor(hasTestTag("route-Home"))
+                rule.waitFor(hasTestTag("route-Home"))
                 openSettings()
                 click("Start with formatting on")
                 first.awaitEntry()
@@ -376,12 +373,12 @@ class SettingsRouteTest {
         assertTrue(c.siteStore.save(site))
         assertTrue(c.prefs.setDefaultLanguage("pl"))
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            waitFor(hasTestTag("route-Home"))
+            rule.waitFor(hasTestTag("route-Home"))
             openSettings()
-            waitFor(hasText("Polski"))
+            rule.waitFor(hasText("Polski"))
             click("blog")
             rule.target("Where posts go").performClick()
-            waitFor(hasTestTag("route-Folders"))
+            rule.waitFor(hasTestTag("route-Folders"))
             assertTrue(c.siteStore.update { current ->
                 val path = "src/content/pleroma"
                 current.copy(profile = current.profile.copy(
@@ -392,16 +389,16 @@ class SettingsRouteTest {
                 ))
             })
             scenario.back()
-            waitFor(hasText("None"))
+            rule.waitFor(hasText("None"))
             click("Language")
             rule.onNode(hasText("None") and SemanticsMatcher.keyIsDefined(SemanticsProperties.Selected))
                 .assertIsSelected()
             rule.onNodeWithText("Polski").assertDoesNotExist()
             rule.target("Cancel").performClick()
             scenario.back()
-            waitFor(hasTestTag("route-Home"))
+            rule.waitFor(hasTestTag("route-Home"))
             openSettings()
-            waitFor(hasText("None"))
+            rule.waitFor(hasText("None"))
             assertEquals("pl", c.prefs.defaultLanguage.value)
         }
     }
@@ -427,13 +424,13 @@ class SettingsRouteTest {
         }
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             try {
-                waitFor(hasTestTag("route-Home"))
+                rule.waitFor(hasTestTag("route-Home"))
                 openSettings()
                 rule.onNodeWithText("The server's key changed").assertDoesNotExist()
                 first.countDown()
-                waitFor(hasText("The server's key changed"))
+                rule.waitFor(hasText("The server's key changed"))
                 click("The server's key changed")
-                waitFor(hasText("Now: ${offered.fingerprint}"))
+                rule.waitFor(hasText("Now: ${offered.fingerprint}"))
                 second.countDown()
                 lateinit var model: SettingsViewModel
                 scenario.onActivity { activity ->
@@ -450,7 +447,7 @@ class SettingsRouteTest {
 
                 rule.target("Trust new key").performClick()
                 click("The server's key changed")
-                waitFor(hasText("Now: ${newer.fingerprint}"))
+                rule.waitFor(hasText("Now: ${newer.fingerprint}"))
                 assertEquals(HostKeyStore.Verdict.Changed(pinned), c.hostKeys.verdict(offered))
                 rule.target("Trust new key").performClick()
                 rule.waitUntil(10_000) {
@@ -475,31 +472,31 @@ class SettingsRouteTest {
             }
         }
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            waitFor(hasTestTag("route-Home"))
+            rule.waitFor(hasTestTag("route-Home"))
             openSettings()
             click("blog")
             rule.target("Address and sign-in").performClick()
-            waitFor(hasTestTag("public-key"))
+            rule.waitFor(hasTestTag("public-key"))
             rule.target("Connect").performClick()
-            waitFor(hasText("The server's key changed."))
+            rule.waitFor(hasText("The server's key changed."))
 
             click("Settings")
-            waitFor(hasText("The server's key changed"))
+            rule.waitFor(hasText("The server's key changed"))
             click("The server's key changed")
             rule.target("Cancel").performClick()
             scenario.back()
-            waitFor(hasTestTag("route-Repair"))
-            waitFor(hasText("The server's key changed."))
+            rule.waitFor(hasTestTag("route-Repair"))
+            rule.waitFor(hasText("The server's key changed."))
             assertEquals(HostKeyStore.Verdict.Changed(pinned), c.hostKeys.verdict(offered))
 
             click("Settings")
-            waitFor(hasText("The server's key changed"))
+            rule.waitFor(hasText("The server's key changed"))
             click("The server's key changed")
             rule.target("Trust new key").performClick()
             scenario.back()
-            waitFor(hasTestTag("route-Repair"))
-            waitFor(hasTestTag("public-key"))
-            waitFor(hasText("Connect"))
+            rule.waitFor(hasTestTag("route-Repair"))
+            rule.waitFor(hasTestTag("public-key"))
+            rule.waitFor(hasText("Connect"))
             rule.waitUntil(10_000) {
                 rule.onAllNodes(hasText("The server's key changed.")).fetchSemanticsNodes().isEmpty()
             }

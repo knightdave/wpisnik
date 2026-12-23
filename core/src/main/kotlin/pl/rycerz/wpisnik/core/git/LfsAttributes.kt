@@ -72,7 +72,7 @@ private class TipAttributes(
     private fun load(prefix: String): List<Rule> {
         val path = prefix + ".gitattributes"
         val file = tree[path] ?: return emptyList()
-        if (file.path != path || !regularMode(file.mode)) throw InvalidAttributes()
+        if (file.path != path || !file.isFile) throw InvalidAttributes()
         val limit = minOf(FILE_LIMIT, remainingBytes)
         val bytes = read(file, limit) ?: throw InvalidAttributes()
         if (bytes.size > limit || Publishers.blobId(bytes) != file.blobId) throw InvalidAttributes()

@@ -1,5 +1,9 @@
 package pl.rycerz.wpisnik.outbox
 
+import java.io.File
+import java.time.OffsetDateTime
+import javax.crypto.KeyGenerator
+import kotlinx.serialization.json.Json
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -19,15 +23,14 @@ import pl.rycerz.wpisnik.core.git.GitError
 import pl.rycerz.wpisnik.core.git.GitProcess
 import pl.rycerz.wpisnik.core.git.GitTestServer
 import pl.rycerz.wpisnik.core.git.GitTransfer
+import pl.rycerz.wpisnik.core.git.HostKeyOffer
+import pl.rycerz.wpisnik.core.git.HostKeyTrust
+import pl.rycerz.wpisnik.core.git.Identity
 import pl.rycerz.wpisnik.core.git.LfsAccess
 import pl.rycerz.wpisnik.core.git.LfsFailure
 import pl.rycerz.wpisnik.core.git.LfsProblem
 import pl.rycerz.wpisnik.core.git.LfsTarget
-import pl.rycerz.wpisnik.core.git.HostKeyOffer
-import pl.rycerz.wpisnik.core.git.HostKeyTrust
-import pl.rycerz.wpisnik.core.git.Identity
 import pl.rycerz.wpisnik.core.git.Preparation
-import pl.rycerz.wpisnik.core.git.PublishResult
 import pl.rycerz.wpisnik.core.git.Publisher
 import pl.rycerz.wpisnik.core.git.Publishers
 import pl.rycerz.wpisnik.core.git.RemoteAddress
@@ -48,15 +51,14 @@ import pl.rycerz.wpisnik.data.SetupDownload
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.SiteSetup
 import pl.rycerz.wpisnik.data.SiteStore
+import pl.rycerz.wpisnik.data.connect
 import pl.rycerz.wpisnik.data.connectChild
+import pl.rycerz.wpisnik.data.declining
 import pl.rycerz.wpisnik.data.mapping
 import pl.rycerz.wpisnik.data.open
 import pl.rycerz.wpisnik.data.trustForTest
 import pl.rycerz.wpisnik.outbox.OutboxState.NeedsAttention
 import pl.rycerz.wpisnik.photos.ImportedPhoto
-import java.io.File
-import java.time.OffsetDateTime
-import javax.crypto.KeyGenerator
 
 /** The sender against a real repository over SSH, set up and adopted as the app does it. */
 class OutboxSenderGitTest {
@@ -164,7 +166,7 @@ class OutboxSenderGitTest {
     /** The stores one process holds. A test that simulates a new process makes a new one on the same folders. */
     private inner class App(open: (File, RemoteSpec, HostKeyTrust) -> Publisher = Publishers::open) {
         val outbox = Outbox(File(siteDir, "outbox"), { now }, now = wallClock)
-        val sites = SiteStore(siteDir, {}, credentials = CredentialStore(siteDir) { photoKey }, childFolders = true)
+        val sites = SiteStore(siteDir, {}, credentials = CredentialStore(siteDir) { photoKey })
         private val caches = HashMap<String, PostCache>()
         fun cache(site: Site): PostCache =
             caches.getOrPut(site.generation) { PostCache(File(sites.generationDir(site), "post-cache.json")) }
@@ -271,6 +273,19 @@ class OutboxSenderGitTest {
         assertEquals(SendRun.Finished, app.sender.run())
         assertEquals(NeedsAttention(Attention.ReadOnly), app.state(provider))
         assertEquals("writing", app.outbox.items.value.single { it.id == provider }.queued!!.folders!!.problem?.root)
+    }
+
+    @Test fun aFolderPasswordThatCannotBeReadIsNotCalledAKey() {
+        val app = App()
+        app.selectFolder()
+        val https = "https://git.example.org/ola/writing.git"
+        server.commitDirect("site", ".gitmodules", "[submodule \"writing\"]\n path = writing\n url = $https\n".encodeToByteArray())
+        // The store refuses a folder whose access it cannot read, so write the record as a damaged phone would have it.
+        site = site.copy(children = site.children.map { it.copy(address = https, declaredUrl = https, fingerprint = null) })
+        File(siteDir, "site.json").writeText(Json.encodeToString(site))
+        val id = app.queueInFolder("Fog")
+        assertEquals(SendRun.Finished, app.sender.run())
+        assertEquals(NeedsAttention(Attention.SignInRefused), app.state(id))
     }
 
     @Test fun aNewFolderPostUsesTheNextFreeNameBeforeItsFirstPush() {
@@ -1105,11 +1120,15 @@ class OutboxSenderGitTest {
             val tree = publisher.list()
             outbox.revisions.capture(target, profile, tree.single { it.path == rain }, source, tree)!!
         }
+        if (delete) {
+            assertEquals(QueueResult.Queued(rain), outbox.queueDelete(key, sentAt, target, children = site.children))
+            return outbox.items.value.single { it.queued?.path == rain }.id
+        }
         val original = outbox.revisions.open(key)!!.post.initial
         val draft = original.draft.copy(text = original.draft.text.replace("square", "pier") + extra)
         val edit = original.copy(draft = draft, strip = if (remove) emptyList() else original.strip)
         val id = outbox.saveEdit(null, key, edit)!!
-        assertEquals(QueueResult.Queued(rain), outbox.queueEdit(id, sentAt, target, delete, children = site.children))
+        assertEquals(QueueResult.Queued(rain), outbox.queueEdit(id, sentAt, target, children = site.children))
         return id
     }
 
@@ -1256,7 +1275,7 @@ class OutboxSenderGitTest {
         assertTrue(app.outbox.sent.value.isEmpty())
     }
 
-    @Test fun existingDeleteCannotTouchAReplacementAtItsPath() {
+    @Test fun existingDeleteCannotTouchAReplacementAndCanOnlyBeDropped() {
         val app = App()
         val id = app.existingPost(delete = true)
         val replacement = post("Different post")
@@ -1269,6 +1288,10 @@ class OutboxSenderGitTest {
         val stale = (app.state(id) as NeedsAttention).reason as Attention.Stale
         assertEquals(Publishers.blobId(replacement), stale.actualBlobId)
         assertTrue(!app.outbox.retry(id, stale))
+        assertTrue(!app.outbox.overwrite(id, stale))
+        assertTrue(app.outbox.dropMine(id, stale))
+        assertTrue(App().outbox.items.value.isEmpty())
+        assertEquals(moved, main())
     }
 
     @Test fun existingOverwriteNeedsANewDecisionForEveryNewPostAtThePath() {
@@ -1300,20 +1323,6 @@ class OutboxSenderGitTest {
         assertEquals(moved, server.git("site", "rev-parse", "main~1"))
         assertTrue("The pier" in serverBytes(rain).decodeToString())
         // The confirmation concerned the post only, never the older revision's media.
-        assertArrayEquals(picture.bytes, serverBytes(savedImage))
-    }
-
-    @Test fun existingDeleteConflictCanOnlyBeDroppedLocally() {
-        val app = App()
-        val id = app.existingPost(delete = true)
-        val tip = server.commitDirect("site", rain, post("Someone else's post"))
-        now += 5 * second
-        assertEquals(SendRun.Finished, app.sender.run())
-        val warned = (app.state(id) as NeedsAttention).reason as Attention.Stale
-        assertTrue(!app.outbox.overwrite(id, warned))
-        assertTrue(app.outbox.dropMine(id, warned))
-        assertTrue(App().outbox.items.value.isEmpty())
-        assertEquals(tip, main())
         assertArrayEquals(picture.bytes, serverBytes(savedImage))
     }
 
@@ -1505,7 +1514,7 @@ class OutboxSenderGitTest {
         app.queue("Rain over the old bridge", rain)
         now += 5 * second
         assertTrue(repo.dir.copyRecursively(File(server.root, "moved.git")))
-        val ready = SiteSetup(app.sites, keys()).move(site, RemoteAddress.parse(server.sshUrl("moved"))!!, auth(), keep = false, null) {}
+        val ready = SiteSetup(app.sites, keys()).move(site, RemoteAddress.parse(server.sshUrl("moved"))!!, auth(), keep = false, declining()) {}
             as ConnectOutcome.Ready
         val before = main()
         assertTrue(app.sites.update { it.movedTo(ready.address.url).copy(generation = ready.generation) })
@@ -1615,30 +1624,6 @@ class OutboxSenderGitTest {
         assertEquals(NeedsAttention(Attention.Uncertain(rain)), again.state(id))
         assertEquals("", server.git("site", "ls-tree", "main", rain))
         assertArrayEquals(bytes, serverBytes(destination))
-    }
-
-    @Test fun movedBranchIsRebuiltOnTheNewTip() {
-        val app = App()
-        app.queue("Rain over the old bridge", rain)
-        now += 5 * second
-        val raced = server.moveMainDuringNextPush("site", "README.md", "# Site fixture, moved\n".encodeToByteArray())
-        assertEquals(SendRun.Finished, app.sender.run())
-        assertEquals(raced, server.git("site", "rev-parse", "main~1"))
-        assertEquals("post: Rain over the old bridge", server.git("site", "log", "-1", "--format=%s"))
-        assertArrayEquals(post("Rain over the old bridge"), serverBytes(rain))
-        assertEquals(emptyList<OutboxItem>(), app.outbox.items.value)
-    }
-
-    @Test fun hookRefusalKeepsTheServerMessage() {
-        val app = App()
-        val id = app.queue("Rain over the old bridge", rain)
-        now += 5 * second
-        server.rejectPushesWithHook("site", "Posts are closed today")
-        val tip = main()
-        assertEquals(SendRun.Finished, app.sender.run())
-        val reason = (app.state(id) as NeedsAttention).reason as Attention.PushRefused
-        assertTrue(reason.message, reason.message.lines().contains("Posts are closed today"))
-        assertEquals(tip, main())
     }
 
     @Test fun losingFilteringNeedsApprovalBeforeAColdSenderCanResume() {

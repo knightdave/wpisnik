@@ -8,8 +8,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import pl.rycerz.wpisnik.core.git.Publisher
-import pl.rycerz.wpisnik.core.git.TreeEntry
+import pl.rycerz.wpisnik.core.git.links
 import pl.rycerz.wpisnik.core.post.PostDate
 import pl.rycerz.wpisnik.core.post.PostFile
 import pl.rycerz.wpisnik.core.post.PostLinks
@@ -262,28 +261,6 @@ fun generatorName(generator: String): String? = when (generator) {
 
 private fun englishPreviewNote(generator: String): String =
     "No posts in this folder yet. The preview uses the ${generatorName(generator) ?: "Plain Markdown"} defaults."
-
-/** What "Where posts go" needs from the local repository: post counts per folder and the photo folder choices. */
-data class FolderScan(val counts: Map<String, Int>, val mediaDirs: List<String>, val links: List<String> = emptyList())
-
-/**
- * Reads the synced tree of [publisher], the local repository only. Overlapping folders each count their own files.
- * Blocking: call on a worker thread.
- */
-fun scanFolders(publisher: Publisher, profile: SiteProfile): FolderScan {
-    val entries = publisher.list("")
-    return FolderScan(
-        counts = profile.folders.associate { it.path to PostFiles.of(entries, it.path).size },
-        mediaDirs = mediaDirs(entries),
-        links = entries.filter { it.mode == 0xe000 }.map { it.path },
-    )
-}
-
-/** Every directory directly under public/ or static/ that appears in the tree. */
-internal fun mediaDirs(entries: List<TreeEntry>): List<String> = entries.asSequence().mapNotNull { entry ->
-    val parts = entry.path.split('/', limit = 3)
-    if (parts.size == 3 && (parts[0] == "public" || parts[0] == "static") && parts[1].isNotEmpty()) "${parts[0]}/${parts[1]}" else null
-}.distinct().sorted().toList()
 
 /** The photo folder choices: the profile's own media folder and the tree's directories under public/ and static/, sorted. */
 fun mediaChoices(media: MediaRule, mediaDirs: List<String>): List<String> =

@@ -4,6 +4,7 @@ import kotlinx.serialization.Serializable
 import org.commonmark.node.AbstractVisitor
 import org.commonmark.node.Image
 import org.commonmark.parser.Parser
+import pl.rycerz.wpisnik.core.git.isSha256
 import pl.rycerz.wpisnik.core.site.MediaRule
 import pl.rycerz.wpisnik.core.site.PostFiles
 import pl.rycerz.wpisnik.core.site.SiteProfile
@@ -35,7 +36,6 @@ object PostPhotos {
         SourceImages(post, media).localPath(url)
 
     const val LIMIT = 10
-    private val digest = Regex("[0-9a-f]{64}")
     private val numbered = Regex("[a-z0-9]+(?:-[a-z0-9]+)*-[1-9][0-9]{0,5}")
     private val parser = Parser.builder().build()
     private val breaks = Regex("[\\p{Cc}\\u2028\\u2029]+")
@@ -166,8 +166,11 @@ object PostPhotos {
         return "![$alt]($url)"
     }
 
-    private fun valid(photo: DraftPhoto) =
-        digest.matches(photo.sha256) && photo.extension in setOf("gif", "webp")
+    fun valid(photo: DraftPhoto) =
+        isSha256(photo.sha256) && (photo.extension == "webp" || photo.extension == "gif")
+
+    val extensions = setOf("jpg", "jpeg", "webp", "png", "gif", "avif", "heic", "heif", "apng")
+    fun isPhoto(path: String) = path.substringAfterLast('.', "").lowercase() in extensions
 
     fun usable(rule: MediaRule): Boolean = rule.valid() && '%' !in rule.urlPrefix &&
         Charsets.UTF_8.newEncoder().run { canEncode(rule.folder) && canEncode(rule.urlPrefix) }

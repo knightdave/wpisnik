@@ -437,7 +437,7 @@ internal class JGitPublisher(
     override fun fetchBlob(entry: TreeEntry, maxBytes: Int): ByteArray? = exactBlob(entry, maxBytes, fetch = true)
 
     private fun exactBlob(entry: TreeEntry, maxBytes: Int, fetch: Boolean): ByteArray? = gitIo {
-        if (maxBytes < 0 || !regularMode(entry.mode) || !ObjectId.isId(entry.blobId)) return@gitIo null
+        if (maxBytes < 0 || !entry.isFile || !ObjectId.isId(entry.blobId)) return@gitIo null
         val id = ObjectId.fromString(entry.blobId)
         if (id.name() != entry.blobId || id == ObjectId.zeroId()) return@gitIo null
         if (!repo.objectDatabase.has(id)) {
@@ -720,7 +720,7 @@ fun Publishers.localSubmodule(dir: File, url: String, branch: String?, folder: S
 /** Read one verified object without credentials or network access. Only a missing object needs a fetch. */
 fun Publishers.localBlob(dir: File, url: String, branch: String?, entry: TreeEntry, limit: Int): ByteArray? =
     readCache(dir, url, branch) { repo ->
-        require(regularMode(entry.mode) && ObjectId.isId(entry.blobId))
+        require(entry.isFile && ObjectId.isId(entry.blobId))
         val id = ObjectId.fromString(entry.blobId)
         if (!repo.objectDatabase.has(id)) return@readCache null
         repo.newObjectReader().use { reader ->

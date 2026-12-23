@@ -49,6 +49,7 @@ import pl.rycerz.wpisnik.R
 import pl.rycerz.wpisnik.ui.parts.BarTitle
 import pl.rycerz.wpisnik.ui.parts.WpisnikIcons
 import pl.rycerz.wpisnik.ui.parts.WpisnikMenu
+import pl.rycerz.wpisnik.ui.parts.outline
 import pl.rycerz.wpisnik.ui.theme.DarkPalette
 import pl.rycerz.wpisnik.ui.theme.LightPalette
 
@@ -139,10 +140,9 @@ private fun NavigationLabel(text: String, modifier: Modifier = Modifier) {
     )
 }
 
-private val house = homeIcon("Home", "M3 10L12 3L21 10V21H15V14H9V21H3Z")
-private val tray = homeIcon("Phone", "M2 14L6 4H18L22 14V20H2ZM2 14H8L10 17H14L16 14H22")
-private val writeIcon = homeIcon("Write", "M12 4H6Q3 4 3 7V18Q3 21 6 21H17Q20 21 20 18V12M9 15L10 11L19 2L22 5L13 14Z")
-private val next = homeIcon("Next", "M9 6L15 12L9 18", autoMirror = true)
+private val house = outline("Home", "M3 10L12 3L21 10V21H15V14H9V21H3Z")
+private val tray = outline("Phone", "M2 14L6 4H18L22 14V20H2ZM2 14H8L10 17H14L16 14H22")
+private val writeIcon = outline("Write", "M12 4H6Q3 4 3 7V18Q3 21 6 21H17Q20 21 20 18V12M9 15L10 11L19 2L22 5L13 14Z")
 
 @Composable
 internal fun WriteButton(write: () -> Unit) {
@@ -223,6 +223,6 @@ internal fun AttentionBanner(failures: List<OnPhoneRow>, unreadable: Int, show: 
             }, style = MaterialTheme.typography.bodyMedium,
                 color = colors.onErrorContainer, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
-        Icon(next, null, tint = colors.onErrorContainer)
+        Icon(WpisnikIcons.ChevronRight, null, tint = colors.onErrorContainer)
     }
 }

@@ -174,12 +174,15 @@ class OutboxActionsTest {
             Triple(Duration.ZERO, "queued", Waiting(now + 5 * second))), seen)
         scheduler.onAfterSend = {}
 
-        // A refused first call: NotScheduled, and no second call.
+        // A refused first call: NotScheduled, no second call, and the draft as it was.
         val refused = actions.saveDraft(null, draft)!!
+        val before = record(refused).readBytes()
         scheduler.calls.clear()
         scheduler.confirms = false
         assertEquals(SendOutcome.NotScheduled, actions.send(refused, draft))
         assertEquals(listOf("afterSend PT5S"), scheduler.calls)
+        assertEquals(Unfinished, state(refused))
+        assertArrayEquals(before, record(refused).readBytes())
 
         // A failed queue write: the first call only.
         scheduler.calls.clear()
@@ -193,18 +196,6 @@ class OutboxActionsTest {
         assertEquals(SendOutcome.WriteFailed, brokenActions.send(draftId, draft))
         assertEquals(listOf("afterSend PT5S"), scheduler.calls)
         assertEquals(Unfinished, brokenActions.items.value.single().state)
-    }
-
-    @Test fun failedSchedulingLeavesTheDraft() {
-        assertTrue(sites.create(site()))
-        val id = actions.saveDraft(null, draft)!!
-        val before = record(id).readBytes()
-        scheduler.confirms = false
-        assertEquals(SendOutcome.NotScheduled, actions.send(id, draft))
-        assertEquals(listOf("afterSend PT5S"), scheduler.calls)
-        assertEquals(Unfinished, state(id))
-        assertArrayEquals(before, record(id).readBytes())
-        assertEquals(listOf("$id.json"), names())
     }
 
     @Test fun sendAvoidsCachedPostsAndOtherItems() {

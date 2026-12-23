@@ -13,6 +13,7 @@ import pl.rycerz.wpisnik.core.git.Preparation
 import pl.rycerz.wpisnik.core.git.PublishResult
 import pl.rycerz.wpisnik.core.git.Publisher
 import pl.rycerz.wpisnik.core.git.Publishers
+import pl.rycerz.wpisnik.core.git.REGULAR_FILE
 import pl.rycerz.wpisnik.core.git.RemoteSpec
 import pl.rycerz.wpisnik.core.git.TreeEntry
 import pl.rycerz.wpisnik.core.git.localTree
@@ -160,7 +161,7 @@ internal class PairedPublish(
             addAll(claim.change?.required.orEmpty())
         }
         // A nested link is never a directory we can write through.
-        for (entry in tree.values) if (entry.mode == 0xe000 && folders.none { it.child.path == entry.path } &&
+        for (entry in tree.values) if (entry.isLink && folders.none { it.child.path == entry.path } &&
             paths.any { it == entry.path || it.startsWith(entry.path + "/") }) stop(FolderProblem.Cause.Files)
 
         val rule = claim.draftRule
@@ -280,7 +281,7 @@ internal class PairedPublish(
         if (commit.parent != change.expectedTip || commit.message != change.message ||
             commit.time != change.time || commit.author != author) stop()
         for ((path, bytes) in change.writes) {
-            val entry = TreeEntry(path, Publishers.blobId(bytes), change.writeModes[path] ?: 0x81a4)
+            val entry = TreeEntry(path, Publishers.blobId(bytes), change.writeModes[path] ?: REGULAR_FILE)
             if (entry !in commit.writes) stop()
         }
         if (commit.deletes.toSet() != change.deletes || commit.writes.size != change.writes.size + change.gitlinks.size) stop()

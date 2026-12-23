@@ -302,7 +302,7 @@ class OutboxEditTest {
         val id = box.saved()
         assertEquals(SendOutcome.NoSite, actions.sendEdit(id))
         assertTrue(sites.create(Site(target.address, target.branch, workedExample)))
-        assertEquals(SendOutcome.NoAuthor, actions.sendEdit(id, delete = true))
+        assertEquals(SendOutcome.NoAuthor, actions.sendEdit(id))
         assertTrue(scheduler.calls.isEmpty())
         assertTrue(sites.update { it.copy(author = Identity("A", "a@example.org")) })
         scheduler.confirms = false
@@ -310,13 +310,11 @@ class OutboxEditTest {
         assertEquals(edit, store().loadEdit(id))
         assertEquals(listOf("afterSend PT5S"), scheduler.calls)
         scheduler.confirms = true
-        for (delete in listOf(false, true)) {
-            scheduler.calls.clear()
-            assertEquals(SendOutcome.Queued(id, post.path), actions.sendEdit(id, delete))
-            assertEquals(listOf("afterSend PT5S", "afterSend PT0S"), scheduler.calls)
-            assertEquals(edit.draft, actions.undo(id))
-            assertEquals(edit, store().loadEdit(id))
-        }
+        scheduler.calls.clear()
+        assertEquals(SendOutcome.Queued(id, post.path), actions.sendEdit(id))
+        assertEquals(listOf("afterSend PT5S", "afterSend PT0S"), scheduler.calls)
+        assertEquals(edit.draft, actions.undo(id))
+        assertEquals(edit, store().loadEdit(id))
     }
 
     @Test fun oldRecordsStayVersionOneAndFreshMediaBelongsToTheEdit() {

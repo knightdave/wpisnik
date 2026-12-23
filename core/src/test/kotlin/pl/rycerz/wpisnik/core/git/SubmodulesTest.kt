@@ -39,14 +39,6 @@ class SubmodulesTest {
         assertEquals(link.path, mapping.path)
         assertEquals(link.blobId, mapping.pin)
         assertEquals(tip, mapping.parentTip)
-        assertEquals("posts", mapping.childPath("content/en/posts", emptyList()))
-        assertEquals("", mapping.childPath(link.path, emptyList()))
-        val nested = link.copy(path = "posts/year")
-        assertEquals("posts/yearly", mapping.childPath("content/en/posts/yearly", listOf(nested)))
-        for (folder in listOf("content/en/posts/year", "content/en/posts/year/one")) {
-            assertThrows(NestedSubmodule::class.java) { mapping.childPath(folder, listOf(nested)) }
-        }
-        assertThrows(IllegalArgumentException::class.java) { mapping.childPath("content/english", emptyList()) }
         assertThrows(IllegalArgumentException::class.java) { selected(module = link.copy(mode = FileMode.SYMLINK.bits)) }
         assertThrows(IllegalArgumentException::class.java) { selected(mode = FileMode.SYMLINK.bits) }
         assertThrows(IllegalArgumentException::class.java) { selected { _, _ -> null } }

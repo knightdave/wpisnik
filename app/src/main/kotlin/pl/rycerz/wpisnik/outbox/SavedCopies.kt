@@ -115,8 +115,6 @@ internal class SavedCopies(
             null
         } catch (_: IOException) {
             null
-        } catch (_: SecurityException) {
-            null
         }
     }
 
@@ -148,7 +146,7 @@ internal class SavedCopies(
             site.profile.folders.none { it.path == folder } || read(post) != shown) return null
         val included = shown.photos.filter { it.include }
         if (!actions.canDraftIn(site, folder, included.isNotEmpty())) return null
-        val sameSite = site.repository == post.destination.address && (site.branch ?: site.resolvedBranch) == post.destination.branch
+        val sameSite = site.destination == post.destination
         val photos = included.map { photo ->
             val data = bytes(post, photo) ?: return null
             val added = photo.added

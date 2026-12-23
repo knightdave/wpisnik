@@ -2,6 +2,7 @@ package pl.rycerz.wpisnik.outbox
 
 import kotlinx.serialization.Serializable
 import pl.rycerz.wpisnik.core.git.Identity
+import pl.rycerz.wpisnik.core.git.isObjectId
 import pl.rycerz.wpisnik.data.ChildRepository
 import java.security.MessageDigest
 import java.time.format.DateTimeFormatter.ISO_OFFSET_DATE_TIME
@@ -60,7 +61,7 @@ internal fun targetsFor(children: List<ChildRepository>, path: String, files: Li
 @Serializable
 internal data class RepositoryStep(val base: String, val result: String) {
     val changed get() = base != result
-    fun valid() = id.matches(base) && id.matches(result)
+    fun valid() = isObjectId(base) && isObjectId(result)
 }
 
 /** Steps follow the frozen target order. A reference or a reused photo can leave a pin unchanged.
@@ -91,7 +92,7 @@ internal data class PairReceipt(
         folders.size == targets.size && folders.all { it.valid() } && confirmed in 0..folders.size &&
             (parent == null || confirmed == folders.size && parent.valid() && parent.changed) &&
             (!siteMoved || parent != null && folders.none { it.changed }) &&
-            blobs.size == files.size && blobs.all(id::matches) && (blobs.isEmpty() || blobs.first() == mark.blob) &&
+            blobs.size == files.size && blobs.all(::isObjectId) && (blobs.isEmpty() || blobs.first() == mark.blob) &&
             checksum == proof(mark, destination, date, message, targets)
 
     fun proof(mark: Attempt, destination: Destination, date: String, message: String,
@@ -129,14 +130,14 @@ internal fun Claim.bindPair(base: String, receipt: PairReceipt): Attempt {
     return mark.copy(pair = receipt.copy(checksum = proof))
 }
 
-private val id = Regex("[0-9a-f]{40}")
-
-private fun digest(block: MessageDigest.() -> Unit): String =
+internal fun digest(block: MessageDigest.() -> Unit): String =
     MessageDigest.getInstance("SHA-256").apply(block).digest().toHexString()
 
-private fun MessageDigest.field(value: String) {
-    val bytes = value.encodeToByteArray(throwOnInvalidSequence = true)
+/** A stable field with its length first. No dependence on serialization defaults. */
+internal fun MessageDigest.field(bytes: ByteArray) {
     update(bytes.size.toString().encodeToByteArray())
     update(0)
     update(bytes)
 }
+
+private fun MessageDigest.field(value: String) = field(value.encodeToByteArray(throwOnInvalidSequence = true))

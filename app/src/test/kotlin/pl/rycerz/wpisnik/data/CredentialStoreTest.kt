@@ -11,7 +11,6 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -51,18 +50,18 @@ class CredentialStoreTest {
     }
 
     @Test fun passwordRoundTripsAndIsNotPlain() {
+        val url = "https://git.example.org/a.git"
+        val address = RemoteAddress.parse(url)!!
         val secret = "s3cret pw\u0000\u017c\ud83d\ude42".toCharArray()
         val user = "ola\u0142"
-        assertNull(store().password())
-        assertTrue(store().savePassword(user, secret))
-        val initial = passwordFile.readBytes()
-        assertTrue(store().savePassword(user, secret))
-        assertFalse(initial.copyOfRange(0, 12).contentEquals(passwordFile.readBytes().copyOfRange(0, 12)))
-        assertFalse(store().savePassword("invalid\u0000user", secret))
-        val password = store().password()!!
+        val ids = List(2) { store().stage(address, Auth.Password(user, secret)) }
+        val (first, second) = ids.map { File(tmp.root, "$it.enc").readBytes() }
+        assertFalse(first.copyOfRange(0, 12).contentEquals(second.copyOfRange(0, 12)))
+        assertThrows(IOException::class.java) { store().stage(address, Auth.Password("invalid\u0000user", secret)) }
+        val password = store().auth(Site(url, null, workedExample, credentialId = ids[0])) as Auth.Password
         assertEquals(user, password.user)
         assertTrue(secret.contentEquals(password.secret))
-        assertFalse(passwordFile.readBytes().toString(Charsets.ISO_8859_1).contains("s3cret"))
+        assertFalse(first.toString(Charsets.ISO_8859_1).contains("s3cret"))
     }
 
     @Test fun siteSecretsAreBoundToOneAddressAndOneSlot() {
@@ -78,8 +77,7 @@ class CredentialStoreTest {
         assertEquals("ola", loaded.user)
         assertTrue(secret.contentEquals(loaded.secret))
 
-        // Neither the old password file nor a generated key is a substitute for this site's secret.
-        assertTrue(credentials.savePassword("another", charArrayOf('x')))
+        // A generated key is no substitute for this site's secret.
         credentials.ensureSshKey()
         assertThrows(CredentialsUnreadable::class.java) { credentials.auth(site.copy(credentialId = null)) }
         for (other in listOf("https://git.example.org/b.git", "https://else.example.org/a.git",
@@ -232,11 +230,12 @@ class CredentialStoreTest {
         val other = softwareKey()
         val wrongKey = CredentialStore(tmp.root) { other }
         assertEquals(CredentialStore.KeyRead.Unreadable, wrongKey.sshKey())
-        assertTrue(store().savePassword("a", charArrayOf('b')))
-        assertNull(wrongKey.password())
-        assertNull(locked.password())
-        assertFalse(locked.savePassword("c", charArrayOf('d')))
-        assertEquals("a", store().password()!!.user)
+        val url = "https://git.example.org/a.git"
+        val address = RemoteAddress.parse(url)!!
+        val site = Site(url, null, workedExample, credentialId = store().stage(address, Auth.Password("a", charArrayOf('b'))))
+        for (unable in listOf(wrongKey, locked)) assertThrows(CredentialsUnreadable::class.java) { unable.auth(site) }
+        assertThrows(IOException::class.java) { locked.stage(address, Auth.Password("c", charArrayOf('d'))) }
+        assertEquals("a", (store().auth(site) as Auth.Password).user)
 
         sshFile.writeBytes(tampered)
         val replacement = store().newSshKey()
@@ -319,7 +318,9 @@ class CredentialStoreTest {
 
     @Test fun secretsNeverLeave() {
         val marker = "SENTINEL-pw-7f3a"
-        assertTrue(store().savePassword("ola", marker.toCharArray()))
+        val address = RemoteAddress.parse("https://git.example.org/a.git")!!
+        val password = Auth.Password("ola", marker.toCharArray())
+        store().stage(address, password)
         val k = store().ensureSshKey()
         val g = SshKeys.generateEd25519("t")
         val imported = SshKeys.import(g.privateKey, null) as SshKeys.Imported.Ok
@@ -329,7 +330,7 @@ class CredentialStoreTest {
         for (holder in listOf(k, g, imported)) {
             assertFalse(holder.javaClass.declaredMethods.any { it.name == "copy" || it.name == "component1" })
         }
-        assertFalse(store().password().toString().contains(marker))
+        assertFalse(password.toString().contains(marker))
         tmp.root.walk().filter { it.isFile }.forEach {
             val raw = it.readBytes().toString(Charsets.ISO_8859_1)
             assertFalse(it.name, raw.contains(marker) || raw.contains("OPENSSH PRIVATE KEY"))
@@ -338,17 +339,17 @@ class CredentialStoreTest {
 
     @Test fun clearRemovesEverythingAndCanBeRetried() {
         store().ensureSshKey()
-        assertTrue(store().savePassword("ola", charArrayOf('a')))
+        passwordFile.writeBytes(ByteArray(3))
         val stage = File(tmp.root, "password.enc.tmp").apply { writeBytes(ByteArray(3)) }
         assertTrue(store().clear())
         assertEquals(CredentialStore.KeyRead.Missing, store().sshKey())
-        assertNull(store().password())
+        assertFalse(passwordFile.exists())
         assertFalse(stage.exists())
         assertTrue(store().clear())
 
         val blocked = tmp.newFolder(sshFile.name)
         val entry = File(blocked, "entry").apply { writeText("test fixture") }
-        assertTrue(store().savePassword("ola", charArrayOf('a')))
+        passwordFile.writeBytes(ByteArray(3))
         assertFalse(store().clear())
         assertFalse(passwordFile.exists())
         assertTrue(entry.delete())

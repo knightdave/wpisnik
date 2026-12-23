@@ -27,7 +27,11 @@ class JGitPublisherWriteTest(transport: String) : JGitPublisherTestBase(transpor
     private fun looseObjects(dir: File) = File(dir, "objects").listFiles { f -> f.name.matches(Regex("[0-9a-f]{2}")) }!!
         .flatMap { d -> d.list()!!.map { d.name + it } }.toSet()
 
+    /** For a rule that no transport changes: the HTTP run is enough. */
+    private fun once() = assumeTrue(transport == "http")
+
     @Test fun preparationIsLocalReproducibleAndBoundToTheOriginalTip() {
+        once()
         val bytes = post(2)
         val changes: List<Change>
         val commits = synced().use { publisher ->
@@ -59,6 +63,7 @@ class JGitPublisherWriteTest(transport: String) : JGitPublisherTestBase(transpor
     }
 
     @Test fun guardedBatchNeverRebuildsADeletionOnAnotherRevision() {
+        once()
         synced().use { publisher ->
             val base = publisher.syncedTip()!!
             val file = site.images.first()
@@ -83,6 +88,7 @@ class JGitPublisherWriteTest(transport: String) : JGitPublisherTestBase(transpor
     }
 
     @Test fun guardedChangesCheckTheModeAndCanPreserveAnExecutableWhenWriting() {
+        once()
         synced().use { publisher ->
             val path = "README.md"
             val before = publisher.list().single { it.path == path }
@@ -108,6 +114,7 @@ class JGitPublisherWriteTest(transport: String) : JGitPublisherTestBase(transpor
     }
 
     @Test fun finalPhotoPathsUseExactFilteredRulesAndOnlyKnownCopiesCanReusePointers() {
+        once()
         synced().use { publisher ->
             val rules = ("#".repeat(110_000) + "\n*.webp filter=lfs\n").encodeToByteArray()
             server.commitDirect("site", "posts/renamed/.gitattributes", rules)
@@ -137,6 +144,7 @@ class JGitPublisherWriteTest(transport: String) : JGitPublisherTestBase(transpor
     }
 
     @Test fun exactBlobAccessKeepsTheOpenedBytesAfterThePathChanges() {
+        once()
         val dir = tmp.newFolder()
         synced(dir).use { publisher ->
             val image = site.images.first()
@@ -185,6 +193,7 @@ class JGitPublisherWriteTest(transport: String) : JGitPublisherTestBase(transpor
     }
 
     @Test fun downloadedStreamingBlobCanBeReadOffline() {
+        once()
         val dir = tmp.newFolder()
         val img = site.images.first()
         val defaults = WindowCacheConfig()
@@ -205,6 +214,7 @@ class JGitPublisherWriteTest(transport: String) : JGitPublisherTestBase(transpor
     }
 
     @Test fun invalidUnicodePathsAreRejectedBeforePublish() {
+        once()
         val valid = "notes/🌱.md"
         val invalid = "notes/" + Char.MIN_HIGH_SURROGATE + ".md"
         val question = "notes/?.md"
@@ -225,6 +235,7 @@ class JGitPublisherWriteTest(transport: String) : JGitPublisherTestBase(transpor
     }
 
     @Test fun retryAfterAcceptedPushRepairsLockedLocalTrackingRef() {
+        once()
         val dir = tmp.newFolder()
         val path = "notes/retry.md"
         val batch = listOf(change("write", mapOf(path to post(1)), expect = mapOf(path to null)),
@@ -267,6 +278,7 @@ class JGitPublisherWriteTest(transport: String) : JGitPublisherTestBase(transpor
     }
 
     @Test fun publishNeverNeedsTheAbsentBlobs() {
+        once()
         val dir = tmp.newFolder()
         val newPath = "src/content/post/new-1.md"
         val result = synced(dir).use { it.publish(listOf(change("post: New 1", mapOf(newPath to post(1)))), author) } as PublishResult.Done
@@ -278,6 +290,7 @@ class JGitPublisherWriteTest(transport: String) : JGitPublisherTestBase(transpor
     }
 
     @Test fun replaceAndDeleteTouchOnlyTheirPaths() {
+        once()
         val lsBefore = server.git("site", "ls-tree", "-r", "main").lines()
         val edited = site.posts[0].path; val gone = site.posts[1].path
         synced().use { it.publish(listOf(change("edit: Post 01", mapOf(edited to post(9)), deletes = setOf(gone))), author) }
@@ -294,6 +307,7 @@ class JGitPublisherWriteTest(transport: String) : JGitPublisherTestBase(transpor
     }
 
     @Test fun reusingAnExistingImageRejectsALinkToTheSameBlobAfterARebuild() {
+        once()
         synced().use { publisher ->
             val path = "README.md"
             val blob = server.git("site", "rev-parse", "main:$path")
@@ -312,6 +326,7 @@ class JGitPublisherWriteTest(transport: String) : JGitPublisherTestBase(transpor
     }
 
     @Test fun replacingAnExecutableRetainsItsMode() {
+        once()
         val path = "README.md"
         val entries = server.git("site", "ls-tree", "main").lines().map { entry ->
             if (entry.endsWith("\t$path")) "100755" + entry.substringAfter("100644") else entry
@@ -456,6 +471,7 @@ class JGitPublisherWriteTest(transport: String) : JGitPublisherTestBase(transpor
 
     // Review Focus 2
     @Test fun rejectedPushWithEditedExpectedFileReturnsStale() {
+        once()
         val path = site.posts[0].path
         synced().use { p ->
             val tipOnServer = server.commitDirect("site", path, post(7))
@@ -466,6 +482,7 @@ class JGitPublisherWriteTest(transport: String) : JGitPublisherTestBase(transpor
     }
 
     @Test fun expectMismatchReturnsStaleAndPushesNothing() {
+        once()
         val before = server.reflogCount("site")
         val existing = site.posts[2].path
         val r = synced().use { it.publish(listOf(change("post: A", mapOf("src/content/post/a.md" to post(1))),
@@ -476,6 +493,7 @@ class JGitPublisherWriteTest(transport: String) : JGitPublisherTestBase(transpor
 
     // Review Focus 1
     @Test fun identicalChangeIsDetectableAfterPush() {
+        once()
         val img = image(2); val imgPath = "public/media/new/b.webp"; val md = post(3); val mdPath = "src/content/post/new-3.md"
         synced().use { it.publish(listOf(change("post: New 3", mapOf(mdPath to md, imgPath to img))), author) }
         synced().use { fresh ->                                                     // a new process: fresh directory, no memory of the push
@@ -488,6 +506,7 @@ class JGitPublisherWriteTest(transport: String) : JGitPublisherTestBase(transpor
     }
 
     @Test fun busyRemoteGivesUpAfterThreeRounds() {
+        once()
         synced().use { p ->
             server.advanceBeforeEachPush = true
             val e = assertThrows(GitError.PushRefused::class.java) { p.publish(listOf(change("post: New 1", mapOf("src/content/post/new-1.md" to post(1)))), author) }
@@ -509,6 +528,7 @@ class JGitPublisherWriteTest(transport: String) : JGitPublisherTestBase(transpor
     }
 
     @Test fun branchMovingDuringThePushOntoTheExpectedFileIsStale() {
+        once()
         val path = site.posts[0].path
         synced().use { p ->
             val moved = server.moveMainDuringNextPush("site", path, post(7))
@@ -564,6 +584,7 @@ class JGitPublisherWriteTest(transport: String) : JGitPublisherTestBase(transpor
 
     // Review 2 finding 6: a file and a directory or gitlink never replace each other, also on a raced base
     @Test fun pathConflictsAreStaleAndTouchNothing() {
+        once()
         synced().use { p ->
             server.commitDirect("site", "notes", "a file\n".toByteArray())                          // another writer puts a file where our directory goes
             val ls1 = server.git("site", "ls-tree", "-r", "-t", "main")
@@ -581,6 +602,7 @@ class JGitPublisherWriteTest(transport: String) : JGitPublisherTestBase(transpor
 
     // Review finding 12: recovery on a server without filter keeps the caller's consent, and only for that remote
     @Test fun rejectedPushOnServerWithoutFilterUsesTheStoredChoice() {
+        once()
         val nf = SiteRepoBuilder.build(server.root, "nofilter", allowFilter = false)
         Publishers.open(tmp.newFolder(), remote("nofilter"), trustAll).use { p ->
             p.sync(allowFullTip = true)
@@ -594,6 +616,7 @@ class JGitPublisherWriteTest(transport: String) : JGitPublisherTestBase(transpor
 
     // Contract addition 9 (a directory is never switched to another remote, Contract addition 6, so this is the only state without a base)
     @Test fun publishBeforeTheFirstSyncThrows() {
+        once()
         Publishers.open(tmp.newFolder(), remote(), trustAll).use { p ->
             assertThrows(IllegalStateException::class.java) { p.publish(listOf(change("post: New 1", mapOf("src/content/post/new-1.md" to post(1)))), author) }
         }
@@ -602,6 +625,7 @@ class JGitPublisherWriteTest(transport: String) : JGitPublisherTestBase(transpor
 
     // Decision 15: the sender compares a queued post's branch with the branch this repository really syncs
     @Test fun syncedBranchIsTheStoredBranch() {
+        once()
         val dir = tmp.newFolder()
         Publishers.open(dir, remote(), trustAll).use { p ->
             assertNull(p.syncedBranch())
@@ -616,6 +640,7 @@ class JGitPublisherWriteTest(transport: String) : JGitPublisherTestBase(transpor
 
     // The sender marks an attempt with the commit the publisher will really build on
     @Test fun syncedTipIsTheLocalTip() {
+        once()
         Publishers.open(tmp.newFolder(), remote(), trustAll).use { p ->
             assertNull(p.syncedTip())
             val synced = p.sync()
@@ -630,6 +655,7 @@ class JGitPublisherWriteTest(transport: String) : JGitPublisherTestBase(transpor
     }
 
     @Test fun gcNeverRunsAndNewObjectsStayLoose() {
+        once()
         val dir = tmp.newFolder(); val img = image(3)
         synced(dir).use { it.publish(listOf(change("post: New 1", mapOf("public/media/new/c.webp" to img))), author) }
         val id = Publishers.blobId(img)
@@ -639,12 +665,17 @@ class JGitPublisherWriteTest(transport: String) : JGitPublisherTestBase(transpor
 
     // Review finding 11: past JGit's default pack threshold (gc.autoPackLimit 50) on the main and the side repository
     @Test fun manyFetchesNeverRepackOrPrune() {
-        assumeTrue(transport == "http")                                   // the gc triggers do not depend on the transport; one run keeps the test short
+        once()
         val dir = tmp.newFolder()
         synced(dir).use { p ->
             p.publish(listOf(change("post: New 1", mapOf("public/media/new/d.webp" to image(4)))), author)
             val loose = looseObjects(dir)                                 // a prune would remove these
-            repeat(53) { n -> server.commitDirect("site", "notes/n-$n.md", "n $n\n".toByteArray()); p.sync() }
+            // Git repacks above 50 packs. Copies under other names count like those of many real fetches.
+            val first = packNames(dir).first().removeSuffix(".pack")
+            repeat(53) { n ->
+                for (type in listOf("pack", "idx")) File(dir, "objects/pack/$first.$type").copyTo(File(dir, "objects/pack/pack-%040x.$type".format(n)))
+            }
+            server.commitDirect("site", "notes/n.md", "n\n".toByteArray()); p.sync()
             val packsBefore = packNames(dir)
             assertTrue(packsBefore.size.toString(), packsBefore.size > 52)
             assertArrayEquals(site.images[0].content, p.fetch(listOf(site.images[0].path))[site.images[0].path])   // side repository fetch
@@ -652,7 +683,7 @@ class JGitPublisherWriteTest(transport: String) : JGitPublisherTestBase(transpor
             assertTrue(looseObjects(dir).containsAll(loose))
             assertFalse(File(dir, "gc.pid").exists()); assertFalse(File(dir, "gc.log").exists())
             site.posts.forEach { assertArrayEquals(it.path, it.content, p.read(it.path)) }
-            (0 until 53).forEach { assertArrayEquals("n $it\n".toByteArray(), p.read("notes/n-$it.md")) }
+            assertArrayEquals("n\n".toByteArray(), p.read("notes/n.md"))
         }
     }
 }

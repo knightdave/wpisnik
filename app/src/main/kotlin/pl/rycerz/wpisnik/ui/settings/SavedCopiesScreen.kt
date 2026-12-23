@@ -10,17 +10,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Modifier
@@ -40,30 +34,17 @@ import pl.rycerz.wpisnik.core.git.RemoteAddress
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.addressOf
 import pl.rycerz.wpisnik.outbox.SavedPost
-import pl.rycerz.wpisnik.ui.parts.BarTitle
+import pl.rycerz.wpisnik.ui.parts.BackBar
 import pl.rycerz.wpisnik.ui.parts.GroupRule
-import pl.rycerz.wpisnik.ui.theme.AppBarHeight
 import pl.rycerz.wpisnik.ui.theme.PostType
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun CopyPage(@StringRes title: Int, back: () -> Unit, content: @Composable (PaddingValues) -> Unit) {
     val background = MaterialTheme.colorScheme.background
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         containerColor = background,
-        topBar = {
-            TopAppBar(
-                title = { BarTitle(stringResource(title)) },
-                navigationIcon = {
-                    IconButton(onClick = back, modifier = Modifier.size(48.dp)) {
-                        Icon(BackIcon, stringResource(R.string.setup_back))
-                    }
-                },
-                expandedHeight = AppBarHeight,
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = background),
-            )
-        },
+        topBar = { BackBar(stringResource(title), back) },
         content = content,
     )
 }
