@@ -46,7 +46,20 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: bash tools/emulator/run-device-gate-selftest.sh --docker --shard "$SHARD"
+      # These are the only files the tests read. Without a base to compare, as for a new tag, run them.
+      - name: Look for changed inputs
+        id: inputs
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          changed=true
+          if git fetch --quiet --depth 1 origin "$BASE" &&
+            git diff --quiet "$BASE" HEAD -- tools/emulator gradle devicetest/src .github/workflows/ci.yml; then
+            changed=false
+          fi
+          echo "changed=$changed" | tee -a "$GITHUB_OUTPUT"
+      - if: steps.inputs.outputs.changed == 'true'
+        run: bash tools/emulator/run-device-gate-selftest.sh --docker --shard "$SHARD"
         env:
           SHARD: ${{ matrix.shard }}
 

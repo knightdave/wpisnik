@@ -8,6 +8,8 @@ Post cards use the cover or an early photo from the post. On an unmetered connec
 
 Write a new post in Markdown and choose where it goes. Wpisnik saves unfinished posts on your phone. After you tap **Send**, you have five seconds to undo. If you're offline, the post waits on your phone until it can be sent.
 
+A new post follows the recent posts in its folder. If any of the 20 newest has a time in its date, the new one gets the time too. Otherwise it gets only the day.
+
 Use **Aa** to format Markdown. The marks stay visible so you can edit them directly.
 
 For a new public post, tap the clock to pick a time, then tap **Send later**. Delivery can be late if the phone is offline or Android delays background work. In **On phone**, you can keep a post scheduled or remove its time to edit it.
@@ -45,7 +47,7 @@ Wpisnik keeps the saved sign-in or private key encrypted on this phone. It uses 
 
 To update your sign-in details, tap your site in **Settings** and choose **Address and sign-in**.
 
-If your repository moved, edit its address there and tap **Connect**. Wpisnik checks that the new address has the same branch and most of the same posts before it switches. Your settings stay, and posts waiting on your phone go to the new address. You cannot change the address of a site with connected folders yet.
+If your repository moved, edit its address there and tap **Connect**. Wpisnik checks that the new address has the same branch and at least half of the same posts before it switches. Your settings stay, and posts waiting on your phone go to the new address. You cannot change the address of a site with connected folders yet.
 
 On Android 17 or newer, Wpisnik may ask for permission to access nearby devices when you connect to a site on your local network. If access is off, tap **Open app settings**, allow access and connect again.
 
