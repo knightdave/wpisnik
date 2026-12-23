@@ -25,7 +25,7 @@ FAKE_STAT
 chmod +x "$fakes/stat"
 export PATH=$fakes:$PATH
 # The fake adb and evidence readers use Python assertions.
-unset PYTHONOPTIMIZE WPISNIK_PHASE_TIMEOUT GATE_TEST_REMOTE GATE_FAULT GATE_TEST_PIXEL
+unset PYTHONOPTIMIZE GATE_TEST_REMOTE GATE_FAULT GATE_TEST_PIXEL
 cp "$here/run-device-gate.sh" "$scanner" "$here/supervise.py" "$repo/tools/emulator/"
 cp "$here/gate-process.py" "$here/check-photos.py" "$here/check-delivery.py" "$here/check-access.py" "$repo/tools/emulator/"
 mkdir "$repo/tools/emulator/lib"
@@ -171,7 +171,7 @@ fixture_git=(env -i PATH="$PATH" HOME="$HOME" LC_ALL=C GIT_CONFIG_NOSYSTEM=1
 # shellcheck source=tools/emulator/git-servers.sh
 WPISNIK_GIT_SERVERS_LIB=1 source "$here/git-servers.sh"
 # shellcheck source=/dev/null
-WPISNIK_GATE_LIB=1 source "$repo/tools/emulator/run-device-gate.sh"
+source "$repo/tools/emulator/run-device-gate.sh"
 ARTIFACTS=(debug=devicetest-debug.apk release=devicetest-release.apk probe=gateprobe-debug.apk app=app-release-unsigned.apk mapping=release-mapping.txt)
 app=pl.rycerz.wpisnik.devicetest
 probe=pl.rycerz.wpisnik.gateprobe

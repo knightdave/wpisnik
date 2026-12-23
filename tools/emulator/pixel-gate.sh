@@ -6,7 +6,7 @@
 set +x
 pixel_here=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd) || exit 2
 # shellcheck source=tools/emulator/run-device-gate.sh
-WPISNIK_GATE_LIB=1 source "$pixel_here/run-device-gate.sh" || exit 2
+source "$pixel_here/run-device-gate.sh" || exit 2
 
 pixel_die() {
     outcome="HARNESS_ERROR $1"

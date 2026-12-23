@@ -261,7 +261,7 @@ new_phase partial
 : >"$dev/stream-error"
 expect_result reader-died-during-poll 2 'HARNESS_ERROR adb' short_phase 10 5 debug run1 run
 new_phase good
-WPISNIK_PHASE_TIMEOUT=1 PATH=$t/timeout-bin:$PATH expect_result inherited-phase-limit 0 PASS phase debug run1 run
+PATH=$t/timeout-bin:$PATH expect_result fixed-phase-limit 0 PASS phase debug run1 run
 expect_result fixed-run-stream-bound 0 1 grep -xc 630 "$t/timeout.calls"
 new_phase good
 : >"$dev/offline-dump"

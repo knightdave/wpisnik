@@ -1,9 +1,10 @@
 # shellcheck shell=bash
 # The scheduled-writing scenario uses only the disposable site and this run's emulator.
+delivery_names='install compile key read send keyboard withdraw schedule resume immediate together natural arrived'
 delivery_steps() {
     # shellcheck disable=SC2034 # Read by _scenario_steps.
     local delivery_fixture=yes
-    _posting_steps install compile key read send keyboard withdraw schedule resume immediate together natural arrived
+    _posting_steps $delivery_names
 }
 
 _delivery_time() {

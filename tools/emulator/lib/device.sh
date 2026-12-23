@@ -46,7 +46,7 @@ _gate_catalog_version() {
     LC_ALL=C awk -v key="$1" '
         /^\[/ { versions = ($0 == "[versions]") }
         versions && $1 == key && $2 == "=" {
-            if ($3 !~ /^"[1-9][0-9]*(\.[0-9]+)?"$/) exit 1
+            if ($3 !~ /^"[1-9][0-9]*(\.[0-9]+)*"$/) exit 1
             version = substr($3, 2, length($3)-2)
             count++
         }
@@ -1011,7 +1011,10 @@ _setup_read_step() {
     esac
 }
 
-setup_read_steps() { _scenario_steps _setup_read_step - install compile key read offline; }
+# One list per scenario. The run follows it and scenario_ok checks it.
+# shellcheck disable=SC2086 # One word per step.
+setup_read_names='install compile key read offline'
+setup_read_steps() { _scenario_steps _setup_read_step - $setup_read_names; }
 
 # The write and send scenario reads the fixture's site.git itself. Every Git
 # command runs bounded, with a cleared environment and its own empty HOME.
@@ -1476,9 +1479,10 @@ _edit_post_phase() {
 
 # Use the emulator's gateway to the loopback fixture. The app must request
 # access to this private address itself. No reverse mapping grants it access.
+site_access_names='install compile identity enrol repair send'
 site_access_steps() {
     local access_fixture=yes installed_at=0
-    _posting_steps install compile identity enrol repair send
+    _posting_steps $site_access_names
 }
 
 _access_identity() {
@@ -1517,7 +1521,7 @@ END
 _access_audit() {
     local audit rc=0
     audit=$(bounded 45 python3 -IB "$HERE/check-access.py" "$S" "$OUT" \
-        "$ANDROID_HOME/build-tools/37.0.0/aapt2") || rc=$?
+        "$ANDROID_HOME/build-tools/$(_gate_catalog_version buildTools)/aapt2") || rc=$?
     if (( rc == 1 )) && [[ $audit =~ ^[a-z][a-z\ ]+$ ]]; then
         _gate_check_failed "access-audit $audit"
         return
@@ -1661,16 +1665,20 @@ _write_send_leave() {
 # The scenario's scratch files (the start, the verified commit, the pin, Git
 # objects read back) live in its own directory, not with the evidence.
 # A subshell: its traps and scenario_dir stay inside, and the exit trap sees both.
-write_send_steps() { _posting_steps install compile frame key read send queued delivered; }
-share_photo_steps() { _posting_steps install compile key read send photos restart published; }
+write_send_names='install compile frame key read send queued delivered'
+write_send_steps() { _posting_steps $write_send_names; }
+share_photo_names='install compile key read send photos restart published'
+share_photo_steps() { _posting_steps $share_photo_names; }
+publishing_names='install compile key read send untrusted missing uploaded paused finished'
 publishing_steps() {
     local publishing_fixture=yes
-    _posting_steps install compile key read send untrusted missing uploaded paused finished
+    _posting_steps $publishing_names
 }
 
+edit_post_names='install compile key read send edit reopen conflict overwrite delete'
 edit_post_steps() {
     local edit_fixture=yes
-    _posting_steps install compile key read send edit reopen conflict overwrite delete
+    _posting_steps $edit_post_names
 }
 
 _posting_steps() (
