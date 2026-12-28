@@ -1,6 +1,9 @@
 package pl.rycerz.wpisnik.ui.composer
 
 import android.os.Looper
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LocalRippleConfiguration
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.geometry.Offset
@@ -90,9 +93,11 @@ class TextPicturesTest {
     private fun address(photo: DraftPhoto) = photo.sha256.let { "/media/${it.take(2)}/${it.take(2)}/${it.take(2)}/$it.webp" }
     private fun line(photo: DraftPhoto, description: String = photo.description) = "![$description](${address(photo)})"
 
+    @OptIn(ExperimentalMaterial3Api::class)
     private fun open(text: String, vararg photos: DraftPhoto) {
         rule.setContent {
-            WpisnikTheme(dark = false, dynamicColor = false) {
+            // Android moves a touch ripple in real time, so a picture would catch it anywhere.
+            WpisnikTheme(dark = false, dynamicColor = false) { CompositionLocalProvider(LocalRippleConfiguration provides null) {
                 val state by vm.state.collectAsState()
                 ComposerScreen(
                     state, vm.text, vm.title, vm.description, vm.gate, vm::frozenNow, onClose = {}, onFolder = {},
@@ -105,7 +110,7 @@ class TextPicturesTest {
                     preview = { photo, modifier -> TestPhoto(photo, modifier) },
                     bodyGate = vm.bodyGate,
                 )
-            }
+            } }
         }
         rule.runOnIdle {
             vm.text.edit { append(text) }
