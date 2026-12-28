@@ -2,14 +2,16 @@ package pl.rycerz.wpisnik.ui
 
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.view.Choreographer
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
+import androidx.compose.ui.test.onRoot
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
@@ -20,7 +22,9 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowChoreographer
 import java.io.File
+import java.time.Duration
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -29,18 +33,21 @@ class ShotsTest {
     @get:Rule val rule = createComposeRule()
 
     @Test fun anEmptyScreenStaysAFailure() {
-        val failure = assertThrows(AssertionError::class.java) { rule.shot("nothing") { Box(Modifier.fillMaxSize()) } }
-        assertTrue(failure.message, "A second picture: java.lang.AssertionError: nothing captured a solid" in failure.message.orEmpty())
+        assertThrows(AssertionError::class.java) { rule.shot("nothing") { Box(Modifier.fillMaxSize()) } }
         assertFalse(File("src/test/screenshots/nothing.png").exists())
     }
 
-    @Test fun aBlankPictureShowsTheErrorThatDrawingKept() {
-        lateinit var scope: CoroutineScope
-        rule.show { scope = rememberCoroutineScope(); Box(Modifier.fillMaxSize()) }
-        scope.launch(Dispatchers.Unconfined) { error("kept") }
-        val blank = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888)
-        val failure = assertThrows(AssertionError::class.java) { rule.checkPicture(blank, "nothing") }
-        assertEquals("kept", failure.cause?.message)
+    // Asking for another frame while drawing stamps this one a step back. That was before the empty window's frame when
+    // the step was longer than the time between them, and the renderer skipped it: a blank picture, by chance.
+    @Test fun aFrameStampedBeforeTheLastOneIsDrawn() {
+        ShadowChoreographer.setFrameDelay(Duration.ofMinutes(1))
+        rule.show {
+            Box(Modifier.fillMaxSize().drawBehind {
+                Choreographer.getInstance().postFrameCallback { }
+                drawRect(ComposeColor.Red)
+            })
+        }
+        assertEquals(Color.RED, rule.onRoot().captureToImage().asAndroidBitmap().getPixel(0, 0))
     }
 
     @Test fun anEmptyWindowCannotBecomeAGolden() {
