@@ -23,6 +23,7 @@ import kotlinx.coroutines.withContext
 import pl.rycerz.wpisnik.core.git.Identity
 import pl.rycerz.wpisnik.core.post.AmbiguousEditTags
 import pl.rycerz.wpisnik.core.post.DraftPhoto
+import pl.rycerz.wpisnik.core.post.PictureSpot
 import pl.rycerz.wpisnik.core.post.PostEdit
 import pl.rycerz.wpisnik.core.post.StripPhoto
 import pl.rycerz.wpisnik.core.post.PostDraft
@@ -436,7 +437,7 @@ class ComposerViewModel(
         publish()
         session.run {
             val placed = try {
-                withContext(plain) { post.place(edit, index, cursor) }
+                withContext(plain) { post.place(edit, index, PictureSpot.Cursor(cursor)) }
             } catch (_: IllegalArgumentException) {
                 photoIssue = PhotoIssue.Placement
                 null
@@ -505,7 +506,7 @@ class ComposerViewModel(
                 photoIssue = PhotoIssue.Folder
                 null
             } else try {
-                withContext(plain) { outbox.place(current, target, draft, index, cursor) }
+                withContext(plain) { outbox.place(current, target, draft, listOf(index), PictureSpot.Cursor(cursor)) }
             } catch (_: IllegalArgumentException) {
                 photoIssue = PhotoIssue.Placement
                 null

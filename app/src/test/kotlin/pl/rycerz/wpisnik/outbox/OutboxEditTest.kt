@@ -11,6 +11,7 @@ import pl.rycerz.wpisnik.RecordingScheduler
 import pl.rycerz.wpisnik.core.git.Identity
 import pl.rycerz.wpisnik.core.git.Publishers
 import pl.rycerz.wpisnik.core.git.TreeEntry
+import pl.rycerz.wpisnik.core.post.PictureSpot
 import pl.rycerz.wpisnik.core.post.PostEdit
 import pl.rycerz.wpisnik.core.post.PostFile
 import pl.rycerz.wpisnik.core.post.PostPhotos
@@ -387,7 +388,7 @@ class OutboxEditTest {
         val exact = image.copy(blobId = Publishers.blobId(data))
         val revision = box.revisions.capture(target, workedExample, post, raw, listOf(post, exact))!!
         val extra = box.photos.save(ImportedPhoto(byteArrayOf(91, 92, 93), "webp"))!!
-        val placed = PostPhotos.place(workedExample, edit.draft.copy(photos = listOf(extra)), 0, 0).draft
+        val placed = PostPhotos.place(workedExample, edit.draft.copy(photos = listOf(extra)), listOf(0), PictureSpot.Cursor(0)).draft
         val id = box.saveEdit(null, revision, edit.copy(draft = placed))!!
         val child = folderRepository
         val pin = child.pin

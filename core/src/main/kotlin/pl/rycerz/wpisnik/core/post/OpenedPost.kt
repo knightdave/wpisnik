@@ -36,7 +36,12 @@ class OpenedPost private constructor(
     private val source = fields.withoutImporterLine(lines.text)
     private val media = SourceImages(entry.path, profile.media)
     private val block = if (hasHeader) media.trailing(source) else null
-    val photos = block?.photos.orEmpty()
+    private val closing = block?.photos.orEmpty()
+
+    /** The closing block, which opens in the strip, then the site's other pictures from the groups above it. */
+    val photos: List<ExistingPhoto> = closing + PostPictures.groups(source).flatMap { it.lines }
+        .mapNotNull { media.photo(it, source) }.distinctBy { it.url }
+        .filter { photo -> closing.none { it.url == photo.url } }.take(PostPhotos.LIMIT - closing.size)
     val references = media.references(lines.text)
     private val before = block?.let { source.take(it.start) } ?: source
     private val body = if (block != null) before.trimEnd('\n') else before
@@ -45,7 +50,7 @@ class OpenedPost private constructor(
     val acceptsTags = fields.acceptsTags(body)
     val titleLimit = folder.titleLimit
     val initial = PostEdit(fields.fields.copy(text = body + fields.suffix(body)),
-        photos.mapIndexed { i, photo -> StripPhoto(i, photo.description) })
+        closing.mapIndexed { i, photo -> StripPhoto(i, photo.description) })
 
     data class Placed(val edit: PostEdit, val cursor: Int)
 
@@ -60,24 +65,23 @@ class OpenedPost private constructor(
     }
 
     /** After placing an image its Markdown is ordinary editable body text. */
-    fun place(edit: PostEdit, index: Int, cursor: Int): Placed {
-        require(index in edit.strip.indices && cursor in 0..edit.draft.text.length)
-        val strip = edit.strip.toMutableList()
-        val item = strip.removeAt(index)
-        val line = imageLine(item)
+    fun place(edit: PostEdit, index: Int, spot: PictureSpot): Placed {
+        require(index in edit.strip.indices)
         val text = edit.draft.text
-        val split = fields.split(body, text)
-        val at = cursor.coerceAtMost(split.body.length)
-        val left = text.take(at)
-        val right = text.drop(at)
-        require(left.lastOrNull()?.isHighSurrogate() != true)
-        val prefix = left + PostPhotos.gap(left) + line
-        val moved = prefix + PostPhotos.gap(right, before = true) + right
-        val after = fields.split(body, moved)
-        val url = photos[item.original].url
-        require(after.tags == split.tags && PostPhotos.images(after.body).count { it == url } >
-            PostPhotos.images(split.body).count { it == url })
-        return Placed(PostEdit(edit.draft.copy(text = moved), strip), prefix.length)
+        val change = requireNotNull(PostPictures.insert(text, spot, listOf(imageLine(edit.strip[index]))))
+        require(fields.split(body, change.text).tags == fields.split(body, text).tags)
+        return Placed(PostEdit(edit.draft.copy(text = change.text), edit.strip.filterIndexed { i, _ -> i != index }),
+            change.cursor)
+    }
+
+    /** Moves any picture of this post from its line to the end of the strip. Null when the strip cannot take it. */
+    fun takeBack(edit: PostEdit, line: PictureLine): PostEdit? {
+        PostPhotos.takeBack(edit.draft, line)?.let { return edit.copy(draft = it) }
+        val index = photos.indices.firstOrNull { i -> photos[i].url == line.url && edit.strip.none { it.original == i } }
+            ?: return null
+        if (edit.strip.size + edit.draft.photos.size >= PostPhotos.LIMIT) return null
+        return PostEdit(edit.draft.copy(text = PostPictures.remove(edit.draft.text, line).text),
+            edit.strip + StripPhoto(index, line.description))
     }
 
     /** Existing strip items that were moved into the prose still occupy a slot. */
@@ -98,9 +102,9 @@ class OpenedPost private constructor(
         val split = fields.split(body, draft.text)
         val inline = PostPhotos.images(split.body)
         if (draft.photos.isNotEmpty()) {
-            // An original photo moved into the body still takes a place until its image is deleted.
+            // A strip photo moved into the body still takes a place until its image is deleted.
             val inStrip = edit.strip.mapTo(hashSetOf()) { it.original }
-            val places = photos.indices.count { it in inStrip || photos[it].url in inline }
+            val places = photos.indices.count { it in inStrip || it < closing.size && photos[it].url in inline }
             require(places + draft.photos.size <= PostPhotos.LIMIT)
         }
         val header = fields.patch(draft, split)

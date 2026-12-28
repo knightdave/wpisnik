@@ -67,9 +67,9 @@ class PostPhotosTest {
     }
 
     @Test fun slugUsesBothRepoAndLocallyReservedNamesWithoutRenumberingPlacedPhotos() {
-        val placed = PostPhotos.place(numbered, base, 0, 5, setOf("images/snow-1.webp"))
+        val placed = PostPhotos.place(numbered, base, listOf(0), PictureSpot.Cursor(5), setOf("images/snow-1.webp"))
         assertEquals("Snow.\n\n![View](/images/snow-2.webp)\n\n#Ice #Cold", placed.draft.text)
-        assertEquals(placed.draft.text.indexOf(")\n") + 1, placed.cursor)
+        assertEquals(placed.draft.text.indexOf("#Ice"), placed.cursor)
         val edited = placed.draft.copy(text = placed.draft.text.replace("View", "New caption"), title = "Spring")
         assertEquals(edited, Json.decodeFromString<PostDraft>(Json.encodeToString(edited)))
         val changedSite = profile.copy(media = MediaRule("other", "/other", "slug-n"))
@@ -85,13 +85,13 @@ class PostPhotosTest {
     }
 
     @Test fun samePublicPrefixWithANewMediaFolderCannotReuseAnInlineUrl() {
-        val placed = PostPhotos.place(numbered, base, 0, 5).draft
+        val placed = PostPhotos.place(numbered, base, listOf(0), PictureSpot.Cursor(5)).draft
         val another = a.copy(sha256 = "e".repeat(64), description = "Another")
         val edited = placed.copy(photos = placed.photos + another)
         val moved = numbered.copy(media = numbered.media.copy(folder = "other"))
         val sent = prepared(edited, moved)
         assertEquals(listOf("images/snow-1.webp", "other/snow-2.webp"), sent.photos.map { it.path })
-        val second = PostPhotos.place(moved, edited, 1, 0)
+        val second = PostPhotos.place(moved, edited, listOf(1), PictureSpot.Cursor(0))
         assertTrue(second.draft.text.startsWith("![Another](/images/snow-2.webp)"))
         val bad = another.copy(placement = PhotoTarget(moved.media, "snow-1.webp"))
         assertFalse(PostFile.validate(moved, placed.copy(photos = placed.photos + bad), now).isEmpty())
@@ -99,7 +99,7 @@ class PostPhotosTest {
 
     @Test fun aDraftInTheOldFolderReservesItsPublicUrlForOtherDrafts() {
         val moved = numbered.copy(media = numbered.media.copy(folder = "other"))
-        val original = PostPhotos.place(numbered, base, 0, 5).draft
+        val original = PostPhotos.place(numbered, base, listOf(0), PictureSpot.Cursor(5)).draft
         val used = PostPhotos.reservations(original)
         assertEquals(setOf("images/snow-1.webp", "/images/snow-1.webp"), used)
         val removed = original.copy(text = "Removed")
@@ -109,14 +109,14 @@ class PostPhotosTest {
         val queued = prepared(base, numbered).photos.single()
         assertEquals(used, setOf(queued.path, queued.url))
         val different = base.copy(photos = listOf(a.copy(sha256 = "e".repeat(64))))
-        val placed = PostPhotos.place(moved, different, 0, 5, used)
+        val placed = PostPhotos.place(moved, different, listOf(0), PictureSpot.Cursor(5), used)
         assertEquals("/images/snow-2.webp", images(placed.draft.text).single().destination)
         assertEquals("other/snow-2.webp", prepared(different, moved, used).photos.single().path)
     }
 
     @Test fun pastedControlsInDescriptionsBecomeSpacesInBothKindsOfImage() {
         val draft = base.copy(photos = listOf(a.copy(description = "a\tb\u0001c\u007fd\r\ne\u2028f")))
-        val placed = PostPhotos.place(numbered, draft, 0, 5).draft
+        val placed = PostPhotos.place(numbered, draft, listOf(0), PictureSpot.Cursor(5)).draft
         for (post in listOf(placed, draft)) {
             val image = images(prepared(post, numbered).bytes.decodeToString()).single()
             assertEquals("a b c d e f", (image.firstChild as Text).literal)
@@ -132,7 +132,7 @@ class PostPhotosTest {
     }
 
     @Test fun placedPhotoReferencesAreMarkdownImagesOnly() {
-        val placed = PostPhotos.place(profile, base, 0, base.text.length)
+        val placed = PostPhotos.place(profile, base, listOf(0), PictureSpot.Cursor(base.text.length))
         val draft = placed.draft
         val link = "![View](/media/aa/bb/cc/$hash.webp)"
         assertEquals("Snow.\n\n$link\n\n#Ice #Cold", draft.text)
@@ -143,7 +143,7 @@ class PostPhotosTest {
         }
         assertEquals(1, prepared(draft.copy(text = "$link\n$link")).photos.size)
         assertThrows(IllegalArgumentException::class.java) {
-            PostPhotos.place(profile, base.copy(text = "~~~\ntext\n~~~"), 0, 5)
+            PostPhotos.place(profile, base.copy(text = "~~~\ntext\n~~~"), listOf(0), PictureSpot.Cursor(5))
         }
     }
 
@@ -190,7 +190,7 @@ class PostPhotosTest {
         assertTrue(PostFile.validate(profile, ten, now).isEmpty())
         val titled = profile.copy(folders = listOf(folder.copy(template = listOf(Field("title", "title", "double")))))
         assertEquals(listOf(PostFile.Problem.Missing("title")), PostFile.validate(titled, ten, now))
-        val placed = PostPhotos.place(profile, ten, 0, 0).draft
+        val placed = PostPhotos.place(profile, ten, listOf(0), PictureSpot.Cursor(0)).draft
         assertTrue(PostFile.validate(profile, placed, now).isEmpty())
         val eleven = placed.copy(photos = placed.photos + b)
         assertFalse(PostFile.validate(profile, eleven, now).isEmpty())

@@ -11,6 +11,7 @@ import pl.rycerz.wpisnik.core.git.Identity
 import pl.rycerz.wpisnik.core.git.PreparedCommit
 import pl.rycerz.wpisnik.core.git.Publishers
 import pl.rycerz.wpisnik.core.git.TreeEntry
+import pl.rycerz.wpisnik.core.post.PictureSpot
 import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.core.post.PostFile
 import pl.rycerz.wpisnik.core.post.PostPhotos
@@ -105,7 +106,7 @@ class QueuedPhotosTest {
         val moved = numbered.copy(media = numbered.media.copy(folder = "elsewhere"))
         assertTrue(sites.create(Site(dest.address, dest.branch, moved, Identity("A", "a@example.org"))))
         val box = open()
-        val placed = PostPhotos.place(numbered, box.draft(1), 0, 0).draft
+        val placed = PostPhotos.place(numbered, box.draft(1), listOf(0), PictureSpot.Cursor(0)).draft
         val removed = placed.copy(text = "Waiting")
         assertNotNull(box.saveDraft(null, removed))
         val b = box.draft(2)
