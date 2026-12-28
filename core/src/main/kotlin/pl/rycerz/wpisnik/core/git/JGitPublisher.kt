@@ -779,8 +779,9 @@ private fun Config.configureCacheSafety(): Boolean {
     set("gc", "autoPackLimit", "0")
     set("gc", "autoDetach", "false")
     set("http", "followRedirects", "false")
-    // Photos are compressed already. Looking for what they share costs half a push's memory and saves nothing.
-    set("pack", "deltaCompression", "false")
+    // Photos are compressed already. Looking for what they share takes half of a push's memory and finds nothing.
+    // Folder listings stay below this size: storing their differences keeps a push of several posts small.
+    set("core", "bigFileThreshold", "200k")
     return changed
 }
 
