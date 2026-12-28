@@ -56,7 +56,7 @@ class IncomingShareTest {
             assertTrue(box.items.value.isEmpty())
         }
         refuse(image(), false)
-        refuse(many(*Array(11) { one }), true)
+        refuse(many(*Array(51) { one }), true)
         picture(one, 0xff438268.toInt())
         shadowOf(app.contentResolver).registerInputStream(two, byteArrayOf(0).inputStream())
         refuse(many(one, two), true)
@@ -159,7 +159,7 @@ class IncomingShareTest {
             image().setType("text/plain"),
             image().putExtra(Intent.EXTRA_STREAM, "content://pictures/1"),
             image().apply { clipData = ClipData.newRawUri("other", two) },
-            many(*Array(11) { one }),
+            many(*Array(51) { one }),
             many(),
             Intent(Intent.ACTION_SEND).setType("image/*"),
             Intent(Intent.ACTION_SEND).setType("application/zip"),

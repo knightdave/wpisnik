@@ -232,6 +232,7 @@ class AppNavTest {
     @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun photoPickerUsesOnlyTheRemainingSlotsAndSingleSelectionForTheLastOne() {
         assertTrue(app.container.siteStore.save(Site(ready.address.url, "main", workedExample)))
+        assertTrue(app.container.prefs.setPhotoCount(10))
         val outbox = app.container.outbox
         val photo = outbox.photos.save(ImportedPhoto(byteArrayOf(1, 2, 3), "webp"))!!
         val draft = PostDraft("Pier", "src/content/post", language = "en", photos = List(8) { photo })

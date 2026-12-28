@@ -2,6 +2,7 @@ package pl.rycerz.wpisnik.outbox
 
 import java.io.File
 import java.time.OffsetDateTime
+import kotlinx.serialization.encodeToString
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -73,6 +74,44 @@ class QueuedPhotosTest {
         val restored = next.claim(retry, 1, Long.MAX_VALUE).single()
         assertEquals(mark, restored.attempt)
         assertArrayEquals(photo(1).bytes, next.payload(retry, restored)!!.last().bytes)
+    }
+
+    // As earlier versions saved it. Another number format or digest would strand the waiting post.
+    @Test fun anAttemptFromAnEarlierVersionStillMatches() {
+        fun id(n: Int) = "%040x".format(n)
+        val files = List(11) { i ->
+            if (i == 0) FileRecord("posts/a.md", id(1))
+            else FileRecord("images/a-$i.webp", id(i + 1), PhotoRecord("%064x".format(i), "/images/a-$i.webp"))
+        }
+        val blobs = files.joinToString(",") { "\"${it.blob}\"" }
+        val json = """{"parent":"${id(20)}","commit":"${id(21)}","name":"Ada","email":"ada@example.org",""" +
+            """"blobs":[$blobs],"written":2047,"checksum":"160e243e98f5ed703e4da5703cd1dd9f169b7405614ca00970ac485b031c8756"}"""
+        val saved = recordJson.decodeFromString<PreparedAttempt>(json)
+        val mark = Attempt(id(20), "posts/a.md", id(1), "v4:")
+        assertEquals(saved.checksum, saved.digest(mark, dest, at.toString(), "post: a", files, null))
+        assertTrue(saved.matches(mark, dest, at.toString(), "post: a", files, null))
+        assertEquals(json, recordJson.encodeToString(saved))
+    }
+
+    @Test fun aFullPostKeepsItsPreparedPushAcrossRestart() {
+        val box = open()
+        val draft = PostDraft("Fjords", "posts", photos = List(PostPhotos.LIMIT) { box.photos.save(photo(it))!! })
+        val id = box.saveDraft(null, draft)!!
+        assertTrue(box.queue(id, draft, PostFile.prepare(numbered, draft, at), at, dest, emptyList()) is QueueResult.Queued)
+        val sending = open()
+        val run = sending.beginRun()!!
+        val claim = sending.claim(run, 1, Long.MAX_VALUE).single()
+        val base = "a".repeat(40)
+        val outputs = claim.files.map { it.blob }
+        // The last photo is already on the site, so this push does not write it.
+        val entries = claim.files.dropLast(1).map { TreeEntry(it.path, it.blob, 0x81a4) }
+        val mark = claim.bind(claim.attemptOn(base), outputs, PreparedCommit(base, "c".repeat(40),
+            Identity("Ada", "ada@example.org"), at, claim.message, entries, emptyList()))
+        assertNotNull(sending.markAttempt(run, id, mark))
+        sending.endRun(run)
+        val next = open()
+        assertEquals(0, next.unreadable.value)
+        assertEquals(mark, next.claim(next.beginRun()!!, 1, Long.MAX_VALUE).single().attempt)
     }
 
     @Test fun queuedPhotosReserveNamesAcrossOfflineRestartAndUndoPreservesContent() {

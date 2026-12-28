@@ -131,6 +131,7 @@ class ShareRouteTest {
         ActivityScenario.launch<MainActivity>(share("Still writing")).use { scenario ->
             awaitEditor("Still writing")
             val id = items.single().id
+            app.container.prefs.setPhotoCount(10)
             val photos = ArrayList(List(12) { Uri.parse("content://pictures/$it") })
             scenario.receive(share("These must stay together").setAction(Intent.ACTION_SEND_MULTIPLE)
                 .setType("image/*").putParcelableArrayListExtra(Intent.EXTRA_STREAM, photos)

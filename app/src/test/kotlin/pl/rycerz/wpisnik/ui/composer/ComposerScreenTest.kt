@@ -555,11 +555,24 @@ class ComposerScreenTest {
     }
 
     @Test fun goldenPhotoLimit() {
-        val state = pictured.copy(photos = List(10) { photos[it % photos.size] }, photoIssue = PhotoIssue.Limit)
+        val state = pictured.copy(photos = List(10) { photos[it % photos.size] }, photoIssue = PhotoIssue.Limit, photoLimit = 10)
         val body = field(FERRY)
         rule.shot("composer-photo-limit") { Screen(state, body) }
         rule.onNodeWithText("A post can have up to 10 photos.").assertIsDisplayed()
         node("photo-remove-9").performScrollTo().assertTarget48().assertIsDisplayed()
+    }
+
+    @Test fun aFullStripLoadsOnlyThePhotosItHasShown() {
+        val loaded = mutableSetOf<String>()
+        val full = pictured.copy(photos = List(50) { photos[0].copy(sha256 = "%064x".format(it)) })
+        rule.setContent {
+            WpisnikTheme { PhotoStrip(full, true, PhotoActions(), { photo, _ -> loaded += photo.sha256 }, { OriginalImage.Loading }) }
+        }
+        rule.waitForIdle()
+        assertTrue("$loaded", loaded.size in 4..6)
+        node("photo-edit-49").performScrollTo()
+        rule.waitForIdle()
+        assertTrue(full.photos.last().sha256 in loaded)
     }
 
     @Test fun tappingAPhotoOpensItsDescription() {
@@ -659,7 +672,7 @@ class ComposerScreenTest {
 
     @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
     fun goldenPhotoLimitPolish() {
-        val full = polish.copy(photos = List(10) { photos[it % photos.size] }, photoIssue = PhotoIssue.Limit)
+        val full = polish.copy(photos = List(10) { photos[it % photos.size] }, photoIssue = PhotoIssue.Limit, photoLimit = 10)
         val body = field(FERRY)
         rule.shot("composer-photo-limit-pl") { Screen(full, body) }
         rule.onNodeWithText("Do wpisu możesz dodać do 10 zdjęć.").assertIsDisplayed()
@@ -727,7 +740,7 @@ class ComposerScreenTest {
     }
 
     @Test fun oversizedSelectionShowsTheRemainingCapacity() {
-        setScreen(pictured.copy(photoIssue = PhotoIssue.Limit), field(FERRY))
+        setScreen(pictured.copy(photoIssue = PhotoIssue.Limit, photoLimit = 10), field(FERRY))
         rule.onNodeWithText("You can still add 6 of 10 photos.").assertIsDisplayed()
     }
 

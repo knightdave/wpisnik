@@ -31,10 +31,12 @@ class AppPrefsTest {
         assertFalse(p.startFormatted.value)
         assertNull(p.defaultLanguage.value)
         assertEquals(2048, p.photoSize.value)
+        assertEquals(50, p.photoCount.value)
 
         assertTrue(p.setStartFormatted(true))
         assertTrue(p.setDefaultLanguage("pl"))
         assertTrue(p.setPhotoSize(1280))
+        assertTrue(p.setPhotoCount(20))
 
         val q = AppPrefs(ctx)
         assertTrue(q.startFormatted.value)
@@ -47,6 +49,9 @@ class AppPrefsTest {
         assertTrue(restored.startFormatted.value)
         assertEquals("pl", restored.defaultLanguage.value)
         assertEquals(1280, restored.photoSize.value)
+        assertEquals(20, restored.photoCount.value)
+        disk.edit().putInt("photo_count", 7).commit()
+        assertEquals(50, SettingsStore(disk).photoCount.value)
         assertTrue(q.setDefaultLanguage(null))
         assertFalse(disk.contains("default_language"))
         assertNull(p.defaultLanguage.value)

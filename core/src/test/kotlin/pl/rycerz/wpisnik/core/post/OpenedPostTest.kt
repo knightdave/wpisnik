@@ -287,7 +287,7 @@ class OpenedPostTest {
             "![External](https://other.invalid/deck.webp)", "![](/other/deck.webp)", "![alt](../deck.webp)",
             "![alt](%2e%2e/deck.webp)", "![alt](foo%2Fdeck.webp)", "![alt](deck.webp?x=1)",
             "![alt](deck.webp \"caption\")", "![**alt**](deck.webp)", "$image\n![](//host.invalid/x)",
-            List(11) { image }.joinToString("\n")
+            List(PostPhotos.LIMIT + 1) { image }.joinToString("\n")
         )) {
             val text = "---\ntitle: Ferry\n---\n\nBefore\n\n$block\n"
             val source = open(text, "posts/ferry/index.md", beside)
@@ -392,23 +392,23 @@ class OpenedPostTest {
         assertEquals(setOf("posts/ferry/deck.webp"), changed.retained)
         assertTrue("![The deck](deck.webp)\n![Shore]($hash.webp)" in changed.bytes.decodeToString())
         assertThrows(IllegalArgumentException::class.java) {
-            source.update(draft.copy(photos = List(10) { photo }))
+            source.update(draft.copy(photos = List(PostPhotos.LIMIT) { photo }))
         }
         val ordered = open("---\ntitle: Bay\n---\n\n![Water](/images/bay-1.webp)\n", site = numbered)
         val added = ordered.update(ordered.initial.draft.copy(photos = listOf(photo)))
         assertEquals("images/bay-2.webp", added.photos.single().path)
     }
 
-    @Test fun placingInsteadOfRemovingDoesNotMakeRoomForAnEleventhPhoto() {
+    @Test fun placingInsteadOfRemovingDoesNotMakeRoomForAnotherPhoto() {
         val source = open("---\ntitle: Mist\n---\n\nMist.\n\n![A](/images/mist-1.webp)\n", site = numbered)
         val moved = source.place(source.initial, 0, PictureSpot.Cursor(0)).edit
         assertThrows(IllegalArgumentException::class.java) {
-            source.render(moved.copy(draft = moved.draft.copy(photos = List(10) { photo })))
+            source.render(moved.copy(draft = moved.draft.copy(photos = List(PostPhotos.LIMIT) { photo })))
         }
-        val count = moved.draft.copy(photos = List(9) { photo })
-        assertEquals(9, source.render(moved.copy(draft = count))!!.photos.size)
-        val without = moved.draft.copy(text = "Mist.", photos = List(10) { photo })
-        assertEquals(10, source.render(moved.copy(draft = without))!!.photos.size)
+        val count = moved.draft.copy(photos = List(PostPhotos.LIMIT - 1) { photo })
+        assertEquals(PostPhotos.LIMIT - 1, source.render(moved.copy(draft = count))!!.photos.size)
+        val without = moved.draft.copy(text = "Mist.", photos = List(PostPhotos.LIMIT) { photo })
+        assertEquals(PostPhotos.LIMIT, source.render(moved.copy(draft = without))!!.photos.size)
     }
 
     @Test fun onlyDirectImporterLinksAreRemovedAndCodeRemainsLiteral() {

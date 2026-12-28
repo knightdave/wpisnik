@@ -38,7 +38,8 @@ object PostPhotos {
     fun localImagePath(post: String, media: MediaRule, url: String): String? =
         SourceImages(post, media).localPath(url)
 
-    const val LIMIT = 10
+    /** What a stored post can hold. The writer's own limit is a setting. Git LFS uploads at most as many at once. */
+    const val LIMIT = 100
     private val numbered = Regex("[a-z0-9]+(?:-[a-z0-9]+)*-[1-9][0-9]{0,5}")
     private val parser = Parser.builder().build()
     private val breaks = Regex("[\\p{Cc}\\u2028\\u2029]+")

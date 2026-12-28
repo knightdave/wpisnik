@@ -72,7 +72,7 @@ class PhotoInputsTest {
         val max = 8 shl 20
         val full = requireNotNull(files.save(ImportedPhoto(ByteArray(max), "gif")))
         val part = requireNotNull(files.save(ImportedPhoto(ByteArray(max - size), "gif")))
-        val earlier = listOf(full, full, full, part)
+        val earlier = List(7) { full } + part
         val one = Uri.parse("content://pictures/1")
         val two = Uri.parse("content://pictures/2")
         fun supply(uri: Uri) = shadowOf(app.contentResolver).registerInputStream(uri, picture.inputStream())
