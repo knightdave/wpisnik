@@ -33,6 +33,7 @@ import pl.rycerz.wpisnik.core.post.PostRules
 import pl.rycerz.wpisnik.core.site.Folder
 import pl.rycerz.wpisnik.core.site.PostFiles
 import pl.rycerz.wpisnik.core.site.SiteProfile
+import pl.rycerz.wpisnik.data.DEFAULT_PHOTO_COUNT
 import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.outbox.SendOutcome
 import pl.rycerz.wpisnik.photos.PhotoBatch
@@ -125,6 +126,7 @@ data class ComposerState(
     val dueAt: OffsetDateTime? = null,
     val formatted: Boolean = false,
     val formattingAvailable: Boolean = true,
+    val photoLimit: Int = DEFAULT_PHOTO_COUNT,
     val folderWarning: List<String> = emptyList(),
 )
 
@@ -151,6 +153,7 @@ class ComposerViewModel(
     timeRemoved: Boolean = false,
     restoredTime: OffsetDateTime? = null,
     startFormatted: Boolean = false,
+    private val photoLimit: Int = DEFAULT_PHOTO_COUNT,  // limits what is added, never what a post already has
 ) : ViewModel() {
     val text = TextFieldState()
     val title = TextFieldState()
@@ -272,11 +275,11 @@ class ComposerViewModel(
     private fun canChangePhotos() = editable() && !importing && picker == null
 
     private fun room(): Int {
-        if (opened == null) return PostPhotos.LIMIT - photos.size
+        if (opened == null) return (photoLimit - photos.size).coerceAtLeast(0)
         session.take()
         val checked = check?.takeIf { it.revision == session.revision }
         // While a new check is pending, count every original as still in use.
-        return (PostPhotos.LIMIT - photos.size - (checked?.originalCount ?: opened.photos.size)).coerceAtLeast(0)
+        return (photoLimit - photos.size - (checked?.originalCount ?: opened.photos.size)).coerceAtLeast(0)
     }
 
     private suspend fun photoSite(): Site? {
@@ -1057,6 +1060,7 @@ class ComposerViewModel(
             missingInText = missingPhoto?.let { photos[it].placement != null } == true &&
                 (check?.revision != session.revision || check?.missingInText != false),
             importing = importing,
+            photoLimit = photoLimit,
             photoIssue = photoIssue ?: PhotoIssue.Folder.takeIf { missingPhoto == null && needsMediaFolder() },
             picker = picker,
             removalId = removalId.takeIf { removed != null || removedOriginal != null },

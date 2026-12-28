@@ -34,7 +34,6 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import pl.rycerz.wpisnik.R
 import pl.rycerz.wpisnik.core.post.DraftPhoto
-import pl.rycerz.wpisnik.core.post.PostPhotos
 import pl.rycerz.wpisnik.photos.PhotoFailure
 import pl.rycerz.wpisnik.ui.parts.WpisnikIcons
 
@@ -166,9 +165,8 @@ internal fun PhotoStrip(
         ) {
             for ((index, photo) in state.originals.withIndex()) key(photo.original) {
                 val id = photo.original
-                var requested by remember { mutableStateOf(false) }
-                Box(Modifier.onGloballyPositioned { if (!requested && !it.boundsInWindow().isEmpty) requested = true }) {
-                    val result = if (requested || editingOriginal == id) originalPreview(id) else OriginalImage.Loading
+                WhenSeen { seen ->
+                    val result = if (seen || editingOriginal == id) originalPreview(id) else OriginalImage.Loading
                     val image = (result as? OriginalImage.Ready)?.bitmap
                     val open = { editingOriginal = id }
                     val remove = { undoOffset = scroll.value; actions.removeOriginal(index) }
@@ -195,15 +193,17 @@ internal fun PhotoStrip(
                 }
             }
             for ((index, photo) in strip) {
-                PhotoTile("photo", index, state.originals.size + index + 1, photo.description,
-                    state.missingPhoto != null || state.unusedPhotos.isNotEmpty(), enabled,
-                    open = { editing = index }, remove = { undoOffset = scroll.value; actions.remove(index) },
-                ) { preview(photo, it) }
+                WhenSeen { seen ->
+                    PhotoTile("photo", index, state.originals.size + index + 1, photo.description,
+                        state.missingPhoto != null || state.unusedPhotos.isNotEmpty(), enabled,
+                        open = { editing = index }, remove = { undoOffset = scroll.value; actions.remove(index) },
+                    ) { if (seen) preview(photo, it) }
+                }
             }
         }
     }
     if (state.importing || state.photoIssue != null) {
-        PhotoNotice(state.photoIssue, (PostPhotos.LIMIT - state.photos.size - state.originalCount).coerceAtLeast(0), actions)
+        PhotoNotice(state.photoIssue, (state.photoLimit - state.photos.size - state.originalCount).coerceAtLeast(0), state.photoLimit, actions)
     }
     editing?.let { index ->
         val photo = state.photos.getOrNull(index) ?: return@let
@@ -211,6 +211,13 @@ internal fun PhotoStrip(
             describe = { actions.describe(index, it) }, place = { actions.place(index, it) }, close = { editing = null },
         ) { preview(photo, it) }
     }
+}
+
+/** A full post would otherwise load every photo in its strip at once. */
+@Composable
+private fun WhenSeen(content: @Composable (Boolean) -> Unit) {
+    var seen by remember { mutableStateOf(false) }
+    Box(Modifier.onGloballyPositioned { if (!seen && !it.boundsInWindow().isEmpty) seen = true }) { content(seen) }
 }
 
 @Composable
@@ -287,19 +294,19 @@ private fun UnavailablePhoto(index: Int, description: String, enabled: Boolean, 
 }
 
 @Composable
-private fun PhotoNotice(issue: PhotoIssue?, room: Int, actions: PhotoActions) {
+private fun PhotoNotice(issue: PhotoIssue?, room: Int, limit: Int, actions: PhotoActions) {
     val label = when (issue) {
-        PhotoIssue.Folder -> R.string.photo_folder
-        PhotoIssue.Limit -> if (room > 0) R.string.photo_room else R.string.photo_limit
+        PhotoIssue.Limit -> if (room > 0) stringResource(R.string.photo_room, room, limit) else stringResource(R.string.photo_limit, limit)
+        PhotoIssue.Folder -> stringResource(R.string.photo_folder)
         is PhotoIssue.Skipped -> null
-        PhotoIssue.Read -> R.string.photo_failed
-        PhotoIssue.Placement -> R.string.photo_placement
-        null -> R.string.photo_adding
+        PhotoIssue.Read -> stringResource(R.string.photo_failed)
+        PhotoIssue.Placement -> stringResource(R.string.photo_placement)
+        null -> stringResource(R.string.photo_adding)
     }
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).semantics { liveRegion = LiveRegionMode.Polite }) {
         val style = MaterialTheme.typography.bodyMedium
         val ink = MaterialTheme.colorScheme.onSurfaceVariant
-        if (label != null) Text(stringResource(label, room), style = style, color = ink)
+        if (label != null) Text(label, style = style, color = ink)
         if (issue is PhotoIssue.Skipped) for ((position, reason) in issue.reasons) {
             val message = if (issue.selected == 0) when (reason) {
                 PhotoFailure.Read -> R.string.photo_failed

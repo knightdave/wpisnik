@@ -156,6 +156,7 @@ class ComposerViewModelTest {
         clock: () -> java.time.Instant = java.time.Instant::now,
         restoredTime: OffsetDateTime? = null,
         startFormatted: Boolean = false,
+        photoLimit: Int = 10,
         readSite: () -> Site? = { site },
     ): ComposerViewModel {
         stores += store
@@ -194,6 +195,7 @@ class ComposerViewModelTest {
                     clock = clock,
                     restoredTime = restoredTime,
                     startFormatted = startFormatted,
+                    photoLimit = photoLimit,
                 )
             }
         }
@@ -420,6 +422,22 @@ class ComposerViewModelTest {
         m.preparePicker()
         checked()
         assertEquals(1, m.now.picker?.room)
+    }
+
+    @Test fun loweringTheLimitKeepsThePhotosAndOnlyStopsAdding() = composerTest {
+        val fake = FakeOutbox()
+        val m = written(fake)
+        m.importPhotos { PhotoBatch(listOf(shore, bay)) }
+        checked()
+        m.close()
+        runCurrent()
+        val lowered = vm(fake, fake.drafts.keys.single(), photoLimit = 1)
+        checked()
+        lowered.preparePicker()
+        checked()
+        assertEquals(PhotoIssue.Limit, lowered.now.photoIssue)
+        assertEquals(listOf(shore, bay), lowered.now.photos)
+        assertTrue(lowered.now.canSend)
     }
 
     @Test fun anOversizedPickerResultShowsTheLimitBeforeOpeningAnyStream() = composerTest {

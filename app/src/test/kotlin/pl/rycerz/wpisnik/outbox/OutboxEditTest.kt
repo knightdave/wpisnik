@@ -214,8 +214,8 @@ class OutboxEditTest {
         assertEquals(OutboxState.Unfinished, cold.items.value.single().state)
     }
 
-    @Test fun oldPostsWithMoreThanTenImagesKeepTheirTextAndFullSetOfIdentities() = runBlocking {
-        val bytes = (1..15).associate { "public/media/$it.webp" to byteArrayOf(it.toByte()) }
+    @Test fun oldPostsWithMoreImagesThanADraftHoldsKeepTheirTextAndFullSetOfIdentities() = runBlocking {
+        val bytes = (1..PostPhotos.LIMIT + 5).associate { "public/media/$it.webp" to byteArrayOf(it.toByte()) }
         val images = bytes.map { (path, data) -> image.copy(path = path, blobId = Publishers.blobId(data)) }
         val lines = images.joinToString("\n") { "![](/media/" + it.path.substringAfterLast('/') + ")" }
         val source = "---\ntitle: Fog\n---\n\nPier.\n\n$lines\n".encodeToByteArray()
@@ -242,10 +242,10 @@ class OutboxEditTest {
         val copies = SavedCopies(cold, sites, actions, { _, entry -> bytes[entry.path] }, { ImportedPhoto(it, "webp") })
         assertTrue(copies.keep(copies.read(cold.posts.value.getValue(id))))
         val saved = copies.read(cold.posts.value.getValue(id))
-        assertEquals(15, saved.photos.count { it.available })
+        assertEquals(PostPhotos.LIMIT + 5, saved.photos.count { it.available })
         assertEquals(5, saved.photos.count { !it.include })
         val space = CopyCapacity()
-        repeat(3) { assertTrue(space.take(8 shl 20)) }
+        repeat(7) { assertTrue(space.take(8 shl 20)) }
         assertTrue(space.take((8 shl 20) - 1))
         assertFalse(space.take(2))
         assertTrue(space.take(1))

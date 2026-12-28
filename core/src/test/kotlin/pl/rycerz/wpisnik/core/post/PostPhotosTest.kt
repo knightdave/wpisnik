@@ -186,14 +186,14 @@ class PostPhotosTest {
     }
 
     @Test fun photoOnlyPostsRespectRequiredFieldsAndCountAllPlacements() {
-        val ten = base.copy(text = "", photos = List(10) { a })
-        assertTrue(PostFile.validate(profile, ten, now).isEmpty())
+        val full = base.copy(text = "", photos = List(PostPhotos.LIMIT) { a })
+        assertTrue(PostFile.validate(profile, full, now).isEmpty())
         val titled = profile.copy(folders = listOf(folder.copy(template = listOf(Field("title", "title", "double")))))
-        assertEquals(listOf(PostFile.Problem.Missing("title")), PostFile.validate(titled, ten, now))
-        val placed = PostPhotos.place(profile, ten, 0, 0).draft
+        assertEquals(listOf(PostFile.Problem.Missing("title")), PostFile.validate(titled, full, now))
+        val placed = PostPhotos.place(profile, full, 0, 0).draft
         assertTrue(PostFile.validate(profile, placed, now).isEmpty())
-        val eleven = placed.copy(photos = placed.photos + b)
-        assertFalse(PostFile.validate(profile, eleven, now).isEmpty())
+        val over = placed.copy(photos = placed.photos + b)
+        assertFalse(PostFile.validate(profile, over, now).isEmpty())
         assertFalse(PostFile.validate(profile, base.copy(text = "~~~\ncode"), now).isEmpty())
     }
 }

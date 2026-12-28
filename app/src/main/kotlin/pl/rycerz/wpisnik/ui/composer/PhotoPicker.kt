@@ -2,6 +2,7 @@ package pl.rycerz.wpisnik.ui.composer
 
 import android.content.ActivityNotFoundException
 import android.net.Uri
+import android.provider.MediaStore
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia
@@ -71,7 +72,7 @@ internal class PhotoPicker(val state: PhotoRequestState, val launch: suspend (Pi
 /** Register outside the keyed navigation entry. The result can arrive before a restored draft loads. */
 @Composable
 internal fun rememberPhotoPicker(inputs: PhotoInputs, state: PhotoRequestState): PhotoPicker {
-    val picker = rememberLauncherForActivityResult(PickMultipleVisualMedia(PostPhotos.LIMIT)) {
+    val picker = rememberLauncherForActivityResult(PickMultipleVisualMedia(minOf(PostPhotos.LIMIT, MediaStore.getPickImagesMaxLimit()))) {
         state.receive(images = it)
     }
     val single = rememberLauncherForActivityResult(PickVisualMedia()) { state.receive(images = listOfNotNull(it)) }
