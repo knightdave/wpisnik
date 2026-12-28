@@ -91,6 +91,12 @@ class LfsTest {
         assertEquals(files.keys.toList(), reads)
     }
 
+    @Test fun aFullPostFitsASiteThatTracksEveryFileByItsPath() {
+        val rules = (1..100).joinToString("\n") { "public/media/photos/holiday-$it-in-the-hills.webp filter=lfs" }.encodeToByteArray()
+        val photos = (1..100).map { "public/media/aa/bb/cc/" + it.toString().padStart(64, '0') + ".webp" }.toSet()
+        assertTrue(lfsPhotos(photos, mapOf(".gitattributes" to entry(".gitattributes", rules))) { _, _ -> rules }.isEmpty())
+    }
+
     @Test fun missingRulesAreDifferentFromUnavailableOrUntrustedRules() {
         val path = "folder/.gitattributes"
         val bytes = "*.jpg filter=lfs".encodeToByteArray()

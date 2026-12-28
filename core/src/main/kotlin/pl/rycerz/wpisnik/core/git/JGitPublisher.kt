@@ -779,6 +779,8 @@ private fun Config.configureCacheSafety(): Boolean {
     set("gc", "autoPackLimit", "0")
     set("gc", "autoDetach", "false")
     set("http", "followRedirects", "false")
+    // Photos are compressed already. Looking for what they share costs half a push's memory and saves nothing.
+    set("pack", "deltaCompression", "false")
     return changed
 }
 
