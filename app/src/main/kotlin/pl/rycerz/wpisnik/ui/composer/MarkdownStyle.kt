@@ -52,8 +52,6 @@ import java.util.concurrent.atomic.AtomicInteger
  * A link's closing bracket and what follows it are marked only when the label's end is mapped whole. A quote mark must
  * come before the paragraph's own text, including on a line indented with a tab.
  */
-fun markdownStyle(scheme: ColorScheme): OutputTransformation = MarkdownStyle(scheme)
-
 /** The addresses of the pictures drawn over the text, and the density their room is measured with. */
 internal data class DrawnPictures(val known: Set<String>, val density: Density)
 
@@ -62,7 +60,7 @@ internal fun composerStyle(scheme: ColorScheme, formatted: Boolean, pictures: Dr
     MarkdownStyle(scheme, formatted, pictures)
 
 private data class MarkdownStyle(
-    val scheme: ColorScheme, val formatted: Boolean = false, val pictures: DrawnPictures? = null,
+    val scheme: ColorScheme, val formatted: Boolean, val pictures: DrawnPictures,
 ) : OutputTransformation {
     private val link = SpanStyle(color = scheme.primary, textDecoration = TextDecoration.Underline)
     private val mark = SpanStyle(color = scheme.onSurfaceVariant)
@@ -88,7 +86,7 @@ private data class MarkdownStyle(
         if (formatted) for (span in parsed.formats) {
             if (span.kind == Format.Link) addStyle(link, span.content.start, span.content.end)
         }
-        if (pictures != null) for (group in parsed.drawn(pictures.known)) makeRoom(group, pictures.density)
+        for (group in parsed.drawn(pictures.known)) makeRoom(group, pictures.density)
     }
 
     /**

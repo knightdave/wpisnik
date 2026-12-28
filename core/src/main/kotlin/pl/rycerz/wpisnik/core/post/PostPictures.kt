@@ -66,7 +66,7 @@ object PostPictures {
             val offset = when (spot) {
                 // The last paragraph of hashtags belongs to the front matter, even if the cursor is there.
                 is PictureSpot.Cursor -> spot.offset.coerceAtMost(before.body.length)
-                is PictureSpot.Gap -> spot.offset
+                is PictureSpot.Gap -> spot.offset.takeIf { it in gaps(text, parser.parse(text)) } ?: return null
                 is PictureSpot.Beside -> return null
             }
             if (offset !in 0..text.length) return null
@@ -135,9 +135,10 @@ object PostPictures {
 
     /**
      * The next place [down] or up: past the neighbour in its grid, out of the grid, then past a paragraph or into the
-     * near end of another grid. Both ways pass the same places. Null at the first and the last one.
+     * near end of another grid. Both ways pass the same places. Null at the first and the last one. Only a group of
+     * [known] addresses is a grid to join.
      */
-    fun step(text: String, line: PictureLine, down: Boolean): PictureSpot? {
+    fun step(text: String, line: PictureLine, down: Boolean, known: (String) -> Boolean = { true }): PictureSpot? {
         val group = groupOf(text, line)
         val outline = Outline(text, parser.parse(text))
         val neighbour = group.lines.getOrNull(group.lines.indexOf(line) + if (down) 1 else -1)
@@ -145,7 +146,7 @@ object PostPictures {
         if (group.lines.size > 1) return PictureSpot.Gap(if (down) outline.after(group.start) else group.start)
         val next = outline.blocks.getOrNull(outline.blocks.indexOfFirst { it.start == group.start } + if (down) 1 else -1)
             ?: return null
-        val grid = next.group
+        val grid = next.group?.takeIf { group -> group.lines.all { known(it.url) } }
         return when {
             grid != null -> PictureSpot.Beside((if (down) grid.lines.first() else grid.lines.last()).start, after = !down)
             down -> PictureSpot.Gap(outline.after(next.start))

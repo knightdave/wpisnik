@@ -15,7 +15,8 @@ internal fun PictureGroup.hasBlankAbove(text: CharSequence) = start >= 2 && text
 
 /**
  * Typing never reaches the lines behind a drawn picture. The cursor steps over them, a blank line stays on both sides,
- * and Backspace right below asks [remove] for the last picture instead of eating its address.
+ * and Backspace right below asks [remove] for the last picture instead of eating its address. Also applied to the
+ * editor's own changes, such as a format.
  */
 internal class PictureGuard(
     private val known: () -> Set<String>, private val remove: (PictureLine) -> Unit,
@@ -30,8 +31,18 @@ internal class PictureGuard(
                 return
             }
             groups = analysis(toString()).drawn(known())
-        }
+        } else if (selection.collapsed && makePlace(groups)) return
         selection = selection.outside(groups, toString(), originalSelection)
+    }
+
+    /** For the editor's own change. False, with nothing changed, when it would turn a drawn picture into text. */
+    fun TextFieldBuffer.keepPictures(): Boolean {
+        fun count(text: String) = analysis(text).drawn(known()).sumOf { it.lines.size }
+        val pictures = count(originalText.toString())
+        transformInput()
+        if (count(toString()) == pictures) return true
+        revertAllChanges()
+        return false
     }
 
     /** False: the edit would take a part of a group. Treats several changes as one replaced range. */
@@ -40,35 +51,62 @@ internal class PictureGuard(
         val to = changes.getOriginalRange(changes.changeCount - 1).max
         val typed = changes.getRange(changes.changeCount - 1).max
         val deletes = typed == from
+        val backspace = deletes && originalSelection == TextRange(to)
         for (group in groups) {
             val apart = group.end <= from || group.start >= to
             val whole = from <= group.start && to >= group.end
             if (!apart && !whole) {
-                if (deletes) remove(group.lines.last())
+                if (backspace) remove(group.lines.last())
                 return false
             }
         }
         val above = groups.lastOrNull { it.end <= from }
         val below = groups.firstOrNull { it.start >= to && it !== above }
-        val rest = above?.let { toString().substring(it.end) }.orEmpty()
-        val kept = rest.takeWhile { it == '\n' }.length
-        // Backspace on the blank line, or at the start of the text below it.
+        val kept = above?.let { toString().breaksFrom(it.end) } ?: 0
+        // The blank line below a picture is its own.
         if (above != null && deletes && kept < 2 && to <= above.end + 2 && before.startsWith("\n\n", above.end)) {
-            remove(above.lines.last())
+            if (backspace) remove(above.lines.last())
             return false
         }
         if (below != null) {
             val start = below.start + length - before.length
             val lead = toString().take(start)
-            if (lead.isNotBlank() && !lead.endsWith("\n\n") && (below.start == 0 || below.hasBlankAbove(before))) {
-                insert(start, 2 - lead.takeLastWhile { it == '\n' }.length)
+            val breaks = lead.takeLastWhile { it == '\n' }.length
+            if (breaks < 2 && lead.isNotBlank() && (below.hasBlankAbove(before) || !stands(below, start))) insert(start, 2 - breaks)
+            // Enter at the end of a heading right above: the new line is for words, not the picture's own.
+            else if (breaks >= 2 && selection == TextRange(start - 1)) insert(start, 1)
+        }
+        if (above != null && kept < 2) {
+            val rest = toString().substring(above.end)
+            if (!stands(above, above.start) || rest.isNotBlank() && before.startsWith("\n\n", above.end)) {
+                // What is typed on the blank line below a picture becomes a paragraph of its own.
+                if (from == to && toString().breaksFrom(typed) == 1) insert(typed, 1)
+                insert(above.end, 2 - kept)
             }
         }
-        if (above != null && kept < 2 && rest.isNotBlank()) {
-            // What is typed on the blank line below a picture becomes a paragraph of its own.
-            if (from == to && toString().startsWith("\n", typed) && !toString().startsWith("\n\n", typed)) insert(typed, 1)
-            insert(above.end, 2 - kept)
+        return true
+    }
+
+    private fun TextFieldBuffer.stands(group: PictureGroup, start: Int) =
+        analysis(toString()).pictures.any { it.start == start && it.lines.size == group.lines.size }
+
+    /**
+     * Above a picture that starts the text, and between two groups, there is no line to write on. Add one as soon as
+     * the cursor goes there.
+     */
+    private fun TextFieldBuffer.makePlace(groups: List<PictureGroup>): Boolean {
+        val at = selection.end
+        val up = originalSelection.min > at
+        if (up && groups.first().start == 0 && at <= groups.first().end) {
+            insert(0, 1)
+            selection = TextRange(0)
+            return true
         }
+        val (above, below) = groups.zipWithNext().firstOrNull { (above, below) ->
+            below.start == above.end + 2 && (at == above.end + 1 || if (up) at in below.start..below.end else at in above.start..above.end)
+        } ?: return false
+        insert(below.start, 1)
+        selection = TextRange(above.end + 1)
         return true
     }
 
@@ -80,12 +118,17 @@ internal class PictureGuard(
     }
 }
 
-/** A cursor goes on past a picture the way it came. A selection takes a group whole. */
+private fun String.breaksFrom(at: Int) = (at until length).takeWhile { this[it] == '\n' }.size
+
+/** A cursor and the edges of a selection go on past a picture the way they came, so a selection takes a group whole. */
 internal fun TextRange.outside(groups: List<PictureGroup>, text: String, old: TextRange): TextRange {
     if (!collapsed) {
-        val low = groups.firstOrNull { min in it.start + 1 until it.end }?.start ?: min
-        val high = groups.firstOrNull { max in it.start + 1 until it.end }?.end ?: max
-        return if (reversed) TextRange(high, low) else TextRange(low, high)
+        fun edge(at: Int, was: Int): Int {
+            val group = groups.firstOrNull { at in it.start + 1 until it.end } ?: return at
+            return if (was >= group.end) group.start else group.end
+        }
+        val range = TextRange(edge(start, old.start), edge(end, old.end))
+        if (!range.collapsed) return range
     }
     var at = end
     if (old.min > at) for (group in groups.asReversed()) if (at in group.hidden(text)) {

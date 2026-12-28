@@ -23,7 +23,7 @@ data class DraftPhoto(
 @Serializable
 data class PhotoTarget(val rule: MediaRule, val name: String) {
     /** As the image line in the text spells it. */
-    val address: String get() = PostPhotos.address(this)
+    val address: String get() = if (rule.naming == "beside-post") name else rule.encodedPrefix() + name
 }
 
 data class PreparedPhoto(
@@ -218,19 +218,16 @@ object PostPhotos {
     }
 
     private fun PhotoTarget.path(): String = PostFiles.join(rule.folder, name)
+}
 
-    internal fun address(target: PhotoTarget): String =
-        if (target.rule.naming == "beside-post") target.name else target.rule.encodedPrefix() + target.name
-
-    private fun MediaRule.encodedPrefix(): String {
-        val prefix = urlPrefix.removeSuffix("/")
-        return buildString {
-            for (byte in prefix.encodeToByteArray()) {
-                val c = (byte.toInt() and 255).toChar()
-                if (c in 'A'..'Z' || c in 'a'..'z' || c in '0'..'9' || c in "-._~/") append(c)
-                else append('%').append(byte.toHexString().uppercase())
-            }
-            append('/')
+private fun MediaRule.encodedPrefix(): String {
+    val prefix = urlPrefix.removeSuffix("/")
+    return buildString {
+        for (byte in prefix.encodeToByteArray()) {
+            val c = (byte.toInt() and 255).toChar()
+            if (c in 'A'..'Z' || c in 'a'..'z' || c in '0'..'9' || c in "-._~/") append(c)
+            else append('%').append(byte.toHexString().uppercase())
         }
+        append('/')
     }
 }

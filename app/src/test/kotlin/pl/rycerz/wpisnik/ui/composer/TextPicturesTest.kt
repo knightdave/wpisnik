@@ -7,6 +7,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -260,23 +261,95 @@ class TextPicturesTest {
             select(TextRange(to))
             rule.runOnIdle { assertEquals("$from to $to", TextRange(at), vm.text.selection) }
         }
-        select(TextRange(2, start + 20))
-        rule.runOnIdle { assertEquals(TextRange(2, end), vm.text.selection) }
-
-        fun case(selection: TextRange, expected: String, cursor: Int, act: () -> Unit) {
-            rule.runOnIdle { vm.text.edit { replace(0, length, text); this.selection = TextRange(0) } }
-            select(selection)
-            act()
-            assertText(expected)
-            rule.runOnIdle { assertEquals(expected, TextRange(cursor), vm.text.selection) }
+        for ((reached, whole) in listOf(2 to 2, start + 20 to end, end - 3 to start)) {
+            select(TextRange(2, reached))
+            rule.runOnIdle { assertEquals("to $reached", TextRange(2, whole), vm.text.selection) }
         }
-        val type = { rule.onNodeWithTag("composer-text").performTextInput("x"); rule.waitForIdle() }
-        case(TextRange(end + 1), "One.\n\n$grid\n\nx\n\nTwo.", end + 3, type)
-        case(TextRange(end + 2), "One.\n\n$grid\n\nxTwo.", end + 3, type)
-        case(TextRange(4), "One.x\n\n$grid\n\nTwo.", 5, type)
-        case(TextRange(4), "One.\n\n$grid\n\nTwo.", 4) { press(Key.Delete) }
-        case(TextRange(end + 1, end + 4), "One.\n\n$grid\n\nxo.", end + 3, type)
-        case(TextRange(2, end + 2), "OnxTwo.", 3, type)
+
+        case(text, TextRange(end + 1), "One.\n\n$grid\n\nx\n\nTwo.", end + 3, type)
+        case(text, TextRange(end + 2), "One.\n\n$grid\n\nxTwo.", end + 3, type)
+        case(text, TextRange(4), "One.x\n\n$grid\n\nTwo.", 5, type)
+        case(text, TextRange(4), "One.\n\n$grid\n\nTwo.", 4) { press(Key.Delete) }
+        case(text, TextRange(end + 1), text, end + 1) { press(Key.Delete) }
+        case(text, TextRange(end + 1, end + 4), "One.\n\n$grid\n\nxo.", end + 3, type)
+        case(text, TextRange(2, end + 2), "OnxTwo.", 3, type)
+        case("One.\n\n$grid", TextRange(end), "One.\n\n$grid\n\n ", end + 3) { write(" ") }
+        // Nothing separates the picture from what is above it: an opened post's first line, a heading, spaces.
+        case("\n$grid\n\nTwo.", TextRange(0), "x\n\n$grid\n\nTwo.", 1, type)
+        case("# One\n$grid\n\nTwo.", TextRange(1), " One\n\n$grid\n\nTwo.", 0) { press(Key.Backspace) }
+        case("# One\n$grid\n\nTwo.", TextRange(5), "# One\n\n\n$grid\n\nTwo.", 6) { write("\n") }
+        case("One.\n \n$grid\n\nTwo.", TextRange(6), "One.\n x\n\n$grid\n\nTwo.", 7, type)
+        // Two edits away, a heading right below a picture stays where the writer put it.
+        case("$grid\n# Two\n\nThree.", TextRange(grid.length + 14), "$grid\n# Two\n\nThree.x", grid.length + 15, type)
+    }
+
+    private val type = { write("x") }
+
+    private fun write(words: String) {
+        rule.onNodeWithTag("composer-text").performTextInput(words)
+        rule.waitForIdle()
+    }
+
+    private fun case(text: String, selection: TextRange, expected: String, cursor: Int, act: () -> Unit) {
+        rule.runOnIdle { vm.text.edit { replace(0, length, text); this.selection = TextRange(0) } }
+        select(selection)
+        act()
+        assertText(expected)
+        rule.runOnIdle { assertEquals(expected, TextRange(cursor), vm.text.selection) }
+    }
+
+    @Test fun theCursorFindsALineAboveTheFirstPictureAndBetweenTwoGrids() {
+        open("One.", pass, ferry)
+        grid("One", 0)
+        drop(PictureSource.New(1), PictureSpot.Gap(lines().single().start))
+        val (first, second) = line(ferry) to line(pass)
+        assertText("$first\n\n$second\n\nOne.")
+        case("$first\n\n$second\n\nOne.", TextRange(first.length + 1), "$first\n\nx\n\n$second\n\nOne.", first.length + 3, type)
+        rule.runOnIdle { vm.text.edit { replace(0, length, "$first\n\nOne."); selection = TextRange(length) } }
+        select(TextRange(0))
+        write("x")
+        assertText("x\n\n$first\n\nOne.")
+    }
+
+    @Test fun aFormatNeverTurnsAPictureIntoText() {
+        open("One.\n\nTwo.", pass)
+        grid("Two", 0)
+        rule.runOnIdle { vm.toggleFormatting() }
+        val picture = line(pass)
+        fun format(kind: Format, text: String, range: TextRange, expected: String) {
+            rule.runOnIdle {
+                vm.text.edit { replace(0, length, text); selection = range }
+                vm.format(kind, FormatTarget(vm.text))
+                assertEquals(expected, vm.text.text.toString())
+            }
+        }
+        val text = "One.\n\n$picture\n\nTwo."
+        format(Format.Italic, text, TextRange(text.length - 5), "One.\n\n$picture\n\n**\n\nTwo.")
+        format(Format.Heading, text, TextRange(0, text.length), text)
+        assertEquals(ComposerMessage.CannotFormat, vm.state.value.message)
+        format(Format.Heading, "## One\n$picture\n\nTwo.", TextRange(4), "One\n\n$picture\n\nTwo.")
+    }
+
+    @Test fun movingPassesAPictureTheEditorCannotShow() {
+        val foreign = "![x](https://other.invalid/x.jpg)"
+        open("One.\n\n$foreign\n\nTwo.", pass)
+        grid("![x]", 0)
+        rule.runOnIdle { vm.stepPicture(lines().first(), null, down = true) }
+        assertText("One.\n\n$foreign\n\n${line(pass)}\n\nTwo.")
+    }
+
+    @Test fun theKeyboardsUndoNeverBringsBackALineWithoutItsPhoto() {
+        open("One.\n\nTwo.", pass)
+        grid("Two", 0)
+        val own = lines().single()
+        select(TextRange(own.start, own.end))
+        press(Key.Backspace)
+        shadowOf(Looper.getMainLooper()).idleFor(400, TimeUnit.MILLISECONDS)
+        rule.runOnIdle { vm.removePhoto(0) }
+        rule.runOnIdle {
+            assertTrue(vm.state.value.photos.isEmpty())
+            assertFalse(vm.text.undoState.canUndo)
+        }
     }
 
     @Test fun backspaceBelowAPictureRemovesItAndUndoBringsItBack() {
@@ -301,14 +374,29 @@ class TextPicturesTest {
     }
 
     @Test fun aPhotoAddedTwiceLeavesTheTextOneCopyAtATime() {
-        open("One.\n\nTwo.", pass, pass)
+        open("One.\n\nTwo.", pass, pass.copy(description = "Again"))
         grid("Two", 0, 1)
+        rule.onNodeWithTag("text-photo-edit-1").performClick()
+        rule.onNodeWithTag("photo-description").assertTextContains("Again")
+        rule.onNodeWithText("Done").performClick()
         drop(PictureSource.InText(lines().last()), null)
         assertText("One.\n\n${line(pass)}\n\nTwo.")
         assertEquals("1", strip())
         rule.onNodeWithTag("text-photo-remove-0").performClick()
         assertText("One.\n\nTwo.")
         rule.runOnIdle { assertEquals(1, vm.state.value.photos.size) }
+    }
+
+    @Test fun oneUndoBringsBackAllThatAHeldBackspaceTook() {
+        open("One.\n\nTwo.", pass, ferry, lake)
+        grid("Two", 0, 1, 2)
+        val text = vm.text.text.toString()
+        select(TextRange(text.indexOf("Two")))
+        repeat(3) { press(Key.Backspace) }
+        assertText("One.\n\nTwo.")
+        rule.onNodeWithText("Undo").performClick()
+        assertText(text)
+        rule.runOnIdle { assertEquals(listOf(pass, ferry, lake).map { it.sha256 }, vm.state.value.photos.map { it.sha256 }) }
     }
 
     @Test fun photosChosenAtTheCursorLandThereAsOneGrid() {

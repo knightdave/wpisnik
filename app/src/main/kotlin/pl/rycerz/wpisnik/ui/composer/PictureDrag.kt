@@ -5,8 +5,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -20,6 +20,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
@@ -148,7 +149,7 @@ internal fun TextLayoutResult.topOf(offset: Int): Float = getLineTop(getLineForO
 /** A long press lifts the picture, a tap still opens it. */
 @Composable
 internal fun Modifier.holdToDrag(
-    drag: PictureDrag, source: PictureSource, enabled: Boolean, picture: @Composable (Modifier) -> Unit,
+    drag: PictureDrag, source: () -> PictureSource, enabled: Boolean, picture: @Composable (Modifier) -> Unit,
 ): Modifier {
     if (!enabled) return this
     val haptics = LocalHapticFeedback.current
@@ -162,7 +163,7 @@ internal fun Modifier.holdToDrag(
                 val from = own.place ?: return@detectDragGesturesAfterLongPress
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                 own.holding = true
-                drag.lift(lifted, shown, from, at)
+                drag.lift(lifted(), shown, from, at)
             },
             onDragEnd = {
                 own.holding = false
@@ -208,10 +209,10 @@ internal fun DragLayer(drag: PictureDrag, scroll: ScrollState) {
         val end = Offset(if (mark.width > mark.height) mark.left else mark.center.x, if (mark.width > mark.height) mark.center.y else mark.top)
         drawRoundRect(color, mark.topLeft, mark.size, CornerRadius(1.5.dp.toPx()))
         drawCircle(color, 4.5.dp.toPx(), end)
-    }) {
+    }, contentAlignment = AbsoluteAlignment.TopLeft) {
         val shape = RoundedCornerShape(12.dp)
         Box(
-            Modifier.offset { drag.finger.round() - Offset(52.dp.toPx(), 64.dp.toPx()).round() }.size(104.dp).rotate(-2f)
+            Modifier.absoluteOffset { drag.finger.round() - Offset(52.dp.toPx(), 64.dp.toPx()).round() }.size(104.dp).rotate(-2f)
                 .shadow(8.dp, shape).clip(shape).border(2.dp, MaterialTheme.colorScheme.surface, shape),
         ) { held.picture(Modifier.fillMaxSize()) }
     }

@@ -192,7 +192,7 @@ internal fun PhotoStrip(
                     val remove = { undoOffset = scroll.value; actions.removeOriginal(index) }
                     val source = PictureSource.Original(index)
                     val picture: @Composable (Modifier) -> Unit = { OriginalPicture(result, it, "original-loading-$index") }
-                    val gestures = Modifier.holdToDrag(drag, source, enabled, picture)
+                    val gestures = Modifier.holdToDrag(drag, { source }, enabled, picture)
                     if (result == OriginalImage.Unavailable) UnavailablePhoto(index, photo.description, enabled, open, remove, gestures)
                     else StripTile("original", index, index + 1, photo.description, false, enabled, open, remove,
                         drag.held?.source == source, gestures, picture)
@@ -212,7 +212,7 @@ internal fun PhotoStrip(
                     StripTile("photo", index, state.originals.size + index + 1, photo.description,
                         state.missingPhoto != null || state.unusedPhotos.isNotEmpty(), enabled,
                         open = { editing = index }, remove = { undoOffset = scroll.value; actions.remove(index) },
-                        drag.held?.source == source, Modifier.holdToDrag(drag, source, enabled, picture), picture)
+                        drag.held?.source == source, Modifier.holdToDrag(drag, { source }, enabled, picture), picture)
                 }
             }
         } }

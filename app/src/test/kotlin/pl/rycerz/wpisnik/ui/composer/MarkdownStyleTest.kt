@@ -6,6 +6,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.sp
 import org.commonmark.node.Link
 import org.commonmark.node.SourceSpan
@@ -28,6 +29,8 @@ class MarkdownStyleTest {
     private val heading = SpanStyle(fontSize = 20.sp, fontWeight = FontWeight.Bold)
     private val tags = SpanStyle(color = scheme.primary)
 
+    private fun plain() = composerStyle(scheme, formatted = false, DrawnPictures(emptySet(), Density(1f)))
+
     private data class S(val start: Int, val end: Int, val style: SpanStyle)
 
     private val order = compareBy<S>({ it.start }, { it.end }, { it.style.hashCode() })
@@ -36,7 +39,7 @@ class MarkdownStyleTest {
      * Runs [transformation] on a real text field buffer, as the field does on every keystroke. Asserts that the text is
      * unchanged unit for unit and that no style starts or ends inside a surrogate pair; returns the styles added.
      */
-    private fun styled(text: String, transformation: OutputTransformation = markdownStyle(scheme)): List<S> {
+    private fun styled(text: String, transformation: OutputTransformation = plain()): List<S> {
         val state = TextFieldState(text)
         var seen = emptyList<S>()
         state.edit {
@@ -217,11 +220,11 @@ class MarkdownStyleTest {
 
     /** One transformation kept across texts of the same length styles each by its own markup. */
     @Test fun aKeptTransformationStylesEachText() {
-        val kept = markdownStyle(scheme)
+        val kept = plain()
         assertEquals(listOf(S(0, 6, bold), S(0, 2, mark), S(4, 6, mark)).sortedWith(order), styled("**ab** cd", kept))
         assertEquals(listOf(S(3, 9, bold), S(3, 5, mark), S(7, 9, mark)).sortedWith(order), styled("ab **cd**", kept))
         assertEquals(listOf(S(0, 6, bold), S(0, 2, mark), S(4, 6, mark)).sortedWith(order), styled("**ab** cd", kept))
-        assertEquals(kept, markdownStyle(scheme))
+        assertEquals(kept, plain())
     }
 
     /** Styling and suggestions share one parse of a text; a cursor move, suggestion or new instance parse nothing. */
@@ -233,7 +236,7 @@ class MarkdownStyleTest {
         assertEquals(emptyList<String>(), suggestTags(text, 3, listOf("rain")))
         applyTag(text, text.length, "rain")
         styled(text)
-        styled(text, markdownStyle(scheme))
+        styled(text, plain())
         assertEquals(1, markdownParses.get() - before)
         styled("Other text")
         styled(text)

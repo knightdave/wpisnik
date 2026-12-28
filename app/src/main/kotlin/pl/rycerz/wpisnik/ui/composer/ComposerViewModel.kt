@@ -179,14 +179,16 @@ class ComposerViewModel(
         }
     }
 
-    /** The text's own filter: the [gate], then the rules around drawn pictures. */
-    val bodyGate: InputTransformation = gate.then(PictureGuard({ pictures().keys }) { line ->
+    private val pictureGuard = PictureGuard({ pictures().keys }) { line ->
         // The field is still in the middle of its edit.
         viewModelScope.launch {
             yield()
             removeInText(line)
         }
-    })
+    }
+
+    /** The text's own filter: the [gate], then the rules around drawn pictures. */
+    val bodyGate: InputTransformation = gate.then(pictureGuard)
 
     /**
      * Whether the editor is frozen at this moment: the test [gate] uses. The screen asks it when a hardware Undo or Redo
@@ -268,9 +270,10 @@ class ComposerViewModel(
     private sealed interface Removed {
         class New(val index: Int, val photo: DraftPhoto) : Removed
         class Original(val photo: StripPhoto) : Removed
-        /** From the text. It goes to the strip if the text has moved on since. */
-        class Line(val before: String, val after: String, val photo: Pair<Int, DraftPhoto>?, val original: StripPhoto?) : Removed
+        /** One after another from the text, which is [after] now. They go to the strip if it has moved on since. */
+        class Lines(val before: String, val after: String, val pictures: List<Taken>) : Removed
     }
+    private class Taken(val photo: IndexedValue<DraftPhoto>?, val original: StripPhoto?)
     private var removed: Removed? = null
     private var removalId = 0L
 
@@ -477,6 +480,7 @@ class ComposerViewModel(
             busy = null
             if (placed != null && edit == PostEdit(read(), originals)) {
                 rewrite(placed.edit.draft.text, placed.cursor)
+                text.undoState.clearHistory()   // the keyboard's Undo would leave the picture in neither place
                 updateOriginals(placed.edit.strip)
             } else publish()
         }
@@ -493,16 +497,18 @@ class ComposerViewModel(
                 updateOriginals((originals + last.photo).sortedBy { it.original })
                 return
             }
-            is Removed.Line -> {
+            is Removed.Lines -> {
                 removed = null
                 val intact = text.text.contentEquals(last.after)
-                last.photo?.let { (index, photo) ->
-                    photos = photos.toMutableList().apply {
+                photos = photos.toMutableList().apply {
+                    for ((index, photo) in last.pictures.mapNotNull { it.photo }.asReversed()) {
                         add(index.coerceAtMost(size), if (intact) photo else photo.copy(placement = null))
                     }
                 }
-                if (intact) rewrite(last.before)
-                else if (last.original != null && originals.none { it.original == last.original.original }) originals += last.original
+                if (intact) rewrite(last.before) else for (photo in last.pictures.mapNotNull { it.original }) {
+                    if (originals.none { it.original == photo.original }) originals += photo
+                }
+                text.undoState.clearHistory()
                 updatePhotos(photos)
                 return
             }
@@ -554,7 +560,7 @@ class ComposerViewModel(
             } else try {
                 withContext(plain) { outbox.place(current, target, draft, indices, spot) }
             } catch (_: IllegalArgumentException) {
-                photoIssue = PhotoIssue.Placement
+                photoIssue = notice ?: PhotoIssue.Placement
                 null
             }
             busy = null
@@ -580,14 +586,19 @@ class ComposerViewModel(
 
     fun describeInText(line: PictureLine, description: String) {
         val own = current(line) ?: return
-        rewrite(PostPictures.describe(text.text.toString(), own, description).text)
+        val next = try {
+            PostPictures.describe(text.text.toString(), own, description)
+        } catch (_: IllegalArgumentException) {
+            return   // half of an emoji cannot be saved
+        }
+        rewrite(next.text)
         session.wake()
     }
 
     /** One place up or down. Below the last place in the text is the strip. */
     fun stepPicture(line: PictureLine, description: String?, down: Boolean) {
         val own = described(line, description) ?: return
-        val spot = PostPictures.step(text.text.toString(), own, down)
+        val spot = PostPictures.step(text.text.toString(), own, down, pictures().keys::contains)
         if (spot != null) dropPicture(PictureSource.InText(own), spot) else if (down) toEnd(own)
     }
 
@@ -603,7 +614,7 @@ class ComposerViewModel(
         }
         removed = null
         rewrite(back.draft.text)
-        text.undoState.clearHistory()   // Undo must not bring back a line whose photo has left the text
+        text.undoState.clearHistory()
         originals = back.strip
         updatePhotos(back.draft.photos)
     }
@@ -617,9 +628,11 @@ class ComposerViewModel(
         val index = (picture as? TextPicture.New)?.index?.takeIf {
             own.url !in PostPhotos.images(after) || photos.count { it.placement?.address == own.url } > 1
         }
-        removed = Removed.Line(before, after,
-            index?.let { it to photos[it].copy(description = own.description) },
-            (picture as? TextPicture.Original)?.let { StripPhoto(it.id, own.description) })
+        // Backspace held down takes several. Undo brings back all of them.
+        val earlier = (removed as? Removed.Lines)?.takeIf { it.after == before }
+        removed = Removed.Lines(earlier?.before ?: before, after, earlier?.pictures.orEmpty() + Taken(
+            index?.let { IndexedValue(it, photos[it].copy(description = own.description)) },
+            (picture as? TextPicture.Original)?.let { StripPhoto(it.id, own.description) }))
         removalId++
         rewrite(after)
         text.undoState.clearHistory()
@@ -678,6 +691,8 @@ class ComposerViewModel(
     private fun unusedPhotos() = check?.takeIf { it.revision == session.revision }?.unusedPhotos.orEmpty()
 
     private fun updatePhotos(next: List<DraftPhoto>) {
+        // The keyboard's Undo must not bring back a line whose photo has left the text.
+        if ((photos - next.toSet()).any { it.placement != null }) text.undoState.clearHistory()
         photos = next
         photoIssue = null
         session.wake()
@@ -773,12 +788,10 @@ class ComposerViewModel(
     internal fun format(kind: Format, target: FormatTarget) {
         if (!formatted || !editable() || !target.current(text)) return
         val command = target.parsed.format(kind, target.selection)
-        if (command == null) {
+        if (command == null || !text.applyFormatting(command, pictureGuard)) {
             message = ComposerMessage.CannotFormat
             publish()
-            return
         }
-        text.applyFormatting(command)
     }
 
     /** A choice is local to this editor until the writer confirms Send later. */
