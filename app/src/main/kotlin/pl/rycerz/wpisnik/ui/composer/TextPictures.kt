@@ -80,7 +80,8 @@ internal fun TextPictures(
         return
     }
     DescriptionSheet(open.start, open.description,
-        describe = { actions.describeInText(open, it) }, close = { editing = null },
+        // A tap can still move the picture while the sheet slides away. Its words are saved with that move.
+        describe = { if (editing == open.start) actions.describeInText(open, it) }, close = { editing = null },
         moves = { description ->
             MoveButton(R.string.photo_up, WpisnikIcons.ChevronUp,
                 PostPictures.step(body, open, down = false, state.pictures.keys::contains) != null) { editing = actions.step(open, description, false) }
