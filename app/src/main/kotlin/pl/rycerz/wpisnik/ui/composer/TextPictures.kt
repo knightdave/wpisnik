@@ -41,17 +41,17 @@ internal fun TextPictures(
     // The same photo can stand in the text twice.
     val lines = groups.flatMap { it.lines }
     val names = lines.mapIndexed { i, line -> "${lines.take(i).count { it.url == line.url }} ${line.url}" }
-    var editing by rememberSaveable { mutableStateOf<String?>(null) }
+    // Where the open picture's line starts. The text only changes through its sheet meanwhile.
+    var editing by rememberSaveable { mutableStateOf<Int?>(null) }
     SideEffect { drag.known = state.pictures.keys }
 
     Layout(
         content = {
             lines.forEachIndexed { i, line -> key(names[i]) {
                 // Typing above moves every line. The tile reads its place only when it is used.
-                val name = names[i]
                 val own = remember { mutableStateOf(line) }.apply { value = line }
-                TextTile(i, lines.size, line.description, i > 0 || body.take(line.start).isNotBlank(), own, enabled, drag, actions,
-                    open = { editing = name }, picture = pictureAt(line.url, state, preview, originalPreview))
+                TextTile(i, lines.size, line.description, i > 0 || groups[0].lines.size > 1 || body.take(line.start).isNotBlank(), own, enabled, drag, actions,
+                    open = { editing = own.value.start }, picture = pictureAt(line.url, state, preview, originalPreview))
             } }
         },
         modifier.onPlaced { drag.field = it },
@@ -60,7 +60,7 @@ internal fun TextPictures(
         val width = constraints.maxWidth
         // The field and this layer can be a frame apart. Never put a picture over words.
         val places = if (result == null || result.layoutInput.text.text != body) null else groups.flatMap { group ->
-            val top = result.topOf(group.room(body).start)
+            val top = result.topOf(group, groups, this)
             group.lines.indices.map { i ->
                 with(PictureGrid) { tile(i, group.lines.size, width.toFloat()) }.translate(0f, top)
             }
@@ -73,18 +73,18 @@ internal fun TextPictures(
             if (places != null) placed.forEachIndexed { i, tile -> tile.place(places[i].topLeft.round()) }
         }
     }
-    val open = lines.getOrNull(names.indexOf(editing))
+    val open = lines.firstOrNull { it.start == editing }
     if (open == null) {
         // Moved to the strip or deleted. The sheet must not open again if the picture returns.
         if (state.loaded) SideEffect { editing = null }
         return
     }
-    DescriptionSheet(editing.orEmpty(), open.description,
+    DescriptionSheet(open.start, open.description,
         describe = { actions.describeInText(open, it) }, close = { editing = null },
         moves = { description ->
             MoveButton(R.string.photo_up, WpisnikIcons.ChevronUp,
-                PostPictures.step(body, open, down = false, state.pictures.keys::contains) != null) { actions.step(open, description, false) }
-            MoveButton(R.string.photo_down, WpisnikIcons.ChevronDown) { actions.step(open, description, true) }
+                PostPictures.step(body, open, down = false, state.pictures.keys::contains) != null) { editing = actions.step(open, description, false) }
+            MoveButton(R.string.photo_down, WpisnikIcons.ChevronDown) { editing = actions.step(open, description, true) }
             MoveButton(R.string.photo_end, WpisnikIcons.ToEnd) { actions.toEnd(open, description) }
         },
         preview = pictureAt(open.url, state, preview, originalPreview),

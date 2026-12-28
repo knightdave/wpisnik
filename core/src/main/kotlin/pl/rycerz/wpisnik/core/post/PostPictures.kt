@@ -29,8 +29,8 @@ sealed interface PictureSpot {
 
 /** Every change keeps the text plain Markdown and the closing hashtags last. */
 object PostPictures {
-    /** The [cursor] stands below the picture's group, where writing goes on. */
-    data class Change(val text: String, val cursor: Int)
+    /** The [cursor] stands below the picture's group, where writing goes on. An added or moved [line] starts there. */
+    data class Change(val text: String, val cursor: Int, val line: Int? = null)
 
     private val parser = Parser.builder().includeSourceSpans(IncludeSourceSpans.BLOCKS).build()
 
@@ -85,7 +85,7 @@ object PostPictures {
         val placed = group.lines.filter { it.start in at until at + added.length }.map { it.url }
         if (group.lines.size != size || placed != urls || PostRules.splitHashtags(result).tags != before.tags ||
             PostPhotos.images(result).sorted() != (PostPhotos.images(text) + urls).sorted()) return null
-        return Change(result, below(result, group.end))
+        return Change(result, below(result, group.end), at)
     }
 
     fun remove(text: String, line: PictureLine): Change {
@@ -117,13 +117,14 @@ object PostPictures {
             is PictureSpot.Beside -> target == line.start
             else -> group.lines.size == 1 && target in group.start..outline.after(group.start)
         }
-        if (own) return Change(text, below(text, group.end))
+        if (own) return Change(text, below(text, group.end), line.start)
         if (target <= line.start) return insert(remove(text, line).text, spot, listOf(item))
         // Nothing before the new place has moved yet, so the old line is still where it was.
         val both = insert(text, spot, listOf(item)) ?: return null
         val old = groups(both.text).flatMap { it.lines }.firstOrNull { it.start == line.start } ?: return null
         val result = remove(both.text, old).text
-        return Change(result, both.cursor - (both.text.length - result.length))
+        val shift = both.text.length - result.length
+        return Change(result, both.cursor - shift, both.line?.minus(shift))
     }
 
     fun describe(text: String, line: PictureLine, description: String): Change {

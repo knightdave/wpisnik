@@ -12,6 +12,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.commonmark.node.BlockQuote
 import org.commonmark.node.Code
@@ -86,20 +88,21 @@ private data class MarkdownStyle(
         if (formatted) for (span in parsed.formats) {
             if (span.kind == Format.Link) addStyle(link, span.content.start, span.content.end)
         }
-        for (group in parsed.drawn(pictures.known)) makeRoom(group, pictures.density)
+        val groups = parsed.drawn(pictures.known)
+        for (group in groups) makeRoom(group, PictureGrid.height(group.lines.size) + groups.gapAbove(group), pictures.density)
     }
 
     /**
      * The address lines keep their characters, too small to see, and their line height adds up to the drawn grid. The
      * line breaks around them go into the same paragraph, or it would add an empty line on each side.
      */
-    private fun TextFieldBuffer.makeRoom(group: PictureGroup, density: Density) {
+    private fun TextFieldBuffer.makeRoom(group: PictureGroup, height: Dp, density: Density) {
         val room = group.room(asCharSequence())
         val lines = (room.start until room.end).count { asCharSequence()[it] == '\n' } + 1
         // A large system font does not scale evenly. The layout measures line heights by the size of the field's letters.
         val letters = PostType.text.fontSize
-        val height = letters * with(density) { PictureGrid.height(group.lines.size).toPx() / lines / letters.toPx() }
-        addStyle(ParagraphStyle(lineHeight = height, lineHeightStyle = even), room.start, room.end)
+        val each = letters * with(density) { height.toPx() / lines / letters.toPx() }
+        addStyle(ParagraphStyle(lineHeight = each, lineHeightStyle = even), room.start, room.end)
         addStyle(hidden, room.start, room.end)
     }
 
@@ -108,6 +111,10 @@ private data class MarkdownStyle(
         val even = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None)
     }
 }
+
+/** Two groups in a row share their blank line, so the lower one brings the space of a line with it. */
+internal fun List<PictureGroup>.gapAbove(group: PictureGroup): Dp =
+    if (any { it.end + 2 == group.start }) 24.dp else 0.dp
 
 /** The part of the text laid out as the grid. */
 internal fun PictureGroup.room(text: CharSequence) =

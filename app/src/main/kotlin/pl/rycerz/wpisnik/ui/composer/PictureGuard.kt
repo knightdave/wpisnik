@@ -22,27 +22,33 @@ internal class PictureGuard(
     private val known: () -> Set<String>, private val remove: (PictureLine) -> Unit,
 ) : InputTransformation {
     override fun TextFieldBuffer.transformInput() {
+        guard()
+    }
+
+    /** False when the edit was refused and undone. */
+    private fun TextFieldBuffer.guard(): Boolean {
         val before = originalText.toString()
         var groups = analysis(before).drawn(known())
-        if (groups.isEmpty()) return
+        if (groups.isEmpty()) return true
         if (changes.changeCount > 0) {
             if (!settle(before, groups)) {
                 revertAllChanges()
-                return
+                return false
             }
             groups = analysis(toString()).drawn(known())
-        } else if (selection.collapsed && makePlace(groups)) return
+        } else if (selection.collapsed && makePlace(groups)) return true
         selection = selection.outside(groups, toString(), originalSelection)
+        return true
     }
 
-    /** For the editor's own change. False, with nothing changed, when it would turn a drawn picture into text. */
+    /** For a format. False, with nothing changed, when it is meant for a picture or would turn one into text. */
     fun TextFieldBuffer.keepPictures(): Boolean {
-        fun count(text: String) = analysis(text).drawn(known()).sumOf { it.lines.size }
-        val pictures = count(originalText.toString())
-        transformInput()
-        if (count(toString()) == pictures) return true
-        revertAllChanges()
-        return false
+        val groups = analysis(originalText.toString()).drawn(known())
+        val from = if (changes.changeCount > 0) changes.getOriginalRange(0).min else return true
+        val kept = groups.none { from in it.start until it.end } && guard() &&
+            analysis(toString()).drawn(known()).sumOf { it.lines.size } == groups.sumOf { it.lines.size }
+        if (!kept) revertAllChanges()
+        return kept
     }
 
     /** False: the edit would take a part of a group. Treats several changes as one replaced range. */
@@ -68,20 +74,24 @@ internal class PictureGuard(
             if (backspace) remove(above.lines.last())
             return false
         }
-        if (below != null) {
-            val start = below.start + length - before.length
-            val lead = toString().take(start)
-            val breaks = lead.takeLastWhile { it == '\n' }.length
-            if (breaks < 2 && lead.isNotBlank() && (below.hasBlankAbove(before) || !stands(below, start))) insert(start, 2 - breaks)
-            // Enter at the end of a heading right above: the new line is for words, not the picture's own.
-            else if (breaks >= 2 && selection == TextRange(start - 1)) insert(start, 1)
-        }
         if (above != null && kept < 2) {
             val rest = toString().substring(above.end)
             if (!stands(above, above.start) || rest.isNotBlank() && before.startsWith("\n\n", above.end)) {
                 // What is typed on the blank line below a picture becomes a paragraph of its own.
                 if (from == to && toString().breaksFrom(typed) == 1) insert(typed, 1)
                 insert(above.end, 2 - kept)
+            }
+        }
+        if (below != null) {
+            val start = below.start + length - before.length
+            val lead = toString().take(start)
+            val breaks = lead.takeLastWhile { it == '\n' }.length
+            val parted = lead.isNotBlank() && below.hasBlankAbove(before)
+            if (breaks < 2) {
+                if (parted || !stands(below, start)) insert(start, 2 - breaks)
+            } else if (selection == TextRange(start - 1)) {
+                // Enter at the end of a heading right above makes a line for words. Delete gives the last such line up.
+                if (deletes) selection = TextRange(start - 2) else insert(start, 1)
             }
         }
         return true
@@ -125,7 +135,13 @@ internal fun TextRange.outside(groups: List<PictureGroup>, text: String, old: Te
     if (!collapsed) {
         fun edge(at: Int, was: Int): Int {
             val group = groups.firstOrNull { at in it.start + 1 until it.end } ?: return at
-            return if (was >= group.end) group.start else group.end
+            // A finger can wander inside the picture. Only a key's single step off its edge turns back.
+            return when {
+                was == group.end -> if (at == group.end - 1) group.start else group.end
+                was == group.start -> if (at == group.start + 1) group.end else group.start
+                was > group.end -> group.start
+                else -> group.end
+            }
         }
         val range = TextRange(edge(start, old.start), edge(end, old.end))
         if (!range.collapsed) return range

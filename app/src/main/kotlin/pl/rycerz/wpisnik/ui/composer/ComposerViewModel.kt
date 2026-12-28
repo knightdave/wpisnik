@@ -505,10 +505,12 @@ class ComposerViewModel(
                         add(index.coerceAtMost(size), if (intact) photo else photo.copy(placement = null))
                     }
                 }
-                if (intact) rewrite(last.before) else for (photo in last.pictures.mapNotNull { it.original }) {
+                if (intact) {
+                    rewrite(last.before)
+                    text.undoState.clearHistory()
+                } else for (photo in last.pictures.mapNotNull { it.original }) {
                     if (originals.none { it.original == photo.original }) originals += photo
                 }
-                text.undoState.clearHistory()
                 updatePhotos(photos)
                 return
             }
@@ -576,9 +578,7 @@ class ComposerViewModel(
     /** Where the writer let go of a picture. Null is the strip at the end. */
     fun dropPicture(source: PictureSource, spot: PictureSpot?) {
         when (source) {
-            is PictureSource.InText -> if (spot == null) toEnd(source.line) else changeLine(source.line) { body, line ->
-                PostPictures.move(body, line, spot)
-            }
+            is PictureSource.InText -> if (spot == null) toEnd(source.line) else move(source.line, spot)
             is PictureSource.New -> if (spot != null) placeNew(listOf(source.index), spot)
             is PictureSource.Original -> if (spot != null) placeOriginal(source.index, spot)
         }
@@ -596,10 +596,12 @@ class ComposerViewModel(
     }
 
     /** One place up or down. Below the last place in the text is the strip. */
-    fun stepPicture(line: PictureLine, description: String?, down: Boolean) {
-        val own = described(line, description) ?: return
+    fun stepPicture(line: PictureLine, description: String?, down: Boolean): Int? {
+        val own = described(line, description) ?: return null
         val spot = PostPictures.step(text.text.toString(), own, down, pictures().keys::contains)
-        if (spot != null) dropPicture(PictureSource.InText(own), spot) else if (down) toEnd(own)
+        if (spot != null) return move(own, spot)
+        if (down) toEnd(own)
+        return null
     }
 
     fun toEnd(line: PictureLine, description: String? = null) {
@@ -609,7 +611,7 @@ class ComposerViewModel(
             else opened.takeBack(edit, own)
         if (back == null) {
             // The strip can hold a picture once. A second copy goes below the last paragraph.
-            changeLine(own) { body, item -> PostPictures.move(body, item, PictureSpot.Gap(analysis(body).gaps.last())) }
+            move(own, PictureSpot.Gap(analysis(text.text.toString()).gaps.last()))
             return
         }
         removed = null
@@ -649,15 +651,17 @@ class ComposerViewModel(
         return current(line)
     }
 
-    private fun changeLine(line: PictureLine, change: (String, PictureLine) -> PostPictures.Change?) {
-        val own = current(line) ?: return
-        val next = change(text.text.toString(), own)
-        if (next == null) photoIssue = PhotoIssue.Placement else {
-            photoIssue = null
+    /** Where the line starts afterwards. Null when it cannot stand there. */
+    private fun move(line: PictureLine, spot: PictureSpot): Int? {
+        val own = current(line) ?: return null
+        val next = PostPictures.move(text.text.toString(), own, spot)
+        photoIssue = if (next == null) PhotoIssue.Placement else null
+        if (next != null) {
             rewrite(next.text, next.cursor)
             session.wake()
         }
         publish()
+        return next?.line
     }
 
     /** Only the part that differs, so the keyboard's Undo and the scroll position see a small edit. */

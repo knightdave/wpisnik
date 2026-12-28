@@ -64,8 +64,8 @@ class PhotoActions(
     val drop: (PictureSource, PictureSpot?) -> Unit = { _, _ -> },
     val describeInText: (PictureLine, String) -> Unit = { _, _ -> },
     val removeInText: (PictureLine) -> Unit = {},
-    /** The text of an open sheet is kept with the move. */
-    val step: (PictureLine, description: String?, down: Boolean) -> Unit = { _, _, _ -> },
+    /** The text of an open sheet is kept with the move. The answer is where the line starts now, if still in the text. */
+    val step: (PictureLine, description: String?, down: Boolean) -> Int? = { _, _, _ -> null },
     val toEnd: (PictureLine, description: String?) -> Unit = { _, _ -> },
     val undo: () -> Unit = {},
     val forget: (Long) -> Unit = {},

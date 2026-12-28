@@ -65,9 +65,12 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalAccessibilityManager
@@ -87,6 +90,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
@@ -350,6 +354,21 @@ private class FieldLock(val gate: InputTransformation, val readOnly: Boolean, va
 /** Refuses Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y before the field sees them while the editor is frozen. */
 private fun Modifier.historyLock(lock: FieldLock): Modifier = onPreviewKeyEvent { event ->
     event.isCtrlPressed && (event.key == Key.Z || event.key == Key.Y) && lock.frozen()
+}
+
+/**
+ * The layout ends a picture's room with an empty line for the cursor's own place below it, so Up would stay there. Goes
+ * into the picture instead, where [gate] sends the cursor on.
+ */
+private fun Modifier.upPastPictures(text: TextFieldState, known: Set<String>, gate: InputTransformation) = onPreviewKeyEvent { event ->
+    val at = text.selection
+    val below = event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp && !event.isShiftPressed && at.collapsed &&
+        analysis(text.text.toString()).drawn(known).any { it.end + 1 == at.end }
+    if (below) text.edit {
+        selection = TextRange(at.end - 1)
+        with(gate) { transformInput() }
+    }
+    below
 }
 
 /** The folder button stands when there is a folder to choose, or when the draft's folder is not a listed one (Decision 5). */
@@ -619,7 +638,7 @@ private fun Fields(
         Box { BasicTextField(
             state = text,
             modifier = Modifier.fillMaxWidth().focusRequester(focus).onFocusChanged { if (it.isFocused) onBodyFocus(true) }
-                .historyLock(lock).testTag("composer-text"),
+                .historyLock(lock).upPastPictures(text, state.pictures.keys, bodyGate).testTag("composer-text"),
             readOnly = lock.readOnly,
             inputTransformation = bodyGate,
             outputTransformation = remember(colors, state.formatted, drawn) { composerStyle(colors, state.formatted, drawn) },

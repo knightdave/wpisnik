@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.round
 import kotlinx.coroutines.flow.collectLatest
+import pl.rycerz.wpisnik.core.post.PictureGroup
 import pl.rycerz.wpisnik.core.post.PictureLine
 import pl.rycerz.wpisnik.core.post.PictureSpot
 import kotlin.math.abs
@@ -117,7 +118,7 @@ internal class PictureDrag(private val density: Density, private val drop: (Pict
         val origin = page.localPositionOf(field, Offset.Zero)
         val width = field.size.width.toFloat()
         for (group in groups) group.lines.forEachIndexed { i, line ->
-            val tile = with(PictureGrid) { tile(i, group.lines.size, width) }.translate(0f, result.topOf(group.room(text).start))
+            val tile = with(PictureGrid) { tile(i, group.lines.size, width) }.translate(0f, result.topOf(group, groups, this))
             // The strips of a few dp above and below a grid lead to the places between the blocks.
             if (at.x in tile.left - 4.dp.toPx()..tile.right + 4.dp.toPx() && at.y in tile.top + 10.dp.toPx()..tile.bottom - 10.dp.toPx()) {
                 if (source is PictureSource.InText && source.line == line) return null
@@ -130,21 +131,25 @@ internal class PictureDrag(private val density: Density, private val drop: (Pict
         val halfLine = 12.dp.toPx()
         fun heightOf(gap: Int): Float {
             val group = groups.firstOrNull { it.start == gap }
-            if (group != null) return result.topOf(group.room(text).start) - halfLine
+            if (group != null) return result.topOf(group, groups, this) - halfLine
             if (text.substring(gap).isNotBlank()) {
                 return result.topOf(gap) - if (gap == 0 || text[gap - 1] != '\n' || text.getOrNull(gap - 2) == '\n') halfLine else 0f
             }
             val last = text.trimEnd().length
             val above = groups.lastOrNull { it.end == last }
                 ?: return result.getLineBottom(result.getLineForOffset(last)) + halfLine
-            return result.topOf(above.room(text).start) + PictureGrid.height(above.lines.size).toPx() + halfLine
+            return result.topOf(above, groups, this) + PictureGrid.height(above.lines.size).toPx() + halfLine
         }
         val (gap, y) = parsed.gaps.map { it to heightOf(it) }.minByOrNull { abs(it.second - at.y) } ?: return null
         Target(PictureSpot.Gap(gap), Rect(0f, y - 1.5.dp.toPx(), width, y + 1.5.dp.toPx()).translate(origin))
     }
 }
 
-internal fun TextLayoutResult.topOf(offset: Int): Float = getLineTop(getLineForOffset(offset))
+private fun TextLayoutResult.topOf(offset: Int): Float = getLineTop(getLineForOffset(offset))
+
+/** Where the first row of the [group]'s tiles begins. */
+internal fun TextLayoutResult.topOf(group: PictureGroup, groups: List<PictureGroup>, density: Density): Float =
+    topOf(group.room(layoutInput.text).start) + with(density) { groups.gapAbove(group).toPx() }
 
 /** A long press lifts the picture, a tap still opens it. */
 @Composable

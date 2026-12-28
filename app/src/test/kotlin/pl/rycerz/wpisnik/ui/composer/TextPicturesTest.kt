@@ -266,7 +266,8 @@ class TextPicturesTest {
             select(TextRange(to))
             rule.runOnIdle { assertEquals("$from to $to", TextRange(at), vm.text.selection) }
         }
-        for ((reached, whole) in listOf(2 to 2, start + 20 to end, end - 3 to start)) {
+        // A finger wanders inside the pictures, then a key takes one step back off their edge.
+        for ((reached, whole) in listOf(2 to 2, start + 20 to end, start + 90 to end, start + 5 to end, end - 1 to start)) {
             select(TextRange(2, reached))
             rule.runOnIdle { assertEquals("to $reached", TextRange(2, whole), vm.text.selection) }
         }
@@ -284,6 +285,9 @@ class TextPicturesTest {
         case("# One\n$grid\n\nTwo.", TextRange(1), " One\n\n$grid\n\nTwo.", 0) { press(Key.Backspace) }
         case("# One\n$grid\n\nTwo.", TextRange(5), "# One\n\n\n$grid\n\nTwo.", 6) { write("\n") }
         case("One.\n \n$grid\n\nTwo.", TextRange(6), "One.\n x\n\n$grid\n\nTwo.", 7, type)
+        // Only spaces above a first picture, and the last empty line given up.
+        case(" \n$grid\n\nTwo.", TextRange(1), " \n\n$grid\n\nTwo.", 1) { press(Key.Delete) }
+        case("One.\n\n\n$grid\n\nTwo.", TextRange(5), "One.\n\n$grid\n\nTwo.", 4) { press(Key.Delete) }
         // Two edits away, a heading right below a picture stays where the writer put it.
         case("$grid\n# Two\n\nThree.", TextRange(grid.length + 14), "$grid\n# Two\n\nThree.x", grid.length + 15, type)
     }
@@ -309,9 +313,12 @@ class TextPicturesTest {
         drop(PictureSource.New(1), PictureSpot.Gap(lines().single().start))
         val (first, second) = line(ferry) to line(pass)
         assertText("$first\n\n$second\n\nOne.")
+        val tiles = listOf(0, 1).map { rule.onNodeWithTag("text-photo-edit-$it").fetchSemanticsNode().boundsInRoot }
+        assertEquals("two grids are not one", 48f, tiles[1].top - tiles[0].bottom, 2f)
         case("$first\n\n$second\n\nOne.", TextRange(first.length + 1), "$first\n\nx\n\n$second\n\nOne.", first.length + 3, type)
         rule.runOnIdle { vm.text.edit { replace(0, length, "$first\n\nOne."); selection = TextRange(length) } }
-        select(TextRange(0))
+        select(TextRange(first.length + 1))
+        press(Key.DirectionUp)
         write("x")
         assertText("x\n\n$first\n\nOne.")
     }
@@ -330,6 +337,7 @@ class TextPicturesTest {
         }
         val text = "One.\n\n$picture\n\nTwo."
         format(Format.Italic, text, TextRange(text.length - 5), "One.\n\n$picture\n\n**\n\nTwo.")
+        format(Format.Heading, text, TextRange(6, 6 + picture.length), text)
         format(Format.Heading, text, TextRange(0, text.length), text)
         assertEquals(ComposerMessage.CannotFormat, vm.state.value.message)
         format(Format.Heading, "## One\n$picture\n\nTwo.", TextRange(4), "One\n\n$picture\n\nTwo.")
@@ -383,9 +391,13 @@ class TextPicturesTest {
         grid("Two", 0, 1)
         rule.onNodeWithTag("text-photo-edit-1").performClick()
         rule.onNodeWithTag("photo-description").assertTextContains("Again")
+        // Its sheet stays with it on the way past the other copy.
+        rule.onNodeWithText("Move up").performClick()
+        rule.onNodeWithTag("photo-description").assertTextContains("Again")
         rule.onNodeWithText("Done").performClick()
+        rule.runOnIdle { assertEquals(listOf("Again", "The pass"), lines().map { it.description }) }
         drop(PictureSource.InText(lines().last()), null)
-        assertText("One.\n\n${line(pass)}\n\nTwo.")
+        assertText("One.\n\n${line(pass, "Again")}\n\nTwo.")
         assertEquals("1", strip())
         rule.onNodeWithTag("text-photo-remove-0").performClick()
         assertText("One.\n\nTwo.")
