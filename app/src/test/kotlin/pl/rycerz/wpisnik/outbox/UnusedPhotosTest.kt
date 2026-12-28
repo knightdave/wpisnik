@@ -29,6 +29,14 @@ class UnusedPhotosTest {
         assertTrue(unreferencedPhotos(scene, setOf(photo), updated + (photo.path to used), emptySet(), emptySet()) { _, _ -> null }.isEmpty())
     }
 
+    @Test fun aLargePostCleansUpAfterItselfOnASiteWithMuchText() {
+        val many = (1..50).map { TreeEntry("public/media/quiet-bay-$it.webp", it.toString().padStart(40, '0'), 0x81a4) }
+        val text = "Words. ".repeat(110_000).encodeToByteArray()
+        val pages = listOf("a.md", "b.md").map { TreeEntry("posts/$it", "f".repeat(40), 0x81a4) }
+        val tree = (many + pages).associateBy { it.path }
+        assertEquals(50, unreferencedPhotos(tree, many.toSet(), emptyMap(), emptySet(), emptySet()) { _, _ -> text }.size)
+    }
+
     @Test fun keepReferencesOutsideMarkdownInTheNewSourceAndOtherQueuedFiles() {
         for (text in listOf(
             "---\ncover: /media/bay%20photo.webp\n---",
