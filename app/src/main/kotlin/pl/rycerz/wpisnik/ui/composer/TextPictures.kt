@@ -85,7 +85,7 @@ internal fun TextPictures(
             MoveButton(R.string.photo_up, WpisnikIcons.ChevronUp,
                 PostPictures.step(body, open, down = false, state.pictures.keys::contains) != null) { editing = actions.step(open, description, false) }
             MoveButton(R.string.photo_down, WpisnikIcons.ChevronDown) { editing = actions.step(open, description, true) }
-            MoveButton(R.string.photo_end, WpisnikIcons.ToEnd) { actions.toEnd(open, description) }
+            MoveButton(R.string.photo_end, WpisnikIcons.ToEnd) { editing = null; actions.toEnd(open, description) }
         },
         preview = pictureAt(open.url, state, preview, originalPreview),
     )

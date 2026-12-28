@@ -69,8 +69,9 @@ internal class PictureGuard(
         val above = groups.lastOrNull { it.end <= from }
         val below = groups.firstOrNull { it.start >= to && it !== above }
         val kept = above?.let { toString().breaksFrom(it.end) } ?: 0
-        // The blank line below a picture is its own.
-        if (above != null && deletes && kept < 2 && to <= above.end + 2 && before.startsWith("\n\n", above.end)) {
+        // The blank line below a picture is its own, and Backspace there means the picture even when more lines follow.
+        if (above != null && deletes && (kept < 2 || backspace && from == above.end) &&
+            to <= above.end + 2 && before.startsWith("\n\n", above.end)) {
             if (backspace) remove(above.lines.last())
             return false
         }
@@ -91,7 +92,8 @@ internal class PictureGuard(
                 if (parted || !stands(below, start)) insert(start, 2 - breaks)
             } else if (selection == TextRange(start - 1)) {
                 // Enter at the end of a heading right above makes a line for words. Delete gives the last such line up.
-                if (deletes) selection = TextRange(start - 2) else insert(start, 1)
+                val gaveUpLine = deletes && before.substring(from, to) == "\n" && above?.end != start - 2
+                if (gaveUpLine) selection = TextRange(start - 2) else insert(start, 1)
             }
         }
         return true

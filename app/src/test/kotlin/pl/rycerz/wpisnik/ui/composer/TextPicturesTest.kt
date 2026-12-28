@@ -23,6 +23,7 @@ import androidx.compose.ui.test.performTextInputSelection
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.test.withKeyDown
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.text.TextRange
 import androidx.lifecycle.ViewModelStore
@@ -243,6 +244,16 @@ class TextPicturesTest {
         rule.onNodeWithTag("photo-description").assertDoesNotExist()
     }
 
+    @Test fun theSheetClosesWithThePictureItSentToTheEnd() {
+        open("One.\n\nTwo.", pass, lake)
+        grid("Two", 0, 1)
+        rule.onNodeWithTag("text-photo-edit-0").performClick()
+        rule.onNodeWithText("To the end").performClick()
+        rule.onNodeWithTag("photo-description").assertDoesNotExist()
+        assertText("One.\n\n${line(lake)}\n\nTwo.")
+        assertEquals("1", strip())
+    }
+
     @Test fun aScreenReaderMovesAPictureByActions() {
         open("One.\n\nTwo.", pass)
         grid("Two", 0)
@@ -288,6 +299,8 @@ class TextPicturesTest {
         // Only spaces above a first picture, and the last empty line given up.
         case(" \n$grid\n\nTwo.", TextRange(1), " \n\n$grid\n\nTwo.", 1) { press(Key.Delete) }
         case("One.\n\n\n$grid\n\nTwo.", TextRange(5), "One.\n\n$grid\n\nTwo.", 4) { press(Key.Delete) }
+        // A heading deleted right above leaves its line to write on.
+        case("One.\n\n# H\n$grid\n\nTwo.", TextRange(6, 9), "One.\n\nx\n\n$grid\n\nTwo.", 7) { press(Key.Delete); type() }
         // Two edits away, a heading right below a picture stays where the writer put it.
         case("$grid\n# Two\n\nThree.", TextRange(grid.length + 14), "$grid\n# Two\n\nThree.x", grid.length + 15, type)
     }
@@ -316,7 +329,11 @@ class TextPicturesTest {
         val tiles = listOf(0, 1).map { rule.onNodeWithTag("text-photo-edit-$it").fetchSemanticsNode().boundsInRoot }
         assertEquals("two grids are not one", 48f, tiles[1].top - tiles[0].bottom, 2f)
         case("$first\n\n$second\n\nOne.", TextRange(first.length + 1), "$first\n\nx\n\n$second\n\nOne.", first.length + 3, type)
+        case("$first\n\n\n$second\n\nOne.", TextRange(first.length + 1), "$first\n\n\n$second\n\nOne.", first.length + 1) { press(Key.Delete) }
         rule.runOnIdle { vm.text.edit { replace(0, length, "$first\n\nOne."); selection = TextRange(length) } }
+        select(TextRange(first.length + 1))
+        rule.onNodeWithTag("composer-text").performKeyInput { withKeyDown(Key.ShiftLeft) { pressKey(Key.DirectionUp) } }
+        rule.runOnIdle { assertEquals(TextRange(first.length + 1, 0), vm.text.selection) }
         select(TextRange(first.length + 1))
         press(Key.DirectionUp)
         write("x")
@@ -369,6 +386,13 @@ class TextPicturesTest {
         open("One.\n\nTwo.", pass, ferry)
         grid("Two", 0, 1)
         val text = "One.\n\n${line(pass)}\n${line(ferry)}\n\nTwo."
+        // Also when more empty lines follow.
+        rule.runOnIdle { vm.text.edit { replace(text.indexOf("Two"), text.indexOf("Two"), "\n") } }
+        select(TextRange(text.indexOf("Two") - 1))
+        press(Key.Backspace)
+        assertText("One.\n\n${line(pass)}\n\n\nTwo.")
+        rule.onNodeWithText("Undo").performClick()
+        rule.runOnIdle { vm.text.edit { replace(text.indexOf("Two"), text.indexOf("Two") + 1, "") } }
         select(TextRange(text.indexOf("Two")))
         press(Key.Backspace)
         assertText("One.\n\n${line(pass)}\n\nTwo.")

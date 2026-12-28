@@ -66,6 +66,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
@@ -362,13 +363,14 @@ private fun Modifier.historyLock(lock: FieldLock): Modifier = onPreviewKeyEvent 
  */
 private fun Modifier.upPastPictures(text: TextFieldState, known: Set<String>, gate: InputTransformation) = onPreviewKeyEvent { event ->
     val at = text.selection
-    val below = event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp && !event.isShiftPressed && at.collapsed &&
-        analysis(text.text.toString()).drawn(known).any { it.end + 1 == at.end }
-    if (below) text.edit {
-        selection = TextRange(at.end - 1)
+    val up = event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp && !event.isAltPressed && !event.isCtrlPressed &&
+        (at.collapsed || event.isShiftPressed)
+    val picture = if (up) analysis(text.text.toString()).drawn(known).firstOrNull { it.end + 1 == at.end } else null
+    if (picture != null) text.edit {
+        selection = if (event.isShiftPressed) TextRange(at.start, picture.start) else TextRange(picture.end)
         with(gate) { transformInput() }
     }
-    below
+    picture != null
 }
 
 /** The folder button stands when there is a folder to choose, or when the draft's folder is not a listed one (Decision 5). */
