@@ -414,6 +414,15 @@
     <string name="photo_removed">Photo removed</string>
     <string name="photo_alt">ALT</string>
     <string name="photo_place">Place in text here</string>
+    <string name="photo_strip">At the end of the post</string>
+    <string name="photo_drop_end">Drop here for the end of the post</string>
+    <string name="photo_in_text">Photo %1$d of %2$d in the text. Edit description</string>
+    <string name="photo_remove_text">Remove photo %1$d from the text</string>
+    <string name="photo_up">Move up</string>
+    <string name="photo_down">Move down</string>
+    <string name="photo_end">To the end</string>
+    <string name="photo_at_end">At the end</string>
+    <string name="photo_at_cursor">At the cursor</string>
     <string name="photo_adding">Adding photos...</string>
     <string name="photo_failed">Could not add the photos. Try another selection.</string>
     <string name="photo_placement">Move the cursor to a new paragraph and try again.</string>

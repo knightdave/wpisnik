@@ -430,6 +430,15 @@
     <string name="photo_removed">Usunięto zdjęcie</string>
     <string name="photo_alt">ALT</string>
     <string name="photo_place">Wstaw tutaj w tekście</string>
+    <string name="photo_strip">Na końcu wpisu</string>
+    <string name="photo_drop_end">Upuść tutaj, aby dać na koniec wpisu</string>
+    <string name="photo_in_text">Zdjęcie %1$d spośród %2$d w tekście. Edytuj opis</string>
+    <string name="photo_remove_text">Usuń zdjęcie %1$d z tekstu</string>
+    <string name="photo_up">W górę</string>
+    <string name="photo_down">W dół</string>
+    <string name="photo_end">Na koniec</string>
+    <string name="photo_at_end">Na końcu</string>
+    <string name="photo_at_cursor">Przy kursorze</string>
     <string name="photo_adding">Dodawanie zdjęć...</string>
     <string name="photo_failed">Nie udało się dodać zdjęć. Wybierz inne.</string>
     <string name="photo_placement">Przenieś kursor do nowego akapitu i spróbuj ponownie.</string>

@@ -4,6 +4,7 @@ import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.TextFieldBuffer
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.foundation.text.input.then
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.text.TextRange
 import androidx.lifecycle.ViewModel
@@ -20,9 +21,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import pl.rycerz.wpisnik.core.git.Identity
 import pl.rycerz.wpisnik.core.post.AmbiguousEditTags
 import pl.rycerz.wpisnik.core.post.DraftPhoto
+import pl.rycerz.wpisnik.core.post.PictureLine
 import pl.rycerz.wpisnik.core.post.PictureSpot
 import pl.rycerz.wpisnik.core.post.PostEdit
 import pl.rycerz.wpisnik.core.post.StripPhoto
@@ -30,6 +33,7 @@ import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.core.post.PostFile
 import pl.rycerz.wpisnik.core.post.PostFile.Problem
 import pl.rycerz.wpisnik.core.post.PostPhotos
+import pl.rycerz.wpisnik.core.post.PostPictures
 import pl.rycerz.wpisnik.core.post.PostRules
 import pl.rycerz.wpisnik.core.site.Folder
 import pl.rycerz.wpisnik.core.site.PostFiles
@@ -81,6 +85,7 @@ sealed interface PhotoIssue {
 
 data class PickerRequest(
     val draftId: String?, val camera: Boolean, val room: Int, val chosenTime: OffsetDateTime? = null,
+    val cursor: Int? = null,             // where the photos go in the text, else to the end of the post
 )
 
 enum class UpdateIssue { AmbiguousTags, Unsupported }
@@ -128,6 +133,8 @@ data class ComposerState(
     val formatted: Boolean = false,
     val formattingAvailable: Boolean = true,
     val photoLimit: Int = DEFAULT_PHOTO_COUNT,
+    /** What the text can show by its address. Only these image lines are drawn as pictures. */
+    val pictures: Map<String, TextPicture> = emptyMap(),
     val folderWarning: List<String> = emptyList(),
 )
 
@@ -171,6 +178,15 @@ class ComposerViewModel(
             if (frozen()) revertAllChanges()
         }
     }
+
+    /** The text's own filter: the [gate], then the rules around drawn pictures. */
+    val bodyGate: InputTransformation = gate.then(PictureGuard({ pictures().keys }) { line ->
+        // The field is still in the middle of its edit.
+        viewModelScope.launch {
+            yield()
+            removeInText(line)
+        }
+    })
 
     /**
      * Whether the editor is frozen at this moment: the test [gate] uses. The screen asks it when a hardware Undo or Redo
@@ -248,8 +264,14 @@ class ComposerViewModel(
     private var importing = false
     private var photoIssue: PhotoIssue? = null
     private var picker: PickerRequest? = null
-    private var removed: Pair<Int, DraftPhoto>? = null
-    private var removedOriginal: StripPhoto? = null
+    /** What Undo can still bring back. */
+    private sealed interface Removed {
+        class New(val index: Int, val photo: DraftPhoto) : Removed
+        class Original(val photo: StripPhoto) : Removed
+        /** From the text. It goes to the strip if the text has moved on since. */
+        class Line(val before: String, val after: String, val photo: Pair<Int, DraftPhoto>?, val original: StripPhoto?) : Removed
+    }
+    private var removed: Removed? = null
     private var removalId = 0L
 
     init {
@@ -290,8 +312,9 @@ class ComposerViewModel(
         }
     }
 
-    fun preparePicker(camera: Boolean = false) {
+    fun preparePicker(camera: Boolean = false, atCursor: Boolean = false) {
         if (!canChangePhotos() || missingPhoto != null) return
+        val cursor = if (atCursor) text.selection.end else null
         when {
             room() == 0 -> photoIssue = PhotoIssue.Limit
             profile?.media?.let(PostPhotos::usable) != true -> photoIssue = PhotoIssue.Folder
@@ -305,7 +328,7 @@ class ComposerViewModel(
                         publish()
                     } else session.beforePicker { saved ->
                         busy = null
-                        if (saved) picker = PickerRequest(session.id, camera, room(), dueAt) else saveFailed(Failed.Save)
+                        if (saved) picker = PickerRequest(session.id, camera, room(), dueAt, cursor) else saveFailed(Failed.Save)
                         publish()
                     }
                 }
@@ -322,7 +345,7 @@ class ComposerViewModel(
     internal fun ownsPicker(draftId: String?) = session.id == draftId && canChangePhotos()
 
     /** One batch is installed together. While copying, only the text and posting choices can change. */
-    internal fun importPhotos(selected: Int = 0, read: suspend (List<DraftPhoto>) -> PhotoBatch?) {
+    internal fun importPhotos(selected: Int = 0, cursor: Int? = null, read: suspend (List<DraftPhoto>) -> PhotoBatch?) {
         if (!canChangePhotos() || missingPhoto != null) return
         if (selected > room()) {
             photoIssue = PhotoIssue.Limit
@@ -332,7 +355,7 @@ class ComposerViewModel(
         importing = true
         photoIssue = null
         removed = null
-        removedOriginal = null
+        val body = text.text.toString()
         publish()
         viewModelScope.launch {
             val added = read(photos)
@@ -345,8 +368,14 @@ class ComposerViewModel(
                 added.photos.size > room() -> photoIssue = PhotoIssue.Limit
                 blocked -> photoIssue = PhotoIssue.Folder
                 else -> {
+                    val first = photos.size
                     if (added.photos.isNotEmpty()) updatePhotos(photos + added.photos)
                     if (added.skipped.isNotEmpty()) photoIssue = PhotoIssue.Skipped(added.skipped, selected)
+                    if (cursor != null && added.photos.isNotEmpty()) {
+                        // The writer may have typed while the photos were copied. Follow the cursor then.
+                        val at = if (text.text.contentEquals(body)) cursor.coerceAtMost(body.length) else text.selection.end
+                        placeNew((first until photos.size).toList(), PictureSpot.Cursor(at), photoIssue)
+                    }
                 }
             }
             publish()
@@ -392,7 +421,6 @@ class ComposerViewModel(
             }
             // Undo cannot restore a file that has already disappeared.
             removed = null
-            removedOriginal = null
             updatePhotos(photos.toMutableList().apply { removeAt(index) })
             missing = missing.intersect(photos.map { it.sha256 }.toSet())
             return
@@ -403,8 +431,7 @@ class ComposerViewModel(
             session.take()
             if (index !in unusedPhotos()) return
         }
-        removedOriginal = null
-        removed = index to photos[index]
+        removed = Removed.New(index, photos[index])
         removalId++
         updatePhotos(photos.toMutableList().apply { removeAt(index) })
     }
@@ -424,48 +451,62 @@ class ComposerViewModel(
 
     fun removeOriginal(index: Int) {
         if (!canChangePhotos() || index !in originals.indices) return
-        removed = null
-        removedOriginal = originals[index]
+        removed = Removed.Original(originals[index])
         removalId++
         updateOriginals(originals.filterIndexed { i, _ -> i != index })
     }
 
     fun placeOriginal(index: Int, description: String) {
+        describeOriginal(index, description)
+        placeOriginal(index, PictureSpot.Cursor(text.selection.end))
+    }
+
+    private fun placeOriginal(index: Int, spot: PictureSpot) {
         val post = opened ?: return
         if (!canChangePhotos() || index !in originals.indices) return
-        describeOriginal(index, description)
         val edit = PostEdit(read(), originals)
-        val cursor = text.selection.end
         busy = Busy.Saving
         publish()
         session.run {
             val placed = try {
-                withContext(plain) { post.place(edit, index, PictureSpot.Cursor(cursor)) }
+                withContext(plain) { post.place(edit, index, spot) }
             } catch (_: IllegalArgumentException) {
                 photoIssue = PhotoIssue.Placement
                 null
             }
             busy = null
             if (placed != null && edit == PostEdit(read(), originals)) {
-                text.edit {
-                    replace(0, length, placed.edit.draft.text)
-                    selection = TextRange(placed.cursor)
-                }
+                rewrite(placed.edit.draft.text, placed.cursor)
                 updateOriginals(placed.edit.strip)
             } else publish()
         }
     }
 
     fun undoRemoval() {
-        removedOriginal?.let { photo ->
-            if (!canChangePhotos()) return
-            removedOriginal = null
-            // Another picture may have moved into the prose since removal.
-            updateOriginals((originals + photo).sortedBy { it.original })
-            return
-        }
-        val (index, photo) = removed ?: return
+        val last = removed ?: return
         if (!canChangePhotos()) return
+        val (index, photo) = when (last) {
+            is Removed.New -> last.index to last.photo
+            is Removed.Original -> {
+                removed = null
+                // Another picture may have moved into the prose since removal.
+                updateOriginals((originals + last.photo).sortedBy { it.original })
+                return
+            }
+            is Removed.Line -> {
+                removed = null
+                val intact = text.text.contentEquals(last.after)
+                last.photo?.let { (index, photo) ->
+                    photos = photos.toMutableList().apply {
+                        add(index.coerceAtMost(size), if (intact) photo else photo.copy(placement = null))
+                    }
+                }
+                if (intact) rewrite(last.before)
+                else if (last.original != null && originals.none { it.original == last.original.original }) originals += last.original
+                updatePhotos(photos)
+                return
+            }
+        }
         // Only the first photo in a new post introduces a destination at draft save.
         // Restoring an attachment does not require a usable public URL until Send.
         val checkFolder = opened == null && photos.isEmpty()
@@ -490,16 +531,18 @@ class ComposerViewModel(
 
     fun forgetRemoval(id: Long) {
         if (id != removalId) return
-        removedOriginal = null
         removed = null
         publish()
     }
 
     fun placePhoto(index: Int, description: String) {
-        if (!canEditPhoto(index)) return
         describePhoto(index, description)
+        placeNew(listOf(index), PictureSpot.Cursor(text.selection.end))
+    }
+
+    private fun placeNew(indices: List<Int>, spot: PictureSpot, notice: PhotoIssue? = null) {
+        if (!indices.all(::canEditPhoto)) return
         val draft = read()
-        val cursor = text.selection.end
         busy = Busy.Saving
         publish()
         session.run {
@@ -509,19 +552,123 @@ class ComposerViewModel(
                 photoIssue = PhotoIssue.Folder
                 null
             } else try {
-                withContext(plain) { outbox.place(current, target, draft, listOf(index), PictureSpot.Cursor(cursor)) }
+                withContext(plain) { outbox.place(current, target, draft, indices, spot) }
             } catch (_: IllegalArgumentException) {
                 photoIssue = PhotoIssue.Placement
                 null
             }
             busy = null
             if (placed != null && read() == draft) {
-                text.edit {
-                    replace(0, length, placed.draft.text)
-                    selection = TextRange(placed.cursor)
-                }
+                rewrite(placed.draft.text, placed.cursor)
                 updatePhotos(placed.draft.photos)
-            } else publish()
+                photoIssue = notice
+            }
+            publish()
+        }
+    }
+
+    /** Where the writer let go of a picture. Null is the strip at the end. */
+    fun dropPicture(source: PictureSource, spot: PictureSpot?) {
+        when (source) {
+            is PictureSource.InText -> if (spot == null) toEnd(source.line) else changeLine(source.line) { body, line ->
+                PostPictures.move(body, line, spot)
+            }
+            is PictureSource.New -> if (spot != null) placeNew(listOf(source.index), spot)
+            is PictureSource.Original -> if (spot != null) placeOriginal(source.index, spot)
+        }
+    }
+
+    fun describeInText(line: PictureLine, description: String) {
+        val own = current(line) ?: return
+        rewrite(PostPictures.describe(text.text.toString(), own, description).text)
+        session.wake()
+    }
+
+    /** One place up or down. Below the last place in the text is the strip. */
+    fun stepPicture(line: PictureLine, description: String?, down: Boolean) {
+        val own = described(line, description) ?: return
+        val spot = PostPictures.step(text.text.toString(), own, down)
+        if (spot != null) dropPicture(PictureSource.InText(own), spot) else if (down) toEnd(own)
+    }
+
+    fun toEnd(line: PictureLine, description: String? = null) {
+        val own = described(line, description) ?: return
+        val edit = PostEdit(read(), originals)
+        val back = if (opened == null) PostPhotos.takeBack(edit.draft, own)?.let { edit.copy(draft = it) }
+            else opened.takeBack(edit, own)
+        if (back == null) {
+            // The strip can hold a picture once. A second copy goes below the last paragraph.
+            changeLine(own) { body, item -> PostPictures.move(body, item, PictureSpot.Gap(analysis(body).gaps.last())) }
+            return
+        }
+        removed = null
+        rewrite(back.draft.text)
+        text.undoState.clearHistory()   // Undo must not bring back a line whose photo has left the text
+        originals = back.strip
+        updatePhotos(back.draft.photos)
+    }
+
+    fun removeInText(line: PictureLine) {
+        val own = current(line) ?: return
+        val before = text.text.toString()
+        val after = PostPictures.remove(before, own).text
+        val picture = pictures()[own.url]
+        // Another line can still show the same photo, unless it was added twice.
+        val index = (picture as? TextPicture.New)?.index?.takeIf {
+            own.url !in PostPhotos.images(after) || photos.count { it.placement?.address == own.url } > 1
+        }
+        removed = Removed.Line(before, after,
+            index?.let { it to photos[it].copy(description = own.description) },
+            (picture as? TextPicture.Original)?.let { StripPhoto(it.id, own.description) })
+        removalId++
+        rewrite(after)
+        text.undoState.clearHistory()
+        updatePhotos(photos.filterIndexed { i, _ -> i != index })
+    }
+
+    /** The picture's line in the text as it is now. Null when it is gone. */
+    private fun current(line: PictureLine): PictureLine? = if (!canChangePhotos()) null else
+        PostPictures.groups(text.text.toString()).flatMap { it.lines }.firstOrNull { it.start == line.start && it.url == line.url }
+
+    /** The same with the text of its open sheet. */
+    private fun described(line: PictureLine, description: String?): PictureLine? {
+        if (description != null) describeInText(line, description)
+        return current(line)
+    }
+
+    private fun changeLine(line: PictureLine, change: (String, PictureLine) -> PostPictures.Change?) {
+        val own = current(line) ?: return
+        val next = change(text.text.toString(), own)
+        if (next == null) photoIssue = PhotoIssue.Placement else {
+            photoIssue = null
+            rewrite(next.text, next.cursor)
+            session.wake()
+        }
+        publish()
+    }
+
+    /** Only the part that differs, so the keyboard's Undo and the scroll position see a small edit. */
+    private fun rewrite(after: String, cursor: Int? = null) {
+        val before = text.text.toString()
+        val prefix = before.commonPrefixWith(after).length
+        val suffix = before.commonSuffixWith(after).length.coerceAtMost(minOf(before.length, after.length) - prefix)
+        text.edit {
+            if (before != after) replace(prefix, before.length - suffix, after.substring(prefix, after.length - suffix))
+            val next = if (cursor == null) selection else TextRange(cursor)
+            selection = next.outside(analysis(after).drawn(pictures().keys), after, selection)
+        }
+    }
+
+    /** A missing or refused photo keeps its line visible, because the writer is asked to delete it. */
+    private fun pictures(): Map<String, TextPicture> {
+        if (!formattingAvailable) return emptyMap()
+        val refused = takenPhoto()
+        return buildMap {
+            opened?.photos?.forEachIndexed { i, photo -> put(photo.url, TextPicture.Original(i)) }
+            photos.forEachIndexed { i, photo ->
+                val target = photo.placement
+                if (target != null && photo.sha256 !in missing && target.name != refused) put(target.address, TextPicture.New(i))
+            }
         }
     }
 
@@ -662,17 +809,8 @@ class ComposerViewModel(
         if (!endsTypedHashtag(before, typed.end)) return
         if (tag !in suggestTags(before, typed.end, usedTags())) return
         val (after, cursor) = applyTag(before, typed.end, tag)
-        if (after == before) {
-            text.edit { selection = TextRange(cursor) }
-        } else {
-            val prefix = before.commonPrefixWith(after).length
-            val suffix = before.commonSuffixWith(after).length.coerceAtMost(minOf(before.length, after.length) - prefix)
-            text.edit {
-                replace(prefix, before.length - suffix, after.substring(prefix, after.length - suffix))
-                selection = TextRange(cursor)
-            }
-            session.wake()
-        }
+        rewrite(after, cursor)
+        if (after != before) session.wake()
         suggest()
     }
 
@@ -1064,7 +1202,8 @@ class ComposerViewModel(
             photoLimit = photoLimit,
             photoIssue = photoIssue ?: PhotoIssue.Folder.takeIf { missingPhoto == null && needsMediaFolder() },
             picker = picker,
-            removalId = removalId.takeIf { removed != null || removedOriginal != null },
+            removalId = removalId.takeIf { removed != null },
+            pictures = pictures(),
         )
     }
 

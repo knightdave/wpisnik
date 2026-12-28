@@ -159,6 +159,12 @@ class SharePhotosScenario {
             val text = ui.waitResText("composer-text")
             caption in text && "![A flashing light](" in text && ".gif)" in text
         }) { ui.screen() }
+        // A finger puts the next one beside it, as a grid, and takes it back to the end.
+        ui.drag("photo-edit-1", "text-photo-edit-0")
+        val pair = Regex("""!\[A flashing light]\(\S+\.gif\)\n!\[]\(\S+\.gif\)""")
+        require(ui.await(10_000) { pair.containsMatchIn(ui.waitResText("composer-text")) }) { ui.screen() }
+        ui.drag("text-photo-edit-1", "photos-at-end")
+        require(ui.waitGone(10_000) { ui.hasRes("text-photo-edit-1") }) { ui.screen() }
         ui.tapEnabled("composer-add-photo")
         ui.tapReady("Choose photos")
         ui.waitText("A post can have up to 50 photos.")
@@ -183,7 +189,7 @@ class SharePhotosScenario {
             ui.tap(DRAFT)
             editor(DRAFT)
             exercisePhotoLimit()
-            "reopened the first draft, restored a removed GIF, placed it and checked the ten-photo limit"
+            "reopened the first draft, restored a removed GIF, placed it, dragged another beside it and back, and checked the limit"
         }
     }
 

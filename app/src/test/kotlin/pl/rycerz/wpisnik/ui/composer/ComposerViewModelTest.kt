@@ -41,6 +41,7 @@ import pl.rycerz.wpisnik.core.git.Identity
 import pl.rycerz.wpisnik.core.git.Publishers
 import pl.rycerz.wpisnik.core.git.TreeEntry
 import pl.rycerz.wpisnik.core.post.PictureSpot
+import pl.rycerz.wpisnik.core.post.PostPictures
 import pl.rycerz.wpisnik.outbox.Destination
 import pl.rycerz.wpisnik.core.post.DraftPhoto
 import pl.rycerz.wpisnik.core.post.PostDraft
@@ -992,6 +993,44 @@ class ComposerViewModelTest {
         assertTrue(saved.strip.isEmpty())
         assertTrue(saved.draft.text, "![Sunset](/media/pier.jpg)" in saved.draft.text)
         assertTrue(saved.draft.text.endsWith("#bay"))
+    }
+
+    @Test fun existingPicturesMoveBetweenTheirGridsAndTheStrip() = composerTest {
+        val env = real()
+        fun image(name: String) = "![$name](/media/$name.jpg)"
+        val m = vm(env.existing("---\ntitle: Fog\n---\n\nFog\n\n${image("one")}\n${image("two")}\n\nSun\n\n${image("three")}\n"))
+        fun lines() = PostPictures.groups(m.text.text.toString()).flatMap { it.lines }
+        assertEquals(setOf("/media/one.jpg", "/media/two.jpg", "/media/three.jpg"), m.now.pictures.keys)
+        assertEquals(listOf("three"), m.now.originals.map { it.description })
+
+        m.dropPicture(PictureSource.Original(0), PictureSpot.Beside(lines().first().start, after = true))
+        checked()
+        assertTrue(m.now.originals.isEmpty())
+        assertEquals("\nFog\n\n${image("one")}\n${image("three")}\n${image("two")}\n\nSun", m.text.text.toString())
+        m.dropPicture(PictureSource.InText(lines().last()), null)
+        m.describeInText(lines().first(), "[1]")
+        checked()
+        assertEquals(listOf("two"), m.now.originals.map { it.description })
+        val id = env.actions.items.value.single().id
+        assertEquals(m.now.originals, env.box.loadEdit(id)!!.strip)
+        assertTrue(m.now.canSend)
+
+        // A picture taken out for good, then brought back in both ways.
+        val before = m.text.text.toString()
+        m.removeInText(lines().last())
+        checked()
+        assertEquals("\nFog\n\n![\\[1\\]](/media/one.jpg)\n\nSun", m.text.text.toString())
+        assertEquals(2, m.now.originalCount)
+        m.undoRemoval()
+        checked()
+        assertEquals(before, m.text.text.toString())
+        m.removeInText(lines().last())
+        type(m.text, "Rain")
+        m.undoRemoval()
+        checked()
+        assertEquals("Rain", m.text.text.toString())
+        assertEquals(listOf("two", "three"), m.now.originals.map { it.description })
+        assertEquals(env.box.loadEdit(id)!!.strip, m.now.originals)
     }
 
     @Test fun existingUndoUsesTheOriginalOrderAfterPlacingAnEarlierPhoto() = composerTest {

@@ -1,0 +1,330 @@
+package pl.rycerz.wpisnik.ui.composer
+
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.isRoot
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextInputSelection
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.text.TextRange
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import pl.rycerz.wpisnik.core.post.DraftPhoto
+import pl.rycerz.wpisnik.core.post.PictureSpot
+import pl.rycerz.wpisnik.core.post.PostDraft
+import pl.rycerz.wpisnik.core.post.PostPictures
+import pl.rycerz.wpisnik.core.site.MediaRule
+import pl.rycerz.wpisnik.data.Site
+import pl.rycerz.wpisnik.outbox.SendOutcome
+import pl.rycerz.wpisnik.photos.PhotoBatch
+import pl.rycerz.wpisnik.ui.captureWindows
+import pl.rycerz.wpisnik.ui.theme.WpisnikTheme
+import pl.rycerz.wpisnik.workedExample
+import java.time.OffsetDateTime
+
+private const val TEXT = "Mountains all day.\n\nThen the ferry.\n\n#norway"
+
+/** The editor, its view model and the drawn pictures together: what a finger does and what the post then says. */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [37], qualifiers = "w360dp-h760dp-xhdpi")
+class TextPicturesTest {
+    @get:Rule val rule = createComposeRule()
+
+    private val pass = photo('1', "The pass")
+    private val ferry = photo('2')
+    private val lake = photo('3', "Lake")
+    private val owner = object : ViewModelStoreOwner { override val viewModelStore = ViewModelStore() }
+    private val outbox = object : ComposerOutbox {
+        override fun saveDraft(id: String?, draft: PostDraft) = "draft"
+        override fun send(id: String, draft: PostDraft, dueAt: OffsetDateTime?): SendOutcome = SendOutcome.NoAuthor
+        override fun discard(id: String) = true
+        override fun draft(id: String): PostDraft? = null
+    }
+    private val vm by lazy {
+        ViewModelProvider(owner, viewModelFactory {
+            initializer {
+                ComposerViewModel(outbox, {
+                    Site("git@git.example.org:ola/blog.git", "main",
+                        workedExample.copy(media = MediaRule("public/media", "/media", "sha256-sharded")))
+                }, { CompletableDeferred(true) }, {}, { emptyList() }, null, null, Dispatchers.Main.immediate)
+            }
+        })[ComposerViewModel::class.java]
+    }
+
+    @After fun leave() = owner.viewModelStore.clear()
+
+    private fun photo(digit: Char, description: String = "") = DraftPhoto(digit.toString().repeat(64), "webp", description)
+    private fun address(photo: DraftPhoto) = photo.sha256.let { "/media/${it.take(2)}/${it.take(2)}/${it.take(2)}/$it.webp" }
+    private fun line(photo: DraftPhoto, description: String = photo.description) = "![$description](${address(photo)})"
+
+    private fun open(text: String, vararg photos: DraftPhoto) {
+        rule.setContent {
+            WpisnikTheme(dark = false, dynamicColor = false) {
+                val state by vm.state.collectAsState()
+                ComposerScreen(
+                    state, vm.text, vm.title, vm.description, vm.gate, vm::frozenNow, onClose = {}, onFolder = {},
+                    onLanguage = {}, onDraft = {}, onToggleFields = {}, onSuggestion = {}, onSend = {},
+                    onAuthorSave = { _, _ -> }, onAuthorDismiss = {}, onMessageShown = {}, onRetrySave = {},
+                    photoActions = PhotoActions(choose = vm::preparePicker, describe = vm::describePhoto, place = vm::placePhoto,
+                        remove = vm::removePhoto, returnPhoto = vm::returnPhoto, drop = vm::dropPicture,
+                        describeInText = vm::describeInText, removeInText = vm::removeInText, step = vm::stepPicture,
+                        toEnd = vm::toEnd, undo = vm::undoRemoval, forget = {}),
+                    preview = { photo, modifier -> TestPhoto(photo, modifier) },
+                    bodyGate = vm.bodyGate,
+                )
+            }
+        }
+        rule.runOnIdle {
+            vm.text.edit { append(text) }
+            vm.importPhotos { PhotoBatch(photos.toList()) }
+        }
+        rule.waitForIdle()
+    }
+
+    private fun drop(source: PictureSource, spot: PictureSpot?) {
+        rule.runOnIdle { vm.dropPicture(source, spot) }
+        rule.waitForIdle()
+    }
+
+    /** The first of [indices] above the paragraph with [words], the others beside it. */
+    private fun grid(words: String, vararg indices: Int) {
+        drop(PictureSource.New(indices[0]), PictureSpot.Gap(vm.text.text.indexOf(words)))
+        for (index in indices.drop(1)) drop(PictureSource.New(index), PictureSpot.Beside(lines().last { it.end < vm.text.text.indexOf(words) }.start, after = true))
+    }
+
+    private fun lines() = PostPictures.groups(vm.text.text.toString()).flatMap { it.lines }
+
+    private fun assertText(expected: String) = rule.runOnIdle { assertEquals(expected, vm.text.text.toString()) }
+    private fun strip() = rule.runOnIdle { vm.state.value.photos.filter { it.placement == null }.map { it.sha256.first() }.joinToString("") }
+
+    /** From the middle of [tag], held, to [to] on the screen. */
+    private fun drag(tag: String, to: Offset, drop: Boolean = true) {
+        val from = rule.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot.center
+        rule.onNode(isRoot()).performTouchInput {
+            down(from)
+            advanceEventTime(viewConfiguration.longPressTimeoutMillis + 100)
+            moveTo(from + Offset(0f, 2f))
+            moveTo(to)
+            if (drop) up()
+        }
+        rule.waitForIdle()
+    }
+
+    /** The middle of the words, on the screen. */
+    private fun at(words: String): Offset {
+        val field = rule.onNodeWithTag("composer-text").fetchSemanticsNode()
+        val results = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+        rule.runOnIdle { field.config.getOrNull(SemanticsActions.GetTextLayoutResult)!!.action!!(results) }
+        val box = results.single().getBoundingBox(vm.text.text.indexOf(words))
+        val inset = with(rule.density) { Offset(16f * density, 14f * density) }
+        return field.boundsInRoot.topLeft + inset + box.center
+    }
+
+    /** The live check colours Send. It runs shortly after the last change. */
+    private fun picture(name: String) {
+        rule.waitUntil(5_000) { vm.state.value.canSend }
+        rule.captureWindows(name)
+    }
+
+    private fun select(range: TextRange) {
+        rule.onNodeWithTag("composer-text").performTextInputSelection(range)
+        rule.waitForIdle()
+    }
+
+    private fun press(key: Key) {
+        rule.onNodeWithTag("composer-text").performKeyInput { pressKey(key) }
+        rule.waitForIdle()
+    }
+
+    @Test fun drawsGridsInTheirPlacesAndTheRestAtTheEnd() {
+        open(TEXT, pass, ferry, lake, photo('4'), photo('5', "Snow"), photo('6'))
+        grid("Then", 0, 1)
+        grid("#norway", 2, 3, 4)
+        picture("composer-text-pictures")
+    }
+
+    @Test @Config(qualifiers = "pl-w320dp-h640dp-xhdpi", fontScale = 2f)
+    fun drawsGridsWithLargeTextInPolish() {
+        open("Góry.\n\nProm.", pass, ferry, lake)
+        grid("Prom", 0, 1, 2)
+        picture("composer-text-pictures-pl-large")
+    }
+
+    @Test fun aPictureGoesFromTheStripIntoTheTextIntoAGridAndBack() {
+        open(TEXT, pass, ferry, lake)
+        drag("photo-edit-0", at("Then") - Offset(0f, 20f))
+        assertText("Mountains all day.\n\n${line(pass)}\n\nThen the ferry.\n\n#norway")
+        assertEquals("23", strip())
+        // The right half of the picture is the place after it.
+        val first = rule.onNodeWithTag("text-photo-edit-0").fetchSemanticsNode().boundsInRoot
+        drag("photo-edit-1", first.center + Offset(100f, 0f), drop = false)
+        picture("composer-picture-held")
+        rule.onNode(isRoot()).performTouchInput { up() }
+        assertText("Mountains all day.\n\n${line(pass)}\n${line(ferry)}\n\nThen the ferry.\n\n#norway")
+        drag("text-photo-edit-0", at("Mountains") - Offset(0f, 30f))
+        assertText("${line(pass)}\n\nMountains all day.\n\n${line(ferry)}\n\nThen the ferry.\n\n#norway")
+        drag("text-photo-edit-1", rule.onNodeWithTag("photos-at-end").fetchSemanticsNode().boundsInRoot.center)
+        assertText("${line(pass)}\n\nMountains all day.\n\nThen the ferry.\n\n#norway")
+        assertEquals("32", strip())
+        // Let go of over itself, nothing moves and nothing opens.
+        drag("text-photo-edit-0", rule.onNodeWithTag("text-photo-edit-0").fetchSemanticsNode().boundsInRoot.center)
+        assertText("${line(pass)}\n\nMountains all day.\n\nThen the ferry.\n\n#norway")
+        rule.onNodeWithTag("photo-description").assertDoesNotExist()
+    }
+
+    @Test fun anEmptyStripStillTakesAPictureBack() {
+        open("One.\n\nTwo.", pass)
+        grid("Two", 0)
+        drag("text-photo-edit-0", at("Two"), drop = false)
+        val end = rule.onNodeWithTag("photos-at-end").fetchSemanticsNode().boundsInRoot.center
+        rule.onNode(isRoot()).performTouchInput { moveTo(end); up() }
+        assertText("One.\n\nTwo.")
+        assertEquals("1", strip())
+    }
+
+    @Test fun theSheetDescribesAndMovesWithoutADrag() {
+        open("One.\n\nTwo.", pass, ferry)
+        grid("Two", 0)
+        rule.onNodeWithTag("text-photo-edit-0").performClick()
+        rule.onNodeWithTag("photo-description").performTextReplacement("The *high* [pass]")
+        picture("composer-text-picture-sheet")
+        rule.onNodeWithText("Move up").performClick()
+        val described = "![The \\*high\\* \\[pass\\]](${address(pass)})"
+        assertText("$described\n\nOne.\n\nTwo.")
+        rule.onNodeWithText("Move up").assertIsNotEnabled()
+        repeat(2) { rule.onNodeWithText("Move down").performClick() }
+        assertText("One.\n\nTwo.\n\n$described\n\n")
+        // Below the last place in the text is the strip, where the sheet has nothing left to show.
+        rule.onNodeWithText("Move down").performClick()
+        assertText("One.\n\nTwo.")
+        rule.onNodeWithTag("photo-description").assertDoesNotExist()
+        rule.runOnIdle { assertEquals(listOf("", "The *high* [pass]"), vm.state.value.photos.map { it.description }) }
+    }
+
+    @Test fun aScreenReaderMovesAPictureByActions() {
+        open("One.\n\nTwo.", pass)
+        grid("Two", 0)
+        val actions = rule.onNodeWithTag("text-photo-edit-0").fetchSemanticsNode().config[SemanticsActions.CustomActions]
+        assertEquals(listOf("Move up", "Move down", "To the end"), actions.map { it.label })
+        rule.runOnIdle { actions[0].action() }
+        assertText("${line(pass)}\n\nOne.\n\nTwo.")
+    }
+
+    @Test fun typingNeverReachesTheLinesBehindAPicture() {
+        open("One.\n\nTwo.", pass, ferry)
+        grid("Two", 0, 1)
+        val grid = "${line(pass)}\n${line(ferry)}"
+        val text = "One.\n\n$grid\n\nTwo."
+        val start = 6
+        val end = start + grid.length
+        assertText(text)
+        // The cursor steps over the pictures both ways, and a selection takes them whole.
+        for ((from, to, at) in listOf(Triple(4, 5, end + 1), Triple(end + 1, end, 4), Triple(end + 2, end + 1, end + 1), Triple(0, end - 9, end + 1))) {
+            select(TextRange(from))
+            select(TextRange(to))
+            rule.runOnIdle { assertEquals("$from to $to", TextRange(at), vm.text.selection) }
+        }
+        select(TextRange(2, start + 20))
+        rule.runOnIdle { assertEquals(TextRange(2, end), vm.text.selection) }
+
+        fun case(selection: TextRange, expected: String, cursor: Int, act: () -> Unit) {
+            rule.runOnIdle { vm.text.edit { replace(0, length, text); this.selection = TextRange(0) } }
+            select(selection)
+            act()
+            assertText(expected)
+            rule.runOnIdle { assertEquals(expected, TextRange(cursor), vm.text.selection) }
+        }
+        val type = { rule.onNodeWithTag("composer-text").performTextInput("x"); rule.waitForIdle() }
+        case(TextRange(end + 1), "One.\n\n$grid\n\nx\n\nTwo.", end + 3, type)
+        case(TextRange(end + 2), "One.\n\n$grid\n\nxTwo.", end + 3, type)
+        case(TextRange(4), "One.x\n\n$grid\n\nTwo.", 5, type)
+        case(TextRange(4), "One.\n\n$grid\n\nTwo.", 4) { press(Key.Delete) }
+        case(TextRange(end + 1, end + 4), "One.\n\n$grid\n\nxo.", end + 3, type)
+        case(TextRange(2, end + 2), "OnxTwo.", 3, type)
+    }
+
+    @Test fun backspaceBelowAPictureRemovesItAndUndoBringsItBack() {
+        open("One.\n\nTwo.", pass, ferry)
+        grid("Two", 0, 1)
+        val text = "One.\n\n${line(pass)}\n${line(ferry)}\n\nTwo."
+        select(TextRange(text.indexOf("Two")))
+        press(Key.Backspace)
+        assertText("One.\n\n${line(pass)}\n\nTwo.")
+        rule.runOnIdle { assertEquals(listOf(pass.sha256), vm.state.value.photos.map { it.sha256 }) }
+        assertFalse("Undo of the keyboard has nothing to restore", vm.text.undoState.canUndo)
+        rule.onNodeWithText("Undo").performClick()
+        assertText(text)
+        rule.runOnIdle { assertEquals(2, vm.state.value.photos.size) }
+        // The text moved on: the picture comes back to the strip, with the description it had in the text.
+        rule.onNodeWithTag("text-photo-remove-0").performClick()
+        rule.runOnIdle { vm.text.edit { append(" Later.") } }
+        rule.onNodeWithText("Undo").performClick()
+        assertText("One.\n\n${line(ferry)}\n\nTwo. Later.")
+        assertEquals("1", strip())
+        rule.runOnIdle { assertEquals("The pass", vm.state.value.photos.first { it.sha256 == pass.sha256 }.description) }
+    }
+
+    @Test fun aPhotoAddedTwiceLeavesTheTextOneCopyAtATime() {
+        open("One.\n\nTwo.", pass, pass)
+        grid("Two", 0, 1)
+        drop(PictureSource.InText(lines().last()), null)
+        assertText("One.\n\n${line(pass)}\n\nTwo.")
+        assertEquals("1", strip())
+        rule.onNodeWithTag("text-photo-remove-0").performClick()
+        assertText("One.\n\nTwo.")
+        rule.runOnIdle { assertEquals(1, vm.state.value.photos.size) }
+    }
+
+    @Test fun photosChosenAtTheCursorLandThereAsOneGrid() {
+        open("One.\n\nTwo.")
+        select(TextRange(4))
+        rule.onNodeWithTag("composer-add-photo").performClick()
+        rule.onNodeWithText("At the cursor").performClick()
+        picture("composer-photo-sources-cursor")
+        rule.onNodeWithText("Choose photos").performClick()
+        val request = rule.runOnIdle { vm.state.value.picker!! }
+        assertEquals(4, request.cursor)
+        rule.runOnIdle {
+            vm.pickerLaunched()
+            vm.importPhotos(selected = 3, cursor = request.cursor) {
+                PhotoBatch(listOf(pass, ferry), mapOf(2 to pl.rycerz.wpisnik.photos.PhotoFailure.Read))
+            }
+        }
+        rule.waitForIdle()
+        assertText("One.\n\n${line(pass)}\n${line(ferry)}\n\nTwo.")
+        assertTrue(vm.state.value.photoIssue is PhotoIssue.Skipped)
+        // Nothing follows the cursor at the end, so there is nothing to ask.
+        select(TextRange(vm.text.text.length))
+        rule.onNodeWithTag("composer-add-photo").performClick()
+        rule.onNodeWithText("At the cursor").assertDoesNotExist()
+    }
+}

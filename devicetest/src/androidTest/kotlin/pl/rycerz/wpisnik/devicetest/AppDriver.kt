@@ -186,6 +186,16 @@ internal class AppDriver(private val device: UiDevice) {
         device.executeShellCommand("input tap ${bounds.centerX()} ${bounds.centerY()}")
     }
 
+    /** Holds the middle of [from], then moves the finger to the right half of [to]. */
+    fun drag(from: String, to: String) {
+        fun bounds(tag: String) = Rect().also { find(10_000, tag) { node -> node.viewIdResourceName == tag }.getBoundsInScreen(it) }
+        val start = bounds(from)
+        val end = bounds(to)
+        check(!start.isEmpty && !end.isEmpty)
+        val x = end.centerX() + end.width() / 4
+        device.executeShellCommand("input touchscreen draganddrop ${start.centerX()} ${start.centerY()} $x ${end.centerY()} 1200")
+    }
+
     fun tapSystem(component: String, text: String? = null, button: String? = null) {
         var match: AccessibilityNodeInfo? = null
         check(await(8_000) {

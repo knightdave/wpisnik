@@ -72,13 +72,13 @@ object PostPhotos {
 
     /**
      * Returns a new photo from its line to the end of the strip, with the description the line has now. Null when it is
-     * not a photo of this draft, or when another line still shows it.
+     * not a photo of this draft, or when another line still shows it. The same photo added twice can go one by one.
      */
     fun takeBack(draft: PostDraft, line: PictureLine): PostDraft? {
         val index = draft.photos.indexOfFirst { it.placement?.address == line.url }
         if (index < 0) return null
         val text = PostPictures.remove(draft.text, line).text
-        if (line.url in images(text)) return null
+        if (line.url in images(text) && draft.photos.count { it.placement?.address == line.url } < 2) return null
         val photo = draft.photos[index].copy(description = line.description, placement = null)
         return draft.copy(text = text, photos = draft.photos.filterIndexed { i, _ -> i != index } + photo)
     }
@@ -151,7 +151,7 @@ object PostPhotos {
         return images(draft.text).filterNot { it in placed }.mapNotNullTo(linkedSetOf(), source::localPath)
     }
 
-    internal fun images(body: String): List<String> = buildList {
+    fun images(body: String): List<String> = buildList {
         parser.parse(body).accept(object : AbstractVisitor() {
             override fun visit(image: Image) { add(image.destination) }
         })

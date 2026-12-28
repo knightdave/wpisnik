@@ -69,7 +69,9 @@ import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalAccessibilityManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
@@ -140,6 +142,7 @@ internal fun ComposerScreen(
     onToggleFormatting: () -> Unit = {},
     onFormat: (Format, FormatTarget) -> Unit = { _, _ -> },
     timeSource: @Composable () -> ZonedDateTime = { deliveryClock() },
+    bodyGate: InputTransformation = gate,
 ) {
     val colors = MaterialTheme.colorScheme
     var sources by remember { mutableStateOf(false) }
@@ -227,10 +230,15 @@ internal fun ComposerScreen(
                 else MessageBar(state.message, state.messageId, retryEnabled = state.busy == null, onRetrySave, onMessageShown)
             },
         ) { padding ->
+            val density = LocalDensity.current
+            val drop by rememberUpdatedState(photoActions.drop)
+            val drag = remember(density) { PictureDrag(density) { source, spot -> drop(source, spot) } }
+            val photosEnabled = !readOnly && !state.importing
             Fields(
-                state, text, title, description, lock, onToggleFields, { editingBody = it }, Modifier.padding(padding),
+                state, text, title, description, lock, bodyGate, onToggleFields, { editingBody = it }, Modifier.padding(padding), drag,
+                pictures = { TextPictures(state, text, photosEnabled, drag, photoActions, preview, originalPreview, it) },
             ) {
-                PhotoStrip(state, !readOnly && !state.importing, photoActions, preview, originalPreview)
+                PhotoStrip(state, photosEnabled, drag, photoActions, preview, originalPreview)
                 val warning = state.updateIssue?.sentence()
                 if (warning != null || state.literalTags) {
                     Text(
@@ -243,7 +251,7 @@ internal fun ComposerScreen(
             }
         }
     }
-    if (sources) PhotoSources(photoActions) { sources = false }
+    if (sources) PhotoSources(photoActions, textFollows = remember { text.hasTextBelowCursor() }) { sources = false }
     if (choosing && clockEnabled) {
         ScheduleSheet(requireNotNull(now), state.dueAt, close = { choosing = false }) {
             choosing = false
@@ -556,9 +564,12 @@ private fun Fields(
     title: TextFieldState,
     description: TextFieldState,
     lock: FieldLock,
+    bodyGate: InputTransformation,
     onToggleFields: () -> Unit,
     onBodyFocus: (Boolean) -> Unit,
     modifier: Modifier,
+    drag: PictureDrag,
+    pictures: @Composable (Modifier) -> Unit,
     attachments: @Composable () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -579,12 +590,16 @@ private fun Fields(
             scroll.scrollTo(scroll.maxValue)
         }
     }
-    Column(
-        modifier.fillMaxSize()
+    Box(modifier.fillMaxSize().onPlaced { drag.page = it }) { Column(
+        Modifier.fillMaxSize()
             .pointerInput(text, focus) {
                 detectTapGestures {
                     focus.requestFocus()
-                    text.edit { placeCursorAtEnd() }
+                    text.edit {
+                        // Text after a closing picture needs a paragraph of its own.
+                        if (!lock.frozen() && analysis(toString()).pictures.lastOrNull()?.end == length) append("\n\n")
+                        placeCursorAtEnd()
+                    }
                     keyboard?.show()
                 }
             }
@@ -598,21 +613,21 @@ private fun Fields(
             TitleLine(state, title, onToggleFields)
         }
         val placeholder = stringResource(R.string.composer_placeholder)
-        BasicTextField(
+        val drawn = DrawnPictures(state.pictures.keys, LocalDensity.current)
+        Box { BasicTextField(
             state = text,
             modifier = Modifier.fillMaxWidth().focusRequester(focus).onFocusChanged { if (it.isFocused) onBodyFocus(true) }
                 .historyLock(lock).testTag("composer-text"),
             readOnly = lock.readOnly,
-            inputTransformation = lock.gate,
-            outputTransformation = remember(colors, state.formatted) {
-                if (state.formatted) formattedStyle(colors) else markdownStyle(colors)
-            },
+            inputTransformation = bodyGate,
+            outputTransformation = remember(colors, state.formatted, drawn) { composerStyle(colors, state.formatted, drawn) },
+            onTextLayout = { drag.layout = it },
             textStyle = PostType.text.copy(color = colors.onSurface),
             cursorBrush = SolidColor(colors.primary),
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
             decorator = TextFieldDecorator { inner ->
                 // The padding belongs to the field, so its touch target is never shorter than 48 dp.
-                Box(Modifier.padding(start = 16.dp, top = 14.dp, end = 16.dp, bottom = 14.dp)) {
+                Box(Modifier.padding(bodyPadding)) {
                     // The field's label: shown while the text is empty, and read with the field always, as a stock
                     // text field reads its label.
                     if (text.text.isEmpty()) {
@@ -625,8 +640,18 @@ private fun Fields(
                 }
             },
         )
+        pictures(Modifier.matchParentSize().padding(bodyPadding)) }
         attachments()
     }
+    DragLayer(drag, scroll) }
+}
+
+private val bodyPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp)
+
+/** The closing hashtags are no text of the post. */
+private fun TextFieldState.hasTextBelowCursor(): Boolean {
+    val end = analysis(text.toString()).tags.bodyEnd
+    return selection.end < end && text.substring(selection.end, end).isNotBlank()
 }
 
 /** D.10 closed: one button with the label, the title as it will be, and a chevron that has no name of its own. */

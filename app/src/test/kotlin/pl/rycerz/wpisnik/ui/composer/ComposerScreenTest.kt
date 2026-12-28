@@ -27,6 +27,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.InputModeManager
 import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
@@ -242,7 +243,7 @@ class ComposerScreenTest {
             onTime = { calls += "time:$it" },
             timeSource = clock,
             photoActions = PhotoActions(
-                choose = { calls += if (it) "camera" else "choose" },
+                choose = { camera, atCursor -> calls += (if (camera) "camera" else "choose") + if (atCursor) ":cursor" else "" },
                 describeOriginal = { i, caption -> calls += "original:$i:$caption" },
                 describe = { i, caption -> calls += "describe:$i:$caption" },
                 place = { i, caption -> calls += "place:$i:$caption" },
@@ -566,7 +567,7 @@ class ComposerScreenTest {
         val loaded = mutableSetOf<String>()
         val full = pictured.copy(photos = List(50) { photos[0].copy(sha256 = "%064x".format(it)) })
         rule.setContent {
-            WpisnikTheme { PhotoStrip(full, true, PhotoActions(), { photo, _ -> loaded += photo.sha256 }, { OriginalImage.Loading }) }
+            WpisnikTheme { PhotoStrip(full, true, PictureDrag(LocalDensity.current) { _, _ -> }, PhotoActions(), { photo, _ -> loaded += photo.sha256 }, { OriginalImage.Loading }) }
         }
         rule.waitForIdle()
         assertTrue("$loaded", loaded.size in 4..6)
