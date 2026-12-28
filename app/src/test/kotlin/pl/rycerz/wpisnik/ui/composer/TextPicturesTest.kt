@@ -1,5 +1,6 @@
 package pl.rycerz.wpisnik.ui.composer
 
+import android.os.Looper
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.geometry.Offset
@@ -35,6 +36,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import pl.rycerz.wpisnik.core.post.DraftPhoto
@@ -49,6 +51,7 @@ import pl.rycerz.wpisnik.ui.captureWindows
 import pl.rycerz.wpisnik.ui.theme.WpisnikTheme
 import pl.rycerz.wpisnik.workedExample
 import java.time.OffsetDateTime
+import java.util.concurrent.TimeUnit
 
 private const val TEXT = "Mountains all day.\n\nThen the ferry.\n\n#norway"
 
@@ -151,6 +154,7 @@ class TextPicturesTest {
 
     /** The live check colours Send. It runs shortly after the last change. */
     private fun picture(name: String) {
+        shadowOf(Looper.getMainLooper()).idleFor(400, TimeUnit.MILLISECONDS)
         rule.waitUntil(5_000) { vm.state.value.canSend }
         rule.captureWindows(name)
     }
@@ -228,6 +232,9 @@ class TextPicturesTest {
         assertText("One.\n\nTwo.")
         rule.onNodeWithTag("photo-description").assertDoesNotExist()
         rule.runOnIdle { assertEquals(listOf("", "The *high* [pass]"), vm.state.value.photos.map { it.description }) }
+        drop(PictureSource.New(1), PictureSpot.Gap(0))
+        rule.onNodeWithTag("text-photo-edit-0").assertExists()
+        rule.onNodeWithTag("photo-description").assertDoesNotExist()
     }
 
     @Test fun aScreenReaderMovesAPictureByActions() {

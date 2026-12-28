@@ -91,7 +91,12 @@ internal fun TextPictures(
             if (places != null) placed.forEachIndexed { i, tile -> tile.place(places[i].topLeft.round()) }
         }
     }
-    val open = lines.firstOrNull { it.url == editing } ?: return
+    val open = lines.firstOrNull { it.url == editing }
+    if (open == null) {
+        // Moved to the strip or deleted. The sheet must not open again if the picture returns.
+        if (state.loaded) SideEffect { editing = null }
+        return
+    }
     DescriptionSheet(open.url, open.description,
         describe = { actions.describeInText(open, it) }, close = { editing = null },
         moves = { description ->

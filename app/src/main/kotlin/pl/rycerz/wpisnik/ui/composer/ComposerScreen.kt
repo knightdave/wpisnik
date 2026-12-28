@@ -578,8 +578,10 @@ private fun Fields(
     // A site post opens for reading. Let the writer choose where to begin editing.
     LaunchedEffect(state.loaded) { if (state.loaded && !state.updating) focus.requestFocus() }
     val scroll = rememberScrollState()
-    val count = state.photos.count { it.placement == null } + state.originals.size
-    var before by remember { mutableStateOf(count) }
+    val inStrip = state.photos.count { it.placement == null } + state.originals.size
+    var before by remember { mutableStateOf(inStrip) }
+    // Photos on their way to the cursor pass through the strip.
+    val count = if (state.busy == null) inStrip else before
     // Reveal the result below a long post without moving the cursor used by Place in text here.
     LaunchedEffect(count, state.photoIssue, state.importing, state.missingPhoto, state.takenPhoto, state.unusedPhotos) {
         val added = count > before

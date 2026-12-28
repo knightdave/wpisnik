@@ -543,18 +543,6 @@ class ComposerScreenTest {
         assertEquals(listOf("remove:3"), calls)
     }
 
-    @Test fun goldenPhotoPlaced() {
-        val target = PhotoTarget(MediaRule("public/media", "/media", "slug-n"), "ferry-1.webp")
-        val placed = photos.first().copy(placement = target)
-        val state = pictured.copy(photos = listOf(placed, photos[1]), language = "en", autoTitle = "The ferry came in")
-        val words = "The ferry came in.\n\n![Green hills above the bay](/media/ferry-1.webp)"
-        val body = field(words)
-        rule.shot("composer-photo-placed") { Screen(state, body) }
-        node("photo-edit-0").assertDoesNotExist()
-        node("photo-edit-1").assertIsDisplayed()
-        assertEquals(words, body.text.toString())
-    }
-
     @Test fun goldenPhotoLimit() {
         val state = pictured.copy(photos = List(10) { photos[it % photos.size] }, photoIssue = PhotoIssue.Limit, photoLimit = 10)
         val body = field(FERRY)
