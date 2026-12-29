@@ -48,6 +48,8 @@ class LfsTest {
                 *multi*part*.pic filter=lfs
                 *a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a.scan filter=lfs
                 icons/*.svg filter=lfs
+                deep/**\/x.esc filter=lfs
+                back\\/x.esc filter=lfs
                 map\*.pdf filter=lfs
                 *.raw filter=lfs
                 *.raw filter=other bad/name
@@ -68,7 +70,7 @@ class LfsTest {
             "a.off", "album/photo", "album/first/second/photo", "red fox.raw2", "redXfox.raw2",
             "a".repeat(36) + ".scan", "a".repeat(36) + ".other",
             "itema.dat", "itemc.dat", "a-multi-b-part-c.pic",
-            "x/icons/a.svg", "icons/a.svg", "map*.pdf", "mapa.pdf",
+            "x/icons/a.svg", "icons/a.svg", "deep/x.esc", "deep/a/b/x.esc", "back/x.esc", "back\\/x.esc", "map*.pdf", "mapa.pdf",
             "photos/tile1.bmp", "photos/a/b/tile2.bmp", "photos/tiler.bmp", "absent/photo",
         )
         val repo = tmp.root
@@ -93,10 +95,14 @@ class LfsTest {
 
     @Test fun aFullPostFitsASiteThatTracksEveryFileByItsPath() {
         val photos = (1..100).map { "public/media/aa/bb/cc/" + it.toString().padStart(64, '0') + ".webp" }.toSet()
-        val rules = ((1..4000).map { "public/media/photos/holiday-$it-in-the-hills.webp" } + photos.first())
-            .joinToString("\n") { "$it filter=lfs" }.encodeToByteArray()
-        val tracked = lfsPhotos(photos, mapOf(".gitattributes" to entry(".gitattributes", rules))) { _, _ -> rules }
-        assertEquals(setOf(photos.first()), tracked)
+        for (folder in listOf("public/media/photos/", "public/**/", "**/", "*")) {
+            val rules = ((1..4000).map { "${folder}holiday-$it-in-the-hills.webp" } + photos.first())
+                .joinToString("\n") { "$it filter=lfs diff=lfs merge=lfs -text" }.encodeToByteArray()
+            val tracked = lfsPhotos(photos, mapOf(".gitattributes" to entry(".gitattributes", rules))) { _, limit ->
+                rules.also { assertTrue(it.size <= limit) }
+            }
+            assertEquals(folder, setOf(photos.first()), tracked)
+        }
     }
 
     @Test fun missingRulesAreDifferentFromUnavailableOrUntrustedRules() {
@@ -117,7 +123,7 @@ class LfsTest {
             lfsPhotos(setOf("p/".repeat(65) + "a.jpg"), emptyMap()) { _, _ -> error("too deep") }
         }
         // Individually small rules can still exceed the work budget across a batch.
-        val rules = ("*" + "z".repeat(500) + " filter=lfs\n").repeat(40).encodeToByteArray()
+        val rules = ("*" + "z".repeat(500) + "* filter=lfs\n").repeat(40).encodeToByteArray()
         val longNames = (0..9).map { "a".repeat(128) + it + ".jpg" }.toSet()
         assertThrows(InvalidAttributes::class.java) {
             lfsPhotos(longNames, mapOf(".gitattributes" to entry(".gitattributes", rules))) { _, _ -> rules }
