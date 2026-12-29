@@ -369,9 +369,12 @@ private fun Modifier.goPastPictures(text: TextFieldState, known: Set<String>, ga
     val body = text.text
     val groups = if ((up || shift && event.key == Key.DirectionDown) && event.type == KeyEventType.KeyDown &&
         !event.isAltPressed && !event.isCtrlPressed) analysis(body.toString()).drawn(known) else emptyList()
-    val to = if (!up) groups.firstOrNull { at.end == it.start }?.end
+    val to = if (!up) groups.firstOrNull { at.end == it.start }?.let { minOf(it.end + 1, body.length) }
         else groups.firstOrNull { at.end in it.end..it.end + 1 }?.start
-            ?: groups.firstOrNull { at.end in it.lineAbove(body) + 1..it.start }?.lineAbove(body)
+            ?: groups.firstOrNull { at.end in it.lineAbove(body) + 1..it.start }?.lineAbove(body)?.let { above ->
+                // Without Shift the cursor stops between two neighbours.
+                if (!shift && groups.any { it.end == above }) above + 1 else above
+            }
     if (to != null) text.edit {
         selection = if (shift) TextRange(at.start, to) else TextRange(to)
         with(gate) { transformInput() }

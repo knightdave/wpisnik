@@ -412,7 +412,13 @@ class TextPicturesTest {
         show("# One\n$three\n\nTwo.", TextRange(6 + three.length + 1))
         up()
         rule.onNodeWithTag("composer-text").performKeyInput { withKeyDown(Key.ShiftLeft) { pressKey(Key.DirectionDown) } }
-        rule.runOnIdle { assertEquals(6 + three.length, vm.text.selection.end) }
+        rule.runOnIdle { assertEquals(TextRange(6 + three.length + 1), vm.text.selection) }
+        // Up from a selected picture stops between it and its neighbour, as it does without a selection.
+        show("One.\n\n$pair\n\nTwo.", TextRange(6 + pair.length + 1))
+        up()
+        press(Key.DirectionUp)
+        assertText("$upper\n\n\n${line(ferry)}\n\nTwo.")
+        rule.runOnIdle { assertEquals(TextRange(upper.length + 1), vm.text.selection) }
     }
 
     @Test fun aFormatNeverTurnsAPictureIntoText() {
