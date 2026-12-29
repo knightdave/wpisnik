@@ -309,6 +309,8 @@ class TextPicturesTest {
             }
         }
         case("One.\n\n\n\n$grid\n\nTwo.", TextRange(6, 8), "One.\n\n\n$grid\n\nTwo.", 5) { press(Key.Delete) }
+        // An empty line that starts the text can go for good.
+        case("\n$grid\n\nTwo.", TextRange(0), "$grid\n\nTwo.", grid.length + 1) { press(Key.Delete) }
         // Two edits away, a heading right below a picture stays where the writer put it.
         case("$grid\n# Two\n\nThree.", TextRange(grid.length + 14), "$grid\n# Two\n\nThree.x", grid.length + 15, type)
     }
