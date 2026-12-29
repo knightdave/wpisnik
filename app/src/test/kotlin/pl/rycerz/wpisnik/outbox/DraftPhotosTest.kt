@@ -10,6 +10,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import pl.rycerz.wpisnik.core.post.DraftPhoto
 import pl.rycerz.wpisnik.core.post.PostDraft
+import pl.rycerz.wpisnik.core.post.PostPhotos
 import pl.rycerz.wpisnik.photos.ImportedPhoto
 
 class DraftPhotosTest {
@@ -89,11 +90,11 @@ class DraftPhotosTest {
         val id = box.saveDraft(null, draft())!!
         assertNull(box.saveDraft(id, draft(photo.copy(sha256 = "0".repeat(64)))))
         assertNull(box.saveDraft(id, draft(photo.copy(sha256 = "../outside"))))
-        assertNull(box.saveDraft(id, draft(*Array(11) { photo })))
+        assertNull(box.saveDraft(id, draft(*Array(PostPhotos.LIMIT + 1) { photo })))
         val max = ImportedPhoto(ByteArray(8 shl 20), "gif")
         val large = box.photos.save(max)!!
-        assertTrue(box.photos.fits(List(4) { large }))
-        assertNull(box.saveDraft(id, draft(large, large, large, large, photo)))
+        assertTrue(box.photos.fits(List(8) { large }))
+        assertNull(box.saveDraft(id, draft(*Array(8) { large }, photo)))
         assertNull(box.photos.save(ImportedPhoto(ByteArray((8 shl 20) + 1), "webp")))
         file(photo).writeBytes(byteArrayOf(3, 2, 1))
         assertNull(box.photos.read(photo))

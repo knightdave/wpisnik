@@ -1,5 +1,6 @@
 package pl.rycerz.wpisnik.core.git
 
+import org.eclipse.jgit.storage.pack.PackConfig
 import org.eclipse.jgit.lib.ObjectId
 import org.eclipse.jgit.storage.file.WindowCacheConfig
 import org.junit.Assert.*
@@ -660,7 +661,11 @@ class JGitPublisherWriteTest(transport: String) : JGitPublisherTestBase(transpor
         synced(dir).use { it.publish(listOf(change("post: New 1", mapOf("public/media/new/c.webp" to img))), author) }
         val id = Publishers.blobId(img)
         assertTrue(File(dir, "objects/${id.take(2)}/${id.drop(2)}").isFile)
-        repo(dir).use { assertEquals(0, it.config.getInt("gc", "auto", -1)); assertFalse(it.config.getBoolean("fetch", "autogc", true)) }
+        repo(dir).use {
+            assertEquals(0, it.config.getInt("gc", "auto", -1))
+            assertFalse(it.config.getBoolean("fetch", "autogc", true))
+            assertEquals("photos stay out of the delta search of a push", 200 * 1024, PackConfig(it).bigFileThreshold)
+        }
     }
 
     // Review finding 11: past JGit's default pack threshold (gc.autoPackLimit 50) on the main and the side repository

@@ -13,11 +13,17 @@ internal data class FormatSpan(val kind: Format, val outer: TextRange, val conte
 internal data class FormattingEdit(val from: Int, val to: Int, val replacement: String, val selection: TextRange)
 
 /** Selection-only changes (for example visiting a link) must not replace any source text. */
-internal fun TextFieldState.applyFormatting(command: FormattingEdit) = edit {
-    if (command.from != command.to || command.replacement.isNotEmpty()) {
-        replace(command.from, command.to, command.replacement)
+/** False when it would turn a picture of the [guard] into text. */
+internal fun TextFieldState.applyFormatting(command: FormattingEdit, guard: PictureGuard? = null): Boolean {
+    var applied = true
+    edit {
+        if (command.from != command.to || command.replacement.isNotEmpty()) {
+            replace(command.from, command.to, command.replacement)
+        }
+        selection = command.selection
+        if (guard != null) applied = with(guard) { keepPictures() }
     }
-    selection = command.selection
+    return applied
 }
 
 private fun TextRange.touches(other: TextRange) = min <= other.max && other.min <= max

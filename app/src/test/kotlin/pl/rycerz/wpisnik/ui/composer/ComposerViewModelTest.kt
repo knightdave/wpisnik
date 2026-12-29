@@ -40,6 +40,8 @@ import pl.rycerz.wpisnik.RecordingScheduler
 import pl.rycerz.wpisnik.core.git.Identity
 import pl.rycerz.wpisnik.core.git.Publishers
 import pl.rycerz.wpisnik.core.git.TreeEntry
+import pl.rycerz.wpisnik.core.post.PictureSpot
+import pl.rycerz.wpisnik.core.post.PostPictures
 import pl.rycerz.wpisnik.outbox.Destination
 import pl.rycerz.wpisnik.core.post.DraftPhoto
 import pl.rycerz.wpisnik.core.post.PostDraft
@@ -156,6 +158,7 @@ class ComposerViewModelTest {
         clock: () -> java.time.Instant = java.time.Instant::now,
         restoredTime: OffsetDateTime? = null,
         startFormatted: Boolean = false,
+        photoLimit: Int = 10,
         readSite: () -> Site? = { site },
     ): ComposerViewModel {
         stores += store
@@ -194,6 +197,7 @@ class ComposerViewModelTest {
                     clock = clock,
                     restoredTime = restoredTime,
                     startFormatted = startFormatted,
+                    photoLimit = photoLimit,
                 )
             }
         }
@@ -273,7 +277,7 @@ class ComposerViewModelTest {
         val original = PostDraft("Our walk", post, language = "en", photos = listOf(shore))
         val placed = pl.rycerz.wpisnik.core.post.PostPhotos.place(
             workedExample.copy(media = MediaRule("public/media", "/media", "sha256-sharded")),
-            original, 0, original.text.length,
+            original, listOf(0), PictureSpot.Cursor(original.text.length),
         ).draft
         fake.drafts["saved"] = placed
         val store = object : ComposerOutbox by fake {
@@ -422,6 +426,22 @@ class ComposerViewModelTest {
         assertEquals(1, m.now.picker?.room)
     }
 
+    @Test fun loweringTheLimitKeepsThePhotosAndOnlyStopsAdding() = composerTest {
+        val fake = FakeOutbox()
+        val m = written(fake)
+        m.importPhotos { PhotoBatch(listOf(shore, bay)) }
+        checked()
+        m.close()
+        runCurrent()
+        val lowered = vm(fake, fake.drafts.keys.single(), photoLimit = 1)
+        checked()
+        lowered.preparePicker()
+        checked()
+        assertEquals(PhotoIssue.Limit, lowered.now.photoIssue)
+        assertEquals(listOf(shore, bay), lowered.now.photos)
+        assertTrue(lowered.now.canSend)
+    }
+
     @Test fun anOversizedPickerResultShowsTheLimitBeforeOpeningAnyStream() = composerTest {
         val m = vm(FakeOutbox())
         checked()
@@ -438,7 +458,7 @@ class ComposerViewModelTest {
         val fake = FakeOutbox()
         val profile = workedExample.copy(media = MediaRule("pictures", "/img", "slug-n"))
         val original = PostDraft("Our walk", post, language = "en", photos = listOf(shore))
-        val placed = pl.rycerz.wpisnik.core.post.PostPhotos.place(profile, original, 0, original.text.length).draft
+        val placed = pl.rycerz.wpisnik.core.post.PostPhotos.place(profile, original, listOf(0), PictureSpot.Cursor(original.text.length)).draft
         val name = placed.photos.single().placement!!.name
         fake.drafts["saved"] = placed
         val m = vm(fake, "saved", site = site(profile), conflict = "pictures/$name")
@@ -531,7 +551,7 @@ class ComposerViewModelTest {
         checked()
         val line = "![Green hills](/media/aa/aa/aa/${shore.sha256}.webp)"
         assertEquals("Sky\n\n$line\n\nSea", m.text.text.toString())
-        assertEquals(TextRange(5 + line.length), m.text.selection)
+        assertEquals(TextRange(m.text.text.indexOf("Sea")), m.text.selection)
         assertTrue(m.now.photos.first().placement != null)
         assertEquals(bay, m.now.photos.last())
         m.removePhoto(0)
@@ -837,7 +857,7 @@ class ComposerViewModelTest {
         val line = "![Green hills](/media/aa/aa/aa/${shore.sha256}.webp)"
         val placed = "**Sky**\n\n$line\n\nSea"
         assertEquals(placed, m.text.text.toString())
-        assertEquals(TextRange(9 + line.length), m.text.selection)
+        assertEquals(TextRange(placed.indexOf("Sea")), m.text.selection)
         m.toggleFormatting()
         m.text.undoState.undo()
         assertEquals("**Sky**Sea", m.text.text.toString())
@@ -973,6 +993,44 @@ class ComposerViewModelTest {
         assertTrue(saved.strip.isEmpty())
         assertTrue(saved.draft.text, "![Sunset](/media/pier.jpg)" in saved.draft.text)
         assertTrue(saved.draft.text.endsWith("#bay"))
+    }
+
+    @Test fun existingPicturesMoveBetweenTheirGridsAndTheStrip() = composerTest {
+        val env = real()
+        fun image(name: String) = "![$name](/media/$name.jpg)"
+        val m = vm(env.existing("---\ntitle: Fog\n---\n\nFog\n\n${image("one")}\n${image("two")}\n\nSun\n\n${image("three")}\n"))
+        fun lines() = PostPictures.groups(m.text.text.toString()).flatMap { it.lines }
+        assertEquals(setOf("/media/one.jpg", "/media/two.jpg", "/media/three.jpg"), m.now.pictures.keys)
+        assertEquals(listOf("three"), m.now.originals.map { it.description })
+
+        m.dropPicture(PictureSource.Original(0), PictureSpot.Beside(lines().first().start, after = true))
+        checked()
+        assertTrue(m.now.originals.isEmpty())
+        assertEquals("\nFog\n\n${image("one")}\n${image("three")}\n${image("two")}\n\nSun", m.text.text.toString())
+        m.dropPicture(PictureSource.InText(lines().last()), null)
+        m.describeInText(lines().first(), "[1]")
+        checked()
+        assertEquals(listOf("two"), m.now.originals.map { it.description })
+        val id = env.actions.items.value.single().id
+        assertEquals(m.now.originals, env.box.loadEdit(id)!!.strip)
+        assertTrue(m.now.canSend)
+
+        // A picture taken out for good, then brought back in both ways.
+        val before = m.text.text.toString()
+        m.removeInText(lines().last())
+        checked()
+        assertEquals("\nFog\n\n![\\[1\\]](/media/one.jpg)\n\nSun", m.text.text.toString())
+        assertEquals(2, m.now.originalCount)
+        m.undoRemoval()
+        checked()
+        assertEquals(before, m.text.text.toString())
+        m.removeInText(lines().last())
+        type(m.text, "Rain")
+        m.undoRemoval()
+        checked()
+        assertEquals("Rain", m.text.text.toString())
+        assertEquals(listOf("two", "three"), m.now.originals.map { it.description })
+        assertEquals(env.box.loadEdit(id)!!.strip, m.now.originals)
     }
 
     @Test fun existingUndoUsesTheOriginalOrderAfterPlacingAnEarlierPhoto() = composerTest {

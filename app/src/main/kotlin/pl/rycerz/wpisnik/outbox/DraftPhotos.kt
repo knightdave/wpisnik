@@ -16,7 +16,7 @@ import pl.rycerz.wpisnik.photos.PhotoImport
 /** Immutable processed files, outside the Git cache and independent of a queued post's lifetime. */
 internal class DraftPhotos(private val dir: Path, private val files: OutboxFiles) {
     companion object {
-        const val MAX_TOTAL = 32 shl 20
+        const val MAX_TOTAL = 64 shl 20
     }
 
     private inline fun <T> onDisk(block: () -> T): T? = try {

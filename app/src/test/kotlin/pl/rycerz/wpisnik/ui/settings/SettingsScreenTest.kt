@@ -68,7 +68,7 @@ import pl.rycerz.wpisnik.ui.windowShot
 class SettingsScreenTest {
     @get:Rule val rule = createComposeRule()
     private val s = SettingsState("blog.example.org", "git.example.org", RemoteAddress.Kind.SSH, 2, null, false, listOf("en", "pl"), "pl",
-        Identity("Ola", "ola@example.invalid"), false, 2048)
+        Identity("Ola", "ola@example.invalid"), false, 2048, 50)
     private val changed = HostKeyStore.Mismatch(HostKeyOffer("git.example.org", 22, "ssh-ed25519", "SHA256:" + "A".repeat(43)),
         HostKeyOffer("git.example.org", 22, "ssh-ed25519", "SHA256:" + "B".repeat(43)))
     private val challenge = HostKeyStore.Challenge(changed.offered, HostKeyStore.Verdict.Changed(changed.pinned), 7)
@@ -89,6 +89,7 @@ class SettingsScreenTest {
             onSaveAuthor = { _, _, _ -> },
             onToggleDynamicColor = { calls += "dynamic" },
             onPhotoSize = { calls += "photo:$it" },
+            onPhotoCount = { calls += "count:$it" },
             onForgetPhotos = { access, path -> calls += "forget:" + (path ?: access.revision) },
             onSavedCopies = if (st.folderPhotos.isEmpty()) null else ({ calls += "copies" }),
         )
@@ -279,7 +280,9 @@ class SettingsScreenTest {
         rule.target("None").assertTarget48().performClick()
         rule.target("Photo size").performClick()
         rule.target("Medium, 1600 px").assertTarget48().performClick()
-        assertEquals(listOf("language:en", "language:null", "photo:1600"), calls)
+        rule.target("Photos in a post").performScrollTo().performClick()
+        inDialog("Up to 100").assertTarget48().performClick()
+        assertEquals(listOf("language:en", "language:null", "photo:1600", "count:100"), calls)
     }
 
     private var colors: ColorScheme? = null
@@ -348,7 +351,7 @@ class SettingsScreenTest {
         val title = "Ustawienia"
         val layout = rule.onNodeWithText(title).textLayout()
         assertEquals(1, layout.lineCount); assertFalse(layout.isLineEllipsized(0)); assertEquals(title.length, layout.getLineEnd(0, visibleEnd = true))
-        for (row in listOf("Język", "Rozmiar zdjęć")) {
+        for (row in listOf("Język", "Rozmiar zdjęć", "Liczba zdjęć we wpisie")) {
             rule.target(row).performScrollTo().performClick()
             rule.assertNamedDialog(row); rule.assertDialogTitleWhole(row)
             rule.assertInsidePanel("Anuluj")

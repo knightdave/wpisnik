@@ -164,6 +164,7 @@ class SettingsViewModelTest {
         assertEquals(b, s.keyChallenge!!.offered)
         assertEquals(HostKeyStore.Verdict.Changed(a), s.keyChallenge!!.previous)
         assertEquals(2048, s.photoSize)
+        assertEquals(50, s.photoCount)
         assertFalse(s.dynamicColor)
         assertNull(s.author)
 
@@ -192,6 +193,10 @@ class SettingsViewModelTest {
         m.setPhotoSize(1600)
         runCurrent()
         assertEquals(1600, AppPrefs(ctx).photoSize.value)
+        m.setPhotoCount(20)
+        runCurrent()
+        assertEquals(20, AppPrefs(ctx).photoCount.value)
+        assertEquals(20, m.loaded.photoCount)
         m.toggleDynamicColor()
         runCurrent()
         assertTrue(AppPrefs(ctx).dynamicColor.value)

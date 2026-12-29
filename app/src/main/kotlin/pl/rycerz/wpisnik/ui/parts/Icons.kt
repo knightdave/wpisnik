@@ -43,6 +43,7 @@ object WpisnikIcons {
 
     /** The chevron down turned half a turn, as the mockups draw it. */
     val ChevronUp: ImageVector = outline("Chevron up", "M18 15l-6-6-6 6")
+    val ToEnd = outline("To the end", "M12 4v10M7.5 10l4.500 4.500L16.500 10M5 19.500h14")
     val Check: ImageVector = outline("Check", "M5 12.5l4.5 4.5L19 7")
 
     /** Three dots: the mockups' circles of radius 0.9 written as arcs. */

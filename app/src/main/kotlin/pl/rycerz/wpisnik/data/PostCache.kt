@@ -63,6 +63,8 @@ data class PostMeta(
 }
 
 internal const val TIMELINE_TEXT_LIMIT = 512
+/** How many of a post's images a card may try for its picture. */
+private const val CARD_IMAGES = 10
 
 /** Prefer the site's exact title, including one generated from the opening words. The fallback is display only. */
 fun PostMeta.headline(): String {
@@ -381,7 +383,7 @@ private fun readFacts(publisher: Publisher, entry: TreeEntry): BlobFacts? {
         override fun visit(image: Image) {
             photos++
             // The profile can change. Keep a bounded set of destinations and resolve against each new tree.
-            if (imageUrls.size < PostPhotos.LIMIT && image.destination.length <= 2048) imageUrls.add(image.destination)
+            if (imageUrls.size < CARD_IMAGES && image.destination.length <= 2048) imageUrls.add(image.destination)
             visitChildren(image)
         }
     })

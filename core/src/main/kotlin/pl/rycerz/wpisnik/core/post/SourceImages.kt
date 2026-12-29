@@ -2,11 +2,7 @@ package pl.rycerz.wpisnik.core.post
 
 import java.net.URI
 import java.net.URISyntaxException
-import org.commonmark.node.HardLineBreak
-import org.commonmark.node.Image
 import org.commonmark.node.Paragraph
-import org.commonmark.node.SoftLineBreak
-import org.commonmark.node.Text
 import org.commonmark.parser.IncludeSourceSpans
 import org.commonmark.parser.Parser
 import pl.rycerz.wpisnik.core.site.MediaRule
@@ -24,30 +20,15 @@ internal class SourceImages(private val post: String, private val media: MediaRu
     /** Interpret the final top-level paragraph as a unit. Never pull an image out of a larger construct. */
     fun trailing(body: String): Block? {
         val paragraph = parser.parse(body).lastChild as? Paragraph ?: return null
-        val spans = paragraph.sourceSpans
-        if (spans.size !in 1..PostPhotos.LIMIT || spans.first().columnIndex != 0) return null
-        val start = spans.first().inputIndex
-        if (start > 0 && !body.substring(0, start - 1).substringAfterLast('\n').isBlank()) return null
-        val images = ArrayList<ExistingPhoto>(spans.size)
-        var node = paragraph.firstChild
-        for ((i, span) in spans.withIndex()) {
-            if (i > 0) {
-                if (node !is SoftLineBreak && node !is HardLineBreak) return null
-                node = node.next
-            }
-            val image = node as? Image ?: return null
-            val url = image.destination
-            val path = localPath(url) ?: return null
-            val line = body.substring(span.inputIndex, span.inputIndex + span.length)
-            if (span.columnIndex != 0 || !line.startsWith("![") || !line.endsWith("]($url)") || image.title != null)
-                return null
-            val alt = image.firstChild
-            if (alt != null && (alt !is Text || alt.next != null)) return null
-            images.add(ExistingPhoto(path, url, alt?.literal.orEmpty(), line))
-            node = node.next
-        }
-        if (node != null) return null
-        return Block(start, spans.last().let { it.inputIndex + it.length }, images)
+        val group = PostPictures.group(paragraph, body) ?: return null
+        if (group.lines.size > PostPhotos.LIMIT) return null
+        if (group.start > 0 && !body.substring(0, group.start - 1).substringAfterLast('\n').isBlank()) return null
+        return Block(group.start, group.end, group.lines.map { photo(it, body) ?: return null })
+    }
+
+    /** Null for an address outside this site's media. */
+    fun photo(line: PictureLine, body: String): ExistingPhoto? = localPath(line.url)?.let {
+        ExistingPhoto(it, line.url, line.description, body.substring(line.start, line.end))
     }
 
     fun references(body: String): Set<String> = PostPhotos.images(body).mapNotNullTo(linkedSetOf(), ::localPath)

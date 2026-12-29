@@ -10,7 +10,7 @@ internal fun lfsPhotos(
     tree: Map<String, TreeEntry>,
     read: (TreeEntry, Int) -> ByteArray?,
 ): Set<String> {
-    val rules = TipAttributes(tree, read)
+    val rules = TipAttributes(tree, read, photos.size)
     return photos.filterTo(mutableSetOf(), rules::tracked)
 }
 
@@ -21,6 +21,7 @@ private val attributeName = Regex("[A-Za-z0-9_.][A-Za-z0-9_.-]*")
 private class TipAttributes(
     private val tree: Map<String, TreeEntry>,
     private val read: (TreeEntry, Int) -> ByteArray?,
+    photos: Int,
 ) {
     private class Rule(val pattern: AttributePattern, val assignments: List<String>)
 
@@ -28,7 +29,8 @@ private class TipAttributes(
     private val macros = mutableMapOf<String, List<String>>()
     private var remainingBytes = 1024 * 1024
     private var remainingRules = 4096
-    private var remainingWork = 16 * 1024 * 1024
+    // Every photo is matched against every rule.
+    private var remainingWork = maxOf(16, 2 * photos) * 1024 * 1024
 
     private fun spend(work: Int) {
         remainingWork -= work

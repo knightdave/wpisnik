@@ -11,6 +11,7 @@ import pl.rycerz.wpisnik.RecordingScheduler
 import pl.rycerz.wpisnik.core.git.Identity
 import pl.rycerz.wpisnik.core.git.Publishers
 import pl.rycerz.wpisnik.core.git.TreeEntry
+import pl.rycerz.wpisnik.core.post.PictureSpot
 import pl.rycerz.wpisnik.core.post.PostEdit
 import pl.rycerz.wpisnik.core.post.PostFile
 import pl.rycerz.wpisnik.core.post.PostPhotos
@@ -214,8 +215,8 @@ class OutboxEditTest {
         assertEquals(OutboxState.Unfinished, cold.items.value.single().state)
     }
 
-    @Test fun oldPostsWithMoreThanTenImagesKeepTheirTextAndFullSetOfIdentities() = runBlocking {
-        val bytes = (1..15).associate { "public/media/$it.webp" to byteArrayOf(it.toByte()) }
+    @Test fun oldPostsWithMoreImagesThanADraftHoldsKeepTheirTextAndFullSetOfIdentities() = runBlocking {
+        val bytes = (1..PostPhotos.LIMIT + 5).associate { "public/media/$it.webp" to byteArrayOf(it.toByte()) }
         val images = bytes.map { (path, data) -> image.copy(path = path, blobId = Publishers.blobId(data)) }
         val lines = images.joinToString("\n") { "![](/media/" + it.path.substringAfterLast('/') + ")" }
         val source = "---\ntitle: Fog\n---\n\nPier.\n\n$lines\n".encodeToByteArray()
@@ -242,10 +243,10 @@ class OutboxEditTest {
         val copies = SavedCopies(cold, sites, actions, { _, entry -> bytes[entry.path] }, { ImportedPhoto(it, "webp") })
         assertTrue(copies.keep(copies.read(cold.posts.value.getValue(id))))
         val saved = copies.read(cold.posts.value.getValue(id))
-        assertEquals(15, saved.photos.count { it.available })
+        assertEquals(PostPhotos.LIMIT + 5, saved.photos.count { it.available })
         assertEquals(5, saved.photos.count { !it.include })
         val space = CopyCapacity()
-        repeat(3) { assertTrue(space.take(8 shl 20)) }
+        repeat(7) { assertTrue(space.take(8 shl 20)) }
         assertTrue(space.take((8 shl 20) - 1))
         assertFalse(space.take(2))
         assertTrue(space.take(1))
@@ -387,7 +388,7 @@ class OutboxEditTest {
         val exact = image.copy(blobId = Publishers.blobId(data))
         val revision = box.revisions.capture(target, workedExample, post, raw, listOf(post, exact))!!
         val extra = box.photos.save(ImportedPhoto(byteArrayOf(91, 92, 93), "webp"))!!
-        val placed = PostPhotos.place(workedExample, edit.draft.copy(photos = listOf(extra)), 0, 0).draft
+        val placed = PostPhotos.place(workedExample, edit.draft.copy(photos = listOf(extra)), listOf(0), PictureSpot.Cursor(0)).draft
         val id = box.saveEdit(null, revision, edit.copy(draft = placed))!!
         val child = folderRepository
         val pin = child.pin
