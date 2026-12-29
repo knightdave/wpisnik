@@ -85,8 +85,10 @@ internal class PictureGuard(
         }
         if (below != null) {
             var start = below.start + length - before.length
+            val onlyBreaks = deletes && before.substring(from, to).all { it == '\n' }
             // The break right above a picture stays when its line is deleted, or the cursor would land below the picture.
-            if (deletes && to == below.start) insert(start++, 1)
+            // Only an empty line that starts the text can go for good.
+            if (deletes && to == below.start && !(from == 0 && onlyBreaks)) insert(start++, 1)
             val lead = toString().take(start)
             val breaks = lead.takeLastWhile { it == '\n' }.length
             val parted = lead.isNotBlank() && below.hasBlankAbove(before)
@@ -94,7 +96,7 @@ internal class PictureGuard(
                 if (parted || !stands(below, start)) insert(start, 2 - breaks)
             } else if (selection == TextRange(start - 1)) {
                 // Enter at the end of a heading right above makes a line for words. Delete gives the last such line up.
-                val gaveUpLine = deletes && before.substring(from, to).all { it == '\n' } && above?.end != start - 2
+                val gaveUpLine = onlyBreaks && above?.end != start - 2
                 if (gaveUpLine) selection = TextRange(start - 2) else insert(start, 1)
             }
         }
