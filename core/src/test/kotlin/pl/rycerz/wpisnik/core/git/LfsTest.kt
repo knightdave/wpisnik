@@ -92,9 +92,11 @@ class LfsTest {
     }
 
     @Test fun aFullPostFitsASiteThatTracksEveryFileByItsPath() {
-        val rules = (1..100).joinToString("\n") { "public/media/photos/holiday-$it-in-the-hills.webp filter=lfs" }.encodeToByteArray()
         val photos = (1..100).map { "public/media/aa/bb/cc/" + it.toString().padStart(64, '0') + ".webp" }.toSet()
-        assertTrue(lfsPhotos(photos, mapOf(".gitattributes" to entry(".gitattributes", rules))) { _, _ -> rules }.isEmpty())
+        val rules = ((1..4000).map { "public/media/photos/holiday-$it-in-the-hills.webp" } + photos.first())
+            .joinToString("\n") { "$it filter=lfs" }.encodeToByteArray()
+        val tracked = lfsPhotos(photos, mapOf(".gitattributes" to entry(".gitattributes", rules))) { _, _ -> rules }
+        assertEquals(setOf(photos.first()), tracked)
     }
 
     @Test fun missingRulesAreDifferentFromUnavailableOrUntrustedRules() {
@@ -115,7 +117,7 @@ class LfsTest {
             lfsPhotos(setOf("p/".repeat(65) + "a.jpg"), emptyMap()) { _, _ -> error("too deep") }
         }
         // Individually small rules can still exceed the work budget across a batch.
-        val rules = ("z".repeat(500) + " filter=lfs\n").repeat(40).encodeToByteArray()
+        val rules = ("*" + "z".repeat(500) + " filter=lfs\n").repeat(40).encodeToByteArray()
         val longNames = (0..9).map { "a".repeat(128) + it + ".jpg" }.toSet()
         assertThrows(InvalidAttributes::class.java) {
             lfsPhotos(longNames, mapOf(".gitattributes" to entry(".gitattributes", rules))) { _, _ -> rules }

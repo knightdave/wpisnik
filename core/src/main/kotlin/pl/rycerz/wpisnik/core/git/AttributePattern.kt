@@ -7,13 +7,18 @@ package pl.rycerz.wpisnik.core.git
 internal class AttributePattern(pattern: String) {
     private val basename = '/' !in pattern
     private val glob = pattern.removePrefix("/")
+    private val plain = glob.indexOfAny(charArrayOf('*', '?', '[', '\\')).let { if (it < 0) glob.length else it }
 
     fun matches(relative: String, spend: (Int) -> Unit): Boolean {
         val path = if (basename) relative.substringAfterLast('/') else relative
-        spend((path.length + 1) * (glob.length + 1))
+        // Most rules name one file or folder, and differ from the path before their first wildcard.
+        spend(plain + 1)
+        if (!path.regionMatches(0, glob, 0, plain)) return false
+        if (plain == glob.length) return path.length == plain
+        spend((path.length - plain + 1) * (glob.length - plain + 1))
         val reached = BooleanArray(path.length + 1)
-        reached[0] = true
-        var i = 0
+        reached[plain] = true
+        var i = plain
         while (i < glob.length) {
             var c = glob[i++]
             if (c == '*') {
