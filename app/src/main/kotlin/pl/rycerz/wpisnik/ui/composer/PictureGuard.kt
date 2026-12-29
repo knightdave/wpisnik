@@ -113,7 +113,7 @@ internal class PictureGuard(
      */
     private fun TextFieldBuffer.makePlace(groups: List<PictureGroup>): Boolean {
         val at = selection.end
-        val up = originalSelection.min > at
+        val up = originalSelection.max > at
         if (up && groups.first().start == 0 && at <= groups.first().end) {
             insert(0, 1)
             selection = TextRange(0)

@@ -375,6 +375,15 @@ class TextPicturesTest {
         show("One.\n\n$grid\n\nTwo.", TextRange(1, 6 + grid.length + 1))
         assertEquals(listOf(6, 4), List(2) { up() })
         rule.runOnIdle { assertEquals(1, vm.text.selection.start) }
+        // Shrunk to nothing it is a cursor on its way up: it gets a line above a first picture, never one between two.
+        val pair = "${line(pass)}\n\n${line(ferry)}"
+        show("$pair\n\nTwo.", TextRange(0, pair.length + 6))
+        repeat(9) { up() }
+        assertText("\n$pair\n\nTwo.")
+        rule.runOnIdle { assertEquals(TextRange(0), vm.text.selection) }
+        show("One.\n\n$pair\n\nTwo.", TextRange(6 + line(pass).length, 6 + pair.length + 1))
+        repeat(2) { up() }
+        assertText("One.\n\n$pair\n\nTwo.")
     }
 
     @Test fun aFormatNeverTurnsAPictureIntoText() {
