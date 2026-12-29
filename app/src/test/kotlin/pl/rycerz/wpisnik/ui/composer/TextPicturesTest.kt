@@ -297,10 +297,20 @@ class TextPicturesTest {
         case("# One\n$grid\n\nTwo.", TextRange(5), "# One\n\n\n$grid\n\nTwo.", 6) { write("\n") }
         case("One.\n \n$grid\n\nTwo.", TextRange(6), "One.\n x\n\n$grid\n\nTwo.", 7, type)
         // Only spaces above a first picture, and the last empty line given up.
-        case(" \n$grid\n\nTwo.", TextRange(1), " \n\n$grid\n\nTwo.", 1) { press(Key.Delete) }
+        case(" \n$grid\n\nTwo.", TextRange(1), " \n$grid\n\nTwo.", 1) { press(Key.Delete) }
         case("One.\n\n\n$grid\n\nTwo.", TextRange(5), "One.\n\n$grid\n\nTwo.", 4) { press(Key.Delete) }
         // A heading deleted right above leaves its line to write on.
         case("One.\n\n# H\n$grid\n\nTwo.", TextRange(6, 9), "One.\n\nx\n\n$grid\n\nTwo.", 7) { press(Key.Delete); type() }
+        // Also when its line break goes with it, wherever the heading stood.
+        for (above in listOf("One.\n\n", "One.\n", "", "${line(pass)}\n\n")) {
+            case("$above# H\n$grid\n\nTwo.", TextRange(above.length, above.length + 4), "${above}x\n\n$grid\n\nTwo.", above.length + 1) {
+                press(Key.Delete)
+                type()
+            }
+        }
+        case("One.\n\n\n\n$grid\n\nTwo.", TextRange(6, 8), "One.\n\n\n$grid\n\nTwo.", 5) { press(Key.Delete) }
+        // An empty line that starts the text can go for good.
+        case("\n$grid\n\nTwo.", TextRange(0), "$grid\n\nTwo.", grid.length + 1) { press(Key.Delete) }
         // Two edits away, a heading right below a picture stays where the writer put it.
         case("$grid\n# Two\n\nThree.", TextRange(grid.length + 14), "$grid\n# Two\n\nThree.x", grid.length + 15, type)
     }
