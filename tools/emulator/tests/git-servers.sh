@@ -90,5 +90,36 @@ printf '%s %s\n' "$foreign" "${fields[21]}" | tee "$state/lifecycle/sshd.registe
 refused 'a reused process id' '^LEFT sshd' "$servers" stop "$state"
 kill -0 "$foreign" 2>/dev/null || fail_case 'stop ended the program behind a reused process id'
 kill "$foreign"; wait "$foreign" || :
+# A new process whose folder cannot be read: a login session is not ours, a child of ours or an orphan can be.
+python3 -IB - "$here/supervise.py" "$own" <<'PY' || fail_case 'unreadable new processes'
+import contextlib, importlib.util, io, os, pathlib, sys
+
+spec = importlib.util.spec_from_file_location('supervise', sys.argv[1])
+checks = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(checks)
+own = pathlib.Path(sys.argv[2])
+checks.PROC, checks.require_unfiltered_proc = own / 'proc', lambda: None
+baseline = own / 'baseline'
+baseline.touch()
+
+
+def process(pid, parent, uid):
+    # No cwd link here: reading one fails, as it does for a process that hides it.
+    entry = checks.PROC / str(pid)
+    (entry / 'task' / str(pid)).mkdir(parents=True)
+    (entry / 'stat').write_text(f'{pid} (x) S {parent} ' + '0 ' * 17 + f'{pid}\n')
+    (entry / 'status').write_text(f'Uid:\t{uid}\t{uid}\t{uid}\t{uid}\n')
+
+
+me = os.getuid()
+process(1, 0, me + 1)
+process(20, 1, me + 1)
+for pid, parent, status in ((21, 20, 3), (31, 1, 1), (32, 21, 1)):
+    process(pid, parent, me)
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        assert checks.cwd_checks('/state', baseline, snapshot=False) == status, pid
+    assert (f'LEFT process {pid}: cwd unreadable' in out.getvalue()) == (status == 1), out.getvalue()
+PY
 PATH=$stand_ins
 finish_check

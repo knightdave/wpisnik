@@ -95,7 +95,10 @@ export_evidence() (
     if [[ ! -v S ]]; then _gate_harness export; return; fi
     if [[ -z $S ]]; then
         # The driver clears S only for a known pre-fixture or build-host manifest.
-        if [[ $# != 1 || -z ${OUT-} || $1 != "$OUT/provenance.txt" ]]; then _gate_harness export; return; fi
+        if [[ $# -gt 2 || -z ${OUT-} || $1 != "$OUT/provenance.txt" || ${2-$OUT/gradle.log} != "$OUT/gradle.log" ]]; then
+            _gate_harness export
+            return
+        fi
     else
         if [[ ! -d $S || -L $S || ! -x $S || ! -f $S/env || -L $S/env ]]; then _gate_harness export; return; fi
         # Task 8 generates this file with printf %q; it is not device input.
