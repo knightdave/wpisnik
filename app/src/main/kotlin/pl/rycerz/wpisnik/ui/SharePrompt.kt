@@ -16,6 +16,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import pl.rycerz.wpisnik.R
+import pl.rycerz.wpisnik.data.DEFAULT_PHOTO_COUNT
 import pl.rycerz.wpisnik.photos.ShareProblem
 import pl.rycerz.wpisnik.ui.parts.DialogButton
 import pl.rycerz.wpisnik.ui.parts.DialogButtons
@@ -28,7 +29,7 @@ internal fun ShareProgress() {
 }
 
 @Composable
-internal fun ShareFailure(notice: Any, problem: ShareProblem? = null, onShown: () -> Unit) {
+internal fun ShareFailure(notice: Any, problem: ShareProblem? = null, limit: Int = DEFAULT_PHOTO_COUNT, onShown: () -> Unit) {
     val host = remember { SnackbarHostState() }
     val message = stringResource(when (problem) {
         ShareProblem.Access -> R.string.share_access
@@ -37,7 +38,7 @@ internal fun ShareFailure(notice: Any, problem: ShareProblem? = null, onShown: (
         ShareProblem.Total -> R.string.share_total
         ShareProblem.Save -> R.string.share_save
         ShareProblem.Invalid, null -> R.string.share_failed
-    })
+    }, limit)
     LaunchedEffect(notice, host) {
         host.showSnackbar(message)
         onShown()

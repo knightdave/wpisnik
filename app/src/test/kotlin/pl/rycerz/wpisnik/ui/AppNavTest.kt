@@ -69,6 +69,7 @@ import pl.rycerz.wpisnik.core.git.Publisher
 import pl.rycerz.wpisnik.core.git.RemoteAddress
 import pl.rycerz.wpisnik.core.git.SyncProgress
 import pl.rycerz.wpisnik.core.git.SyncResult
+import pl.rycerz.wpisnik.core.post.PictureSpot
 import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.core.post.PostFile
 import pl.rycerz.wpisnik.core.post.PostPhotos
@@ -231,6 +232,7 @@ class AppNavTest {
     @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun photoPickerUsesOnlyTheRemainingSlotsAndSingleSelectionForTheLastOne() {
         assertTrue(app.container.siteStore.save(Site(ready.address.url, "main", workedExample)))
+        assertTrue(app.container.prefs.setPhotoCount(10))
         val outbox = app.container.outbox
         val photo = outbox.photos.save(ImportedPhoto(byteArrayOf(1, 2, 3), "webp"))!!
         val draft = PostDraft("Pier", "src/content/post", language = "en", photos = List(8) { photo })
@@ -610,7 +612,7 @@ class AppNavTest {
         val outbox = app.container.outbox
         val photo = outbox.photos.save(ImportedPhoto(byteArrayOf(3, 5, 7), "webp"))!!
         val original = PostDraft("Pier", "src/content/post", language = "en", photos = listOf(photo))
-        val draft = PostPhotos.place(profile, original, 0, original.text.length).draft
+        val draft = PostPhotos.place(profile, original, listOf(0), PictureSpot.Cursor(original.text.length)).draft
         val time = OffsetDateTime.parse("2026-12-02T14:05:12+01:00")
         val prepared = PostFile.prepare(profile, draft, time)
         val path = prepared.photos.single().path

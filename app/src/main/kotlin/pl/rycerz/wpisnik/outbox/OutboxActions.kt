@@ -5,6 +5,7 @@ import pl.rycerz.wpisnik.core.git.Auth
 import pl.rycerz.wpisnik.core.git.LfsProblem
 import pl.rycerz.wpisnik.core.git.TreeEntry
 import pl.rycerz.wpisnik.core.post.DraftPhoto
+import pl.rycerz.wpisnik.core.post.PictureSpot
 import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.core.post.PostFile
 import pl.rycerz.wpisnik.core.post.PostPhotos
@@ -144,9 +145,9 @@ class OutboxActions(
         }
     }
 
-    internal fun place(site: Site, id: String?, draft: PostDraft, index: Int, cursor: Int): PostPhotos.Placed {
+    internal fun place(site: Site, id: String?, draft: PostDraft, indices: List<Int>, spot: PictureSpot): PostPhotos.Placed {
         val used = postCache(site).knownPaths() + outbox.photoReservations(id)
-        return PostPhotos.place(site.profile, draft, index, cursor, used)
+        return PostPhotos.place(site.profile, draft, indices, spot, used)
     }
 
     /** Restore a draft or cancel a direct deletion. Null means nothing was undone. Call off the main thread. */

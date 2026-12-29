@@ -279,8 +279,10 @@ fun AppNav(container: AppContainer) {
                     Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
                 } else Modifier
                 Box(bottom) {
-                    if (failure != null) ShareFailure(failure, failure.problem) { inbox.consume(failure) }
-                    else ShareProgress()
+                    if (failure != null) {
+                        val limit by container.prefs.photoCount.collectAsState()
+                        ShareFailure(failure, failure.problem, limit) { inbox.consume(failure) }
+                    } else ShareProgress()
                 }
             }
         },
@@ -623,6 +625,7 @@ private fun SettingsRoute(container: AppContainer, nav: NavState, owner: ViewMod
         onSaveAuthor = model::saveAuthor,
         onToggleDynamicColor = model::toggleDynamicColor,
         onPhotoSize = model::setPhotoSize,
+        onPhotoCount = model::setPhotoCount,
         onForgetPhotos = model::forgetPhotos,
     )
 }
@@ -866,6 +869,7 @@ private fun ComposerRoute(
             timeRemoved = route.timeRemoved,
             restoredTime = route.restoredTime,
             startFormatted = container.prefs.startFormatted.value,
+            photoLimit = container.prefs.photoCount.value,
         )
     }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { model.rememberSelection() }
@@ -934,6 +938,7 @@ private fun ComposerRoute(
         title = model.title,
         description = model.description,
         gate = model.gate,
+        bodyGate = model.bodyGate,
         frozen = model::frozenNow,
         onClose = { askToClose() },
         onFolder = model::chooseFolder,
@@ -958,6 +963,11 @@ private fun ComposerRoute(
             placeOriginal = model::placeOriginal,
             removeOriginal = model::removeOriginal,
             returnPhoto = model::returnPhoto,
+            drop = model::dropPicture,
+            describeInText = model::describeInText,
+            removeInText = model::removeInText,
+            step = model::stepPicture,
+            toEnd = model::toEnd,
             undo = model::undoRemoval,
             forget = model::forgetRemoval,
             dismiss = model::dismissPhotoIssue,

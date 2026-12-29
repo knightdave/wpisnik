@@ -13,7 +13,6 @@ import kotlinx.coroutines.launch
 import pl.rycerz.wpisnik.AppContainer
 import pl.rycerz.wpisnik.WpisnikApp
 import pl.rycerz.wpisnik.core.post.PostDraft
-import pl.rycerz.wpisnik.core.post.PostPhotos
 
 internal enum class ShareProblem { Invalid, Access, Count, Photo, Total, Save }
 
@@ -62,7 +61,7 @@ internal suspend fun AppContainer.saveSharedDraft(
         return null
     }
     try {
-        val share = parse(intent) { reason = it } ?: return refuse()
+        val share = parse(intent, prefs.photoCount.value) { reason = it } ?: return refuse()
         reason = ShareProblem.Access
         if (share.images.any { !photoInputs.accepts(it) } || !share.images.all(granted)) return refuse()
         val photos = photoInputs.picked(share.images, emptyList()) {
@@ -90,10 +89,10 @@ internal suspend fun AppContainer.saveSharedDraft(
 private data class Share(val text: String, val images: List<Uri>)
 
 @Suppress("DEPRECATION") // Inspect the actual types, including each list element, before using any part.
-private fun parse(intent: Intent, problem: (ShareProblem) -> Unit): Share? {
+private fun parse(intent: Intent, limit: Int, problem: (ShareProblem) -> Unit): Share? {
     fun validCount(count: Int): Boolean {
-        if (count > PostPhotos.LIMIT) problem(ShareProblem.Count)
-        return count in 1..PostPhotos.LIMIT
+        if (count > limit) problem(ShareProblem.Count)
+        return count in 1..limit
     }
     val multiple = when (intent.action) {
         Intent.ACTION_SEND -> false

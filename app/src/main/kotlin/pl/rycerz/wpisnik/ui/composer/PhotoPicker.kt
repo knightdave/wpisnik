@@ -2,6 +2,7 @@ package pl.rycerz.wpisnik.ui.composer
 
 import android.content.ActivityNotFoundException
 import android.net.Uri
+import android.provider.MediaStore
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia
@@ -37,30 +38,33 @@ internal class PhotoRequestState(private val saved: SavedStateHandle) : ViewMode
     val waiting get() = saved.contains("request")
     val draftId get() = saved.get<String>("draft")
     val chosenTime get() = saved.get<String>("chosenTime")?.let { OffsetDateTime.parse(it) }
+    private val cursor get() = saved.get<Int>("cursor")
     private val cameraId get() = saved.get<String>("request")?.ifEmpty { null }
 
-    class Result(val draftId: String?, val cameraId: String?, val images: List<Uri>?, val ok: Boolean)
+    class Result(val draftId: String?, val cameraId: String?, val images: List<Uri>?, val ok: Boolean, val cursor: Int?)
     var result by mutableStateOf<Result?>(null)
         private set
 
     fun start(request: PickerRequest, cameraId: String?) {
         saved["draft"] = request.draftId
         saved["chosenTime"] = request.chosenTime?.toString()
+        saved["cursor"] = request.cursor
         saved["request"] = cameraId.orEmpty()
     }
 
     fun receive(images: List<Uri>? = null, ok: Boolean = true) {
-        if (waiting && result == null) result = Result(draftId, cameraId, images, ok)
+        if (waiting && result == null) result = Result(draftId, cameraId, images, ok, cursor)
     }
 
     // Nothing was launched. The caller owns cleanup and the editor should offer a retry.
     fun launchFailed() {
-        if (waiting && result == null) result = Result(draftId, cameraId = null, images = null, ok = false)
+        if (waiting && result == null) result = Result(draftId, cameraId = null, images = null, ok = false, cursor = null)
     }
 
     fun consume() {
         saved.remove<String>("request")
         saved.remove<String>("draft")
+        saved.remove<Int>("cursor")
         saved.remove<String>("chosenTime")
         result = null
     }
@@ -71,7 +75,7 @@ internal class PhotoPicker(val state: PhotoRequestState, val launch: suspend (Pi
 /** Register outside the keyed navigation entry. The result can arrive before a restored draft loads. */
 @Composable
 internal fun rememberPhotoPicker(inputs: PhotoInputs, state: PhotoRequestState): PhotoPicker {
-    val picker = rememberLauncherForActivityResult(PickMultipleVisualMedia(PostPhotos.LIMIT)) {
+    val picker = rememberLauncherForActivityResult(PickMultipleVisualMedia(minOf(PostPhotos.LIMIT, MediaStore.getPickImagesMaxLimit()))) {
         state.receive(images = it)
     }
     val single = rememberLauncherForActivityResult(PickVisualMedia()) { state.receive(images = listOfNotNull(it)) }
@@ -119,7 +123,7 @@ internal fun HandlePhotoResult(model: ComposerViewModel, state: ComposerState, p
             if (camera != null) inputs.discard(camera)
             return@LaunchedEffect
         }
-        model.importPhotos(selected = returned.images?.size ?: 0) { existing ->
+        model.importPhotos(selected = returned.images?.size ?: 0, cursor = returned.cursor) { existing ->
             when {
                 camera != null -> inputs.cameraResult(camera, returned.ok, existing)
                 returned.images != null -> inputs.selection(returned.images, existing)

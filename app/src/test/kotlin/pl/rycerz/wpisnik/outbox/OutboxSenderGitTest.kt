@@ -38,6 +38,7 @@ import pl.rycerz.wpisnik.core.git.RemoteSpec
 import pl.rycerz.wpisnik.core.git.SiteRepo
 import pl.rycerz.wpisnik.core.git.SiteRepoBuilder
 import pl.rycerz.wpisnik.core.git.SshKeys
+import pl.rycerz.wpisnik.core.post.PictureSpot
 import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.core.post.PostFile
 import pl.rycerz.wpisnik.core.post.PostFile.Layout
@@ -854,7 +855,7 @@ class OutboxSenderGitTest {
         val id = box.saveDraft(null, draft)!!
         val lease = reopened.sites.lease(site)
         val task = java.util.concurrent.FutureTask {
-            val placed = actions.place(site, id, draft, 0, 0)
+            val placed = actions.place(site, id, draft, listOf(0), PictureSpot.Cursor(0))
             assertTrue(actions.send(id, draft) is SendOutcome.Queued)
             placed.draft.text
         }
@@ -1055,7 +1056,7 @@ class OutboxSenderGitTest {
         val original = PostDraft("Ferry", layout.folder, title = "Ferry", language = "en",
             photos = listOf(box.photos.save(picture)!!.copy(description = "Morning")))
         val id = box.saveDraft(null, original)!!
-        val placed = actions.place(site, id, original, 0, 0).draft
+        val placed = actions.place(site, id, original, listOf(0), PictureSpot.Cursor(0)).draft
         assertTrue(placed.text.contains("/images/ferry-1.webp"))
         assertEquals(id, box.saveDraft(id, placed))
         assertTrue(actions.send(id, placed) is SendOutcome.Queued)

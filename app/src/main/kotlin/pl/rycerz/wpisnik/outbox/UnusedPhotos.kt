@@ -9,7 +9,7 @@ import pl.rycerz.wpisnik.core.post.PostPhotos
 
 private const val MAX_FILE = 1 shl 20
 private const val MAX_SCAN = 8 shl 20
-private const val MAX_COMPARISONS = 64L shl 20
+private const val MAX_COMPARISONS = PostPhotos.LIMIT.toLong() * MAX_SCAN
 private val bundleIndex = Regex("""_?index(?:\.[^.]+)?\.(?:md|mdx|markdown|html|rst|org|adoc)""", RegexOption.IGNORE_CASE)
 
 /**

@@ -287,7 +287,7 @@ class OpenedPostTest {
             "![External](https://other.invalid/deck.webp)", "![](/other/deck.webp)", "![alt](../deck.webp)",
             "![alt](%2e%2e/deck.webp)", "![alt](foo%2Fdeck.webp)", "![alt](deck.webp?x=1)",
             "![alt](deck.webp \"caption\")", "![**alt**](deck.webp)", "$image\n![](//host.invalid/x)",
-            List(11) { image }.joinToString("\n")
+            List(PostPhotos.LIMIT + 1) { image }.joinToString("\n")
         )) {
             val text = "---\ntitle: Ferry\n---\n\nBefore\n\n$block\n"
             val source = open(text, "posts/ferry/index.md", beside)
@@ -315,9 +315,9 @@ class OpenedPostTest {
         val text = "---\ntitle: Test\ntags: [snow]\n---\n\nOne\n\nTwo\n\n![A](./deck.webp)\n"
         val source = open(text, "posts/trip/index.md", beside)
         val initial = source.initial
-        val moved = source.place(initial, 0, initial.draft.text.indexOf("Two"))
+        val moved = source.place(initial, 0, PictureSpot.Cursor(initial.draft.text.indexOf("Two")))
         assertTrue(moved.edit.strip.isEmpty())
-        assertTrue(moved.edit.draft.text.substring(0, moved.cursor).endsWith("![A](./deck.webp)"))
+        assertTrue(moved.edit.draft.text.substring(0, moved.cursor).endsWith("![A](./deck.webp)\n\n"))
         assertTrue(moved.edit.draft.text.endsWith("#snow"))
         val update = requireNotNull(source.render(moved.edit))
         assertEquals(text.replace("One\n\nTwo\n\n![A](./deck.webp)", "One\n\n![A](./deck.webp)\n\nTwo"),
@@ -325,6 +325,53 @@ class OpenedPostTest {
         assertEquals(setOf("posts/trip/deck.webp"), update.retained)
         assertTrue(update.removed.isEmpty())
         assertEquals(update.retained, source.render(initial.copy(strip = emptyList()))!!.removed)
+    }
+
+    @Test fun picturesAboveTheClosingBlockMoveToTheStripAndBack() {
+        val a = "![A \\[boat\\]](/images/mist-1.webp)"
+        val b = "![B](/images/mist-2.webp)"
+        val c = "![C](/images/mist-3.webp)"
+        val text = "---\ntitle: Mist\n---\n\nOne\n\n$a\n![X](https://other.invalid/x.webp)\n\nTwo\n\n$b\n$a\n\nEnd\n\n$c\n"
+        val source = open(text, site = numbered)
+        assertEquals(listOf(3, 1, 2), source.photos.map { it.path.substringAfter("mist-").substringBefore('.').toInt() })
+        assertEquals(listOf(StripPhoto(0, "C")), source.initial.strip)
+        assertEquals(3, source.photoCount(source.initial))
+        fun PostEdit.line(name: String) = PostPictures.groups(draft.text).flatMap { it.lines }.first { it.description == name }
+        val taken = source.takeBack(source.initial, source.initial.line("B"))!!
+        assertEquals(listOf(StripPhoto(0, "C"), StripPhoto(2, "B")), taken.strip)
+        assertEquals(3, source.photoCount(taken))
+        val update = requireNotNull(source.render(taken))
+        assertEquals(text.replace("$b\n$a", a).replace(c, "$c\n$b"), update.bytes.decodeToString())
+        assertEquals(3, update.retained.size)
+        assertTrue(update.removed.isEmpty())
+        val back = source.place(taken, 1, PictureSpot.Beside(taken.line("A [boat]").start, after = false)).edit
+        assertEquals(text.replace("$a\n![X]", "$b\n$a\n![X]").replace("$b\n$a\n\nEnd", "$a\n\nEnd"),
+            source.render(back)!!.bytes.decodeToString())
+        assertNull(source.takeBack(source.initial, source.initial.line("X")))
+        // The strip can hold a picture only once, though the text may show it again.
+        val first = source.takeBack(source.initial, source.initial.line("A [boat]"))!!
+        assertNull(source.takeBack(first, first.line("A [boat]")))
+        val alone = open(text.substringBefore("\n\nEnd") + "\n\nEnd", site = numbered)
+        val end = alone.takeBack(alone.initial, alone.initial.line("B"))!!
+        assertEquals("${alone.initial.draft.text.replace("$b\n$a", a)}\n\n$b\n",
+            FrontMatter.parse(alone.render(end)!!.bytes.decodeToString())!!.body)
+    }
+
+    @Test fun aNewPhotoTakenBackKeepsTheDescriptionOfItsLine() {
+        val other = photo.copy(sha256 = "e".repeat(64))
+        val source = open(header + "One\n\nTwo\n", site = numbered)
+        val draft = source.initial.draft.copy(photos = listOf(photo, other))
+        val placed = PostPhotos.place(numbered, draft, listOf(1, 0), PictureSpot.Gap(draft.text.indexOf("Two"))).draft
+        assertTrue("One\n\n![Shore](/images/bay-1.webp)\n![Shore](/images/bay-2.webp)\n\nTwo" in placed.text)
+        val line = PostPictures.groups(placed.text).single().lines.last()
+        val described = PostPictures.describe(placed.text, line, "A ] pier")
+        val edit = source.initial.copy(draft = placed.copy(text = described.text))
+        val moved = PostPictures.groups(described.text).single().lines.last()
+        val back = source.takeBack(edit, moved)!!.draft
+        assertEquals(listOf(placed.photos[1], photo.copy(description = "A ] pier")), back.photos)
+        assertFalse("bay-2" in back.text)
+        val twice = described.text.replace("Two", described.text.substring(moved.start, moved.end) + "\n\nTwo")
+        assertNull(source.takeBack(edit.copy(draft = placed.copy(text = twice)), moved))
     }
 
     @Test fun strippingOneOccurrenceDoesNotRemoveAnotherReference() {
@@ -345,23 +392,23 @@ class OpenedPostTest {
         assertEquals(setOf("posts/ferry/deck.webp"), changed.retained)
         assertTrue("![The deck](deck.webp)\n![Shore]($hash.webp)" in changed.bytes.decodeToString())
         assertThrows(IllegalArgumentException::class.java) {
-            source.update(draft.copy(photos = List(10) { photo }))
+            source.update(draft.copy(photos = List(PostPhotos.LIMIT) { photo }))
         }
         val ordered = open("---\ntitle: Bay\n---\n\n![Water](/images/bay-1.webp)\n", site = numbered)
         val added = ordered.update(ordered.initial.draft.copy(photos = listOf(photo)))
         assertEquals("images/bay-2.webp", added.photos.single().path)
     }
 
-    @Test fun placingInsteadOfRemovingDoesNotMakeRoomForAnEleventhPhoto() {
+    @Test fun placingInsteadOfRemovingDoesNotMakeRoomForAnotherPhoto() {
         val source = open("---\ntitle: Mist\n---\n\nMist.\n\n![A](/images/mist-1.webp)\n", site = numbered)
-        val moved = source.place(source.initial, 0, 0).edit
+        val moved = source.place(source.initial, 0, PictureSpot.Cursor(0)).edit
         assertThrows(IllegalArgumentException::class.java) {
-            source.render(moved.copy(draft = moved.draft.copy(photos = List(10) { photo })))
+            source.render(moved.copy(draft = moved.draft.copy(photos = List(PostPhotos.LIMIT) { photo })))
         }
-        val count = moved.draft.copy(photos = List(9) { photo })
-        assertEquals(9, source.render(moved.copy(draft = count))!!.photos.size)
-        val without = moved.draft.copy(text = "Mist.", photos = List(10) { photo })
-        assertEquals(10, source.render(moved.copy(draft = without))!!.photos.size)
+        val count = moved.draft.copy(photos = List(PostPhotos.LIMIT - 1) { photo })
+        assertEquals(PostPhotos.LIMIT - 1, source.render(moved.copy(draft = count))!!.photos.size)
+        val without = moved.draft.copy(text = "Mist.", photos = List(PostPhotos.LIMIT) { photo })
+        assertEquals(PostPhotos.LIMIT, source.render(moved.copy(draft = without))!!.photos.size)
     }
 
     @Test fun onlyDirectImporterLinksAreRemovedAndCodeRemainsLiteral() {

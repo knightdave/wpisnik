@@ -21,7 +21,10 @@ data class DraftPhoto(
 )
 
 @Serializable
-data class PhotoTarget(val rule: MediaRule, val name: String)
+data class PhotoTarget(val rule: MediaRule, val name: String) {
+    /** As the image line in the text spells it. */
+    val address: String get() = if (rule.naming == "beside-post") name else rule.encodedPrefix() + name
+}
 
 data class PreparedPhoto(
     val path: String, val url: String, val sha256: String, val extension: String, val beside: Boolean,
@@ -35,7 +38,8 @@ object PostPhotos {
     fun localImagePath(post: String, media: MediaRule, url: String): String? =
         SourceImages(post, media).localPath(url)
 
-    const val LIMIT = 10
+    /** What a stored post can hold. The writer's own limit is a setting. Git LFS uploads at most as many at once. */
+    const val LIMIT = 100
     private val numbered = Regex("[a-z0-9]+(?:-[a-z0-9]+)*-[1-9][0-9]{0,5}")
     private val parser = Parser.builder().build()
     private val breaks = Regex("[\\p{Cc}\\u2028\\u2029]+")
@@ -44,37 +48,46 @@ object PostPhotos {
     internal data class Content(val suffix: String, val files: List<PreparedPhoto>)
 
     /** [used] includes relative repository paths and public URLs (starting with /) reserved by other posts. */
-    fun place(profile: SiteProfile, draft: PostDraft, index: Int, cursor: Int, used: Set<String> = emptySet()): Placed {
-        require(index in draft.photos.indices && cursor in 0..draft.text.length)
+    fun place(profile: SiteProfile, draft: PostDraft, indices: List<Int>, spot: PictureSpot,
+        used: Set<String> = emptySet()): Placed {
+        require(indices.isNotEmpty() && indices.all { it in draft.photos.indices })
         require(draft.photos.size <= LIMIT)
-        val photo = draft.photos[index]
-        require(photo.placement == null)
-        val split = PostRules.splitHashtags(draft.text)
+        val body = PostRules.splitHashtags(draft.text).body
         val folder = profile.folder(draft.folder)
-        val title = draft.title?.takeIf { it.isNotBlank() } ?: PostRules.autoTitle(split.body,
+        val title = draft.title?.takeIf { it.isNotBlank() } ?: PostRules.autoTitle(body,
             folder.titleLimit ?: PostRules.DEFAULT_TITLE_LIMIT)
-        val names = draft.photos.mapNotNull { it.placement }
-        val target = target(photo, profile.media, PostRules.slug(title), used, names)
-        // The last paragraph of hashtags belongs to the front matter, even if the cursor is there.
-        val at = cursor.coerceAtMost(split.body.length)
-        val left = draft.text.substring(0, at)
-        val right = draft.text.substring(at)
-        require(left.lastOrNull()?.isHighSurrogate() != true)
-        val prefix = left + gap(left) + image(photo, target)
-        val text = prefix + gap(right, before = true) + right
-        val after = PostRules.splitHashtags(text)
-        val url = target.url()
-        require(after.tags == split.tags && images(after.body).count { it == url } > images(split.body).count { it == url })
+        val names = draft.photos.mapNotNullTo(mutableListOf()) { it.placement }
         val updated = draft.photos.toMutableList()
-        updated[index] = photo.copy(placement = target)
-        return Placed(draft.copy(text = text, photos = updated), prefix.length)
+        val lines = indices.map { index ->
+            val photo = updated[index]
+            require(photo.placement == null)
+            val target = target(photo, profile.media, PostRules.slug(title), used, names)
+            names.add(target)
+            updated[index] = photo.copy(placement = target)
+            image(photo, target)
+        }
+        val change = requireNotNull(PostPictures.insert(draft.text, spot, lines))
+        return Placed(draft.copy(text = change.text, photos = updated), change.cursor)
+    }
+
+    /**
+     * Returns a new photo from its line to the end of the strip, with the description the line has now. Null when it is
+     * not a photo of this draft, or when another line still shows it. The same photo added twice can go one by one.
+     */
+    fun takeBack(draft: PostDraft, line: PictureLine): PostDraft? {
+        val index = draft.photos.indexOfFirst { it.placement?.address == line.url }
+        if (index < 0) return null
+        val text = PostPictures.remove(draft.text, line).text
+        if (line.url in images(text) && draft.photos.count { it.placement?.address == line.url } < 2) return null
+        val photo = draft.photos[index].copy(description = line.description, placement = null)
+        return draft.copy(text = text, photos = draft.photos.filterIndexed { i, _ -> i != index } + photo)
     }
 
     /** Only actual Markdown images keep inline uploads alive. Code and ordinary links do not. */
     fun referenced(draft: PostDraft): List<DraftPhoto> {
         if (draft.photos.none { it.placement != null }) return draft.photos
         val urls = images(draft.text).toSet()
-        return draft.photos.filter { it.placement == null || it.placement.url() in urls }
+        return draft.photos.filter { it.placement == null || it.placement.address in urls }
     }
 
     /** Keep placed names while a draft can restore the image line, even after a folder or URL change. */
@@ -83,7 +96,7 @@ object PostPhotos {
             val target = photo.placement ?: continue
             if (target.rule.naming == "slug-n") {
                 add(target.path())
-                add(target.url())
+                add(target.address)
             }
         }
     }
@@ -107,15 +120,15 @@ object PostPhotos {
             val placed = photo.placement
             if (placed != null) {
                 require(placed.validFor(photo))
-                if (placed.url() !in inline) continue
+                if (placed.address !in inline) continue
             }
             val target = placed ?: target(photo, profile.media, slug, used, reserved)
             if (placed == null) {
                 reserved.add(target)
                 strip.add(image(photo, target))
-                destinations.add(target.url())
+                destinations.add(target.address)
             }
-            val file = PreparedPhoto(target.path(), target.url(), photo.sha256, photo.extension,
+            val file = PreparedPhoto(target.path(), target.address, photo.sha256, photo.extension,
                 target.rule.naming == "beside-post")
             val resolved = file.copy(path = file.atPost(path))
             require(resolved.path != path && resolved.path.length <= 2048)
@@ -133,12 +146,12 @@ object PostPhotos {
 
     /** Local references in an unfinished edit, including a deletion whose draft was never rendered. */
     fun localImages(post: String, media: MediaRule, draft: PostDraft): Set<String> {
-        val placed = draft.photos.mapNotNullTo(hashSetOf()) { it.placement?.url() }
+        val placed = draft.photos.mapNotNullTo(hashSetOf()) { it.placement?.address }
         val source = SourceImages(post, media)
         return images(draft.text).filterNot { it in placed }.mapNotNullTo(linkedSetOf(), source::localPath)
     }
 
-    internal fun images(body: String): List<String> = buildList {
+    fun images(body: String): List<String> = buildList {
         parser.parse(body).accept(object : AbstractVisitor() {
             override fun visit(image: Image) { add(image.destination) }
         })
@@ -152,7 +165,7 @@ object PostPhotos {
         return "\n".repeat(2 - adjacent.length.coerceAtMost(2))
     }
 
-    private fun image(photo: DraftPhoto, target: PhotoTarget) = image(photo.description, target.url())
+    private fun image(photo: DraftPhoto, target: PhotoTarget) = image(photo.description, target.address)
 
     internal fun image(caption: String, url: String): String {
         require(Charsets.UTF_8.newEncoder().canEncode(caption))
@@ -205,18 +218,16 @@ object PostPhotos {
     }
 
     private fun PhotoTarget.path(): String = PostFiles.join(rule.folder, name)
+}
 
-    private fun PhotoTarget.url(): String = if (rule.naming == "beside-post") name else rule.encodedPrefix() + name
-
-    private fun MediaRule.encodedPrefix(): String {
-        val prefix = urlPrefix.removeSuffix("/")
-        return buildString {
-            for (byte in prefix.encodeToByteArray()) {
-                val c = (byte.toInt() and 255).toChar()
-                if (c in 'A'..'Z' || c in 'a'..'z' || c in '0'..'9' || c in "-._~/") append(c)
-                else append('%').append(byte.toHexString().uppercase())
-            }
-            append('/')
+private fun MediaRule.encodedPrefix(): String {
+    val prefix = urlPrefix.removeSuffix("/")
+    return buildString {
+        for (byte in prefix.encodeToByteArray()) {
+            val c = (byte.toInt() and 255).toChar()
+            if (c in 'A'..'Z' || c in 'a'..'z' || c in '0'..'9' || c in "-._~/") append(c)
+            else append('%').append(byte.toHexString().uppercase())
         }
+        append('/')
     }
 }

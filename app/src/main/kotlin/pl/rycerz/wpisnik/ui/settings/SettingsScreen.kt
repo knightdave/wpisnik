@@ -38,6 +38,7 @@ import java.util.Locale
 import pl.rycerz.wpisnik.R
 import pl.rycerz.wpisnik.core.git.RemoteAddress
 import pl.rycerz.wpisnik.data.HostKeyStore
+import pl.rycerz.wpisnik.data.PHOTO_COUNTS
 import pl.rycerz.wpisnik.data.PHOTO_SIZES
 import pl.rycerz.wpisnik.data.PhotoAccess
 import pl.rycerz.wpisnik.ui.parts.AuthorDialog
@@ -66,6 +67,7 @@ fun SettingsScreen(
     onSaveAuthor: (Long, String, String) -> Unit,
     onToggleDynamicColor: () -> Unit,
     onPhotoSize: (Int) -> Unit,
+    onPhotoCount: (Int) -> Unit,
     onForgetPhotos: (PhotoAccess, String?) -> Unit = { _, _ -> },
     onSavedCopies: (() -> Unit)? = null,
 ) {
@@ -200,6 +202,12 @@ fun SettingsScreen(
                 failure = state.saveFailure(SettingsPreference.PhotoSize),
                 modifier = Modifier.clickable(role = Role.Button) { dialog = SettingsDialog.PhotoSize },
             )
+            SettingsRow(
+                title = stringResource(R.string.settings_photo_count),
+                detail = stringResource(R.string.settings_photo_up_to, state.photoCount),
+                failure = state.saveFailure(SettingsPreference.PhotoCount),
+                modifier = Modifier.clickable(role = Role.Button) { dialog = SettingsDialog.PhotoCount },
+            )
             Text(
                 stringResource(R.string.settings_photo_privacy),
                 modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp),
@@ -245,6 +253,14 @@ fun SettingsScreen(
             onDismiss = dismiss,
             onChoose = onPhotoSize,
         )
+        SettingsDialog.PhotoCount -> ChoiceDialog(
+            title = R.string.settings_photo_count,
+            choices = PHOTO_COUNTS,
+            selected = state.photoCount,
+            label = { stringResource(R.string.settings_photo_up_to, it) },
+            onDismiss = dismiss,
+            onChoose = onPhotoCount,
+        )
         null -> Unit
     }
 
@@ -276,7 +292,7 @@ fun SettingsScreen(
     }
 }
 
-private enum class SettingsDialog { Language, PhotoSize }
+private enum class SettingsDialog { Language, PhotoSize, PhotoCount }
 
 @Composable
 private fun SettingsState.siteDetail(): String? {

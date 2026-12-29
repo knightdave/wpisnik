@@ -3,11 +3,18 @@ package pl.rycerz.wpisnik.ui.composer
 import androidx.compose.foundation.text.input.OutputTransformation
 import androidx.compose.foundation.text.input.TextFieldBuffer
 import androidx.compose.material3.ColorScheme
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.ParagraphStyle
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import org.commonmark.node.BlockQuote
 import org.commonmark.node.Code
 import org.commonmark.node.Delimited
@@ -28,7 +35,10 @@ import org.commonmark.node.StrongEmphasis
 import org.commonmark.node.ThematicBreak
 import org.commonmark.parser.IncludeSourceSpans
 import org.commonmark.parser.Parser
+import pl.rycerz.wpisnik.core.post.PictureGroup
+import pl.rycerz.wpisnik.core.post.PostPictures
 import pl.rycerz.wpisnik.core.post.PostRules
+import pl.rycerz.wpisnik.ui.theme.PostType
 import pl.rycerz.wpisnik.ui.theme.WpisnikTypography
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -44,12 +54,16 @@ import java.util.concurrent.atomic.AtomicInteger
  * A link's closing bracket and what follows it are marked only when the label's end is mapped whole. A quote mark must
  * come before the paragraph's own text, including on a line indented with a tab.
  */
-fun markdownStyle(scheme: ColorScheme): OutputTransformation = MarkdownStyle(scheme)
+/** The addresses of the pictures drawn over the text, and the density their room is measured with. */
+internal data class DrawnPictures(val known: Set<String>, val density: Density)
 
 // Keep every source offset stable for keyboards that compose a replacement over a styled word.
-internal fun formattedStyle(scheme: ColorScheme): OutputTransformation = MarkdownStyle(scheme, formatted = true)
+internal fun composerStyle(scheme: ColorScheme, formatted: Boolean, pictures: DrawnPictures): OutputTransformation =
+    MarkdownStyle(scheme, formatted, pictures)
 
-private data class MarkdownStyle(val scheme: ColorScheme, val formatted: Boolean = false) : OutputTransformation {
+private data class MarkdownStyle(
+    val scheme: ColorScheme, val formatted: Boolean, val pictures: DrawnPictures,
+) : OutputTransformation {
     private val link = SpanStyle(color = scheme.primary, textDecoration = TextDecoration.Underline)
     private val mark = SpanStyle(color = scheme.onSurfaceVariant)
     private val strong = SpanStyle(fontWeight = FontWeight.Bold)
@@ -74,8 +88,37 @@ private data class MarkdownStyle(val scheme: ColorScheme, val formatted: Boolean
         if (formatted) for (span in parsed.formats) {
             if (span.kind == Format.Link) addStyle(link, span.content.start, span.content.end)
         }
+        val groups = parsed.drawn(pictures.known)
+        for (group in groups) makeRoom(group, PictureGrid.height(group.lines.size) + groups.gapAbove(group), pictures.density)
+    }
+
+    /**
+     * The address lines keep their characters, too small to see, and their line height adds up to the drawn grid. The
+     * line breaks around them go into the same paragraph, or it would add an empty line on each side.
+     */
+    private fun TextFieldBuffer.makeRoom(group: PictureGroup, height: Dp, density: Density) {
+        val room = group.room(asCharSequence())
+        val lines = (room.start until room.end).count { asCharSequence()[it] == '\n' } + 1
+        // A large system font does not scale evenly. The layout measures line heights by the size of the field's letters.
+        val letters = PostType.text.fontSize
+        val each = letters * with(density) { height.toPx() / lines / letters.toPx() }
+        addStyle(ParagraphStyle(lineHeight = each, lineHeightStyle = even), room.start, room.end)
+        addStyle(hidden, room.start, room.end)
+    }
+
+    private companion object {
+        val hidden = SpanStyle(color = Color.Transparent, fontSize = 0.01.sp)
+        val even = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None)
     }
 }
+
+/** Two groups in a row share their blank line, so the lower one brings the space of a line with it. */
+internal fun List<PictureGroup>.gapAbove(group: PictureGroup): Dp =
+    if (any { it.end + 2 == group.start }) 24.dp else 0.dp
+
+/** The part of the text laid out as the grid. */
+internal fun PictureGroup.room(text: CharSequence) =
+    TextRange(if (hasBlankAbove(text)) start - 1 else start, if (end + 1 < text.length) end + 1 else end)
 
 internal enum class MarkdownRole { Mark, Strong, Emphasis, Heading, Tags }
 
@@ -104,7 +147,12 @@ internal class PostAnalysis(
     val blocks: Map<Int, ParagraphLine> = emptyMap(),
     val protectedShapes: Map<Int, BlockShape> = emptyMap(),
     private val lineStarts: IntArray = intArrayOf(),
+    val pictures: List<PictureGroup> = emptyList(),
+    private val document: Node? = null,
 ) {
+    /** Where a picture can stand between two blocks. Asked only while one is dragged. */
+    val gaps: List<Int> by lazy { document?.let { PostPictures.gaps(text, it) }.orEmpty() }
+
     // Empty list items have no paragraph, but still open on a source line.
     fun startsIn(line: Int, lines: TextRange): Boolean =
         line in lineStarts.indices && lineStarts[line] in lines.start..lines.end
@@ -147,7 +195,8 @@ private fun analyze(text: String): PostAnalysis = try {
     val tags = PostRules.tagBlock(text, document)
     val finder = SpanFinder(text)
     PostAnalysis(text, finder.find(document, tags), tags, finder.formats, finder.protectedRanges,
-        finder.protectedBlocks, finder.prefixes, finder.paragraphs, finder.paragraphStarts, finder.blocks, finder.protectedShapes, finder.lineStarts)
+        finder.protectedBlocks, finder.prefixes, finder.paragraphs, finder.paragraphStarts, finder.blocks, finder.protectedShapes, finder.lineStarts,
+        PostPictures.groups(text, document), document)
 } catch (_: RuntimeException) {
     PostAnalysis(text, emptyList(), PostRules.TagBlock(null, text.length, emptyList()))
 } catch (_: StackOverflowError) {

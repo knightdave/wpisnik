@@ -2,6 +2,7 @@ package pl.rycerz.wpisnik.ui.composer
 
 import pl.rycerz.wpisnik.core.post.DraftPhoto
 import pl.rycerz.wpisnik.core.post.OpenedPost
+import pl.rycerz.wpisnik.core.post.PictureSpot
 import pl.rycerz.wpisnik.core.post.PostDraft
 import pl.rycerz.wpisnik.core.post.PostEdit
 import pl.rycerz.wpisnik.outbox.Outbox
@@ -24,8 +25,8 @@ interface ComposerOutbox {
     fun send(id: String, draft: PostDraft, dueAt: OffsetDateTime? = null): SendOutcome
     fun discard(id: String): Boolean
     fun draft(id: String): PostDraft?        // an Unfinished item's draft, from items.value
-    fun place(site: Site, id: String?, draft: PostDraft, index: Int, cursor: Int): PostPhotos.Placed =
-        PostPhotos.place(site.profile, draft, index, cursor)
+    fun place(site: Site, id: String?, draft: PostDraft, indices: List<Int>, spot: PictureSpot): PostPhotos.Placed =
+        PostPhotos.place(site.profile, draft, indices, spot)
 }
 
 fun OutboxActions.asComposerOutbox(): ComposerOutbox = object : ComposerOutbox {
@@ -41,8 +42,8 @@ fun OutboxActions.asComposerOutbox(): ComposerOutbox = object : ComposerOutbox {
 
     override fun discard(id: String): Boolean = this@asComposerOutbox.discard(id)
 
-    override fun place(site: Site, id: String?, draft: PostDraft, index: Int, cursor: Int) =
-        this@asComposerOutbox.place(site, id, draft, index, cursor)
+    override fun place(site: Site, id: String?, draft: PostDraft, indices: List<Int>, spot: PictureSpot) =
+        this@asComposerOutbox.place(site, id, draft, indices, spot)
 
     override fun draft(id: String): PostDraft? =
         items.value.firstOrNull { it.id == id && it.state == OutboxState.Unfinished }?.draft

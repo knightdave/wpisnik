@@ -21,7 +21,7 @@ import pl.rycerz.wpisnik.data.Site
 import pl.rycerz.wpisnik.data.PhotoAccess
 import pl.rycerz.wpisnik.data.SiteStore
 
-enum class SettingsPreference { StartFormatted, Language, DynamicColor, PhotoSize }
+enum class SettingsPreference { StartFormatted, Language, DynamicColor, PhotoSize, PhotoCount }
 
 enum class AuthorSaveStatus { Editing, Saving, Failed }
 
@@ -45,6 +45,7 @@ data class SettingsState(
     val author: Identity?,
     val dynamicColor: Boolean,
     val photoSize: Int,
+    val photoCount: Int,
     val keyChallenge: HostKeyStore.Challenge? = null,
     val trustFailed: Boolean = false,
     val photos: PhotoAccess? = null,
@@ -158,6 +159,7 @@ internal class SettingsViewModel(
         togglePreference(SettingsPreference.DynamicColor, SettingsState::shownDynamicColor, prefs::setDynamicColor)
 
     fun setPhotoSize(px: Int) = setPreference(SettingsPreference.PhotoSize) { prefs.setPhotoSize(px) }
+    fun setPhotoCount(count: Int) = setPreference(SettingsPreference.PhotoCount) { prefs.setPhotoCount(count) }
 
     fun trustNewKey(shown: HostKeyStore.Challenge) = storage.submit {
         val result = hostKeys.pin(shown)
@@ -197,6 +199,7 @@ internal class SettingsViewModel(
                     defaultLanguage = prefs.defaultLanguage.value?.takeIf { it in current.languages },
                     dynamicColor = prefs.dynamicColor.value,
                     photoSize = prefs.photoSize.value,
+                    photoCount = prefs.photoCount.value,
                     preferenceFailures = when {
                         superseded -> current.preferenceFailures
                         saved -> current.preferenceFailures - preference
@@ -244,6 +247,7 @@ internal class SettingsViewModel(
                 author = site.author,
                 dynamicColor = prefs.dynamicColor.value,
                 photoSize = prefs.photoSize.value,
+                photoCount = prefs.photoCount.value,
                 keyChallenge = challenge,
                 photos = site.photoAccess?.takeIf { it.origins().isNotEmpty() },
                 folderPhotos = site.folderPhotos.filterValues { it.origins().isNotEmpty() }.toSortedMap(),

@@ -134,13 +134,13 @@ class SharePhotosScenario {
     }
 
     private fun exercisePhotoLimit() {
-        // Two frames with different pixels and delays. Repeat the URI to exercise ten logical slots.
+        // Two frames with different pixels and delays. Repeat the URI to exercise all fifty logical slots.
         val file = File(source.cacheDir, "loop.gif")
         file.writeBytes(("47494638396101000100800000000000ffffff21ff0b4e45545343415045322e300301000000" +
             "21f90400050000002c0000000001000100000202440100" +
             "21f904000c0000002c00000000010001000002024c01003b").hexToByteArray())
-        val caption = "Ten harbour lights."
-        share(caption, List(10) { file.name })
+        val caption = "Fifty harbour lights."
+        share(caption, List(50) { file.name })
         ui.waitText("Open shared post?", 30_000)
         ui.tapReady("Open")
         editor(caption)
@@ -159,11 +159,17 @@ class SharePhotosScenario {
             val text = ui.waitResText("composer-text")
             caption in text && "![A flashing light](" in text && ".gif)" in text
         }) { ui.screen() }
+        // A finger puts the next one beside it, as a grid, and takes it back to the end.
+        ui.drag("photo-edit-1", "text-photo-edit-0")
+        val pair = Regex("""!\[A flashing light]\(\S+\.gif\)\n!\[]\(\S+\.gif\)""")
+        require(ui.await(10_000) { pair.containsMatchIn(ui.waitResText("composer-text")) }) { ui.screen() }
+        ui.drag("text-photo-edit-1", "photos-at-end")
+        require(ui.waitGone(10_000) { ui.hasRes("text-photo-edit-1") }) { ui.screen() }
         ui.tapEnabled("composer-add-photo")
         ui.tapReady("Choose photos")
-        ui.waitText("A post can have up to 10 photos.")
+        ui.waitText("A post can have up to 50 photos.")
         ui.tapReady("Dismiss notice")
-        require(ui.waitGone(10_000) { ui.hasText("A post can have up to 10 photos.") })
+        require(ui.waitGone(10_000) { ui.hasText("A post can have up to 50 photos.") })
     }
 
     @Test fun published() = phase("published") {
@@ -183,7 +189,7 @@ class SharePhotosScenario {
             ui.tap(DRAFT)
             editor(DRAFT)
             exercisePhotoLimit()
-            "reopened the first draft, restored a removed GIF, placed it and checked the ten-photo limit"
+            "reopened the first draft, restored a removed GIF, placed it, dragged another beside it and back, and checked the limit"
         }
     }
 

@@ -27,6 +27,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.InputModeManager
 import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
@@ -242,7 +243,7 @@ class ComposerScreenTest {
             onTime = { calls += "time:$it" },
             timeSource = clock,
             photoActions = PhotoActions(
-                choose = { calls += if (it) "camera" else "choose" },
+                choose = { camera, atCursor -> calls += (if (camera) "camera" else "choose") + if (atCursor) ":cursor" else "" },
                 describeOriginal = { i, caption -> calls += "original:$i:$caption" },
                 describe = { i, caption -> calls += "describe:$i:$caption" },
                 place = { i, caption -> calls += "place:$i:$caption" },
@@ -542,24 +543,25 @@ class ComposerScreenTest {
         assertEquals(listOf("remove:3"), calls)
     }
 
-    @Test fun goldenPhotoPlaced() {
-        val target = PhotoTarget(MediaRule("public/media", "/media", "slug-n"), "ferry-1.webp")
-        val placed = photos.first().copy(placement = target)
-        val state = pictured.copy(photos = listOf(placed, photos[1]), language = "en", autoTitle = "The ferry came in")
-        val words = "The ferry came in.\n\n![Green hills above the bay](/media/ferry-1.webp)"
-        val body = field(words)
-        rule.shot("composer-photo-placed") { Screen(state, body) }
-        node("photo-edit-0").assertDoesNotExist()
-        node("photo-edit-1").assertIsDisplayed()
-        assertEquals(words, body.text.toString())
-    }
-
     @Test fun goldenPhotoLimit() {
-        val state = pictured.copy(photos = List(10) { photos[it % photos.size] }, photoIssue = PhotoIssue.Limit)
+        val state = pictured.copy(photos = List(10) { photos[it % photos.size] }, photoIssue = PhotoIssue.Limit, photoLimit = 10)
         val body = field(FERRY)
         rule.shot("composer-photo-limit") { Screen(state, body) }
         rule.onNodeWithText("A post can have up to 10 photos.").assertIsDisplayed()
         node("photo-remove-9").performScrollTo().assertTarget48().assertIsDisplayed()
+    }
+
+    @Test fun aFullStripLoadsOnlyThePhotosItHasShown() {
+        val loaded = mutableSetOf<String>()
+        val full = pictured.copy(photos = List(50) { photos[0].copy(sha256 = "%064x".format(it)) })
+        rule.setContent {
+            WpisnikTheme { PhotoStrip(full, true, PictureDrag(LocalDensity.current) { _, _ -> }, PhotoActions(), { photo, _ -> loaded += photo.sha256 }, { OriginalImage.Loading }) }
+        }
+        rule.waitForIdle()
+        assertTrue("$loaded", loaded.size in 4..6)
+        node("photo-edit-49").performScrollTo()
+        rule.waitForIdle()
+        assertTrue(full.photos.last().sha256 in loaded)
     }
 
     @Test fun tappingAPhotoOpensItsDescription() {
@@ -659,7 +661,7 @@ class ComposerScreenTest {
 
     @Test @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
     fun goldenPhotoLimitPolish() {
-        val full = polish.copy(photos = List(10) { photos[it % photos.size] }, photoIssue = PhotoIssue.Limit)
+        val full = polish.copy(photos = List(10) { photos[it % photos.size] }, photoIssue = PhotoIssue.Limit, photoLimit = 10)
         val body = field(FERRY)
         rule.shot("composer-photo-limit-pl") { Screen(full, body) }
         rule.onNodeWithText("Do wpisu możesz dodać do 10 zdjęć.").assertIsDisplayed()
@@ -727,7 +729,7 @@ class ComposerScreenTest {
     }
 
     @Test fun oversizedSelectionShowsTheRemainingCapacity() {
-        setScreen(pictured.copy(photoIssue = PhotoIssue.Limit), field(FERRY))
+        setScreen(pictured.copy(photoIssue = PhotoIssue.Limit, photoLimit = 10), field(FERRY))
         rule.onNodeWithText("You can still add 6 of 10 photos.").assertIsDisplayed()
     }
 
