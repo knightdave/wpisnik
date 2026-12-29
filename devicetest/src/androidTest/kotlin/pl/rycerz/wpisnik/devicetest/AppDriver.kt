@@ -204,7 +204,7 @@ internal class AppDriver(private val device: UiDevice) {
 
     /**
      * Sends every move by itself. Android's own `draganddrop` holds for exactly a long press, so one late event makes it
-     * a scroll. Its `swipe` skips the moves when the app takes longer than that for the first touch, and that is a tap.
+     * a scroll. Its `swipe` sends no move when the first touch takes the app longer than the whole swipe: a tap.
      */
     private fun finger(x: Int, y: Int, toX: Int, toY: Int, hold: String = "") {
         val moves = (1..8).joinToString("; ") {
