@@ -105,6 +105,7 @@ import java.time.ZonedDateTime
 import java.util.Locale
 import kotlinx.coroutines.delay
 import pl.rycerz.wpisnik.R
+import pl.rycerz.wpisnik.core.post.PictureGroup
 import pl.rycerz.wpisnik.ui.deliveryClock
 import pl.rycerz.wpisnik.ui.enoughTimeFrom
 import pl.rycerz.wpisnik.ui.parts.AuthorDialog
@@ -359,19 +360,27 @@ private fun Modifier.historyLock(lock: FieldLock): Modifier = onPreviewKeyEvent 
 
 /**
  * The layout ends a picture's room with an empty line for the cursor's own place below it, so Up would stay there. Goes
- * into the picture instead, where [gate] sends the cursor on.
+ * into the picture instead, where [gate] sends the cursor on. With Shift it selects the picture, then goes on above it,
+ * where the hidden blank line would stop it too.
  */
 private fun Modifier.upPastPictures(text: TextFieldState, known: Set<String>, gate: InputTransformation) = onPreviewKeyEvent { event ->
     val at = text.selection
+    val shift = event.isShiftPressed
     val up = event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp && !event.isAltPressed && !event.isCtrlPressed &&
-        (at.collapsed || event.isShiftPressed)
-    val picture = if (up) analysis(text.text.toString()).drawn(known).firstOrNull { it.end + 1 == at.end } else null
-    if (picture != null) text.edit {
-        selection = if (event.isShiftPressed) TextRange(at.start, picture.start) else TextRange(picture.end)
+        (at.collapsed || shift)
+    val body = text.text
+    val groups = if (up) analysis(body.toString()).drawn(known) else emptyList()
+    val to = groups.firstOrNull { at.end == it.end + 1 || shift && at.end == it.end }?.let { if (shift) it.start else it.end }
+        ?: groups.firstOrNull { shift && at.end in it.lineAbove(body) + 1..it.start }?.lineAbove(body)
+    if (to != null) text.edit {
+        selection = if (shift) TextRange(at.start, to) else TextRange(to)
         with(gate) { transformInput() }
     }
-    picture != null
+    to != null
 }
+
+/** The end of the line above the picture, or 0 when the picture starts the text. */
+private fun PictureGroup.lineAbove(text: CharSequence) = (start - if (hasBlankAbove(text)) 2 else 1).coerceAtLeast(0)
 
 /** The folder button stands when there is a folder to choose, or when the draft's folder is not a listed one (Decision 5). */
 private fun ComposerState.folderShown(): Boolean = folders.isNotEmpty() && (folders.size > 1 || folder !in folders)

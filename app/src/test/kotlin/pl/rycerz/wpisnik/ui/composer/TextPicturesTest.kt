@@ -348,6 +348,35 @@ class TextPicturesTest {
         assertText("x\n\n$first\n\nOne.")
     }
 
+    @Test fun aSelectionGoesUpPastPictures() {
+        open("One.\n\nTwo.", pass, ferry)
+        grid("Two", 0, 1)
+        val grid = "${line(pass)}\n${line(ferry)}"
+        fun up(): Int {
+            rule.onNodeWithTag("composer-text").performKeyInput { withKeyDown(Key.ShiftLeft) { pressKey(Key.DirectionUp) } }
+            return rule.runOnIdle { vm.text.selection.end }
+        }
+        fun show(text: String, selection: TextRange) {
+            rule.runOnIdle { vm.text.edit { replace(0, length, text); this.selection = TextRange(0) } }
+            select(selection)
+        }
+        // The picture first, then the end of the line above it, and on to the start of the text.
+        for ((above, gap) in listOf("One.\n\nMore.\n\n" to 2, "One.\n\n# More\n" to 1, "One.\n\n${line(pass)}\n\n" to 2, "\n" to 1, "" to 0)) {
+            for (below in listOf("\n\nTwo.", "")) {
+                val text = "$above$grid$below"
+                show(text, TextRange(minOf(above.length + grid.length + 1, text.length)))
+                val ends = List(9) { up() }
+                assertEquals(text, listOf(above.length, above.length - gap), ends.take(2))
+                assertEquals(text, 0, ends.last())
+                assertText(text)
+            }
+        }
+        // The same way back for a selection that began above.
+        show("One.\n\n$grid\n\nTwo.", TextRange(1, 6 + grid.length + 1))
+        assertEquals(listOf(6, 4), List(2) { up() })
+        rule.runOnIdle { assertEquals(1, vm.text.selection.start) }
+    }
+
     @Test fun aFormatNeverTurnsAPictureIntoText() {
         open("One.\n\nTwo.", pass)
         grid("Two", 0)
