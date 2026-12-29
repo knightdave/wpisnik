@@ -40,7 +40,7 @@ No sudo, system services or power operations are involved. The account and its t
 
 A clean run ends with `absent` for the processes, the emulator and the run directory, `PORTS=closed` and `LOCK=released`. `HARNESS_ERROR source-tree` means the copied tree did not match the commit, for example because the commit's own `export-ignore` or `.gitignore` leaves out tracked files.
 
-`EVIDENCE <dir>` names the imported bundle under `$WPISNIK_EVIDENCE/<run-id>/` (default: `build/device-gate/<run-id>/`): checksums, `provenance.txt` with the source, device and APK hashes, a summary, server logs and the logs of every step. A failed run can have only `provenance.txt` and its checksum.
+`EVIDENCE <dir>` names the imported bundle under `$WPISNIK_EVIDENCE/<run-id>/` (default: `build/device-gate/<run-id>/`): checksums, `provenance.txt` with the source, device and APK hashes, a summary, server logs and the logs of every step. A failed run can have only `provenance.txt` and its checksum, and `gradle.log` if the build failed.
 
 Require exit 0, then check the bundle of an app scenario with the same image, commit and scenario:
 

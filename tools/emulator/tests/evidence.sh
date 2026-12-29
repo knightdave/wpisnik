@@ -159,6 +159,12 @@ export_cases() {
     printf 'synthetic log\n' >"$OUT/status.txt"
     S='' expect_result manifest-only-before-fixture 2 'HARNESS_ERROR export' export_evidence "$OUT/extra" "$OUT/provenance.txt" "$OUT/status.txt"
     absent_path "$OUT/extra"
+    printf 'synthetic log\n' >"$OUT/gradle.log"
+    S='' expect_result build-log-before-fixture 0 '' export_evidence "$OUT/build" "$OUT/provenance.txt" "$OUT/gradle.log"
+    cmp -s -- "$OUT/gradle.log" "$OUT/build/gradle.log" || fail_case build-log-content
+    S='' expect_result build-log-and-more 2 'HARNESS_ERROR export' \
+        export_evidence "$OUT/extra" "$OUT/provenance.txt" "$OUT/gradle.log" "$OUT/status.txt"
+    absent_path "$OUT/extra"
     unset S
     expect_result missing-fixture-decision 2 'HARNESS_ERROR export' export_evidence "$OUT/undecided" "$OUT/provenance.txt"
     absent_path "$OUT/undecided"
