@@ -48,6 +48,7 @@ class LfsTest {
                 *multi*part*.pic filter=lfs
                 *a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a.scan filter=lfs
                 icons/*.svg filter=lfs
+                **/x.zero filter=lfs
                 deep/**\/x.esc filter=lfs
                 back\\/x.esc filter=lfs
                 map\*.pdf filter=lfs
@@ -70,7 +71,7 @@ class LfsTest {
             "a.off", "album/photo", "album/first/second/photo", "red fox.raw2", "redXfox.raw2",
             "a".repeat(36) + ".scan", "a".repeat(36) + ".other",
             "itema.dat", "itemc.dat", "a-multi-b-part-c.pic",
-            "x/icons/a.svg", "icons/a.svg", "deep/x.esc", "deep/a/b/x.esc", "back/x.esc", "back\\/x.esc", "map*.pdf", "mapa.pdf",
+            "x/icons/a.svg", "icons/a.svg", "x.zero", "deep/x.esc", "deep/a/b/x.esc", "back/x.esc", "back\\/x.esc", "map*.pdf", "mapa.pdf",
             "photos/tile1.bmp", "photos/a/b/tile2.bmp", "photos/tiler.bmp", "absent/photo",
         )
         val repo = tmp.root
