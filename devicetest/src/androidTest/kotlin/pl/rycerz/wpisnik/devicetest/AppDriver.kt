@@ -73,18 +73,24 @@ internal class AppDriver(private val device: UiDevice) {
 
     fun hasDesc(description: String) = nodes().any { it.contentDescription?.toString() == description }
     fun openPhone() {
-        tapResource("nav-phone")
+        openTab("nav-phone")
         // Android drops a tap while a closing dialog still covers the page. A second tap here is harmless.
         if (!await(3_000) { hasText("On this phone") }) {
             Log.i("AppDriver", "The page did not open. Tapping On phone again.")
-            tapResource("nav-phone")
+            openTab("nav-phone")
         }
         waitText("On this phone")
     }
 
     fun openTimeline() {
-        tapResource("nav-home")
+        openTab("nav-home")
         waitResText("post-row", 20_000)
+    }
+
+    /** Compose offers no click on the tab that is already open. */
+    private fun openTab(tag: String) {
+        val tab = find(10_000, tag) { it.viewIdResourceName == tag }
+        if (!tab.isSelected) click(tab)
     }
 
     // Only the queue destination shows local rows. Its badge remains available on Home.
@@ -186,14 +192,22 @@ internal class AppDriver(private val device: UiDevice) {
         device.executeShellCommand("input tap ${bounds.centerX()} ${bounds.centerY()}")
     }
 
-    /** Holds the middle of [from], then moves the finger to the right half of [to]. */
+    /**
+     * Holds the middle of [from], then moves the finger to the right half of [to]. Android's own `draganddrop` holds for
+     * exactly a long press, so one late event makes it a scroll.
+     */
     fun drag(from: String, to: String) {
         fun bounds(tag: String) = Rect().also { find(10_000, tag) { node -> node.viewIdResourceName == tag }.getBoundsInScreen(it) }
         val start = bounds(from)
         val end = bounds(to)
         check(!start.isEmpty && !end.isEmpty)
         val x = end.centerX() + end.width() / 4
-        device.executeShellCommand("input touchscreen draganddrop ${start.centerX()} ${start.centerY()} $x ${end.centerY()} 1200")
+        val y = end.centerY()
+        val moves = (1..8).joinToString("; ") {
+            "input touchscreen motionevent MOVE ${start.centerX() + (x - start.centerX()) * it / 8} ${start.centerY() + (y - start.centerY()) * it / 8}"
+        }
+        sh("input touchscreen motionevent DOWN ${start.centerX()} ${start.centerY()}; sleep 0.9; $moves; " +
+            "input touchscreen motionevent UP $x $y")
     }
 
     fun tapSystem(component: String, text: String? = null, button: String? = null) {
