@@ -178,7 +178,8 @@ for fault in build install stale fail; do
             absent_path "$t/emulator.calls"
             absent_path "$t/emulator.ready"
             not_matching '^(-P|devices|-s)$' "$t/adb.calls"
-            short_evidence
+            short_evidence gradle.log
+            line_is 'synthetic build failure' "$evidence/gradle.log"
             provenance_is 'OUTCOME=HARNESS_ERROR build' SHA256_debug=- SHA256_release=- SHA256_probe=- \
                 SHA256_app=- SHA256_mapping=- INSTALLED_debug=- INSTALLED_release=- INSTALLED_probe=- ;;
         install) provenance_is 'OUTCOME=HARNESS_ERROR install' ;;

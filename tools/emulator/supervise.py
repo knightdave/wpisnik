@@ -200,6 +200,25 @@ def require_unfiltered_proc():
         raise ValueError('filtered /proc')
 
 
+def login_session(pid):
+    """Root owns the parent of a new login session. What a test server leaves behind has a parent of ours, or PID 1."""
+    try:
+        parent = stat(pid)[1]
+        return parent > 1 and str(os.getuid()) not in uids(parent)
+    except (FileNotFoundError, ProcessLookupError):
+        return False
+
+
+def uids(pid):
+    lines = (PROC / str(pid) / 'status').read_text().splitlines()
+    fields = next((line.split()[1:] for line in lines if line.startswith('Uid:')), None)
+    if fields is None:
+        raise ValueError('missing task uid')
+    if len(fields) != 4 or not all(uid.isascii() and uid.isdecimal() for uid in fields):
+        raise ValueError('invalid task uid')
+    return fields
+
+
 def cwd_checks(state, baseline, snapshot):
     require_unfiltered_proc()
     old = set() if snapshot else set(Path(baseline).read_text().splitlines())
@@ -211,27 +230,21 @@ def cwd_checks(state, baseline, snapshot):
         identity = f'{pid} {start}'
         if gone(pid, start):
             return
-        entry = PROC / pid
         # /proc directory ownership can become root for a non-dumpable task.
         # Use the actual credential fields, and don't guess if those are hidden.
         try:
-            uids = next(line for line in (entry / 'status').read_text().splitlines() if line.startswith('Uid:'))
+            fields = uids(pid)
         except (FileNotFoundError, ProcessLookupError):
             if gone(pid, start):
                 return
             raise
-        except StopIteration as exc:
-            raise ValueError('missing task uid') from exc
         if gone(pid, start):
             return
-        fields = uids.split()[1:]
-        if len(fields) != 4 or not all(uid.isascii() and uid.isdecimal() for uid in fields):
-            raise ValueError('invalid task uid')
         same_uid = str(os.getuid()) in fields
         if snapshot:
             if same_uid:
                 print(identity)
-        elif same_uid and identity not in old:
+        elif same_uid and identity not in old and not login_session(pid):
             print(f'LEFT process {pid}: cwd unreadable')
             bad = True
         else:
