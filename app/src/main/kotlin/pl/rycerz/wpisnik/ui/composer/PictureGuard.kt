@@ -13,6 +13,9 @@ internal fun PostAnalysis.drawn(known: Set<String>): List<PictureGroup> =
 /** The blank line above is drawn with the picture. Without one the group stands right below a heading. */
 internal fun PictureGroup.hasBlankAbove(text: CharSequence) = start >= 2 && text[start - 1] == '\n' && text[start - 2] == '\n'
 
+/** The end of the line above, or 0 when the picture starts the text. */
+internal fun PictureGroup.lineAbove(text: CharSequence) = (start - if (hasBlankAbove(text)) 2 else 1).coerceAtLeast(0)
+
 /**
  * Typing never reaches the lines behind a drawn picture. The cursor steps over them, a blank line stays on both sides,
  * and Backspace right below asks [remove] for the last picture instead of eating its address. Also applied to the
@@ -37,7 +40,9 @@ internal class PictureGuard(
             }
             groups = analysis(toString()).drawn(known())
         } else if (selection.collapsed && makePlace(groups)) return true
-        selection = selection.outside(groups, toString(), originalSelection)
+        // An edit leaves the cursor where it began. Only a key or a finger goes around a picture.
+        val old = if (changes.changeCount > 0 && selection.collapsed) TextRange(originalSelection.min) else originalSelection
+        selection = selection.outside(groups, toString(), old)
         return true
     }
 
@@ -112,7 +117,7 @@ internal class PictureGuard(
      */
     private fun TextFieldBuffer.makePlace(groups: List<PictureGroup>): Boolean {
         val at = selection.end
-        val up = originalSelection.min > at
+        val up = originalSelection.risesTo(at)
         if (up && groups.first().start == 0 && at <= groups.first().end) {
             insert(0, 1)
             selection = TextRange(0)
@@ -153,11 +158,14 @@ internal fun TextRange.outside(groups: List<PictureGroup>, text: String, old: Te
         if (!range.collapsed) return range
     }
     var at = end
-    if (old.min > at) for (group in groups.asReversed()) if (at in group.hidden(text)) {
-        at = if (group.hasBlankAbove(text)) group.start - 2 else (group.start - 1).coerceAtLeast(0)
+    if (old.risesTo(at)) for (group in groups.asReversed()) if (at in group.hidden(text)) {
+        at = group.lineAbove(text)
     }
     for (group in groups) if (at in group.hidden(text)) at = minOf(group.end + 1, text.length)
     return TextRange(at)
 }
+
+/** The cursor comes from below [at], or a selection shrinks to its upper edge. */
+private fun TextRange.risesTo(at: Int) = end > at || !collapsed && min == at
 
 private fun PictureGroup.hidden(text: String): IntRange = (if (hasBlankAbove(text)) start - 1 else start)..end

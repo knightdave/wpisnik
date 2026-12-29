@@ -350,6 +350,77 @@ class TextPicturesTest {
         assertText("x\n\n$first\n\nOne.")
     }
 
+    @Test fun aSelectionGoesUpPastPictures() {
+        open("One.\n\nTwo.", pass, ferry)
+        grid("Two", 0, 1)
+        val grid = "${line(pass)}\n${line(ferry)}"
+        fun up(): Int {
+            rule.onNodeWithTag("composer-text").performKeyInput { withKeyDown(Key.ShiftLeft) { pressKey(Key.DirectionUp) } }
+            return rule.runOnIdle { vm.text.selection.end }
+        }
+        fun show(text: String, selection: TextRange) {
+            rule.runOnIdle { vm.text.edit { replace(0, length, text); this.selection = TextRange(0) } }
+            select(selection)
+        }
+        // The picture first, then the end of the line above it, and on to the start of the text.
+        for ((above, gap) in listOf("One.\n\nMore.\n\n" to 2, "One.\n\n# More\n" to 1, "One.\n\n${line(pass)}\n\n" to 2, "\n" to 1, "" to 0)) {
+            for (below in listOf("\n\nTwo.", "")) {
+                val text = "$above$grid$below"
+                show(text, TextRange(minOf(above.length + grid.length + 1, text.length)))
+                val ends = List(9) { up() }
+                assertEquals(text, listOf(above.length, above.length - gap), ends.take(2))
+                assertEquals(text, 0, ends.last())
+                assertText(text)
+            }
+        }
+        // The same way back for a selection that began above.
+        show("One.\n\n$grid\n\nTwo.", TextRange(1, 6 + grid.length + 1))
+        assertEquals(listOf(6, 4), List(2) { up() })
+        rule.runOnIdle { assertEquals(1, vm.text.selection.start) }
+        // Shrunk to nothing it is a cursor on its way up: it gets a line above a first picture, never one between two.
+        val pair = "${line(pass)}\n\n${line(ferry)}"
+        show("$pair\n\nTwo.", TextRange(0, pair.length + 6))
+        repeat(9) { up() }
+        assertText("\n$pair\n\nTwo.")
+        rule.runOnIdle { assertEquals(TextRange(0), vm.text.selection) }
+        show("One.\n\n$pair\n\nTwo.", TextRange(6 + line(pass).length, 6 + pair.length + 1))
+        repeat(2) { up() }
+        assertText("One.\n\n$pair\n\nTwo.")
+        // Down and Left leave the selection on their own side of the picture.
+        show("$grid\n\nTwo.", TextRange(grid.length + 1))
+        up()
+        press(Key.DirectionDown)
+        assertText("$grid\n\nTwo.")
+        rule.runOnIdle { assertEquals(TextRange(grid.length + 1), vm.text.selection) }
+        show("One.\n\n$pair\n\nTwo.", TextRange(6 + pair.length + 1))
+        repeat(2) { up() }
+        press(Key.DirectionLeft)
+        rule.runOnIdle { assertTrue("${vm.text.selection}", vm.text.selection.end < 6 + pair.length) }
+        // A deleted selection leaves the cursor where it was: below the upper picture.
+        val upper = "One.\n\n${line(pass)}"
+        show("One.\n\n$pair\n\nTwo.", TextRange(6 + pair.length + 1))
+        repeat(2) { up() }
+        press(Key.Delete)
+        assertText("$upper\n\nTwo.")
+        rule.runOnIdle { assertEquals(TextRange(upper.length + 1), vm.text.selection) }
+        // Up goes up also from a selection that reached into the hidden lines above a grid.
+        show("One.\n\n$grid\n\nTwo.", TextRange(4, 5))
+        press(Key.DirectionUp)
+        rule.runOnIdle { assertTrue("${vm.text.selection}", vm.text.selection.end <= 4) }
+        // Down takes a grid of three as a whole too.
+        val three = "$grid\n${line(pass)}"
+        show("# One\n$three\n\nTwo.", TextRange(6 + three.length + 1))
+        up()
+        rule.onNodeWithTag("composer-text").performKeyInput { withKeyDown(Key.ShiftLeft) { pressKey(Key.DirectionDown) } }
+        rule.runOnIdle { assertEquals(TextRange(6 + three.length + 1), vm.text.selection) }
+        // Up from a selected picture stops between it and its neighbour, as it does without a selection.
+        show("One.\n\n$pair\n\nTwo.", TextRange(6 + pair.length + 1))
+        up()
+        press(Key.DirectionUp)
+        assertText("$upper\n\n\n${line(ferry)}\n\nTwo.")
+        rule.runOnIdle { assertEquals(TextRange(upper.length + 1), vm.text.selection) }
+    }
+
     @Test fun aFormatNeverTurnsAPictureIntoText() {
         open("One.\n\nTwo.", pass)
         grid("Two", 0)
