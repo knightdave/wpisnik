@@ -396,6 +396,23 @@ class TextPicturesTest {
         repeat(2) { up() }
         press(Key.DirectionLeft)
         rule.runOnIdle { assertTrue("${vm.text.selection}", vm.text.selection.end < 6 + pair.length) }
+        // A deleted selection leaves the cursor where it was: below the upper picture.
+        val upper = "One.\n\n${line(pass)}"
+        show("One.\n\n$pair\n\nTwo.", TextRange(6 + pair.length + 1))
+        repeat(2) { up() }
+        press(Key.Delete)
+        assertText("$upper\n\nTwo.")
+        rule.runOnIdle { assertEquals(TextRange(upper.length + 1), vm.text.selection) }
+        // Up goes up also from a selection that reached into the hidden lines above a grid.
+        show("One.\n\n$grid\n\nTwo.", TextRange(4, 5))
+        press(Key.DirectionUp)
+        rule.runOnIdle { assertTrue("${vm.text.selection}", vm.text.selection.end <= 4) }
+        // Down takes a grid of three as a whole too.
+        val three = "$grid\n${line(pass)}"
+        show("# One\n$three\n\nTwo.", TextRange(6 + three.length + 1))
+        up()
+        rule.onNodeWithTag("composer-text").performKeyInput { withKeyDown(Key.ShiftLeft) { pressKey(Key.DirectionDown) } }
+        rule.runOnIdle { assertEquals(6 + three.length, vm.text.selection.end) }
     }
 
     @Test fun aFormatNeverTurnsAPictureIntoText() {

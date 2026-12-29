@@ -40,7 +40,9 @@ internal class PictureGuard(
             }
             groups = analysis(toString()).drawn(known())
         } else if (selection.collapsed && makePlace(groups)) return true
-        selection = selection.outside(groups, toString(), originalSelection)
+        // An edit leaves the cursor where it began. Only a key or a finger goes around a picture.
+        val old = if (changes.changeCount > 0 && selection.collapsed) TextRange(originalSelection.min) else originalSelection
+        selection = selection.outside(groups, toString(), old)
         return true
     }
 
