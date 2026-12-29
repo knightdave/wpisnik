@@ -386,6 +386,16 @@ class TextPicturesTest {
         show("One.\n\n$pair\n\nTwo.", TextRange(6 + line(pass).length, 6 + pair.length + 1))
         repeat(2) { up() }
         assertText("One.\n\n$pair\n\nTwo.")
+        // Down and Left leave the selection on their own side of the picture.
+        show("$grid\n\nTwo.", TextRange(grid.length + 1))
+        up()
+        press(Key.DirectionDown)
+        assertText("$grid\n\nTwo.")
+        rule.runOnIdle { assertEquals(TextRange(grid.length + 1), vm.text.selection) }
+        show("One.\n\n$pair\n\nTwo.", TextRange(6 + pair.length + 1))
+        repeat(2) { up() }
+        press(Key.DirectionLeft)
+        rule.runOnIdle { assertTrue("${vm.text.selection}", vm.text.selection.end < 6 + pair.length) }
     }
 
     @Test fun aFormatNeverTurnsAPictureIntoText() {

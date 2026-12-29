@@ -115,7 +115,7 @@ internal class PictureGuard(
      */
     private fun TextFieldBuffer.makePlace(groups: List<PictureGroup>): Boolean {
         val at = selection.end
-        val up = originalSelection.max > at
+        val up = originalSelection.risesTo(at)
         if (up && groups.first().start == 0 && at <= groups.first().end) {
             insert(0, 1)
             selection = TextRange(0)
@@ -156,11 +156,14 @@ internal fun TextRange.outside(groups: List<PictureGroup>, text: String, old: Te
         if (!range.collapsed) return range
     }
     var at = end
-    if (old.min > at) for (group in groups.asReversed()) if (at in group.hidden(text)) {
+    if (old.risesTo(at)) for (group in groups.asReversed()) if (at in group.hidden(text)) {
         at = group.lineAbove(text)
     }
     for (group in groups) if (at in group.hidden(text)) at = minOf(group.end + 1, text.length)
     return TextRange(at)
 }
+
+/** The cursor comes from below [at], or a selection shrinks to its upper edge. */
+private fun TextRange.risesTo(at: Int) = end > at || !collapsed && min == at
 
 private fun PictureGroup.hidden(text: String): IntRange = (if (hasBlankAbove(text)) start - 1 else start)..end
