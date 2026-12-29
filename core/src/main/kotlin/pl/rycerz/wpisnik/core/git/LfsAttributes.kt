@@ -14,7 +14,6 @@ internal fun lfsPhotos(
     return photos.filterTo(mutableSetOf(), rules::tracked)
 }
 
-private const val FILE_LIMIT = 256 * 1024
 private val spaces = Regex("[ \t\r]+")
 private val attributeName = Regex("[A-Za-z0-9_.][A-Za-z0-9_.-]*")
 
@@ -75,7 +74,7 @@ private class TipAttributes(
         val path = prefix + ".gitattributes"
         val file = tree[path] ?: return emptyList()
         if (file.path != path || !file.isFile) throw InvalidAttributes()
-        val limit = minOf(FILE_LIMIT, remainingBytes)
+        val limit = remainingBytes
         val bytes = read(file, limit) ?: throw InvalidAttributes()
         if (bytes.size > limit || Publishers.blobId(bytes) != file.blobId) throw InvalidAttributes()
         remainingBytes -= bytes.size
