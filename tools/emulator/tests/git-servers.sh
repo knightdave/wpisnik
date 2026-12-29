@@ -90,7 +90,8 @@ printf '%s %s\n' "$foreign" "${fields[21]}" | tee "$state/lifecycle/sshd.registe
 refused 'a reused process id' '^LEFT sshd' "$servers" stop "$state"
 kill -0 "$foreign" 2>/dev/null || fail_case 'stop ended the program behind a reused process id'
 kill "$foreign"; wait "$foreign" || :
-# A new process whose folder cannot be read: a login session is not ours, a child of ours or an orphan can be.
+# A new process whose folder cannot be read: a login session is not ours. A child of ours, an orphan
+# and one whose parent is gone can be.
 python3 -IB - "$here/supervise.py" "$own" <<'PY' || fail_case 'unreadable new processes'
 import contextlib, importlib.util, io, os, pathlib, sys
 
@@ -114,7 +115,7 @@ def process(pid, parent, uid):
 me = os.getuid()
 process(1, 0, me + 1)
 process(20, 1, me + 1)
-for pid, parent, status in ((21, 20, 3), (31, 1, 1), (32, 21, 1)):
+for pid, parent, status in ((21, 20, 3), (31, 1, 1), (32, 21, 1), (33, 99, 1)):
     process(pid, parent, me)
     out = io.StringIO()
     with contextlib.redirect_stdout(out):

@@ -173,8 +173,8 @@ stop_all() {
     if [[ $cwd_status == 3 ]]; then
         printf '%s\n' \
             'wpisnik-servers: verified fixture process trees are gone and both listeners are closed.' \
-            'No readable process/thread cwd is under state, and no new same-UID cwd was unreadable.' \
-            'Some unrelated cwd links (other UIDs or pre-existing same-UID identities) were unreadable; this is not a whole-host cwd guarantee.' >&2
+            'No readable process/thread cwd is under state, and no new same-UID cwd was unreadable outside login sessions.' \
+            'Some unrelated cwd links (other UIDs, pre-existing same-UID identities or new login sessions) were unreadable; this is not a whole-host cwd guarantee.' >&2
         printf 'STOPPED fixture\n'
     else
         printf 'STOPPED\n'
