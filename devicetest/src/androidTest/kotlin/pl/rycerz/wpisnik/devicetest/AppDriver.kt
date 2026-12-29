@@ -74,11 +74,6 @@ internal class AppDriver(private val device: UiDevice) {
     fun hasDesc(description: String) = nodes().any { it.contentDescription?.toString() == description }
     fun openPhone() {
         openTab("nav-phone")
-        // Android drops a tap while a closing dialog still covers the page. A second tap here is harmless.
-        if (!await(3_000) { hasText("On this phone") }) {
-            Log.i("AppDriver", "The page did not open. Tapping On phone again.")
-            openTab("nav-phone")
-        }
         waitText("On this phone")
     }
 
@@ -87,10 +82,16 @@ internal class AppDriver(private val device: UiDevice) {
         waitResText("post-row", 20_000)
     }
 
-    /** Compose offers no click on the tab that is already open. */
+    /** Android drops a tap while a closing dialog still covers the page. Compose offers no click on the tab already open. */
     private fun openTab(tag: String) {
-        val tab = find(10_000, tag) { it.viewIdResourceName == tag }
-        if (!tab.isSelected) click(tab)
+        fun tab() = find(10_000, tag) { it.viewIdResourceName == tag }
+        repeat(2) { round ->
+            val tab = tab()
+            if (tab.isSelected) return
+            if (round > 0) Log.i("AppDriver", "$tag did not open. Tapping it again.")
+            click(tab)
+            if (await(3_000) { tab().isSelected }) return
+        }
     }
 
     // Only the queue destination shows local rows. Its badge remains available on Home.
