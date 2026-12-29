@@ -13,6 +13,9 @@ internal fun PostAnalysis.drawn(known: Set<String>): List<PictureGroup> =
 /** The blank line above is drawn with the picture. Without one the group stands right below a heading. */
 internal fun PictureGroup.hasBlankAbove(text: CharSequence) = start >= 2 && text[start - 1] == '\n' && text[start - 2] == '\n'
 
+/** The end of the line above, or 0 when the picture starts the text. */
+internal fun PictureGroup.lineAbove(text: CharSequence) = (start - if (hasBlankAbove(text)) 2 else 1).coerceAtLeast(0)
+
 /**
  * Typing never reaches the lines behind a drawn picture. The cursor steps over them, a blank line stays on both sides,
  * and Backspace right below asks [remove] for the last picture instead of eating its address. Also applied to the
@@ -152,7 +155,7 @@ internal fun TextRange.outside(groups: List<PictureGroup>, text: String, old: Te
     }
     var at = end
     if (old.min > at) for (group in groups.asReversed()) if (at in group.hidden(text)) {
-        at = if (group.hasBlankAbove(text)) group.start - 2 else (group.start - 1).coerceAtLeast(0)
+        at = group.lineAbove(text)
     }
     for (group in groups) if (at in group.hidden(text)) at = minOf(group.end + 1, text.length)
     return TextRange(at)

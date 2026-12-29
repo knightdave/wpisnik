@@ -105,7 +105,6 @@ import java.time.ZonedDateTime
 import java.util.Locale
 import kotlinx.coroutines.delay
 import pl.rycerz.wpisnik.R
-import pl.rycerz.wpisnik.core.post.PictureGroup
 import pl.rycerz.wpisnik.ui.deliveryClock
 import pl.rycerz.wpisnik.ui.enoughTimeFrom
 import pl.rycerz.wpisnik.ui.parts.AuthorDialog
@@ -378,9 +377,6 @@ private fun Modifier.upPastPictures(text: TextFieldState, known: Set<String>, ga
     }
     to != null
 }
-
-/** The end of the line above the picture, or 0 when the picture starts the text. */
-private fun PictureGroup.lineAbove(text: CharSequence) = (start - if (hasBlankAbove(text)) 2 else 1).coerceAtLeast(0)
 
 /** The folder button stands when there is a folder to choose, or when the draft's folder is not a listed one (Decision 5). */
 private fun ComposerState.folderShown(): Boolean = folders.isNotEmpty() && (folders.size > 1 || folder !in folders)
