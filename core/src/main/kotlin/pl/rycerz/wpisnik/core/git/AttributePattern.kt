@@ -1,5 +1,7 @@
 package pl.rycerz.wpisnik.core.git
 
+private val wildcards = charArrayOf('*', '?', '[', ']', '\\')
+
 /**
  * Git wildcards consume bytes. Reachable offsets after each pattern token take one row of
  * storage. Each star visits each offset once, regardless of earlier ways to reach it.
@@ -7,21 +9,29 @@ package pl.rycerz.wpisnik.core.git
 internal class AttributePattern(pattern: String) {
     private val basename = '/' !in pattern
     private val glob = pattern.removePrefix("/")
+    private val plain = glob.indexOfAny(wildcards).let { if (it < 0) glob.length else it }
+    // What every match ends with. A / right after the last wildcard is left out: **/ can stand for no folder at all.
+    private val ending = glob.substring(glob.lastIndexOfAny(wildcards) + 1).removePrefix("/")
 
     fun matches(relative: String, spend: (Int) -> Unit): Boolean {
         val path = if (basename) relative.substringAfterLast('/') else relative
-        spend((path.length + 1) * (glob.length + 1))
+        // Most rules name one file or folder, and differ from the path before the first wildcard or after the last.
+        spend(plain + ending.length + 1)
+        if (!path.regionMatches(0, glob, 0, plain)) return false
+        if (plain == glob.length) return path.length == plain
+        if (!path.endsWith(ending)) return false
+        spend((path.length - plain + 1) * (glob.length - plain + 1))
         val reached = BooleanArray(path.length + 1)
-        reached[0] = true
-        var i = 0
+        reached[plain] = true
+        var i = plain
         while (i < glob.length) {
             var c = glob[i++]
             if (c == '*') {
                 val start = i - 1
                 while (glob.getOrNull(i) == '*') i++
                 val recursive = i - start >= 2 && (start == 0 || glob[start - 1] == '/') &&
-                    (i == glob.length || glob[i] == '/')
-                if (recursive && i < glob.length) {
+                    (i == glob.length || glob[i] == '/' || glob.startsWith("\\/", i))
+                if (recursive && glob.getOrNull(i) == '/') {
                     // **/ consumes zero or more whole directories.
                     i++
                     val first = reached.indexOf(true)
