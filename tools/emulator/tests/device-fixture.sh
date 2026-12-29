@@ -67,7 +67,7 @@ if [[ -n ${GATE_TEST_REMOTE-} ]]; then
     [[ " ${JAVA_TOOL_OPTIONS-} " == *" -Duser.home='$HOME' "* ]] && touch "$GATE_TEST_ROOT/java-home-set"
     find . -path ./.git -prune -o -type f -print | sort >"$GATE_TEST_ROOT/gradle-files.txt"
     while IFS= read -r path; do sha256sum -- "$path"; done <"$GATE_TEST_ROOT/gradle-files.txt" >"$GATE_TEST_ROOT/gradle-src.txt"
-    [[ ${GATE_FAULT-} != build ]] || exit 1
+    if [[ ${GATE_FAULT-} == build ]]; then echo 'synthetic build failure'; exit 1; fi
     if [[ ${GATE_FAULT-} == interrupted-build || ${GATE_FAULT-} == lost-worker-proof ]]; then
         python3 "$GATE_TEST_ROOT/worker.py" build &
         while :; do sleep .1; done

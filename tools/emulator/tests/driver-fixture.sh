@@ -188,7 +188,7 @@ provenance_is() {
 }
 
 short_evidence() {
-    printf '%s\n' SHA256SUMS provenance.txt | cmp -s -- - <(find "$evidence" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort) ||
+    printf '%s\n' SHA256SUMS "$@" provenance.txt | cmp -s -- - <(find "$evidence" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort) ||
         fail_case short-evidence-contents
 }
 

@@ -535,7 +535,10 @@ export_run() {
         done
         export_evidence "$OUT/export" "${files[@]}" || return 2
     else
-        S='' export_evidence "$OUT/export" "$OUT/provenance.txt" || return 2
+        files=("$OUT/provenance.txt")
+        # Nothing else tells why a build failed.
+        if [[ ${STAGE_OUTCOME-} == 'HARNESS_ERROR build' && -f $OUT/gradle.log ]]; then files+=("$OUT/gradle.log"); fi
+        S='' export_evidence "$OUT/export" "${files[@]}" || return 2
     fi
     digest=$(sha256sum <"$OUT/export/SHA256SUMS") || return 2
     printf 'EXPORT %s %s\n' "$RUN_ID" "${digest%% *}"
