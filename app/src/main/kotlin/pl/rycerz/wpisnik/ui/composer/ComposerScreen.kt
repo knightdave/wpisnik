@@ -359,18 +359,27 @@ private fun Modifier.historyLock(lock: FieldLock): Modifier = onPreviewKeyEvent 
 
 /**
  * The layout ends a picture's room with an empty line for the cursor's own place below it, so Up would stay there. Goes
- * into the picture instead, where [gate] sends the cursor on.
+ * into the picture instead, where [gate] sends the cursor on. A selection takes the picture first, then goes on above
+ * it, where the hidden blank line would stop it too. Shift+Down takes a grid as a whole, or its second line would.
  */
-private fun Modifier.upPastPictures(text: TextFieldState, known: Set<String>, gate: InputTransformation) = onPreviewKeyEvent { event ->
+private fun Modifier.goPastPictures(text: TextFieldState, known: Set<String>, gate: InputTransformation) = onPreviewKeyEvent { event ->
     val at = text.selection
-    val up = event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp && !event.isAltPressed && !event.isCtrlPressed &&
-        (at.collapsed || event.isShiftPressed)
-    val picture = if (up) analysis(text.text.toString()).drawn(known).firstOrNull { it.end + 1 == at.end } else null
-    if (picture != null) text.edit {
-        selection = if (event.isShiftPressed) TextRange(at.start, picture.start) else TextRange(picture.end)
+    val shift = event.isShiftPressed
+    val up = event.key == Key.DirectionUp
+    val body = text.text
+    val groups = if ((up || shift && event.key == Key.DirectionDown) && event.type == KeyEventType.KeyDown &&
+        !event.isAltPressed && !event.isCtrlPressed) analysis(body.toString()).drawn(known) else emptyList()
+    val to = if (!up) groups.firstOrNull { at.end == it.start }?.let { minOf(it.end + 1, body.length) }
+        else groups.firstOrNull { at.end in it.end..it.end + 1 }?.start
+            ?: groups.firstOrNull { at.end in it.lineAbove(body) + 1..it.start }?.lineAbove(body)?.let { above ->
+                // Without Shift the cursor stops between two neighbours.
+                if (!shift && groups.any { it.end == above }) above + 1 else above
+            }
+    if (to != null) text.edit {
+        selection = if (shift) TextRange(at.start, to) else TextRange(to)
         with(gate) { transformInput() }
     }
-    picture != null
+    to != null
 }
 
 /** The folder button stands when there is a folder to choose, or when the draft's folder is not a listed one (Decision 5). */
@@ -640,7 +649,7 @@ private fun Fields(
         Box { BasicTextField(
             state = text,
             modifier = Modifier.fillMaxWidth().focusRequester(focus).onFocusChanged { if (it.isFocused) onBodyFocus(true) }
-                .historyLock(lock).upPastPictures(text, state.pictures.keys, bodyGate).testTag("composer-text"),
+                .historyLock(lock).goPastPictures(text, state.pictures.keys, bodyGate).testTag("composer-text"),
             readOnly = lock.readOnly,
             inputTransformation = bodyGate,
             outputTransformation = remember(colors, state.formatted, drawn) { composerStyle(colors, state.formatted, drawn) },

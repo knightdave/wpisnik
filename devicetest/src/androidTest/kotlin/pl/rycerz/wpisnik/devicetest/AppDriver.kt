@@ -193,22 +193,24 @@ internal class AppDriver(private val device: UiDevice) {
         device.executeShellCommand("input tap ${bounds.centerX()} ${bounds.centerY()}")
     }
 
-    /**
-     * Holds the middle of [from], then moves the finger to the right half of [to]. Android's own `draganddrop` holds for
-     * exactly a long press, so one late event makes it a scroll.
-     */
+    /** Holds the middle of [from], then moves the finger to the right half of [to]. */
     fun drag(from: String, to: String) {
         fun bounds(tag: String) = Rect().also { find(10_000, tag) { node -> node.viewIdResourceName == tag }.getBoundsInScreen(it) }
         val start = bounds(from)
         val end = bounds(to)
         check(!start.isEmpty && !end.isEmpty)
-        val x = end.centerX() + end.width() / 4
-        val y = end.centerY()
+        finger(start.centerX(), start.centerY(), end.centerX() + end.width() / 4, end.centerY(), hold = "sleep 0.9; ")
+    }
+
+    /**
+     * Sends every move by itself. Android's own `draganddrop` holds for exactly a long press, so one late event makes it
+     * a scroll. Its `swipe` sends no move when the first touch takes the app longer than the whole swipe: a tap.
+     */
+    private fun finger(x: Int, y: Int, toX: Int, toY: Int, hold: String = "") {
         val moves = (1..8).joinToString("; ") {
-            "input touchscreen motionevent MOVE ${start.centerX() + (x - start.centerX()) * it / 8} ${start.centerY() + (y - start.centerY()) * it / 8}"
+            "input touchscreen motionevent MOVE ${x + (toX - x) * it / 8} ${y + (toY - y) * it / 8}"
         }
-        sh("input touchscreen motionevent DOWN ${start.centerX()} ${start.centerY()}; sleep 0.9; $moves; " +
-            "input touchscreen motionevent UP $x $y")
+        sh("input touchscreen motionevent DOWN $x $y; $hold$moves; input touchscreen motionevent UP $toX $toY")
     }
 
     fun tapSystem(component: String, text: String? = null, button: String? = null) {
@@ -249,7 +251,7 @@ internal class AppDriver(private val device: UiDevice) {
             if (text in rowTitles()) return true
             val x = device.displayWidth / 2
             val height = device.displayHeight
-            device.executeShellCommand("input swipe $x ${height * 3 / 4} $x ${height / 3} 320")
+            finger(x, height * 3 / 4, x, height / 3)
             device.waitForIdle(500)
         }
         return text in rowTitles()
