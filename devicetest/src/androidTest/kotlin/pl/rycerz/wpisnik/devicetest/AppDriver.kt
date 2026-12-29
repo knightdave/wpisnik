@@ -85,11 +85,13 @@ internal class AppDriver(private val device: UiDevice) {
     /** Android drops a tap while a closing dialog still covers the page. Compose offers no click on the tab already open. */
     private fun openTab(tag: String) {
         fun tab() = find(10_000, tag) { it.viewIdResourceName == tag }
-        if (tab().isSelected) return
-        click(tab())
-        if (await(3_000) { tab().isSelected }) return
-        Log.i("AppDriver", "$tag did not open. Tapping it again.")
-        click(tab())
+        repeat(2) { round ->
+            val tab = tab()
+            if (tab.isSelected) return
+            if (round > 0) Log.i("AppDriver", "$tag did not open. Tapping it again.")
+            click(tab)
+            if (await(3_000) { tab().isSelected }) return
+        }
     }
 
     // Only the queue destination shows local rows. Its badge remains available on Home.
